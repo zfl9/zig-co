@@ -1120,7 +1120,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记
-  （`writeZSpawn`、`emitZDeferCleanup`、`airZCondBr`、`zAbiHiddenStart`），语义与 z 无关的通用 helper
+  （`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`），语义与 z 无关的通用 helper
   不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件里的 fork 构造天然带
   `z`（`zCallExpr`、`ZFnScope`），所以 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
 - **tag handler 按上游 1:1 拼法**：`zir<Tag>`／`air<Tag>`／`write<Tag>`，`Z` 只出现在 tag 名词的位置
@@ -1131,9 +1131,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **源级与 tag 分层**：关键字是 `zfn`／`zcall`／`zfor`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
   只有 tag 及其数据字段用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
 - **tag 声明顺序按作用域分组**：`z_spawn`／`z_resume`／`z_cancel`（`Air.isZAnyBodyTag`，任何 body）与
-  `z_yield`／`z_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一段，组间顺序不承载语义
+  `z_yield`／`z_call`／`z_field_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一段，组间顺序不承载语义
   （`Air.Inst.Tag` 的现有声明序是 zfn-only 段在前）；ZIR 辅助类型随后
-  （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`／`z_defer_cleanup`）；pass 生成的
+  （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`）；pass 生成的
   `z_label`／`z_br`／`z_cond_br`／`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放进自己那一段内部，
   不插到别组中间；按 payload/打印器分组的 switch 臂保持组内序。
 - **常量跨文件单源**：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从

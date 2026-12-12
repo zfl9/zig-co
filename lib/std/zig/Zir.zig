@@ -1118,10 +1118,16 @@ pub const Inst = struct {
         // pseudo-instructions, the z lowering pass expands the semantics)
         /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
         z_yield,
-        /// `zcall callee(args)`: the in-frame zcall instruction.
-        /// Uses the `pl_node` union field with payload `Call`
-        /// (flags.packed_modifier is always auto). The AST node is the zcall wrapper node.
+        /// `zcall callee(args)`: the in-frame zcall instruction, callee written directly.
+        /// Uses the `pl_node` union field with payload `ZCall`, which carries the site's cancel
+        /// cleanup range (flags.packed_modifier is always auto). The AST node is the zcall wrapper
+        /// node.
         z_call,
+        /// `zcall obj.field(args)`: the in-frame zcall instruction reached through field syntax.
+        /// Uses the `pl_node` union field with payload `ZFieldCall`, which carries the receiver's
+        /// address and the site's cancel cleanup range. Only Sema can tell a namespace-qualified
+        /// function from a method, so AstGen can not choose a direct `.z_call` payload here.
+        z_field_call,
         /// `@spawn(alloc, f, args)`: the task creation instruction.
         /// Uses the `pl_node` union field with payload `ZSpawn`.
         z_spawn,
@@ -1147,14 +1153,6 @@ pub const Inst = struct {
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
         z_ctx_init_args_ty,
-        /// z-dialect: cancel cleanup for the live plain defers at one point. AstGen emits it at
-        /// every `zcall` site inside a zfn that has live plain defers (errdefers excluded): it
-        /// cannot know whether a later `@cancel` will reach the site, so only execution is
-        /// conditional. The pass splices the clone at the site's continuation, where it runs while
-        /// the task's sticky `canceling` flag is set -- set by `@cancel`, and still observed by a
-        /// later drive that reaches the site. The tag names its payload, a fresh clone range in
-        /// extra; it shares the `{index, len}` body-range layout with `.@"defer"`.
-        z_defer_cleanup,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1403,6 +1401,7 @@ pub const Inst = struct {
                 // z-dialect: primitive instructions are never noreturn (the void ones fall through).
                 .z_yield,
                 .z_call,
+                .z_field_call,
                 .z_spawn,
                 .z_resume,
                 .z_cancel,
@@ -1410,7 +1409,6 @@ pub const Inst = struct {
                 .z_task_ty,
                 .z_resume_arg_ty,
                 .z_ctx_init_args_ty,
-                .z_defer_cleanup,
                 => false,
 
                 .@"break",
@@ -1469,11 +1467,9 @@ pub const Inst = struct {
                 .validate_ptr_array_init,
                 .validate_ref_ty,
                 .validate_const,
-                // z-dialect: the resume/cancel instructions are always void, as are the
-                // cancel cleanup instructions (a side-stored clone range, skipped by normal flow).
+                // z-dialect: the resume/cancel instructions are always void.
                 .z_resume,
                 .z_cancel,
-                .z_defer_cleanup,
                 => true,
 
                 .param,
@@ -1704,6 +1700,7 @@ pub const Inst = struct {
                 // (z_resume/z_cancel are in the true group).
                 .z_yield,
                 .z_call,
+                .z_field_call,
                 .z_spawn,
                 .z_task,
                 .z_task_ty,
@@ -2010,9 +2007,10 @@ pub const Inst = struct {
                 .validate_ptr_array_init = .pl_node,
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
-                // z-dialect primitive instruction data layout (zcall reuses the Call layout)
+                // z-dialect primitive instruction data layout
                 .z_yield = .un_node,
                 .z_call = .pl_node,
+                .z_field_call = .pl_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
@@ -2020,7 +2018,6 @@ pub const Inst = struct {
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
                 .z_ctx_init_args_ty = .un_node,
-                .z_defer_cleanup = .z_defer_cleanup,
 
                 .extended = .extended,
             });
@@ -2590,16 +2587,6 @@ pub const Inst = struct {
             payload_index: u32,
         },
 
-        /// z-dialect: the clone range of a `z_defer_cleanup`. Same `{index, len}` layout as
-        /// `.@"defer"`, and a distinct union field on purpose: the implicit union safety tag --
-        /// including the copy the ZIR cache rebuilds from `Tag.data_tags` -- then tells the two
-        /// instruction families apart, so reading one as the other trips the safety check instead
-        /// of silently reinterpreting the range.
-        z_defer_cleanup: struct {
-            index: u32,
-            len: u32,
-        },
-
         // Make sure we don't accidentally add a field to make this union
         // bigger than expected. Note that in Debug builds, Zig is allowed
         // to insert a secret field for safety checks.
@@ -2638,7 +2625,6 @@ pub const Inst = struct {
             save_err_ret_index,
             elem_val_imm,
             declaration,
-            z_defer_cleanup,
         };
     };
 
@@ -3234,17 +3220,11 @@ pub const Inst = struct {
         pub const Flags = packed struct {
             /// std.builtin.CallModifier in packed form
             pub const PackedModifier = u3;
-            /// One bit short of the natural width: the z-dialect `is_zcall` bit shares this layout,
-            /// which `.call`, `.field_call` and the `zcall` instruction all use as their flags.
-            pub const PackedArgsLen = u26;
+            pub const PackedArgsLen = u27;
 
             packed_modifier: PackedModifier,
             ensure_result_used: bool = false,
             pop_error_return_trace: bool,
-            /// z-dialect: this call came from `zcall` field syntax. The tag stays `.field_call`
-            /// because that payload shape is what carries the receiver, and Sema turns such a
-            /// site into a zcall instead of an ordinary call.
-            is_zcall: bool = false,
             args_len: PackedArgsLen,
 
             comptime {
@@ -3267,6 +3247,34 @@ pub const Inst = struct {
         obj_ptr: Ref,
         /// Offset into `string_bytes`.
         field_name_start: NullTerminatedString,
+    };
+
+    /// z-dialect: payload of `.z_call`. Same flag and argument layout as `Call`, with the site's
+    /// cancel cleanup range at a fixed place ahead of the argument starts. The range is a clone of
+    /// the live plain defers at the site (errdefers excluded), appended to `extra` by AstGen;
+    /// `len == 0` means the site had no live plain defer, and `index` is then meaningless.
+    /// A separate payload, not two more fields on `Call`: ordinary calls never carry a cleanup.
+    /// The implicit argument starts follow this struct exactly as they follow `Call`.
+    pub const ZCall = struct {
+        // Note: Flags *must* come first so that unusedResultExpr
+        // can find it when it goes to modify them.
+        flags: Call.Flags,
+        callee: Ref,
+        cleanup_index: u32,
+        cleanup_len: u32,
+    };
+
+    /// z-dialect: payload of `.z_field_call`. Same shape as `FieldCall` with the cancel cleanup
+    /// range appended, for the same reason and with the same `len == 0` meaning as `ZCall`.
+    pub const ZFieldCall = struct {
+        // Note: Flags *must* come first so that unusedResultExpr
+        // can find it when it goes to modify them.
+        flags: Call.Flags,
+        obj_ptr: Ref,
+        /// Offset into `string_bytes`.
+        field_name_start: NullTerminatedString,
+        cleanup_index: u32,
+        cleanup_len: u32,
     };
 
     /// There is a body of instructions at `extra[body_index..][0..body_len]`.
@@ -4968,13 +4976,15 @@ fn findTrackableInner(
             try zir.findTrackableBody(gpa, contents, defers, body);
         },
 
-        // z-dialect: zcall reuses the Call payload layout, so its argument bodies need defer tracking
-        // just the same.
-        inline .call, .field_call, .z_call => |tag| {
+        // z-dialect: zcall reuses the Call flag/argument layout, so its argument bodies need defer
+        // tracking just the same, and its own payload names the site's cancel cleanup body.
+        inline .call, .field_call, .z_call, .z_field_call => |tag| {
             const inst_data = datas[@intFromEnum(inst)].pl_node;
             const extra = zir.extraData(switch (tag) {
-                .call, .z_call => Inst.Call,
+                .call => Inst.Call,
                 .field_call => Inst.FieldCall,
+                .z_call => Inst.ZCall,
+                .z_field_call => Inst.ZFieldCall,
                 else => unreachable,
             }, inst_data.payload_index);
             // It's easiest to just combine all the arg bodies into one body, like we do above for `struct_decl`.
@@ -4985,17 +4995,22 @@ fn findTrackableInner(
                 const args_body = zir.bodySlice(extra.end + first_arg_start_off, final_arg_end_off - first_arg_start_off);
                 try zir.findTrackableBody(gpa, contents, defers, args_body);
             }
+            // The cancel cleanup is a body as well: its members are the cloned defer bodies, and
+            // those bodies may register bodies of their own. Track it under its own range so a
+            // second site naming the same range does not walk it twice.
+            switch (tag) {
+                .z_call, .z_field_call => if (extra.data.cleanup_len != 0) {
+                    const gop = try defers.getOrPut(gpa, extra.data.cleanup_index);
+                    if (!gop.found_existing) {
+                        const cleanup_body = zir.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
+                        try zir.findTrackableBody(gpa, contents, defers, cleanup_body);
+                    }
+                },
+                else => {},
+            }
         },
         .@"defer" => {
             const inst_data = datas[@intFromEnum(inst)].@"defer";
-            const gop = try defers.getOrPut(gpa, inst_data.index);
-            if (!gop.found_existing) {
-                const body = zir.bodySlice(inst_data.index, inst_data.len);
-                try zir.findTrackableBody(gpa, contents, defers, body);
-            }
-        },
-        .z_defer_cleanup => {
-            const inst_data = datas[@intFromEnum(inst)].z_defer_cleanup;
             const gop = try defers.getOrPut(gpa, inst_data.index);
             if (!gop.found_existing) {
                 const body = zir.bodySlice(inst_data.index, inst_data.len);

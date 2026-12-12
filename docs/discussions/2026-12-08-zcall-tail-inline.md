@@ -74,7 +74,7 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 | z 指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 内联只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；内联不改变谁的 body 是 zfn |
 | 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类 z 元素是被**替换**掉的站点 ⇒ 合并体的挂起类 z 元素集合就是 callee 的全部挂起类 z 元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
 | 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被内联站点的 guard 本来就在 `PlanTables.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），cut 与 no-cut 可观察等价 |
-| cleanup body 是**站点处 scope 链**的快照 | AstGen `emitZDeferCleanup`（`len == 0` 不发指令）→ Sema `attachZCallCleanup`；`PlanTables.collectCallTails` 对“有 cleanup child”的站点一律保留 guard | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
+| cleanup body 是**站点处 scope 链**的快照 | AstGen `cloneZDefers` 的范围写进站点 payload（`len == 0` 写 `(0, 0)`）→ Sema `zCallCleanupBody` → `expandZCall`／`attachZCallCleanup`；`PlanTables.collectCallTails` 对“有 cleanup child”的站点一律保留 guard | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
 | 结果位置是 last-write 值 | `z-spec.md` §5.5「取消路径上的结果位置语义」 | 判据下站点投递形状恒为 `.result`（或 zero-width），两侧写**同一位置同一值**（§5） |
 | `@task()` 是同一个 task | 帧全部嵌在同一块分配里（`z-spec.md` §3.1、§5.1） | 内联后 `z_task` 读 caller 的 task 参数，同一个 task；这是内联成立的关键事实 |
 | 每个 zfn 仍要有自己的 lowered body 与 published frame | `CallSite.decode` 的 `zfn_frame_types` 查找 | 内联是**站点级**决策：callee 自己的 body 照旧被分析、发布，可被 `@spawn` 与别的站点调用 |
@@ -137,8 +137,8 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 
 - **prepend 的只有 caller 的同步前缀**：它相对 callee body 的副作用顺序不变；消失的只有往
   `child.params` 的那次 store（帧内部写，不可观察）。
-- **没有 append**：判据 ② 保证无 tail 逻辑，判据 ③ 保证无 defer clone（AstGen 在站点后那条
-  `z_defer_cleanup` 本来也不发）；callee 自己的 `ret` 变成“把值交给 caller 的 `ret`”，而那正是 `.result`
+- **没有 append**：判据 ② 保证无 tail 逻辑，判据 ③ 保证无 defer clone（AstGen 给站点的 cleanup range
+  本来就是 `(0, 0)`）；callee 自己的 `ret` 变成“把值交给 caller 的 `ret`”，而那正是 `.result`
   投递今天已经在做的事。
 
 由此三条可检验的不变量，比单纯的 z 普查更完整：
@@ -169,7 +169,7 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
 
 - **plain `defer`**：要求站点处 live plain defer 为空，等价于要求“这个站点本来就在 `cancel_guard_elided`
   里”。`PlanTables.collectCallTails` 的第一道 veto 是“有 cleanup child 就保留 guard”，而 cleanup child
-  存在 ⇔ AstGen 在站点处克隆的 live plain defer 非空（`emitZDeferCleanup`：`len == 0` 就不发指令）。
+  存在 ⇔ AstGen 的 `cloneZDefers` 在站点处取到非空范围（`len == 0` 就在 payload 里写 `(0, 0)`）。
   于是 §5 的等价性引理可以直接引用 pass 的既有判定，不需要新论证。
 - **`errdefer`**：要求站点处 live errdefer 为空是**语义必需**，不是保守。站点处有 live `errdefer` 时，
   最终 `ret` 之前会多出 `is_non_err` 条件分支与 errdefer 体系 ⇒ continuation 不是纯 return ⇒ 今天
@@ -272,16 +272,16 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 
 1. **AstGen**：`ZFnScope` 加四项观察（站点计数 / 有无 `zfor` / 站点处 live plain defer 与 live errdefer
    是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾合成 `is_tail_zcall` 一个 bit。live 集合
-   在站点处取：plain 的那一半就是 `emitZDeferCleanup` 已经克隆的集合（让它回报是否发出指令），errdefer 的
+   在站点处取：plain 的那一半就是 `cloneZDefers` 已经克隆的集合（`callExpr` 回报 range，`cleanup.len == 0` 即空集），errdefer 的
    那一半问一次作用域链（`genDefers` 错误面那一族）。因 callee 形状不限，不需要发布 callee 的 shape bit。
    站点计数只数源码 `zcall` 站点；`zfor` 的隐式 `zcall` 站点必须由“有无 `zfor`”这一项独立排除——只靠
    站点计数会把它漏掉。
 2. **Sema `expandZCall`**：谓词命中时 `analyzeCall` 走既有 inline 路径，**不发射 `z_call`**，直接返回
    合并值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
    是一条 `.call`。
-3. **`sema.last_zcall` 置 `.none`**：紧随站点的 `z_defer_cleanup` 以该锚关联站点
-   （`zirZDeferCleanup` 用 `last_zcall_func == sema.func_index` 判归属）。不置空，caller 的 clone
-   会挂到**上一个**站点上；置空后它走既有的“分析后丢弃”分支。
+3. **merged site 的 cleanup range 必为空**：tail 判据已要求 `tail_site_clean`，所以站点 payload 里
+   写的是 `(0, 0)`；`expandZCall` 在 merged 分支用 panic 钉住 `cleanup_body == null`。不再有 anchor
+   需要清空，也没有“分析后丢弃”的副本。
 4. **`sema.fn_ret_ty` 用 callee 实例的 UserRet**：zfn body 的返回类型是 UserRet（`Zcu/PerThread.zig` 的
    `z_body_ret_ty`），而 inline 路径写的是 `resolved_ret_ty`（zfn 的机器返回是 `DriveStatus`）。
    泛型与推断错误集实例走各自的登记（`zUserRetTypeOfCallee`）。
@@ -433,8 +433,8 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
   它的站点必须在同一 Sema 里继续合并（链式到不动点）。
 - `z_site_inlined`/`z_inline_user_ret` 在 **body 分析之后**才置位，而不是在判定点。嵌套站点会保存并
   恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。
-- `expandZCall` 在合并后清空 `last_zcall`/`last_zcall_func`：站点没有 `z_call`，后续 cleanup
-  指令不得挂到一个不存在的站点上。
+- `expandZCall` 的 merged 分支要求站点没有 cleanup body：tail 判据保证 payload range 是 `(0, 0)`，
+  非空即 panic；关联完全是结构性的，没有 anchor 可清空。
 - **形状半由 AstGen 持有，Sema 不重新证明**：最终 `ret` 操作数、无 live defer/errdefer 都在 body
   退出时由 `fnDeclInner` 的 `tail_site`/`final_ret_operand`/`tail_site_clean` 比较一次定下，Sema
   的 `z_inline_possible` 只信任 `is_tail_zcall`，没有“站点是最后一条操作”的断言。Sema 的独立守卫是

@@ -2,8 +2,9 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): `zcall` accepts field syntax, which covers both the namespace-qualified
 // form (`ns.helper(v)`) and real methods (`c.bump(5)`). AstGen cannot tell them apart -- that needs
-// the resolved function's first parameter -- so such a site is emitted as a `.field_call` carrying
-// `is_zcall`, and Sema turns it into a zcall site once `fieldCallBind` reports which form it is.
+// the resolved function's first parameter -- so such a site is emitted as `.z_field_call` carrying a
+// `ZFieldCall` payload, and Sema turns it into a zcall site once `fieldCallBind` reports which form
+// it is.
 // The receiver is then an ordinary bound argument, so it must be accounted for both in the argument count
 // check and in the z instruction's argument count. Field syntax was previously rejected
 // outright, so this case replaces tests-reject/rej-zcall-method-syntax.zig.

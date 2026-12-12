@@ -59,11 +59,6 @@ owner: AnalUnit,
 /// in the case of an inline or comptime function call.
 /// This could be `none`, a `func_decl`, or a `func_instance`.
 func_index: InternPool.Index,
-/// z-dialect: the most recent `zcall` z instruction AIR ref in the function under analysis -- the
-/// cleanup association anchor, since AstGen emits a site's cleanup right after the site itself.
-/// Sema-local state, no mutex needed.
-last_zcall: Air.Inst.Ref = .none,
-last_zcall_func: InternPool.Index = .none,
 /// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.is_tail_zcall`). It swaps
 /// with `code`/`func_index` at an inline call, because the bit describes the body whose ZIR is
 /// current: a pure-tail callee must inline its own site when it is itself merged into a caller.
@@ -1367,6 +1362,7 @@ fn analyzeBodyInner(
             // expanding them is the lowering pass's job.
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_call                       => try sema.zirZCall(block, inst),
+            .z_field_call                 => try sema.zirZFieldCall(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
             .z_resume                     => try sema.zirZResumeOrCancel(block, inst, .z_resume, "@resume is not allowed in a comptime block"),
             .z_cancel                     => try sema.zirZResumeOrCancel(block, inst, .z_cancel, "@cancel is not allowed in a comptime block"),
@@ -1374,7 +1370,6 @@ fn analyzeBodyInner(
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
             .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
-            .z_defer_cleanup              => try sema.zirZDeferCleanup(block, inst),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
             .for_state                    => try sema.zirForState(block, inst),
@@ -5030,13 +5025,11 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
             // node is the site, and `expandZCall` accepts none.
             .call_dbg_node = null,
             .args_info = .{ .resolved = .{ .src = src, .args = &next_args } },
+            // The cancel cleanup belongs to the site, not to an iteration: every drive that reaches
+            // this condition re-enters the same arms, and the clone was taken once at the loop
+            // header. The range is read from the payload the same way the explicit forms do.
+            .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
         });
-        // The cancel cleanup belongs to the site, not to an iteration: every drive that reaches
-        // this condition re-enters the same arms, and the clone was taken once at the loop header.
-        if (extra.data.cleanup_len != 0) {
-            const cleanup_body = sema.code.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
-            try sema.attachZCallCleanup(block, next_val, cleanup_body);
-        }
         try sema.storePtr2(block, src, it.payload_slot, src, next_val, src, .store);
         return sema.analyzeIsNull(block, next_val, true);
     }
@@ -7449,9 +7442,6 @@ fn zirCall(
         .field => Zir.Inst.FieldCall,
     };
     const extra = sema.code.extraData(ExtraType, inst_data.payload_index);
-    // z-dialect: field syntax can spell a zcall site. The tag stays `.field_call` because only that
-    // payload carries the receiver, so the zcall-ness travels in the flags.
-    if (kind == .field and extra.data.flags.is_zcall) return sema.zirZCallFromField(block, inst);
     const args_len = extra.data.flags.args_len;
 
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
@@ -8444,31 +8434,31 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
-/// z-dialect: attach one cancel cleanup to the `zcall` site it belongs to. The clone range is
-/// analyzed into a side sub-block, never inline: normal flow must not run it, and no AIR z
-/// instruction is emitted (the flat emitter splices the recorded indices onto the cancel arm of the
-/// site's done path). No AIR instruction references the range either: it is written into the
-/// site's own `z_call` payload, and the lowering tables it as a body from there and treats its
-/// members as live instructions.
+/// z-dialect: decode the cancel cleanup range a zcall site's own payload carries. The direct and
+/// field `zcall` payloads (`Zir.Inst.ZCall` / `Zir.Inst.ZFieldCall`) and the `zfor` condition
+/// (`Zir.Inst.ForCond`) all name it as `{cleanup_index, cleanup_len}` and use a zero length for
+/// "the site had no live plain defer", so the reading rule lives in one place.
+fn zCallCleanupBody(sema: *Sema, cleanup_index: u32, cleanup_len: u32) ?[]const Zir.Inst.Index {
+    if (cleanup_len == 0) return null;
+    return sema.code.bodySlice(cleanup_index, cleanup_len);
+}
+
+/// z-dialect: attach one cancel cleanup to the `zcall` site it belongs to. The clone body came
+/// from the site's own ZIR payload (see `zCallCleanupBody`), so the association is structural and
+/// there is no anchor to read or verify. The members are analyzed into a side sub-block, never
+/// inline: normal flow must not run them, and no AIR z instruction is emitted (the flat emitter
+/// splices the recorded indices onto the cancel arm of the site's done path). No AIR instruction
+/// references the range either: it is written into the site's own `z_call` payload, and the
+/// lowering tables it as a body from there and treats its members as live instructions.
 ///
-/// Two callers own the two kinds of site: `zirZDeferCleanup` attaches the clone AstGen emitted
-/// after an explicit `zcall`, and the `zfor` condition attaches the clone taken at the loop
-/// header. Both pass the body; the site is already known, so nothing is looked up by position.
-/// `owner == .none` means the clone has no site (the explicit path's anchor belongs to another
-/// function or to no site at all): the body is analyzed and dropped.
+/// `owner` is the `z_call` instruction the site's payload names. A merged site has no such
+/// instruction and cannot carry a cleanup either (see `expandZCall`), so the caller always has one.
 fn attachZCallCleanup(
     sema: *Sema,
     block: *Block,
     owner: Air.Inst.Ref,
     cleanup_body: []const Zir.Inst.Index,
 ) CompileError!void {
-    // The association anchor names the `zcall` site the clone belongs to, so it has to be read
-    // before the body analysis: that analysis is exactly where "now" stops being the site's
-    // position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer, so the body cannot move
-    // the anchor; the assertion turns that cross-file rule into a checked fact instead of a reason
-    // to read the slot late.
-    const anchor = sema.last_zcall;
-    const anchor_func = sema.last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
     // A cleanup body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
@@ -8478,11 +8468,7 @@ fn attachZCallCleanup(
         error.ComptimeBreak => {},
         else => |e| return e,
     };
-    std.debug.assert(sema.last_zcall == anchor and sema.last_zcall_func == anchor_func);
-    // A clone with no site of its own is only analyzed and then dropped: its own diagnostics and
-    // queued analyses are part of the program, but nothing will ever splice it.
-    if (owner == .none) return;
-    // An empty cleanup never reaches here (AstGen skips emission); degrade to a skip.
+    // An empty clone never reaches here (AstGen emits no range); degrade to a skip.
     if (sub.instructions.items.len == 0) return;
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
     // instruction indices. That makes the cleanup a body the lowering can table and label like any
@@ -8504,24 +8490,9 @@ fn attachZCallCleanup(
     const owner_inst = owner.toIndexAllowNone() orelse
         // `expandZCall` stored the index `block.addInst` returned, so only an interned constant
         // could answer null here; Sema's impossible-AIR convention is a raw panic.
-        @panic("zcall cleanup anchor is not an instruction");
+        @panic("zcall cleanup owner is not an instruction");
     const owner_payload = sema.air_instructions.items(.data)[@intFromEnum(owner_inst)].ty_pl.payload;
     Air.setZCallCleanupRange(&sema.air_extra, owner_payload, .{ .off = off, .len = @intCast(members.len) });
-}
-
-/// z-dialect: cancel cleanup of an explicit `zcall`. AstGen emits this instruction right after the
-/// site, so the association comes from `last_zcall`. A site this analysis no longer owns (the
-/// anchor belongs to another function or there is none) degrades to a skip, which is the behavior
-/// without any cleanup at all. Returns void, like the `.@"defer"` case, which likewise emits
-/// nothing itself.
-fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
-    const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
-    // Read before the analysis below; `attachZCallCleanup` re-checks that the analysis left the
-    // anchor alone.
-    const owner: Air.Inst.Ref = if (sema.last_zcall_func == sema.func_index) sema.last_zcall else .none;
-    try sema.attachZCallCleanup(block, owner, cleanup_body);
-    return .void_value;
 }
 
 /// z-dialect: `@task()` -> z_task z instruction (type *@Task(); the pass maps to the zfn task
@@ -8721,6 +8692,10 @@ const ZCallSite = struct {
     /// `any_arg_is_error` may point at a local of the caller's frame; `analyzeCall` runs inside
     /// this call, so that frame is still live.
     args_info: CallArgsInfo,
+    /// z-dialect: the site's cancel cleanup body, decoded from its ZIR payload by the caller; null
+    /// when the site had no live plain defer. `expandZCall` analyzes it (never inline) and writes
+    /// the resulting member range into the site's own AIR payload.
+    cleanup_body: ?[]const Zir.Inst.Index,
 };
 
 fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
@@ -8752,12 +8727,13 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // z-dialect: the site merged its callee (`analyzeCall` decided from the body's pure-tail bit
     // and the UserRet identity). There is no `z_call` and no inner `.call` to cut: the callee body
     // is already in this block, its `ret` became the merge block's value, and the caller's return
-    // will store that value into the same result location. Clear the cleanup anchor so a later
-    // cleanup instruction cannot attach itself to a site that no longer exists.
+    // will store that value into the same result location. A merged site is a pure-tail site, and
+    // that fact requires the live plain defers at the site to be empty, so there is no cancel
+    // cleanup to attach; a range here would mean the tail bit no longer describes the site.
     if (sema.z_site_inlined) {
         const user_ret_ty = sema.z_inline_user_ret;
-        sema.last_zcall = .none;
-        sema.last_zcall_func = .none;
+        if (site.cleanup_body != null)
+            @panic("z-dialect: merged zcall site carries a cancel cleanup");
         if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
         return inner_call;
     }
@@ -8794,8 +8770,8 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // cleanup range}. The inner call's index is what the pass re-emits; callee + args all live on
     // it, so the z instruction owns no duplicates. Method syntax contributes one extra argument:
     // the receiver, which analyzeCall prepends from `args_info`'s bound arg and the call site must
-    // copy like any other. The cleanup range starts empty: `zirZDeferCleanup` fills it in when
-    // AstGen follows this site with the live plain defers' clone.
+    // copy like any other. The cleanup range starts empty and is filled in below from the site's
+    // own ZIR payload.
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
         else => 0,
@@ -8817,9 +8793,10 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // User-level discard checks (UserRet type; same semantics as ordinary calls'
     // ensure_result_used).
     if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
-    // z-dialect: cleanup association anchor (the next cleanup z instruction belongs to this site).
-    sema.last_zcall = z_inst;
-    sema.last_zcall_func = sema.func_index;
+    // z-dialect: the cancel cleanup belongs to this site's payload. Analyze it after the site
+    // exists; the members go to `air_extra` and the range onto the payload, never into the block
+    // flow.
+    if (site.cleanup_body) |cleanup_body| try sema.attachZCallCleanup(block, z_inst, cleanup_body);
     return z_inst;
 }
 
@@ -8858,15 +8835,14 @@ fn zCallDbgNode(inst: Zir.Inst.Index) Zir.Inst.Index {
     return @enumFromInt(@intFromEnum(inst) - 1); // enum-cast: predecessor in the same ZIR index space
 }
 
-/// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
-/// Not a tag handler, despite the `zir` prefix: there is no `z_field_call` tag, and the `zir*`
-/// naming otherwise means "handles the tag it is named after".
+/// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field
+/// syntax and carrying its receiver's address in the payload.
 ///
-/// AstGen emits these as a `.field_call` with `is_zcall` set, because deciding whether the written
-/// callee is a namespace-qualified function or a method needs the resolved function's first
-/// parameter, and only Sema has that. `fieldCallBind` reports which of the two it is; that decides
-/// the argument-count check and whether the receiver becomes the first argument.
-fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+/// AstGen emits `.z_field_call` because deciding whether the written callee is a
+/// namespace-qualified function or a method needs the resolved function's first parameter, and
+/// only Sema has that. `fieldCallBind` reports which of the two it is; that decides the
+/// argument-count check and whether the receiver becomes the first argument.
+fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
 
@@ -8875,7 +8851,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const callee_src = block.src(.{ .node_offset_call_func = inst_data.src_node });
     const call_src = block.nodeOffset(inst_data.src_node);
-    const extra = sema.code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
+    const extra = sema.code.extraData(Zir.Inst.ZFieldCall, inst_data.payload_index);
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
@@ -8942,6 +8918,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
         .args_len = args_len,
         .ensure_result_used = ensure_result_used,
         .args_info = args_info,
+        .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
     });
 }
 
@@ -8954,8 +8931,9 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const callee_src = block.src(.{ .node_offset_call_func = inst_data.src_node });
     const call_src = block.nodeOffset(inst_data.src_node);
-    // zcall reuses the Call payload (modifier always auto, AstGen guarantees).
-    const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+    // zcall shares the Call flag/argument layout with a dedicated payload (modifier always auto,
+    // AstGen guarantees).
+    const extra = sema.code.extraData(Zir.Inst.ZCall, inst_data.payload_index);
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
@@ -9000,6 +8978,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .args_len = args_len,
         .ensure_result_used = ensure_result_used,
         .args_info = args_info,
+        .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
     });
 }
 /// z-dialect: `@spawn(alloc, f, args)` -> z_spawn z instruction (type `!*@Task()`). Design: Sema

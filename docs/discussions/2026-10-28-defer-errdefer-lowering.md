@@ -116,7 +116,7 @@ error union，`zirRetIsNonErr` 给出编译期 `false`，`condbr` 折叠成只�
 - 块结束、`break`、`continue`；
 - `break :blk error.X` —— 带错误值退出的是 block，不是函数；
 - `noreturn` 调用、`@panic`、`unreachable`；
-- 本仓的取消清理（`z_defer_cleanup`）—— 取消不是错误返回，只克隆普通 defer（§7）。
+- 本仓的取消清理（`zcall` 站点 payload 里的 cleanup range）—— 取消不是错误返回，只克隆普通 defer（§7）。
 
 ## 4. 两种错误出口的形状
 
@@ -254,15 +254,18 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
   直接报错。理由是清理代码内联在退出路径上，在其中挂起会劫持返回路径（`docs/z-spec.md` §2、
   §6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
   声明的新函数体不受外层限制。
-- **`z_defer_cleanup`**：每个有活普通 defer 的 `zcall` 站点额外克隆一份 `.normal_only` 的
-  defer 序列（errdefer 不参与，取消不是错误返回）。空体不生成指令、不登记范围；非空体由
-  `zirZDeferCleanup` 分析进侧块，成员以 `air_extra` 记下、范围（`{off, len}`）写进拥有它的
-  `zcall` 站点自己的 `Air.ZCall` payload，由统一发射器当作普通 body 打标签、排序，并 splice 到
-  该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前把 splice 过的
-  cleanup body 数量与 body tree 里的数量对账，不等即 `abortCompilation`。
+- **站点 payload 里的取消清理 range**：每个有活普通 defer 的 `zcall` 站点额外克隆一份 `.normal_only` 的
+  defer 序列（errdefer 不参与，取消不是错误返回）。空体不写 range（payload 里是 `(0, 0)`）；
+  非空体由 AstGen 写进站点自己的 payload（direct `.z_call` → `Zir.Inst.ZCall`，field
+  `.z_field_call` → `Zir.Inst.ZFieldCall`，`zfor` 条件 → `ForCond`），Sema 经
+  `zCallCleanupBody` 解码、`expandZCall` 调 `attachZCallCleanup` 分析进侧块，成员以 `air_extra`
+  记下、范围（`{off, len}`）写进站点自己的 `Air.ZCall` payload，由统一发射器当作普通 body 打标签、
+  排序，并 splice 到该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前把
+  splice 过的 cleanup body 数量与 body tree 里的数量对账，不等即 `abortCompilation`。
 
-三层约定（无活 defer ⇒ 无指令 ⇒ 无表项 ⇒ 无 splice）写在 `emitZDeferCleanup` 的注释里；
-`z_defer_depth` 是把“站点锚点不会移动”从跨文件约定变成 `zirZDeferCleanup` 内断言的依据。
+三层约定（无活 defer ⇒ payload 里无 range ⇒ 无 AIR 表项 ⇒ 无 splice）由站点 payload 的
+`(0, 0)` 与 Sema 的 `zCallCleanupBody`／`attachZCallCleanup` 共同维持；`z_defer_depth` 把
+“clone 的 live set 一定在站点作用域内”变成 AstGen 的本地判据。
 取消清理的完整分层（ZIR tag、产物类别、执行门控）见 `docs/glossary.md` 的“cancel cleanup”条。
 
 ## 8. 实践含义

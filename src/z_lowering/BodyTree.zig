@@ -66,7 +66,7 @@ pub const BodyKind = enum {
     case_body,
     switch_else_body,
     inline_body,
-    /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
+    /// A cancel cleanup: the members the `zcall` site's own ZIR payload cloned for it. Its
     /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
     cleanup_body,
 

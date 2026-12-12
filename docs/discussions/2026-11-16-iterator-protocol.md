@@ -315,8 +315,9 @@ plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与�
 `for_cond` 的尾随 refs 顺序是 `index`、`len`，随后每个非 range 输入一个 `for_state` ref：
 `operands_len` 是这三段的总数，`sema.code.refSlice(extra.end, operands_len)` 一次取完。
 `cleanup_{index, len}` 是 `zfor` 在循环头克隆的取消清理体范围，普通 `for` 恒为 `(0, 0)`。把清理范围
-放行内而不是另设标量指令，是因为它与站点是同一条 AIR 的生命周期，与显式 `zcall` 的
-`.z_defer_cleanup` 走同一个消费者（§4.4）。
+放行内而不是另设标量指令，是因为它与站点是同一条 AIR 的生命周期；显式 `zcall` 现在也把范围写进
+站点自己的 payload（direct `.z_call` 的 `Zir.Inst.ZCall`、field `.z_field_call` 的
+`Zir.Inst.ZFieldCall`），三条入口共用 `zCallCleanupBody` → `expandZCall` 的读取路径（§4.4）。
 
 `for_len` 继续用 `MultiOp`，每个非 range 输入的 pair 是 `{ state, .none }`；只有迭代器与无界 range
 时它返回 dummy `usize`，因为 `for_cond` 在该模式下不读 `len`。这一点必须在 `for_len` 与 `for_cond`
@@ -335,10 +336,10 @@ plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与�
    纯 range 拒绝（排在既有的 `unbounded for loop` 之前，否则 `zfor (0..)` 会报成「无界循环」）、
    `inline`／comptime 拒绝、以及在循环头 `cloneZDefers` 取一次取消清理范围。
 
-`cloneZDefers` 是从 `emitZDeferCleanup` 拆出的纯体生成函数：按 `normal_only` 遍历作用域、追加 live
+`cloneZDefers` 是纯体生成函数（显式 `zcall` 与 `zfor` 条件共用）：按 `normal_only` 遍历作用域、追加 live
 plain defer 体、补上分析器要求的尾随 `break_inline`（没有显式 defer 体的 body 会走到范围之外），
-最后把成员写进 `air_extra` 风格的范围记录并返回 `{index, len}`。空的范围返回 `(0, 0)`，站点因此
-不产生指令、不产生表项、不产生 splice——三层对「无 live plain defer ⇒ 无事可做」的约定一致。
+最后把成员写进 `astgen.extra` 的范围记录并返回 `{index, len}`。空的范围返回 `(0, 0)`，站点因此
+不写 range、不产生表项、不产生 splice——三层对「无 live plain defer ⇒ 无事可做」的约定一致。
 
 ### 4.4 Sema
 
@@ -411,8 +412,8 @@ receiver = switch (receiver_kind) {
 if is_zfor:
     args[0] = receiver；args[1..] = 隐藏参数的 typed undef（pass 回填）
     checkCallArgumentCount(args.len)
-    next_val = expandZCall(.resolved, args_len = 1, ensure_result_used = false, call_dbg_node = null)
-    if cleanup_len != 0: attachZCallCleanup(next_val, cleanup_body)
+    next_val = expandZCall(.resolved, args_len = 1, ensure_result_used = false, call_dbg_node = null,
+                           cleanup_body = zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len))
 else:
     next_val = analyzeCall(next_fn, .resolved [receiver], .call)
 store(payload_slot, next_val)
@@ -427,10 +428,12 @@ return analyzeIsNull(next_val)
 `zfor` 的 `call_dbg_node` 是 `null`：条件没有自己的 `dbg_stmt` 可指向，循环节点就是站点。
 
 取消清理**属于站点，不属于某一次迭代**：每次 drive 重新进入同一条臂，克隆在循环头只取一次。
-`attachZCallCleanup` 因此被显式 `zcall`（`.z_defer_cleanup` 标量指令）与 `zfor` 条件共用：它把清理
+三条入路由 `zCallCleanupBody` 解码：显式 direct `zcall` 的 `ZCall`、field 形式 `.z_field_call` 的
+`ZFieldCall`、`zfor` 条件的 `ForCond`；`expandZCall` 在站点建好后调 `attachZCallCleanup`，把清理
 体当普通 body 分析（尾随 `break_inline` 由 `error.ComptimeBreak` 收下），成员追加进 `air_extra`，并把
 `{off, len}` 写进**站点自己的** `Air.ZCall` 载荷——关系是 AIR-to-AIR，因此随指令一同回滚。
-没有站点的 clone 只分析后丢弃（它自己的诊断与入队分析仍是程序的一部分），空体退化为跳过。
+merged site 的 payload 不可能带 range（tail 判据要求站点处没有 live plain defer），所以不存在
+“没有站点的 clone”这一档；`expandZCall` 在该矛盾出现时直接 panic。
 
 #### `zirForCapture`
 

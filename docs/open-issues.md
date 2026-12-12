@@ -7,42 +7,28 @@
 
 ## 1. 当前 open 条目
 
-### cleanup body 的 AstGen 关联与普通 child body 化（最高优先级）
+### cleanup body 的普通 child body 化（最高优先级）
 
-**优先级：AstGen 关联统一为最高；取消臂 / cleanup body 的普通 child body 化在它完成后立即处理。**
-用户裁定（2026-12-12）。当前仍保留 `z_defer_cleanup` + Sema anchor，以及 lowering 的 cleanup
-entry domain，未改 `src/`。
+**优先级：最高。** 用户裁定（2026-12-12）。AstGen 关联已统一：cleanup 范围随站点 payload 走，
+不再有独立的 cleanup 指令与 Sema anchor；lowering 仍把 cleanup 当独立 entry domain，本条目剩下
+的是把它纳入普通 child body。
 
 **当前形态。**
-- 显式 `zcall`：AstGen 在站点后发射独立的 `z_defer_cleanup`，Sema 用 `last_zcall` /
-  `last_zcall_func` 锚点关联；`attachZCallCleanup` 再分析 clone 并把范围写进
-  `Air.ZCall.cleanup_off/len`。anchor 不存在或属于别的函数时走 `owner == .none` 的分析后丢弃。
-- `zfor`：AstGen 已把 loop header 的 live plain defers 范围放进 `ForCond.cleanup_index/len`，
-  `zirForCond` 在生成条件站点后直接带 owner 调 `attachZCallCleanup`；没有独立的
-  `z_defer_cleanup`。但 Sema 仍保留一次“生成站点后再关联”的步骤。
+- 显式 `zcall`：AstGen 把站点处 live plain defers 的 clone 范围直接写进站点自己的 ZIR payload——
+  direct 路径是 `.z_call` + `Zir.Inst.ZCall`，field 路径是 `.z_field_call` + `Zir.Inst.ZFieldCall`，
+  两者都带 `cleanup_index/len`。Sema 经 `zCallCleanupBody` 解码，`expandZCall` 在站点建好后调
+  `attachZCallCleanup` 把成员分析进 `air_extra`、范围写进 `Air.ZCall.cleanup_off/len`；没有
+  独立的 cleanup 指令、没有 Sema anchor、没有 positional 关联。空 live set 写 `(0, 0)`，
+  不产生 AIR cleanup。tail-merge 的站点必定干净（`is_tail_zcall` 要求 `tail_site_clean`），
+  因此 merged site 不携带 cleanup；若 payload 与 bit 矛盾，`expandZCall` 直接 panic。
+- `zfor`：`ForCond.cleanup_index/len` 保留原有来源，`zirForCond` 用同一条
+  `zCallCleanupBody` → `expandZCall` 读取契约，不再有“生成站点后再关联”的第二步。
 - AIR/lowering：`Air.ZCall` 已带 `cleanup_off/len`；`BodyTree` / `EmissionOrder` / `InstLoc` /
   `SlotLoads` / `Emitter` 都把 cleanup 当独立 entry domain 收录，不是“未收录”。这个独立
   domain 是实现形状，不是语义必然：`try` 的错误臂同样从站点的条件边进入，却已经作为普通
   child body 参与分析。cleanup 也应走同一条路。
 
-**现在做：统一 AstGen 关联（最高）。**
-- 目标：显式 `zcall` 像 `zfor` 一样，由 AstGen 把当前 live plain defer 的范围直接放进**站点自己的
-  ZIR payload**；Sema 从站点 payload 读取并分析，不再有 `z_defer_cleanup`、`last_zcall` 锚点或
-  positional 关联。`zfor` 保留 `ForCond` 的已有范围，并与显式路径共用同一条“站点 payload → AIR
-  cleanup range”的读取契约。
-- direct/field 两条 ZIR 路径（`Zir.Inst.Call` / `FieldCall`）都要覆盖；空 live set 不写 range、
-  不产生 AIR cleanup；字段调用不能靠 `last_zcall`。
-- 布局候选：给 zcall 专用 payload 增加 `cleanup_index/len`（或等价的 trailing extra），不要把
-  cleanup 字段塞进普通 `call`；`print_zir`、`Zir.Data` / `FieldEnum`、`check-zir-data-lockstep`
-  与增量 hash 同步。保持 `Air.ZCall.cleanup_off/len`、BodyTree/EmissionOrder/SlotLoads/Emitter 不变。
-- 验收：显式 zcall 与 zfor 的 cancel cleanup、live plain defer、无 live defer、方法/限定名调用、
-  嵌套/链式 zcall、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿；`run-tests` /
-  `run-reject` / `run-unit` / `gates` 全量；`z_defer_cleanup` 无残留引用，显式路径的
-  `last_zcall` 字段可删（若没有其他读者）；AIR/lowering 无 diff，或只限读取路径。
-- 风险：ZIR payload 布局与打印/锁步；direct/field 双路径；`zfor` 的 `ForCond` 不要误改。这是
-  “无行为变化”的内部重构，必须用现有钉子证明。
-
-**随后做：把 cancel arm / cleanup body 纳入普通 child body。**
+**现在做：把 cancel arm / cleanup body 纳入普通 child body。**
 
 **模型。**
 - `try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件 child body。`Air.Try` 本身不是
@@ -209,8 +195,8 @@ entry domain，未改 `src/`。
   跳过；这是 `SlotLoads` 迁移时最容易漏掉的一条。
 
 **落地入口。** 先读 `docs/conventions.md`（构建、测试、commit 纪律）、本文件 §2 的当前水线和
-`docs/z-spec.md` 的相关语义；AstGen 关联统一与 body 模型化分开 commit，先完成第一项，再动
-第二项；每步按 §2 命令全量回归，不把两项捆成一个补丁。
+`docs/z-spec.md` 的相关语义；AstGen 关联统一已完成并与 body 模型化分开提交，本项单独 commit，
+每步按 §2 命令全量回归。
 
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 

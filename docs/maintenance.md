@@ -178,7 +178,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 **cleanup 不是 container，但也是 body。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，成员范围是
 `Air.ZCall.cleanup_{off,len}` 里的一对原位词：`Air.setZCallCleanupRange` 是唯一写入原语，两个写入点是 Sema
-的 `zirZDeferCleanup`（首次登记）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
+的 `attachZCallCleanup`（首次登记，由 `expandZCall` 从站点 payload 的范围转入）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
 而三个以 main body 为根的扫描器（`assertBodyShape`／`locateNextExpansionRec`／`locateInstRec`）各自
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它

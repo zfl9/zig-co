@@ -427,8 +427,10 @@ const Writer = struct {
             .call => try self.writeCall(stream, inst, .direct),
             .field_call => try self.writeCall(stream, inst, .field),
             .z_yield => try self.writeUnNode(stream, inst),
-            // z-dialect: zcall reuses the Call payload and prints as a direct call.
-            .z_call => try self.writeCall(stream, inst, .direct),
+            // z-dialect: the zcall forms carry their own payload so the cancel cleanup range
+            // prints next to the site that owns it.
+            .z_call => try self.writeCall(stream, inst, .z_direct),
+            .z_field_call => try self.writeCall(stream, inst, .z_field),
             .z_spawn => try self.writeZSpawn(stream, inst),
             .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
             .z_task, .z_task_ty, .z_resume_arg_ty, .z_ctx_init_args_ty => try self.writeUnNode(stream, inst),
@@ -509,8 +511,6 @@ const Writer = struct {
 
             .@"defer" => try self.writeDefer(stream, inst),
             .defer_err_code => try self.writeDeferErrCode(stream, inst),
-            // z-dialect: cancel cleanup instructions share the defer body-range layout.
-            .z_defer_cleanup => try self.writeZDeferCleanup(stream, inst),
 
             .declaration => try self.writeDeclaration(stream, inst),
 
@@ -1347,12 +1347,14 @@ const Writer = struct {
         self: *Writer,
         stream: *std.io.Writer,
         inst: Zir.Inst.Index,
-        comptime kind: enum { direct, field },
+        comptime kind: enum { direct, field, z_direct, z_field },
     ) !void {
         const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
         const ExtraType = switch (kind) {
             .direct => Zir.Inst.Call,
             .field => Zir.Inst.FieldCall,
+            .z_direct => Zir.Inst.ZCall,
+            .z_field => Zir.Inst.ZFieldCall,
         };
         const extra = self.code.extraData(ExtraType, inst_data.payload_index);
         const args_len = extra.data.flags.args_len;
@@ -1363,8 +1365,8 @@ const Writer = struct {
         }
         try stream.print(".{s}, ", .{@tagName(@as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)))});
         switch (kind) {
-            .direct => try self.writeInstRef(stream, extra.data.callee),
-            .field => {
+            .direct, .z_direct => try self.writeInstRef(stream, extra.data.callee),
+            .field, .z_field => {
                 const field_name = self.code.nullTerminatedString(extra.data.field_name_start);
                 try self.writeInstRef(stream, extra.data.obj_ptr);
                 try stream.print(", \"{f}\"", .{std.zig.fmtString(field_name)});
@@ -1392,7 +1394,18 @@ const Writer = struct {
             try stream.splatByteAll(' ', self.indent);
         }
 
-        try stream.writeAll("]) ");
+        try stream.writeAll("])");
+        // z-dialect: the site's cancel cleanup is part of the site, so it prints with it. An
+        // empty range is the ordinary no-live-defer case and prints nothing.
+        switch (kind) {
+            .z_direct, .z_field => if (extra.data.cleanup_len != 0) {
+                const cleanup_body = self.code.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
+                try stream.writeAll(" cleanup=");
+                try self.writeBracedBody(stream, cleanup_body);
+            },
+            .direct, .field => {},
+        }
+        try stream.writeAll(" ");
         try self.writeSrcNode(stream, inst_data.src_node);
     }
 
@@ -2674,13 +2687,6 @@ const Writer = struct {
 
     fn writeDefer(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
         const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].@"defer";
-        const body = self.code.bodySlice(inst_data.index, inst_data.len);
-        try self.writeBracedBody(stream, body);
-        try stream.writeByte(')');
-    }
-
-    fn writeZDeferCleanup(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
-        const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
         const body = self.code.bodySlice(inst_data.index, inst_data.len);
         try self.writeBracedBody(stream, body);
         try stream.writeByte(')');

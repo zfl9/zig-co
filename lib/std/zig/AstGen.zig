@@ -888,7 +888,7 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_comma,
         => {
             var buf: [1]Ast.Node.Index = undefined;
-            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, .call, null);
+            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, null, null);
         },
 
         .z_call => return zCallExpr(gz, scope, ri, node),
@@ -2716,14 +2716,16 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
         switch (zir_tags[@intFromEnum(inst)]) {
             // For some instructions, modify the zir data
             // so we can avoid a separate ensure_result_used instruction.
-            // z-dialect: zcall reuses the Call payload and is handled the same way.
-            .call, .field_call, .z_call => {
+            // z-dialect: zcall shares the Call flag layout and is handled the same way.
+            .call, .field_call, .z_call, .z_field_call => {
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
-                comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
-                    std.meta.fieldIndex(Zir.Inst.FieldCall, "flags"));
-                const flags: *Zir.Inst.Call.Flags = @ptrCast(&gz.astgen.extra.items[
-                    break_extra + std.meta.fieldIndex(Zir.Inst.Call, "flags").?
-                ]);
+                comptime {
+                    assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") == 0);
+                    assert(std.meta.fieldIndex(Zir.Inst.FieldCall, "flags") == 0);
+                    assert(std.meta.fieldIndex(Zir.Inst.ZCall, "flags") == 0);
+                    assert(std.meta.fieldIndex(Zir.Inst.ZFieldCall, "flags") == 0);
+                }
+                const flags: *Zir.Inst.Call.Flags = @ptrCast(&gz.astgen.extra.items[break_extra]);
                 flags.ensure_result_used = true;
                 break :b true;
             },
@@ -3020,9 +3022,6 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
 
             .@"defer" => unreachable,
             .defer_err_code => unreachable,
-            // z-dialect: cancel cleanup instructions are emitted as statements (like addDefer), never as an
-            // expression result, so they never reach this check.
-            .z_defer_cleanup => unreachable,
         }
     } else switch (maybe_unused_result) {
         .none => unreachable,
@@ -6200,7 +6199,7 @@ fn tryExpr(
         var buf: [1]Ast.Node.Index = undefined;
         if (astgen.tree.fullCall(&buf, operand_node)) |full_call| {
             const res_ty: Zir.Inst.Ref = try ri.rl.resultType(parent_gz, operand_node) orelse .none;
-            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call, .call, null);
+            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call, null, null);
         }
 
         // This could be a pointer or value depending on the `ri` parameter.
@@ -10461,9 +10460,10 @@ fn callExpr(
     override_decl_literal_type: Zir.Inst.Ref,
     node: Ast.Node.Index,
     call: Ast.full.Call,
-    /// ZIR tag for the direct-callee case (`.call` normally; z-dialect `.z_call`
-    /// for zcall expressions, which reuse the `Call` payload layout).
-    direct_tag: Zir.Inst.Tag,
+    /// z-dialect: null for an ordinary call. For a `zcall` site, the live plain defers at the
+    /// site are cloned once and the range is written into the site's own payload; the range also
+    /// goes through this pointer so the caller's tail test sees exactly what the site carries.
+    zcall_cleanup: ?*ZBodyRange,
     /// z-dialect: the call instruction's own ref, before `rvalue` may wrap it in an `as` node.
     /// The pure-tail test compares `ret`'s operand against the *call*, and an enclosing `@as`
     /// makes the returned value the coercion's ref instead; callers that do not need the
@@ -10520,6 +10520,16 @@ fn callExpr(
         scratch_index += 1;
     }
 
+    // z-dialect: the cancel cleanup is a property of the site, so it is cloned after the call's
+    // slot and dbg_stmt are in place (the site's predecessor must stay the statement) and before
+    // the payload is written, which is where the range belongs. The lexical live set does not
+    // depend on the argument analysis above; only the payload order does.
+    var cleanup: ZBodyRange = .{};
+    if (zcall_cleanup) |out| {
+        cleanup = try cloneZDefers(gz, scope);
+        out.* = cleanup;
+    }
+
     // If our result location is a try/catch/error-union-if/return, a function argument,
     // or an initializer for a `const` variable, the error trace propagates.
     // Otherwise, it should always be popped (handled in Sema).
@@ -10530,19 +10540,28 @@ fn callExpr(
 
     switch (callee) {
         .direct => |callee_obj| {
-            const payload_index = try addExtra(astgen, Zir.Inst.Call{
-                .callee = callee_obj,
-                .flags = .{
-                    .pop_error_return_trace = !propagate_error_trace,
-                    .packed_modifier = @intCast(@intFromEnum(modifier)),
-                    .args_len = @intCast(call.ast.params.len),
-                },
-            });
+            const flags: Zir.Inst.Call.Flags = .{
+                .pop_error_return_trace = !propagate_error_trace,
+                .packed_modifier = @intCast(@intFromEnum(modifier)),
+                .args_len = @intCast(call.ast.params.len),
+            };
+            const payload_index = if (zcall_cleanup != null)
+                try addExtra(astgen, Zir.Inst.ZCall{
+                    .callee = callee_obj,
+                    .cleanup_index = cleanup.index,
+                    .cleanup_len = cleanup.len,
+                    .flags = flags,
+                })
+            else
+                try addExtra(astgen, Zir.Inst.Call{
+                    .callee = callee_obj,
+                    .flags = flags,
+                });
             if (call.ast.params.len != 0) {
                 try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
             }
             gz.astgen.instructions.set(@intFromEnum(call_index), .{
-                .tag = direct_tag,
+                .tag = if (zcall_cleanup != null) .z_call else .call,
                 .data = .{ .pl_node = .{
                     .src_node = gz.nodeIndexToRelative(node),
                     .payload_index = payload_index,
@@ -10550,21 +10569,30 @@ fn callExpr(
             });
         },
         .field => |callee_field| {
-            const payload_index = try addExtra(astgen, Zir.Inst.FieldCall{
-                .obj_ptr = callee_field.obj_ptr,
-                .field_name_start = callee_field.field_name_start,
-                .flags = .{
-                    .is_zcall = direct_tag == .z_call,
-                    .pop_error_return_trace = !propagate_error_trace,
-                    .packed_modifier = @intCast(@intFromEnum(modifier)),
-                    .args_len = @intCast(call.ast.params.len),
-                },
-            });
+            const flags: Zir.Inst.Call.Flags = .{
+                .pop_error_return_trace = !propagate_error_trace,
+                .packed_modifier = @intCast(@intFromEnum(modifier)),
+                .args_len = @intCast(call.ast.params.len),
+            };
+            const payload_index = if (zcall_cleanup != null)
+                try addExtra(astgen, Zir.Inst.ZFieldCall{
+                    .obj_ptr = callee_field.obj_ptr,
+                    .field_name_start = callee_field.field_name_start,
+                    .cleanup_index = cleanup.index,
+                    .cleanup_len = cleanup.len,
+                    .flags = flags,
+                })
+            else
+                try addExtra(astgen, Zir.Inst.FieldCall{
+                    .obj_ptr = callee_field.obj_ptr,
+                    .field_name_start = callee_field.field_name_start,
+                    .flags = flags,
+                });
             if (call.ast.params.len != 0) {
                 try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
             }
             gz.astgen.instructions.set(@intFromEnum(call_index), .{
-                .tag = .field_call,
+                .tag = if (zcall_cleanup != null) .z_field_call else .field_call,
                 .data = .{ .pl_node = .{
                     .src_node = gz.nodeIndexToRelative(node),
                     .payload_index = payload_index,
@@ -10642,9 +10670,8 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     _ = try zFnScopeTopOrFail(astgen, node, "@task is not allowed outside a zfn");
 }
 
-/// z-dialect: a fresh clone range in `astgen.extra`, named `{index, len}` like the body ranges
-/// `.@"defer"` and `.z_defer_cleanup` share. `len == 0` means the clone is empty, and `index` is
-/// then meaningless.
+/// z-dialect: a fresh clone range in `astgen.extra`, named `{index, len}` like the body range
+/// `.@"defer"` names. `len == 0` means the clone is empty, and `index` is then meaningless.
 const ZBodyRange = struct {
     index: u32 = 0,
     len: u32 = 0,
@@ -10690,32 +10717,14 @@ fn cloneZDefers(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
     return .{ .index = index, .len = body_len };
 }
 
-/// z-dialect: cancel cleanup for one `zcall` site. The body is the clone `cloneZDefers` takes at
-/// the site; this instruction records its range in the ZIR stream so Sema can attach it to the
-/// `zcall` it follows.
-///
-/// Counterparts: Sema (`zirZDeferCleanup`) degrades an empty range or an instruction with no
-/// associated site to a skip and records no table entry, and the flat emitter aborts
-/// (`abortCompilation`) when a recorded range was never spliced onto its site's cancel arm. The
-/// three layers therefore agree on the contract "no live plain defer -> no instruction -> no
-/// entry -> nothing to splice".
-fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
-    const range = try cloneZDefers(gz, scope);
-    if (range.len == 0) return .{};
-    _ = try gz.add(.{
-        .tag = .z_defer_cleanup,
-        .data = .{ .z_defer_cleanup = .{ .index = range.index, .len = range.len } },
-    });
-    return range;
-}
-
-/// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.z_call{node = inner call}),
-/// and ZIR reuses the Call payload layout with the tag changed to `.z_call` (Sema only marks;
-/// z lowering expands).
+/// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.z_call{node = inner call}).
+/// The direct form emits `.z_call` with a `ZCall` payload, the field form `.z_field_call` with a
+/// `ZFieldCall` payload; both carry the live plain defers' clone, and Sema only marks the site (z
+/// lowering expands it).
 /// The callee may also be field syntax (`ns.helper(v)`, `self.child(v)`). AstGen cannot tell a
 /// namespace-qualified function from a method -- that depends on the resolved function's first
-/// parameter, which is Sema's business -- so such a call is emitted as a `.field_call` carrying
-/// `is_zcall`, because the `Call` payload that `zcall` reuses has no room for a receiver.
+/// parameter, which is Sema's business -- so such a call keeps the receiver's address in its own
+/// payload form instead of the direct callee ref.
 fn zCallExpr(
     gz: *GenZir,
     scope: *Scope,
@@ -10732,13 +10741,13 @@ fn zCallExpr(
     // z-dialect: registers the compositor (must be inside a zfn; the mixing/empty checks live at the
     // fnDeclInner tail).
     try noteZCall(gz.astgen, node);
+    var cleanup: ZBodyRange = .{};
     var call_ref: Zir.Inst.Ref = .none;
-    const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call, &call_ref);
-    // z-dialect: cancel cleanup for the live plain defers at this site (Sema side-stores the clone
-    // range; the flat emitter splices it onto the cancel arm of this site's done path). The clone's
-    // emptiness is reused as the plain half of the pure-tail test: the live set is the same walk
-    // `genDefers` performs, so asking it twice could drift from the cleanup the site actually gets.
-    const cleanup = try emitZDeferCleanup(gz, scope);
+    const result = try callExpr(gz, scope, ri, .none, inner, full, &cleanup, &call_ref);
+    // The clone's emptiness is reused as the plain half of the pure-tail test: the live set is the
+    // same walk `genDefers` performs, so asking it twice could drift from the cleanup the site
+    // actually carries. The flat emitter splices this range onto the cancel arm of the site's done
+    // path.
     const fn_gz = gz.astgen.fn_block.?;
     const defer_counts = countDefers(&fn_gz.base, scope);
     const z_top = gz.astgen.zFnScopeTop().?;
