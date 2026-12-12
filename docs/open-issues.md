@@ -401,7 +401,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `7886fb89da774d75c16a590533a435de4d6e0efa167527c5f125262467e2a060`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+指纹 `7a193202cd8b099dc5b988a02f617342da122eb70b6c40aa39613e24f57b89c7`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-12 纯尾 `zcall` 站点合并）：`zcall` 站点在源码形状满足 §5.2 的纯尾判据、且
 callee 的 UserRet 与 caller 返回类型 `.eql` 时，Sema 把 callee 的 body 就地并入 caller，替换掉
 `z_call`：没有子帧、没有参数副本、没有那次 call。形状事实由 AstGen 的
@@ -433,7 +433,7 @@ store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope
   改动过的 gate 钉子）。全量 Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
 
 当前水线的读数在上一指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`
-测得；本次只把 `z_tail_zcall`／`is_z_tail_zcall` 改名为 `is_tail_zcall`，没有行为变化，未复测。
+测得；本次只改标识符名，没有行为变化，未复测。
 更早的水线 `3b874bb3...`（zfn 结果投递的 safety 判决与 flat-control 的 body 判据）：Debug
 `818/818`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的过程归 git。
 

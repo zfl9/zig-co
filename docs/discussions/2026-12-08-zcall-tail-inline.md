@@ -279,8 +279,8 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 2. **Sema `expandZCall`**：谓词命中时 `analyzeCall` 走既有 inline 路径，**不发射 `z_call`**，直接返回
    合并值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
    是一条 `.call`。
-3. **`sema.z_last_zcall` 置 `.none`**：紧随站点的 `z_defer_cleanup` 以该锚关联站点
-   （`zirZDeferCleanup` 用 `z_last_zcall_func == sema.func_index` 判归属）。不置空，caller 的 clone
+3. **`sema.last_zcall` 置 `.none`**：紧随站点的 `z_defer_cleanup` 以该锚关联站点
+   （`zirZDeferCleanup` 用 `last_zcall_func == sema.func_index` 判归属）。不置空，caller 的 clone
    会挂到**上一个**站点上；置空后它走既有的“分析后丢弃”分支。
 4. **`sema.fn_ret_ty` 用 callee 实例的 UserRet**：zfn body 的返回类型是 UserRet（`Zcu/PerThread.zig` 的
    `z_body_ret_ty`），而 inline 路径写的是 `resolved_ret_ty`（zfn 的机器返回是 `DriveStatus`）。
@@ -407,7 +407,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   它的站点必须在同一 Sema 里继续合并（链式到不动点）。
 - `z_site_inlined`/`z_inline_user_ret` 在 **body 分析之后**才置位，而不是在判定点。嵌套站点会保存并
   恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。
-- `expandZCall` 在合并后清空 `z_last_zcall`/`z_last_zcall_func`：站点没有 `z_call`，后续 cleanup
+- `expandZCall` 在合并后清空 `last_zcall`/`last_zcall_func`：站点没有 `z_call`，后续 cleanup
   指令不得挂到一个不存在的站点上。
 
 ### 10.5 没有实现的拼接自检

@@ -62,8 +62,8 @@ func_index: InternPool.Index,
 /// z-dialect: the most recent `zcall` z instruction AIR ref in the function under analysis -- the
 /// cleanup association anchor, since AstGen emits a site's cleanup right after the site itself.
 /// Sema-local state, no mutex needed.
-z_last_zcall: Air.Inst.Ref = .none,
-z_last_zcall_func: InternPool.Index = .none,
+last_zcall: Air.Inst.Ref = .none,
+last_zcall_func: InternPool.Index = .none,
 /// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.is_tail_zcall`). It swaps
 /// with `code`/`func_index` at an inline call, because the bit describes the body whose ZIR is
 /// current: a pure-tail callee must inline its own site when it is itself merged into a caller.
@@ -8467,8 +8467,8 @@ fn attachZCallCleanup(
     // position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer, so the body cannot move
     // the anchor; the assertion turns that cross-file rule into a checked fact instead of a reason
     // to read the slot late.
-    const anchor = sema.z_last_zcall;
-    const anchor_func = sema.z_last_zcall_func;
+    const anchor = sema.last_zcall;
+    const anchor_func = sema.last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
     // A cleanup body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
@@ -8478,7 +8478,7 @@ fn attachZCallCleanup(
         error.ComptimeBreak => {},
         else => |e| return e,
     };
-    std.debug.assert(sema.z_last_zcall == anchor and sema.z_last_zcall_func == anchor_func);
+    std.debug.assert(sema.last_zcall == anchor and sema.last_zcall_func == anchor_func);
     // A clone with no site of its own is only analyzed and then dropped: its own diagnostics and
     // queued analyses are part of the program, but nothing will ever splice it.
     if (owner == .none) return;
@@ -8510,7 +8510,7 @@ fn attachZCallCleanup(
 }
 
 /// z-dialect: cancel cleanup of an explicit `zcall`. AstGen emits this instruction right after the
-/// site, so the association comes from `z_last_zcall`. A site this analysis no longer owns (the
+/// site, so the association comes from `last_zcall`. A site this analysis no longer owns (the
 /// anchor belongs to another function or there is none) degrades to a skip, which is the behavior
 /// without any cleanup at all. Returns void, like the `.@"defer"` case, which likewise emits
 /// nothing itself.
@@ -8519,7 +8519,7 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
     const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
     // Read before the analysis below; `attachZCallCleanup` re-checks that the analysis left the
     // anchor alone.
-    const owner: Air.Inst.Ref = if (sema.z_last_zcall_func == sema.func_index) sema.z_last_zcall else .none;
+    const owner: Air.Inst.Ref = if (sema.last_zcall_func == sema.func_index) sema.last_zcall else .none;
     try sema.attachZCallCleanup(block, owner, cleanup_body);
     return .void_value;
 }
@@ -8756,8 +8756,8 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // cleanup instruction cannot attach itself to a site that no longer exists.
     if (sema.z_site_inlined) {
         const user_ret_ty = sema.z_inline_user_ret;
-        sema.z_last_zcall = .none;
-        sema.z_last_zcall_func = .none;
+        sema.last_zcall = .none;
+        sema.last_zcall_func = .none;
         if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
         return inner_call;
     }
@@ -8818,8 +8818,8 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // ensure_result_used).
     if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
     // z-dialect: cleanup association anchor (the next cleanup z instruction belongs to this site).
-    sema.z_last_zcall = z_inst;
-    sema.z_last_zcall_func = sema.func_index;
+    sema.last_zcall = z_inst;
+    sema.last_zcall_func = sema.func_index;
     return z_inst;
 }
 
