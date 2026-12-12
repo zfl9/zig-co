@@ -596,3 +596,22 @@ lowering pass 对它的处理分两层：
 环仍然闭合；诊断落在内层站点，并带 “called inline here” 的调用链。若以后要把纯尾递归也
 放行，这张图必须改成合并后的图（或把边检查推迟到合并决定之后），那是新的语义设计，不是
 当前实现的遗漏。
+
+### 10.11 error return trace 的插入点
+
+error tracing 不是纯尾判据的一部分，但 Sema 确实会为它插入 AIR，而且插入点不在站点：
+
+- `analyzeCall` 的 inline 路径在 callee body 之前调用 `analyzeSaveErrRetIndex`；模块开启 error tracing
+  时，这里发射 `save_err_return_trace_index`（合并体的前缀，不是站点之后的操作）。
+- callee 的 `ret` 落入 `analyzeRet` 的 `block.inlining` 分支，只发射 `br` 到 merge block；callee 自己
+  的 `ret` trace、`ret_safe` 与 `validateRuntimeValue` 都不执行。
+- caller 的 `ret` 仍按 caller 的 `fn_ret_ty` 和 `any_error_tracing` 走 `analyzeIsNonErr` /
+  `retWithErrTracing`，在 caller 的 `ret` 处插入 trace 代码。链式合并（`F -> C -> D`）时每个 callee
+  的 `ret` 都只发 `br`，只有最外层 caller 的 `ret` 执行 trace。
+
+所以 error tracing 不会把站点从“最终 `ret` 操作数”变成非尾：判定在 AstGen 已经完成，trace 代码在
+`ret` 处，站点在源码上仍是 `ret` 的操作数。它不改变 defined 值与取消切断，也不引入子帧或参数副本；
+inline 入口的 save 指令会进入合并体的 AIR，帧读数按 tracing 配置取。差异在 trace 的帧组成以及
+`@errorReturnTrace()` 看到的入口索引，和普通 inline call 同层，是 debug/trace shading，不是形状判据。当前 `tests/zfn-tail-inline.zig` 的 `eu_wrapper` 成功/error 路径在默认 tracing 下运行，
+但没有对 trace 内容做断言；若 trace 内容成为契约，需要新增钉子，或把 error tracing 纳入判据（那会
+把这条优化在 Debug 下整体关掉，代价很大）。
