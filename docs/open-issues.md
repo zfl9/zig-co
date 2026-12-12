@@ -48,6 +48,15 @@ entry domain，未改 `src/`。
 - `try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件 child body。`Air.Try` 本身不是
   terminator，而是带 implied edge 的值指令；`z_call` 同理：它拥有 cleanup child body，cancel
   edge 指向 cleanup entry，cleanup 以 done exit 结束，没有普通 join。
+- 对分析层来说，cleanup body 与 `try` 的错误臂完全同型：`BodyTree` 正常登记为 child，
+  `EmissionOrder` 正常排序，`SlotLoads` 按普通 body/dominance/cycle 规则处理；两者都以
+  terminal 路径结束（try 错误臂 return error，cleanup 走 done exit），不回到调用点的
+  continuation。
+- 两者只在语义来源上不同：进入条件（`is_err` vs done path 上的 `task.canceling`）、clone
+  集合（defers + errdefers vs plain defers）、生产者（Sema/`Air.Try` vs Emitter 的 cancel
+  guard）、cold 提示（try 默认不是 cold，只有 `try_cold`；zcall cleanup arm 是 `.cold`）。
+  这些差异不进入 body/load 分析模型，因此 cleanup load 的数量变化是预期内的，不需要
+  cleanup-specific 处理。
 - 不需要为了分析而在 AIR 里物理合成 `z_cond_br`，也不需要把整个 zcall expansion 前移。
   `Emitter.emitCancelGuard` 继续合成真实的 `.cold` 分支和 body splice；分析层只需要一条
   `z_call -> cleanup entry` 的普通条件边，以及一个普通 child body slot。这样改动比移动
