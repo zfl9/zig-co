@@ -464,3 +464,48 @@ wrapper 是 safety-off、leaf 是 safety-on，合并后 slot 保持 poison；非
 caller 的 `@setRuntimeSafety(false)` 覆盖掉，后者需要给 merge 路径加新标记，而收益只是给 UB 值的
 调试填充换一个 owner。重开判据：出现 defined 值上的 fill 差异，或用户裁定 fill 必须跟随 callee 的
 source return。
+
+### 10.9 判定位置：AstGen 的形状 vs Sema 的类型
+
+`is_tail_zcall` 放在 AstGen，不是把整个合并决定放在那里。它回答的是**源码 body 的形状**：挂起类 z
+元素只有一条 `zcall`、没有 `@yield`/`zfor`、站点是最终 `ret` 的操作数、站点处没有 live defer。
+这些事实在 `fnDeclInner` 收尾时已经全部可得：z 元素扫描（`has_yield`/`zfor`/`zcall_count`）、
+每个 `ret` 的操作数 ref、以及 body 顶层最后一条指令是否为 noreturn。Sema 看不到这些源码事实：
+它拿到的是 `if`/`try`/`defer`/`@as` 展开后的 AIR，在站点处也不知道后面还会不会出现另一条
+`ret`；而且 identity `@as` 已被折成直接 return（§10.2），按 AIR 形状判会得到与判据不同的结论。
+
+合并决定仍在 Sema：`z_inline_possible` 检查 callee 的 `noinline`/变参/推断错误集，`UserRet`
+与 caller 返回类型的 `.eql` 需要实例化后的类型（泛型 callee 的 UserRet 在 AstGen 时不存在）。
+所以分工是 **AstGen 记录形状，Sema 在站点做类型与可行性判定**；`is_tail_zcall` 只是授权位，
+不是“AstGen 已经决定合并”。
+
+**现行判据比 Lua 的尾调用窄。** 它要求站点是 **body 最终 `ret` 的操作数**：`fnDeclInner` 在 body
+顶层最后一条指令不是 noreturn 时会补一条隐式 `ret`，并把 `final_ret_operand` 清空。于是
+`if (c) return 1; else return zcall leaf(10);` 这种“站点在自己的分支里已经是最后一条操作”的形状
+不会被合并：`if` 在 body 顶层留下的是非 noreturn 的容器/分支标签，隐式 `ret` 清掉了站点。
+用 `frame-bytes` 探针可以看到 wrapper 仍有 `child=8`（站点还在普通 `z_call` 路径上），而不是合并后
+的 `child=0`。所以当前要求在实践中是“顶层最终 `return zcall`”，不是“任意控制流尾部的
+`return zcall`”。
+
+**为什么只允许一条站点。** z-dialect 的类约束是：compositor = 含 `zcall`/`zfor` 且无 `@yield`；
+leaf = 含 `@yield` 且无 `zcall`/`zfor`；混用是编译错。合并把站点替换成 callee 的 body，因此
+caller body 的挂起类集合只有在 caller 自己贡献 0 个挂起类元素时，才恰好等于 callee 的集合。
+两个互斥分支各有一个尾站点时，合并后 body 的集合是**两个 callee body 的并集**：一个 callee 是
+leaf、另一个是 compositor 时，合并体同时含 `@yield` 与 `zcall`，正好落进类约束的禁止区。
+即使两个 callee 同类，`is_tail_zcall` 仍是一个 body 级布尔位，帧局部量、清理集合与取消证明都要从
+“单站点替换”升级成“多站点联合决定”。
+
+**若要放宽，两个层次要分开：**
+
+1. **单站点、分支尾**：只把“最终 `ret`”放宽为“站点是它所在路径的最后一条操作”，仍保持
+   一条 `zcall` 与类不变。安全，覆盖 `if`/`switch` 分支里的单个尾站点；需要 AstGen 记录每个路径的
+   tail 事实（或让 `endsWithNoReturn` 看穿全 noreturn 的 `if`/`switch`），并补值/错误/取消三类分支
+   测试。
+2. **多站点、Lua 式尾位置**：每个尾站点一个标记，Sema 做一个**全局决定**——所有尾站点的 callee
+   都可行且属于同一类时全合并，否则一个都不合并（跨类部分合并会制造混用）。帧布局要容纳所有
+   callee 局部量的并集，取消/清理按各自站点独立成立；读数要重新取。另一条路是放宽“混用”类约束，
+   那是语言/规范变更，不是 lowering 的局部改动。
+
+当前保留单站点、body 级事实：它覆盖了主要的 `return zcall` 形状，类保持证明是局部的。重开判据是
+真实语料出现“同一 body 的多个互斥分支都是尾 `zcall`、且 callee 同类、帧/参数收益值得”的形状，
+或用户裁定放宽混用类约束；届时先把上面的全局决定写进判据，再动实现。
