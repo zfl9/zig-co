@@ -133,7 +133,8 @@ entry domain，未改 `src/`。
   合成与接线审计。
 - `PlanTables.cancel_guard_elided`、`collectCallTails` 的 cleanup child 检查：guard 是否可省
   的语义判决。cleanup child 存在时 guard 必须保留；只有无 cleanup 且 continuation 是纯
-  return 的站点才省略。普通 child 化不改变这个判决，也不改变 `.cold` 分支或 tail cut。
+  return 的站点才省略。普通 child 化不改变这个判决；有 cleanup 的保留 guard 走 `.cold`，
+  无 cleanup 的保留 guard 走 `.unlikely`，两者都不得退化。
 - `PlanSession`/`FlatPlan` 的“cleanup 没有普通 join”：cleanup 走 done exit，不能伪装成
   普通 fall-through body。
 - `BodyPipeline` 的 cleanup splice 计数：wiring contract；可改名/泛化，但不要在没有等价
@@ -161,6 +162,8 @@ entry domain，未改 `src/`。
 - Debug：`BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 丢弃。它是克隆 defer 的 debug
   记录策略，不是 load/order/guard 语义；机制本身不变，只把 `cleanupOwner` 判定换成 body
   ancestor 判断（cleanup body 及其嵌套 body），是否泛化到其他 cloned body 另行决定。
+  `try` 错误臂是 source-level error path，不是 cleanup clone；它的 debug 记录不按
+  `cleanup-clone` 丢弃。不要把这条 debug 策略泛化成所有 cloned body。
 - 不应再保留：`cleanup_sites`、`cleanupOwner`、`sameCleanupDomain`、`cleanupSite`、
   `CleanupProof`、`cleanup_entry`、`cancelArmEnters`、zcall cleanup 的独立 discovery/locator
   分支，以及 `allocForwardShape`/`allocPreheaderShape` 对 cleanup body 的提前拒绝。后两者若
@@ -200,6 +203,10 @@ entry domain，未改 `src/`。
   continuation。
 - 结果位置的 forwarding/alias 规则属于普通 call effect，不能因为 cleanup 是 cancel 路径就
   跳过；这是 `SlotLoads` 迁移时最容易漏掉的一条。
+
+**落地入口。** 先读 `docs/conventions.md`（构建、测试、commit 纪律）、本文件 §2 的当前水线和
+`docs/z-spec.md` 的相关语义；AstGen 关联统一与 body 模型化分开 commit，先完成第一项，再动
+第二项；每步按 §2 命令全量回归，不把两项捆成一个补丁。
 
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
