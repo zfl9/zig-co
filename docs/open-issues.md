@@ -133,6 +133,26 @@ entry domain，未改 `src/`。
   继续钉 forwarded=6、computed=调用前值；cleanup 里的 load 不能被提到 zcall 之前，按普通
   call effect（可能写 result location 及别名）处理。
 
+**落地后仍保留的 cancel / cleanup 代码。**
+- 表示/解码：`BodyKind.cleanup_body`、`bodyRefById`、`childBodies` 的 z_call body slot、
+  single-body host 的 locator/writer、`InstWriter`/`AirWriter.setZCallCleanup`、
+  `Audit.air_table_cleanup`。必要：它们说明 zcall payload 带一个 body，并把 body 读/写回来；
+  不是 load/order domain。
+- 控制流：`SuspensionGraph` 的 `z_call -> cleanup entry` cancel edge；cleanup 的 terminal
+  fall-through / 无普通 join（`PlanSession`、`FlatPlan`）；`Emitter.emitCancelGuard` 的
+  cancel flag load、`.cold` 分支和 cleanup splice。必要：这些就是 cancel arm 的真实语义。
+- 优化/语义：`PlanTables.cancel_guard_elided` / `collectCallTails` 的 guard 省略判决
+  （有 cleanup child 必保留，无 cleanup 且纯 return 才省略）、tail cut、cleanup splice、
+  result location 可观察性。它们与本次 child-body 化正交，**不得退化**；测试/门应继续钉住。
+- Wiring：`cleanup_bodies_spliced` 与 `BodyPipeline.verify` 的 tabled/spliced 计数。必要：
+  防止 cleanup 未发射；可改名/泛化，但不能在没有等价审计时删除。
+- Debug：`BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 丢弃。它是克隆 defer 的 debug
+  记录策略，不是 load/order/guard 语义；保留时只按 body kind 判断，是否泛化另行决定。
+- 不应再保留：`cleanup_sites`、`cleanupOwner`、`sameCleanupDomain`、`cleanupSite`、
+  `CleanupProof`、`cleanup_entry`、`cancelArmEnters`、zcall cleanup 的独立 discovery/locator
+  分支，以及 `allocForwardShape`/`allocPreheaderShape` 对 cleanup body 的提前拒绝。后两者若
+  确实需要保守处理，应写成通用的 terminal child body 规则。
+
 **实施顺序。**
 1. 引入 `body_host`，让 `InstView.childBodies` 返回 z_call cleanup slot；`BodyTree` 在正常
    walk 中登记 child；`InstLoc` 改走 `singleBodyWindow`。先保持 AIR/发射行为不变，更新
