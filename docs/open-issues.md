@@ -7,6 +7,53 @@
 
 ## 1. 当前 open 条目
 
+### cleanup body 的 AstGen 关联统一与 lowering body 模型（最高优先级）
+
+**优先级：最高（用户裁定 2026-12-12）。** 本条先记录三条相互关联、但必须分开落地的重构；当前仍保留
+`z_defer_cleanup` + Sema anchor 的旧形态，未改 `src/`。
+
+**当前形态。**
+- 显式 `zcall`：AstGen 在站点后发射独立的 `z_defer_cleanup`，Sema 用 `last_zcall` /
+  `last_zcall_func` 锚点关联；`attachZCallCleanup` 再分析 clone 并把范围写进
+  `Air.ZCall.cleanup_off/len`。anchor 不存在或属于别的函数时走 `owner == .none` 的分析后丢弃。
+- `zfor`：AstGen 已把 loop header 的 live plain defers 范围放进 `ForCond.cleanup_index/len`，
+  `zirForCond` 在生成条件站点后直接带 owner 调 `attachZCallCleanup`；没有独立的
+  `z_defer_cleanup`。但 Sema 仍保留一次“生成站点后再关联”的步骤。
+- AIR/lowering：`Air.ZCall` 已带 `cleanup_off/len`；`BodyTree` / `EmissionOrder` / `InstLoc` /
+  `SlotLoads` / `Emitter` 都把 cleanup 当独立 entry domain 收录，不是“未收录”。`try` 的错误臂是
+  正常 error 分支 body；cleanup 是 cancel arm 入口，二者语义不同。
+
+**现在做：统一 AstGen 关联（最高）。**
+- 目标：显式 `zcall` 像 `zfor` 一样，由 AstGen 把当前 live plain defer 的范围直接放进**站点自己的
+  ZIR payload**；Sema 从站点 payload 读取并分析，不再有 `z_defer_cleanup`、`last_zcall` 锚点或
+  positional 关联。`zfor` 保留 `ForCond` 的已有范围，并与显式路径共用同一条“站点 payload → AIR
+  cleanup range”的读取契约。
+- direct/field 两条 ZIR 路径（`Zir.Inst.Call` / `FieldCall`）都要覆盖；空 live set 不写 range、
+  不产生 AIR cleanup；字段调用不能靠 `last_zcall`。
+- 布局候选：给 zcall 专用 payload 增加 `cleanup_index/len`（或等价的 trailing extra），不要把
+  cleanup 字段塞进普通 `call`；`print_zir`、`Zir.Data` / `FieldEnum`、`check-zir-data-lockstep`
+  与增量 hash 同步。保持 `Air.ZCall.cleanup_off/len`、BodyTree/EmissionOrder/SlotLoads/Emitter 不变。
+- 验收：显式 zcall 与 zfor 的 cancel cleanup、live plain defer、无 live defer、方法/限定名调用、
+  嵌套/链式 zcall、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿；`run-tests` /
+  `run-reject` / `run-unit` / `gates` 全量；`z_defer_cleanup` 无残留引用，显式路径的
+  `last_zcall` 字段可删（若没有其他读者）；AIR/lowering 无 diff，或只限读取路径。
+- 风险：ZIR payload 布局与打印/锁步；direct/field 双路径；`zfor` 的 `ForCond` 不要误改。这是
+  “无行为变化”的内部重构，必须用现有钉子证明。
+
+**记录，暂不做：AIR / `InstSchema` 的 try 式 body slot。**
+- 结论：cleanup body 已在 `Air.ZCall` payload 与 body tree 中；把它改成 `try` 式 `InstSchema`
+  body slot，只能减少 discovery 的重复（`BodyTree.cleanup_sites`、`InstView.zCallCleanup`、
+  `InstLoc` 的 cleanup 分支等），不能去掉 `SlotLoads` 的 cleanup entry/domain 证明、
+  `EmissionOrder` 的 `cleanupOwner` / `sameCleanupDomain` / `cancelArmEnters`、Emitter 的
+  cancel arm splice。原因：cleanup 的入口是 cancel arm，不是普通 error/fallthrough 边；`try`
+  body 是正常控制流。两者不能直接同构。
+- 先不改；待第一项落地后单独评估收益/风险。
+
+**记录，暂不做：body entry kind 统一。**
+- 若要把 cleanup 的 entry 语义统一到 body 模型，应引入 `normal` / `error` / `cancel` 的 entry
+  kind，让 `SlotLoads` 按 entry kind 取证明，而不是把 cleanup 伪装成 `try_body`。这需要独立的
+  BodyTree / EmissionOrder / SlotLoads / Emitter 设计与 gate，不能和第一项捆绑。
+
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
 **优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
