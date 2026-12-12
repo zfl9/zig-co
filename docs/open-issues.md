@@ -105,10 +105,13 @@ entry domain，未改 `src/`。
   `anchorDominatesReader` / `anchorReachesInSegment` / `hasCycleWithinDrive` /
   `cycleContainer` 回答；证明不足时退回 per-load 保守形态，若仍需要额外规则，应写成通用的
   “terminal child body”规则，不能恢复 cleanup-specific 判断。
-  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略：普通 defer/errdefer 的 body 属于源
-  lexical scope / 正常控制流，记录是权威的；cleanup 则是 cancel-only 合成 body 对同一段
-  defer ZIR body 的第二次分析，没有源 lexical scope，且同一 defer 可在多个 zcall 站点被
-  重复 clone。`dbg_var_*` 因此会在 cleanup 副本里重复；正常路径保留，cleanup clone 以
+  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略。AstGen 的 live set 机制两者相同，
+  差异在 Sema 的分析位置：普通 `.defer` 在正常退出点直接 `analyzeBodyInner(block, defer_body)`，
+  成员进入当前 AIR block，携带源 lexical scope / 正常控制流；cleanup 在
+  `attachZCallCleanup` 里 `makeSubBlock()` 后把成员放进 `air_extra`，成为挂在 zcall 上的
+  cancel-only side body，只有 cancel arm 进入，没有源 lexical scope。普通路径记录是权威的；
+  cleanup 是对同一段 defer ZIR body 的第二次分析，同一 defer 还可在多个 zcall 站点重复
+  clone，`dbg_var_*` 因此在 cleanup 副本里重复，故正常路径保留、cleanup clone 以
   `cleanup-clone` 丢弃。errdefer 不进入 cleanup clone（`normal_only`）。它只影响 debug 记录，
   不影响 load/order/guard；保留时用 body ancestor 判断（cleanup body 及其嵌套 body），不再
   依赖 `cleanupOwner`。是否给 cleanup 建立独立 lexical scope/重名处理是另一个 debug 议题。
