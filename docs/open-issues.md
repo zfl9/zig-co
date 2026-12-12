@@ -43,41 +43,117 @@ entry domain，未改 `src/`。
   “无行为变化”的内部重构，必须用现有钉子证明。
 
 **随后做：把 cancel arm / cleanup body 纳入普通 child body。**
-- 心智模型：`try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件臂。前者由 Sema 写成
-  `Air.Try` 的 body，后者目前由 lowering 在 `Emitter.emitCancelGuard` 中合成；差别是生成位置，
-  不是语义。`Air.Try` 本身也不是 terminator，而是带 implied edge 的值指令。zcall 可以按同一
-  模型处理：cleanup 是普通 child body，cancel 是普通条件边，在发射序上直接可见。
-- 目标：给 `InstSchema` 的 `ty_pl_z_call` 增加 cleanup body slot；`BodyTree` 像 `try_body` 一样
-  把 cleanup 加为 child body；`EmissionOrder` / `SlotLoads` / `InstLoc` 按普通 body/edge 处理。
-  删除 `BodyTree.cleanup_sites` 的 post-walk 表、`EmissionOrder.cleanupOwner` /
-  `sameCleanupDomain` / `cancelArmEnters` 的 cleanup domain、`SlotLoads` 的 cleanup-specific
-  `CleanupProof` / `at_cleanup` 特殊证明，以及 `InstLoc` 的 cleanup discovery 分支。`Emitter`
-  仍负责合成实际的 `.cold` cancel 分支和 body splice，但不再维护一个独立的 cleanup domain。
-  `cleanup_body` 若保留，只作为诊断/发射标签，不再作为 load/order domain。
-- 关键实现点：当前 cancel guard 在 body tree、`EmissionOrder`、`SlotLoads` 之后才合成；要让
-  发射序看见这条边，必须在分析前把 cancel edge 变成模型中的普通条件边。可以优先把 `z_call`
-  声明成带 implied cancel edge 的站点（类比 `Air.Try`），由 `InstSchema` / `BodyTree` 声明
-  cleanup child；若模型无法表达，再在分析前物理合成 `z_cond_br` / labels。前者改动更小，后者
-  更彻底。
-- 结构保证：cleanup arm 是终止边（`z_br done_exit`），每 task / 每站点至多一次；defer /
-  errdefer 在 AstGen 已禁止 z 挂起。这两条是结构性事实，普通 CFG/body 分析加现有跨挂起规则
-  即可覆盖，不需要 cancel-specific 的“至多一次”或“无挂起”证明。
-- 结果可观察性：取消不切 frame，也不把 result location 填成 undef；cleanup 读到的是该 slot 的
-  last write。注意不是 leaf/comp 二分：leaf 的 `ret`、forwarding comp 的内层 delivery 都可能
-  写 result location；只有实际执行了 delivery 的那一层会写，computing comp 自己的终态 store
-  被跳过。`tests/cancel-cleanup-reads-result-location.zig` 已钉住 forwarded=6、computed=调用前
-  值。cleanup 里的 load 不能被提到 zcall 之前，必须把 zcall 当普通 call effect（可能写 result
-  location 及其别名）处理。
-- 验收：`tests/cancel-cleanup-*`、`tests/cancel-*`、`tests/defer-zcall-result.zig`、显式 zcall
-  与 zfor 的 cleanup 形状、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿；
-  `run-tests` / `run-reject` / `run-unit` / `gates` 全量；发射序中 cleanup body 作为普通 child
-  body 可见；上述 cleanup-specific 表和证明被删除或降级；结果位置测试保持 forwarded=6、
-  computed=调用前值。
-- 风险：需要重排/扩展 pass 的分析入口，触及 frame/task 状态、result delivery、yield edge、
-  跨挂起 slot loads 和 call effects；属于高回归风险改动，必须独立设计、独立 gate，不能和
-  AstGen 关联重构捆绑。
-- 不需要单独的 `normal` / `error` / `cancel` entry kind：cancel 就是普通条件边，cleanup 是
-  普通 child body；一旦边在分析前可见，现有的普通 body 模型就够用。
+
+**模型。**
+- `try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件 child body。`Air.Try` 本身不是
+  terminator，而是带 implied edge 的值指令；`z_call` 同理：它拥有 cleanup child body，cancel
+  edge 指向 cleanup entry，cleanup 以 done exit 结束，没有普通 join。
+- 不需要为了分析而在 AIR 里物理合成 `z_cond_br`，也不需要把整个 zcall expansion 前移。
+  `Emitter.emitCancelGuard` 继续合成真实的 `.cold` 分支和 body splice；分析层只需要一条
+  `z_call -> cleanup entry` 的普通条件边，以及一个普通 child body slot。这样改动比移动
+  frame/task/call expansion 小，且保留 emitter 对 ABI 细节的独占。
+- 区分 `body_host` 和 `body_container`：`z_call` 拥有 child body，但没有普通 join label
+  （cleanup 退出 done），不能直接并入 `TagSets.body_container`，否则 `FlatPlan` 的 join /
+  source-control 语义会错。新增 `body_host = body_container ∪ {z_call}`；join 和
+  source-control 继续读 `body_container`，body walk / locator / emitter 读 `body_host`。
+  `z_call` 继续留在 `suspend_point` 和 `non_register`；它与 `body_container` 的“不重叠”
+  约束不再适用于 `body_host`，但 `body_container` 自身的审计保留。
+
+**可以删除的特殊处理。**
+- `BodyTree` / `InstView`：把 cleanup 变成 `childBodies` 的一个普通 body slot。`BodyTree`
+  在正常 walk 中 `addBody(site, .cleanup_body, ...)`，删除 `cleanup_sites`、`scanBodies` 的
+  post-walk 表、`zCallCleanup` 软解码和 `cleanupBodyOf` 的独立站点路径；`InstSchema` 的
+  `ty_pl_z_call` 已经承载 cleanup range，更新注释即可，不必新增 payload form。malformed
+  window 仍走现有的 `air_table_cleanup` 审计，`BodyKind.cleanup_body` 保留为 body role。
+- `InstLoc`：把 `singleBodyWindow` 扩为包含 `z_call`（body kind `cleanup_body`），
+  `valueContainerBody`/`writeValueContainerBody` 统一读/写 cleanup body；删除两个 locator
+  中的 `z_call` 分支、`bodyContaining`/`writeBodyAt` 的 cleanup 臂、`writeCleanupBody` 和
+  module-level 的 `(body_container - try) ∪ {z_call}` 特例。`InstWriter.setZCallCleanup` 仍是
+  该 body 的 payload writer，不是第二个 locator。
+- `EmissionOrder`：`recordBody` 在 `z_call` 的 suspend 记录之后正常递归 cleanup child；删除
+  `build` 的 cleanup 补扫、`cleanupOwner`、`cleanupSite`、`sameCleanupDomain`、
+  `anchorDominatesReader` 的 cleanup domain 检查、`cycleContainer` 的 cleanup abort，以及
+  `parentBody`/`firstMember`/`ownerOf` 里针对 cleanup 的特殊说明。cleanup 的 body id 不再
+  固定排在所有入口可达 body 之后；依赖 id 顺序的测试/日志要同步。
+- `SuspensionGraph` / `EmittedBody`：`build` 给 `z_call` 增加一条到 cleanup entry 的
+  cancel edge；`resume_of` 仍只指 continuation，cleanup 的 fall-through 仍是 `no_node`
+  （取消退出，不回到调用点）。删除“cleanup 不可达”的 crossing 特例、`EmittedBody.cancelArmEnters`
+  以及对应的边界检查例外；graph 的 `expect`/`checkDerived` 现在能直接见证 guard 到 cleanup
+  的转移。
+- `SlotLoads`：删除 `CleanupProof`、`SlotAvailability.at_cleanup`、`CleanupReaders`、
+  `partitionReaders`、`cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、
+  `cleanupBodyRepeats`、`LoadAnchor.cleanup_entry` / `LoadAnchorKind.cleanup_entry`、
+  `SlotReadSummary.cleanups`、`CleanupLoadSummary`，以及 `cleanupOwner`/`cleanupSite` 的
+  查询。读者按普通 body/edge 分组；`at_entry` 仍是参数源的普通 entry load，call-result /
+  value-container / alloc 走普通 `writeReaches`、`anchorDominatesReader` 和
+  `anchorReachesInSegment`。cleanup 的“至多一次 / 无挂起”是结构事实，不再需要专门的
+  `CleanupProof`。
+- `BodyPrologue`：删除参数源的 `.at_cleanup = .unconditional`、call-result 的
+  `write_dominates_site` 选择和 cleanup 注释；`allocForwardShape` / `allocPreheaderShape`
+  对 cleanup body 的提前拒绝先移除，让普通 body/dominance/cycle 规则回答；若某个形状证明
+  不足，再把它写成通用的“terminal child body”保守规则，而不是恢复 cleanup domain。
+  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略，可保留，但只按 body kind 判断，不再
+  依赖 cleanup domain。
+- `AirChecks`：删除 `walkBodies` 的 `z_call` cleanup 特判，改用包含 cleanup slot 的通用
+  `childBodies`；`assertLowered` 的注释同步。
+- `TagSets` 与门：新增 `body_host`，`check-body-container-lockstep` 用它核对
+  `childBodies`/`emitBody`/`recordBody`，`check-suspension-graph-arms` 继续把 `z_call` 当
+  suspend point（cancel edge 不是 resume），`check-tag-placement` 仍把 `z_call` 当
+  non-register；load 门（`check-param-load`、`check-value-container-load`、
+  `check-register-value-load`）如果不再出现 `cleanup_entry`，按普通 `body_first`/
+  `def_reader` 更新，或引入下述通用 body-entry load。
+
+**保留的语义点（不是可删除的 domain）。**
+- `BodyKind.cleanup_body`、`childBodyId`、`BodyTree.bodyRefById`：body role 和发射接线仍需。
+- `Emitter.emitCancelGuard`、`.cold` 分支、`cleanup_bodies_spliced`：真实 cancel arm 的
+  合成与接线审计。
+- `PlanTables.cancel_guard_elided`、`collectCallTails` 的 cleanup child 检查：guard 是否可省
+  的语义判决。
+- `PlanSession`/`FlatPlan` 的“cleanup 没有普通 join”：cleanup 走 done exit，不能伪装成
+  普通 fall-through body。
+- `BodyPipeline` 的 cleanup splice 计数：wiring contract；可改名/泛化，但不要在没有等价
+  审计时删除。
+- `InstWriter.setZCallCleanup` / `AirWriter.setZCallCleanup`：payload 写入原语。
+- 结果位置可观察性：取消不切 frame、不写 undef；cleanup 读到 last write。不是 leaf/comp
+  二分：leaf 的 `ret`、forwarding comp 的内层 delivery 都可能写 result location；
+  computing comp 自己的终态 store 被跳过。`tests/cancel-cleanup-reads-result-location.zig`
+  继续钉 forwarded=6、computed=调用前值；cleanup 里的 load 不能被提到 zcall 之前，按普通
+  call effect（可能写 result location 及别名）处理。
+
+**实施顺序。**
+1. 引入 `body_host`，让 `InstView.childBodies` 返回 z_call cleanup slot；`BodyTree` 在正常
+   walk 中登记 child；`InstLoc` 改走 `singleBodyWindow`。先保持 AIR/发射行为不变，更新
+   body-host/locator 门。
+2. `EmissionOrder` 正常递归 z_call child，删除 cleanup 补扫与 domain；同步 body id 顺序相关
+   的测试/日志。
+3. `SuspensionGraph` 加 cancel edge，cleanup fall-through 保持 terminal；删除
+   `EmittedBody.cancelArmEnters`。
+4. `SlotLoads`/`BodyPrologue` 去掉 cleanup proof/anchor，改普通分组；先接受普通分组可能
+   增加的 load，若 load 门显示必须保留“一次 cleanup entry load”，再把它实现成对任意
+   conditional child body 都成立的 **通用 body-entry load**（普通 `writeReaches` +
+   `anchorReachesInSegment` 证明），绝不恢复 cleanup-specific 的 proof/domain。
+5. `AirChecks`/`TagSets`/load 门/文档同步；跑全量。
+
+**验收。**
+- `tests/cancel-cleanup-*`、`tests/cancel-*`、`tests/defer-zcall-result.zig`、显式 zcall 与
+  zfor 的 cleanup 形状、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿。
+- `run-tests` / `run-reject` / `run-unit` / `gates` 全量；body-host 门、suspension graph 门、
+  tag placement 门、load 门同步。
+- 发射序中 cleanup 作为普通 child body 可见；`cleanup_sites`/`cleanupOwner`/
+  `sameCleanupDomain`/`cleanupSite`/`CleanupProof`/`cleanup_entry` 等 cleanup domain 与
+  special-proof 无残留引用（body role、emitter guard、wiring audit 除外）。
+- 结果位置测试保持 forwarded=6、computed=调用前值；cleanup load 不跨 zcall 提升。
+
+**风险与决策点。**
+- 最大的实际风险不是语义，而是 load 分组变化：删除 cleanup entry 优化可能增加 load 数量，
+  需要按 `check-param-load`/`check-value-container-load` 的读数决定是否引入通用 body-entry
+  load。先保证正确性，再决定优化。
+- `z_call` 不能加入 `body_container`；`body_host` 是独立集合。否则会错误分配 join label
+  或让 source-control 审计把 zcall 当成普通容器。
+- cleanup body 是 terminal child，不是普通 join arm；不要为了“像 try”把它接到调用点的
+  continuation。
+- 结果位置的 forwarding/alias 规则属于普通 call effect，不能因为 cleanup 是 cancel 路径就
+  跳过；这是 `SlotLoads` 迁移时最容易漏掉的一条。
 
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
