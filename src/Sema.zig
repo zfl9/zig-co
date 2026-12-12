@@ -9695,7 +9695,10 @@ fn analyzeCall(
     // callee's UserRet, which for a generic instance only exists after the arguments are known,
     // so it is decided further down. This boolean only authorizes *preparing* to inline: it is
     // what lets a generic callee's comptime arguments reach `generic_inst_map` so the UserRet
-    // can be evaluated.
+    // can be evaluated. The body-level shape (final ret operand, no live defer/errdefer) is
+    // AstGen's fact; Sema does not re-walk the body to prove it, and has no assertion for it. A
+    // wrongly set bit on a same-typed post-processing shape is caught by the denied-shape pins
+    // and the call-edge gate; the checks below are Sema's site/type half.
     const z_inline_possible = operation == .z_call and sema.is_tail_zcall and
         !inline_requested and !block.isComptime() and func_val != null and
         !func_ty_info.is_noinline and !func_ty_info.is_var_args and
