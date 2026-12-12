@@ -526,3 +526,35 @@ leaf、另一个是 compositor 时，合并体同时含 `@yield` 与 `zcall`，�
 当前保留单站点、body 级事实：它覆盖了主要的 `return zcall` 形状，类保持证明是局部的。重开判据是
 真实语料出现“同一 body 的多个互斥分支都是尾 `zcall`、且 callee 同类、帧/参数收益值得”的形状，
 或用户裁定放宽混用类约束；届时先把上面的全局决定写进判据，再动实现。
+
+### 10.10 复用的是 Sema 既有的 inline fn 基础设施
+
+纯尾合并没有另开一条 AIR 生成路径。`analyzeCall` 里的 `is_inline_call` 是
+`block.isComptime() or inline_requested or z_inline`：`z_inline` 和 `inline fn` 的
+`inline_requested` 走同一段 `Block.Inlining`、同一个 `child_block`、同一个
+`resolveAnalyzedBlock`。所以调用点没有独立的 `call` AIR；callee body 作为 inline block 进入
+caller 的 AIR。区别只在触发条件：`inline fn` 是声明级、语义上必须内联；`z_inline` 是站点级
+策略，判据不满足时同一 callee 在别的站点仍可以是普通 `z_call`，callee 也可以继续有独立的
+lowered body/帧。
+
+Sema 侧会留下什么取决于 `need_debug_scope`（非 comptime、非 `@TypeOf`、非 strip）：需要调试
+作用域时建 `.dbg_inline_block`，否则用 `.block`；若 block 没有 merge 或能直接摊进父块，
+`resolveAnalyzedBlock` 也可能不建容器。纯尾站点通常有一个 `ret` 的 merge 结果，所以 Debug
+构建里会看到 `.dbg_inline_block`，和普通 `inline fn` 调用一样。
+
+lowering pass 对它的处理分两层：
+
+- **规划层**：`BodyTree`/`SuspensionGraph`/`InstLoc` 把 `.dbg_inline_block` 当作
+  `.inline_body` 容器遍历，不是忽略。`PlanTables.collectSites` 走 body tree，所以 callee 是
+  compositor 时，其内部 `z_call` 仍然被收集、仍然有自己的 guard；合并掉的站点没有 `z_call`，
+  因此不在 `call_site_of`，也不会进 `cancel_guard_elided`。
+- **发射层**：`Emitter.emitChild(.inline_body)` 摊开 child body、再发 join；inline body 的入口
+  和 join 都是普通 `z_label`。容器本身不发射，调试作用域不打开，`dbg_arg_inline` 参数记录被
+  跳过（这是既有 inline 调用的扁平发射行为）。所以最终 AIR/IR 里没有 `dbg_inline_block`，
+  只有它包着的普通 CFG 块。
+
+帧与取消因此没有新的语义：inline block 不产生 child frame，callee 的 alloc/值落在 caller 的帧
+里；block 若携值，按普通 value container 的规则拿槽（`PlanTables.value_containers` 本来就把
+`dbg_inline_block` 算在内）。取消判定只看 `z_call`；合并站点没有 `z_call`，内部站点各自按
+`callTailShape` 判定。代价是调试信息少一个 inline scope，行/变量记录仍在扁平体里；这对
+`inline fn` 调用本来就是这样，不是纯尾合并新引入的。
