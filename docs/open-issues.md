@@ -7,10 +7,11 @@
 
 ## 1. 当前 open 条目
 
-### cleanup body 的 AstGen 关联统一与 lowering body 模型（最高优先级）
+### cleanup body 的 AstGen 关联与普通 child body 化（最高优先级）
 
-**优先级：最高（用户裁定 2026-12-12）。** 本条先记录三条相互关联、但必须分开落地的重构；当前仍保留
-`z_defer_cleanup` + Sema anchor 的旧形态，未改 `src/`。
+**优先级：AstGen 关联统一为最高；取消臂 / cleanup body 的普通 child body 化在它完成后立即处理。**
+用户裁定（2026-12-12）。当前仍保留 `z_defer_cleanup` + Sema anchor，以及 lowering 的 cleanup
+entry domain，未改 `src/`。
 
 **当前形态。**
 - 显式 `zcall`：AstGen 在站点后发射独立的 `z_defer_cleanup`，Sema 用 `last_zcall` /
@@ -20,8 +21,9 @@
   `zirForCond` 在生成条件站点后直接带 owner 调 `attachZCallCleanup`；没有独立的
   `z_defer_cleanup`。但 Sema 仍保留一次“生成站点后再关联”的步骤。
 - AIR/lowering：`Air.ZCall` 已带 `cleanup_off/len`；`BodyTree` / `EmissionOrder` / `InstLoc` /
-  `SlotLoads` / `Emitter` 都把 cleanup 当独立 entry domain 收录，不是“未收录”。`try` 的错误臂是
-  正常 error 分支 body；cleanup 是 cancel arm 入口，二者语义不同。
+  `SlotLoads` / `Emitter` 都把 cleanup 当独立 entry domain 收录，不是“未收录”。这个独立
+  domain 是实现形状，不是语义必然：`try` 的错误臂同样从站点的条件边进入，却已经作为普通
+  child body 参与分析。cleanup 也应走同一条路。
 
 **现在做：统一 AstGen 关联（最高）。**
 - 目标：显式 `zcall` 像 `zfor` 一样，由 AstGen 把当前 live plain defer 的范围直接放进**站点自己的
@@ -40,19 +42,42 @@
 - 风险：ZIR payload 布局与打印/锁步；direct/field 双路径；`zfor` 的 `ForCond` 不要误改。这是
   “无行为变化”的内部重构，必须用现有钉子证明。
 
-**记录，暂不做：AIR / `InstSchema` 的 try 式 body slot。**
-- 结论：cleanup body 已在 `Air.ZCall` payload 与 body tree 中；把它改成 `try` 式 `InstSchema`
-  body slot，只能减少 discovery 的重复（`BodyTree.cleanup_sites`、`InstView.zCallCleanup`、
-  `InstLoc` 的 cleanup 分支等），不能去掉 `SlotLoads` 的 cleanup entry/domain 证明、
-  `EmissionOrder` 的 `cleanupOwner` / `sameCleanupDomain` / `cancelArmEnters`、Emitter 的
-  cancel arm splice。原因：cleanup 的入口是 cancel arm，不是普通 error/fallthrough 边；`try`
-  body 是正常控制流。两者不能直接同构。
-- 先不改；待第一项落地后单独评估收益/风险。
-
-**记录，暂不做：body entry kind 统一。**
-- 若要把 cleanup 的 entry 语义统一到 body 模型，应引入 `normal` / `error` / `cancel` 的 entry
-  kind，让 `SlotLoads` 按 entry kind 取证明，而不是把 cleanup 伪装成 `try_body`。这需要独立的
-  BodyTree / EmissionOrder / SlotLoads / Emitter 设计与 gate，不能和第一项捆绑。
+**随后做：把 cancel arm / cleanup body 纳入普通 child body。**
+- 心智模型：`try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件臂。前者由 Sema 写成
+  `Air.Try` 的 body，后者目前由 lowering 在 `Emitter.emitCancelGuard` 中合成；差别是生成位置，
+  不是语义。`Air.Try` 本身也不是 terminator，而是带 implied edge 的值指令。zcall 可以按同一
+  模型处理：cleanup 是普通 child body，cancel 是普通条件边，在发射序上直接可见。
+- 目标：给 `InstSchema` 的 `ty_pl_z_call` 增加 cleanup body slot；`BodyTree` 像 `try_body` 一样
+  把 cleanup 加为 child body；`EmissionOrder` / `SlotLoads` / `InstLoc` 按普通 body/edge 处理。
+  删除 `BodyTree.cleanup_sites` 的 post-walk 表、`EmissionOrder.cleanupOwner` /
+  `sameCleanupDomain` / `cancelArmEnters` 的 cleanup domain、`SlotLoads` 的 cleanup-specific
+  `CleanupProof` / `at_cleanup` 特殊证明，以及 `InstLoc` 的 cleanup discovery 分支。`Emitter`
+  仍负责合成实际的 `.cold` cancel 分支和 body splice，但不再维护一个独立的 cleanup domain。
+  `cleanup_body` 若保留，只作为诊断/发射标签，不再作为 load/order domain。
+- 关键实现点：当前 cancel guard 在 body tree、`EmissionOrder`、`SlotLoads` 之后才合成；要让
+  发射序看见这条边，必须在分析前把 cancel edge 变成模型中的普通条件边。可以优先把 `z_call`
+  声明成带 implied cancel edge 的站点（类比 `Air.Try`），由 `InstSchema` / `BodyTree` 声明
+  cleanup child；若模型无法表达，再在分析前物理合成 `z_cond_br` / labels。前者改动更小，后者
+  更彻底。
+- 结构保证：cleanup arm 是终止边（`z_br done_exit`），每 task / 每站点至多一次；defer /
+  errdefer 在 AstGen 已禁止 z 挂起。这两条是结构性事实，普通 CFG/body 分析加现有跨挂起规则
+  即可覆盖，不需要 cancel-specific 的“至多一次”或“无挂起”证明。
+- 结果可观察性：取消不切 frame，也不把 result location 填成 undef；cleanup 读到的是该 slot 的
+  last write。注意不是 leaf/comp 二分：leaf 的 `ret`、forwarding comp 的内层 delivery 都可能
+  写 result location；只有实际执行了 delivery 的那一层会写，computing comp 自己的终态 store
+  被跳过。`tests/cancel-cleanup-reads-result-location.zig` 已钉住 forwarded=6、computed=调用前
+  值。cleanup 里的 load 不能被提到 zcall 之前，必须把 zcall 当普通 call effect（可能写 result
+  location 及其别名）处理。
+- 验收：`tests/cancel-cleanup-*`、`tests/cancel-*`、`tests/defer-zcall-result.zig`、显式 zcall
+  与 zfor 的 cleanup 形状、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿；
+  `run-tests` / `run-reject` / `run-unit` / `gates` 全量；发射序中 cleanup body 作为普通 child
+  body 可见；上述 cleanup-specific 表和证明被删除或降级；结果位置测试保持 forwarded=6、
+  computed=调用前值。
+- 风险：需要重排/扩展 pass 的分析入口，触及 frame/task 状态、result delivery、yield edge、
+  跨挂起 slot loads 和 call effects；属于高回归风险改动，必须独立设计、独立 gate，不能和
+  AstGen 关联重构捆绑。
+- 不需要单独的 `normal` / `error` / `cancel` entry kind：cancel 就是普通条件边，cleanup 是
+  普通 child body；一旦边在分析前可见，现有的普通 body 模型就够用。
 
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
