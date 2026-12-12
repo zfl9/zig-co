@@ -61,6 +61,8 @@ entry domain，未改 `src/`。
   `Emitter.emitCancelGuard` 继续合成真实的 `.cold` 分支和 body splice；分析层只需要一条
   `z_call -> cleanup entry` 的普通条件边，以及一个普通 child body slot。这样改动比移动
   frame/task/call expansion 小，且保留 emitter 对 ABI 细节的独占。
+- 显式 `zcall` 和 `zfor` 条件站点产生的 cleanup body 共用这一模型；`zfor` 只是站点来源
+  不同（loop header 的条件 `z_call`），body/edge/load 规则与显式 zcall 相同。
 - 区分 `body_host` 和 `body_container`：`z_call` 拥有 child body，但没有普通 join label
   （cleanup 退出 done），不能直接并入 `TagSets.body_container`，否则 `FlatPlan` 的 join /
   source-control 语义会错。新增 `body_host = body_container ∪ {z_call}`；join 和
@@ -157,7 +159,8 @@ entry domain，未改 `src/`。
 - Wiring：`cleanup_bodies_spliced` 与 `BodyPipeline.verify` 的 tabled/spliced 计数。必要：
   防止 cleanup 未发射；可改名/泛化，但不能在没有等价审计时删除。
 - Debug：`BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 丢弃。它是克隆 defer 的 debug
-  记录策略，不是 load/order/guard 语义；保留时只按 body kind 判断，是否泛化另行决定。
+  记录策略，不是 load/order/guard 语义；机制本身不变，只把 `cleanupOwner` 判定换成 body
+  ancestor 判断（cleanup body 及其嵌套 body），是否泛化到其他 cloned body 另行决定。
 - 不应再保留：`cleanup_sites`、`cleanupOwner`、`sameCleanupDomain`、`cleanupSite`、
   `CleanupProof`、`cleanup_entry`、`cancelArmEnters`、zcall cleanup 的独立 discovery/locator
   分支，以及 `allocForwardShape`/`allocPreheaderShape` 对 cleanup body 的提前拒绝。后两者若
