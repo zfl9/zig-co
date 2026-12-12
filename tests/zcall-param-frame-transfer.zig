@@ -8,7 +8,9 @@
 // The `@as` is an identity coercion, so Sema folds it and the AIR site is still a direct return.
 // At the source level it makes the site not the return's operand, which is what keeps this pin on
 // the ordinary `zcall` path: the pure-tail merge belongs to the plain `return zcall ...` spelling,
-// and a gate for the frame-transfer lowering must keep a call site to look at.
+// and a gate for the frame-transfer lowering must keep a call site to look at. A `noinline`
+// callee would suppress the merge too, but it also forbids LLVM inlining; the identity `@as`
+// gives up only the Sema-level merge.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

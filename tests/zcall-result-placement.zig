@@ -31,7 +31,8 @@ zfn two_reads(v: u32) u32 {
 zfn direct_return(v: u32) u32 {
     // The identity coercion is folded by Sema, so the AIR site is still a direct return; at the
     // source level it keeps the site off the pure-tail merge path, which is what leaves the
-    // `direct` placement with a site to report.
+    // `direct` placement with a site to report. `noinline` would keep the site too, but it also
+    // forbids LLVM inlining; `@as` gives up only the Sema-level merge.
     return @as(u32, zcall multi_yield(v));
 }
 

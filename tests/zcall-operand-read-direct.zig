@@ -6,7 +6,8 @@
 //
 // The identity `@as` keeps the site on the ordinary `zcall` path (Sema folds the coercion, so the
 // AIR shape is unchanged): a plain `return zcall idx(v)` is merged at the source level and the
-// operand read this case pins stops being an operand read.
+// operand read this case pins stops being an operand read. `noinline` would keep the site too,
+// but it also forbids LLVM inlining; the identity `@as` gives up only the Sema-level merge.
 //
 // Expect: 42.
 const std = @import("std");

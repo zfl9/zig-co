@@ -9,6 +9,8 @@
 // `tail`'s identity `@as` keeps the site on the ordinary `zcall` path while Sema still folds the
 // coercion, so the AIR tail is the pure direct return this gate is about; a plain
 // `return zcall callee(v)` would be merged at the source level and leave no site to inspect.
+// `noinline` would suppress the merge too but also forbids LLVM inlining; `@as` gives up only the
+// Sema-level merge.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

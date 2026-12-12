@@ -33,7 +33,9 @@ zfn store_arg(p: *u32) u32 {
 zfn caller() u32 {
     // The identity coercion stays folded in AIR, so the site still delivers its result directly,
     // while the source shape keeps the site off the pure-tail merge path: the argument transfer
-    // this case pins only happens when the site survives.
+    // this case pins only happens when the site survives. A `noinline` callee would keep the
+    // site too, but it also forbids LLVM inlining; the identity `@as` gives up only the Sema-level
+    // merge.
     return @as(u32, zcall store_arg(&g));
 }
 
