@@ -63,6 +63,10 @@ entry domain，未改 `src/`。
   frame/task/call expansion 小，且保留 emitter 对 ABI 细节的独占。
 - 显式 `zcall` 和 `zfor` 条件站点产生的 cleanup body 共用这一模型；`zfor` 只是站点来源
   不同（loop header 的条件 `z_call`），body/edge/load 规则与显式 zcall 相同。
+- `closed-issues.md` 的 2026-12-05 判词只否决“把 cleanup 前移到 Sema、由 Sema 生成普通
+  `if`／exit”的旧形状，不是否决本方案。本方案保留 Emitter 的 cancel guard／done exit 和
+  `PlanTables.cancel_guard_elided`，只普通化 lowering 的 body 模型；旧条目的 no-store exit／
+  两套 guard 反对不适用于这里。
 - 区分 `body_host` 和 `body_container`：`z_call` 拥有 child body，但没有普通 join label
   （cleanup 退出 done），不能直接并入 `TagSets.body_container`，否则 `FlatPlan` 的 join /
   source-control 语义会错。新增 `body_host = body_container ∪ {z_call}`；join 和

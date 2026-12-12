@@ -96,9 +96,16 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 **重开判据：** 先把 `pass_paths` 改为递归，并给每道门加“目录实际文件数 = 读到的文件数”对账；在那之前不以分层为理由新建子目录。
 
-### cancel cleanup 去特殊化：作为常规 body 前移
+### 把 cancel cleanup 前移到 Sema、作为普通控制流/退出
 
-**判词与依据：** **不做（用户裁定 2026-12-05）：取消退出与放置入口域是语义与放置层的约束，不是表示层的偶然特化；删掉 `.cleanup_body` 只会把特化换名。**
+**判词与依据：** **不做（用户裁定 2026-12-05）：这是对“把 cancel cleanup 前移到 Sema、由 Sema 生成普通 `if`／exit”的否决，不是对 lowering 内普通 child body 化的否决。取消退出与放置入口域在旧形状里会变成语义与放置层的约束；删掉 `.cleanup_body` 只会把特化换名。**
+
+当前 `open-issues.md` 的 cleanup body-host 方案不是本条的“完全体”，而是另一条形状：它保留
+`Emitter` 的 cancel flag load／`.cold` guard／done exit，保留 `PlanTables.cancel_guard_elided`，
+只在 lowering 把 cleanup 作为普通 child body 并增加 `z_call -> cleanup entry` 的 graph edge。
+因此本条针对旧形状的“退出不能是普通 `ret`”和“守卫省略分叉”不适用于它；它也不依赖本条的
+重开判据（spec 改写、无 store 退出原语、guard elision 统一）。当前方案的实施与验收在
+`open-issues.md` 的对应条目，不在本文件。
 
 把 cancel cleanup 前移到 Sema、作为 `zcall` 后的普通 `if (task.canceling) { … }`／exit，逐条检查的结果是：
 
@@ -110,7 +117,8 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 钉子面：`cancel-cleanup-*` 20 个用例（`cancel-cleanup-reads-result-location`、`cancel-cleanup-two-sites`、`cancel-cleanup-value-container-*`、`zfn-param-cleanup-*` 等）、`zfor-cancel-cleanup`、`zcall-tail-cancel-*`、`cancel-defer-unwind`；带 cleanup 预期的门至少 `param-load`、`value-container-load`、`call-result-load`、`register-value-load`、`zcall-tail-cancel`、`body-container-lockstep`、`release-lowering`、`walk`，另有 5 个 sweep case。它们可以重钉，但重钉本身就是这次改动的成本，且失败方式是静默误放置，不是编译错。
 
-**重开判据：** 以下任一条成立才重开；仅“少一个 body kind”或行数下降不构成理由：
+**重开判据（只针对上述 Sema-forward 形状）：** 以下任一条成立才重开；仅“少一个 body kind”
+或行数下降不构成理由：
 
 - spec 裁定取消臂可以写结果位置，并重钉 `cancel-cleanup-reads-result-location` 与嵌套 last-write 的用例；或
 - 无 store 的退出原语已因**另一个消费者**存在，且 cleanup 入口域与守卫省略不再需要专用 kind；或
