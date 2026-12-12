@@ -105,10 +105,13 @@ entry domain，未改 `src/`。
   `anchorDominatesReader` / `anchorReachesInSegment` / `hasCycleWithinDrive` /
   `cycleContainer` 回答；证明不足时退回 per-load 保守形态，若仍需要额外规则，应写成通用的
   “terminal child body”规则，不能恢复 cleanup-specific 判断。
-  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略：`cloneZDefers` 复用了同一段 defer
-  ZIR body，Sema 在正常路径和 cleanup clone 各分析一次，`dbg_var_*` 因此出现两份；正常路径
-  保留，cleanup clone 以 `cleanup-clone` 丢弃。它只影响 debug 记录，不影响 load/order/guard；
-  保留时用 body ancestor 判断（cleanup body 及其嵌套 body），不再依赖 `cleanupOwner`。
+  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略：普通 defer/errdefer 的 body 属于源
+  lexical scope / 正常控制流，记录是权威的；cleanup 则是 cancel-only 合成 body 对同一段
+  defer ZIR body 的第二次分析，没有源 lexical scope，且同一 defer 可在多个 zcall 站点被
+  重复 clone。`dbg_var_*` 因此会在 cleanup 副本里重复；正常路径保留，cleanup clone 以
+  `cleanup-clone` 丢弃。errdefer 不进入 cleanup clone（`normal_only`）。它只影响 debug 记录，
+  不影响 load/order/guard；保留时用 body ancestor 判断（cleanup body 及其嵌套 body），不再
+  依赖 `cleanupOwner`。是否给 cleanup 建立独立 lexical scope/重名处理是另一个 debug 议题。
 - `AirChecks`：删除 `walkBodies` 的 `z_call` cleanup 特判，改用包含 cleanup slot 的通用
   `childBodies`；`assertLowered` 的注释同步。
 - `TagSets` 与门：新增 `body_host`，`check-body-container-lockstep` 用它核对
