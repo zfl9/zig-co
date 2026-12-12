@@ -435,6 +435,13 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
   恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。
 - `expandZCall` 在合并后清空 `last_zcall`/`last_zcall_func`：站点没有 `z_call`，后续 cleanup
   指令不得挂到一个不存在的站点上。
+- **形状半由 AstGen 持有，Sema 不重新证明**：最终 `ret` 操作数、无 live defer/errdefer 都在 body
+  退出时由 `fnDeclInner` 的 `tail_site`/`final_ret_operand`/`tail_site_clean` 比较一次定下，Sema
+  的 `z_inline_possible` 只信任 `is_tail_zcall`，没有“站点是最后一条操作”的断言。Sema 的独立守卫是
+  调用形状、`.eql` 类型同一性、`noinline`/变参/推断集，以及 `expandZCall` 的 call 列表与 cleanup
+  锚点断言。若 AstGen 错置该位，`+ 0`/字段/`try` 这类同类型后处理不会被 `.eql` 发现；防线是拒绝
+  形状钉子与 `zcall-tail-inline` 的 call-edge 门。要在 Sema 兜底，需要把站点的 ZIR 索引带进
+  `expandZCall` 并沿 body tree 复算最终 `ret` 位置，那是第二套形状分析，当前不做。
 
 ### 10.5 没有实现的拼接自检
 
