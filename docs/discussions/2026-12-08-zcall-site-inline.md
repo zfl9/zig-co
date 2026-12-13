@@ -18,8 +18,8 @@
 | 纯尾体 | 唯一**挂起类** z 元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
 | 站点内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
 | `inline_candidate` | AstGen 的**站点级形状判决**：当前形状成立时，写进该站点 `ZCall`／`ZFieldCall` payload；Sema 再叠加 callee/类型条件。它不等于最终是否内联 |
-| `z_inline_possible` | Sema 在 `analyzeCall` 内合成的站点可行性：`inline_candidate` ∧ callee/声明边界条件；仍是局部量 |
-| `z_inline` | Sema 的最终决定：`z_inline_possible` ∧ callee UserRet 与 caller 返回类型 `.eql`；不写回 ZIR |
+| `z_inline_possible` | Sema 在 `analyzeCall` 内合成的站点可行性：`inline_candidate` ∧ callee/声明边界条件 ∧ caller 无活跃 IES；仍是局部量 |
+| `z_inline` | Sema 的最终决定：`z_inline_possible` ∧ callee UserRet 与 caller 返回类型 `.eql`，并在错误联合时排除显式拼写指向的推断集；不写回 ZIR |
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
 
@@ -91,9 +91,11 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 
 ```
 inline_eligible(site) :=
-    site.inline_candidate            // AstGen 在 fnDeclInner 尾部判定
+    site.inline_candidate            // AstGen 的当前纯尾形状判决，回填到站点 payload
   ∧ callee 是直接调用（comptime 已知函数值）      // 形状不限，见下
-  ∧ callee 的 UserRet .eql caller 的返回类型      // Sema 侧判，理由见下
+  ∧ callee 不是 noinline、不是变参、UserRet 不含推断集
+  ∧ caller 无活跃 IES
+  ∧ callee 的 UserRet .eql caller 的返回类型      // 错误联合时再排除显式拼写的推断集，理由见下
 ```
 
 `site.inline_candidate` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
@@ -139,7 +141,7 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 
 - **prepend 的只有 caller 的同步前缀**：它相对 callee body 的副作用顺序不变；消失的只有往
   `child.params` 的那次 store（帧内部写，不可观察）。
-- **没有 append**：判据 ② 保证无 tail 逻辑，判据 ③ 保证无 defer clone（AstGen 给站点的 cleanup range
+- **没有 append**：判据 ② 保证无后缀逻辑，判据 ③ 保证无 defer clone（AstGen 给站点的 cleanup range
   本来就是 `(0, 0)`）；callee 自己的 `ret` 变成“把值交给 caller 的 `ret`”，而那正是 `.result`
   投递今天已经在做的事。
 
@@ -283,7 +285,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 2. **Sema `expandZCall`**：谓词命中时 `analyzeCall` 走既有 inline 路径，**不发射 `z_call`**，直接返回
    内联值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
    是一条 `.call`。
-3. **inlined site 的 cleanup range 必为空**：tail 判据已要求 `inline_site_clean`，所以站点 payload 里
+3. **inlined site 的 cleanup range 必为空**：当前纯尾形状判据已要求 `inline_site_clean`，所以站点 payload 里
    写的是 `(0, 0)`；`expandZCall` 在 inline 分支用 panic 钉住 `cleanup_body == null`。不再有 anchor
    需要清空，也没有“分析后丢弃”的副本。
 4. **`sema.fn_ret_ty` 用 callee 实例的 UserRet**：zfn body 的返回类型是 UserRet（`Zcu/PerThread.zig` 的
@@ -555,7 +557,7 @@ leaf、另一个是 compositor 时，内联体同时含 `@yield` 与 `zcall`，�
    callee 局部量的并集，取消/清理按各自站点独立成立；读数要重新取。另一条路是放宽“混用”类约束，
    那是语言/规范变更，不是 lowering 的局部改动。
 
-当前保留单站点、body 级事实：它覆盖了主要的 `return zcall` 形状，类保持证明是局部的。重开判据是
+当前保留单站点、源码 body 级形状事实：它覆盖了主要的 `return zcall` 形状，类保持证明是局部的。重开判据是
 真实语料出现“同一 body 的多个互斥分支都是尾 `zcall`、且 callee 同类、帧/参数收益值得”的形状，
 或用户裁定放宽混用类约束；届时先把上面的全局决定写进判据，再动实现。
 
