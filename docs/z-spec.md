@@ -41,7 +41,7 @@ zfn name(params) T { body }
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
   Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `Sema` 的 inferred UserRet shadow
   注册路径与 `Zcu.zfn_user_ret_types`／`zfn_user_ret_types_by_nav` 的注释。
-- 分类约束（z 元素间）：
+- 分类约束（z 元素间；`leaf`／`compositor` 只是 AstGen 的源码形状术语，Sema 与 lowering 不读取它）：
   - **compositor**：含 `zcall` 或 `zfor`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `zcall`/`zfor`）
   - **混用 zcall/zfor 与 @yield → 编译错**

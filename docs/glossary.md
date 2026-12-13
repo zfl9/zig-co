@@ -28,7 +28,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| leaf / compositor | zfn 体的两种**语义**形（leaf 只含 `@yield`，compositor 含 `zcall` 或 `zfor`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_zfn_lowered` |
+| leaf / compositor | zfn 体的两种**源码形状**（leaf 只含 `@yield`，compositor 含 `zcall` 或 `zfor`）。它们只在 AstGen 的声明检查上有意义：Sema 与 lowering 不读这个分类，只处理 `fn`、z 指令和可挂起函数的状态机变换；进入 lowering 的 AIR 可以因 comptime 裁剪而完全没有挂起点，这样的空体既非 leaf 也非 compositor。体里另有 `@spawn`/`@resume`/`@cancel` 不改变分类，分类只由 `@yield`/`zcall`/`zfor` 决定；只有驱动原语的体被 must-contain 规则拒绝。一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_zfn_lowered` |
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `TaskDrive.emitSequence` / `TaskDrive.expand` |
 | drive primitive（驱动原语） | `z primitive` 的子集：`z_spawn` 创建并启动新 task；`z_resume`/`z_cancel` 驱动目标 task 到终态。三者在 caller 的**同一次 segment** 内完成这次创建/驱动，**不产生挂起点**（不切 segment）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、callee 的帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
 | driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `z_spawn`/`z_resume`/`z_cancel` 都是 driver z 指令 | `lowerFnBody` / `lowerZFnBody` |
