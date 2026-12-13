@@ -179,6 +179,13 @@ Sema 侧 `zirRetIsNonErr` 走 `analyzeIsNonErr`：操作数类型既不是 error
 判不出来时才发 `.is_non_err`。所以这条运行时分支真正留在代码里的条件是三者同时成立：返回值的
 静态类型是 error union、站点上有活 errdefer、错误性无法在编译期判定。
 
+对 `return zcall f()` 且没有 live errdefer 的形状，ZIR 也不是字面上的 `z_call; ret`：
+`z_call` 之后还有 `dbg_stmt`（return 行）和 `restore_err_ret_index_fn_entry(result)`，然后才是
+`ret_node(result)`。`restore_err_ret_index_*` 是错误 trace 的簿记；error tracing 关闭时 Sema
+不落 AIR，开启时才发 pop。`z_call` 仍是最终 `ret` 的操作数，所以源码判据成立；但“ZIR 纯尾”指
+的是“中间只剩不落用户代码的簿记”，不是“两条指令相邻”。`const r = zcall f(); return r;` 的别名
+形状还会让 `final_ret_operand == site` 在没有位置检查时成立，见 `open-issues.md` 的最高优先级条。
+
 两个分支都以 `ret` 结束，所以优化器常把两个返回尾巴合成一个：错误路径变成“跳过一段清理”的
 条件执行（§5.3 的 `direct_errd`）。错误值是字面量时两个返回的立即数不同，合并不成立，于是每个
 站点各留一份。
