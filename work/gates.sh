@@ -564,9 +564,10 @@ gate zcall-pc-store python3 "$G/check-zcall-pc-store.py"
 gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # Zcall site inline check: a candidate site inlines f's body at the source level, so
 # the wrapper's pre-optimization IR has no call to f and f's suspensions become the wrapper's. The
-# inline is invisible at run time, and the denied shapes (identity `@as`, `noinline`, a live errdefer,
-# a return type that differs from the callee's UserRet) must keep their call; the IR call edges are
-# the only evidence (work/gates/check-zcall-inline.py).
+# inline is invisible at run time, and the denied shapes (identity `@as`, post-processing (`+ 0`,
+# field, `try`/`catch`/`orelse`), `noinline`, a live plain defer or errdefer, inferred sets, and a
+# return type that differs from the callee's UserRet) must keep their call; the IR call edges are the
+# only evidence (work/gates/check-zcall-inline.py).
 gate zcall-inline python3 "$G/check-zcall-inline.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a

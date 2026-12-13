@@ -478,8 +478,9 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 
 ### 10.7 读数
 
-`tests/zfn-inline.zig`（Debug，`--debug-log z_lowering`，`frame-bytes.py`，指纹见提交的
-`build/stage3/.source-stamp`）：
+`tests/zfn-inline.zig`（Debug，`--debug-log z_lowering`，`frame-bytes.py`）。下列读数在指纹
+`d22e4eb5` 上测得；当前水线只把 `inline_candidate` 移到站点 payload，行为不变，但帧字节没有在
+该水线重取（见 `open-issues.md` §2）：
 
 - 内联后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
   `live_errdefer`/`widening_wrapper`：`pc=1 params=4 locals=0 child=8 total=16`。差值是子帧槽；
