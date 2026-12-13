@@ -7,6 +7,80 @@
 
 ## 1. 当前 open 条目
 
+### 纯尾 `zcall` 的 const 别名绕过“站点之后无用户操作”检查
+
+**优先级：最高（正确性回归，先于其他优化与功能项）。** 这不是漏省：取消路径上本应被站点 guard
+切断的用户代码，在 `const` 别名形状下会继续执行，产生可观察副作用。
+
+**当前状态：** 已用临时 probe 复现，尚未修复、尚未转成正式测试。触发形状是：
+
+```zig
+zfn inlined(v: u32) u32 {
+    const r = zcall leaf(v);   // leaf 是普通 leaf；这里被内联
+    observed = r;              // 站点之后的用户操作（store）
+    return r;                  // 最终 ret 的操作数仍是同一个 zcall ref
+}
+
+zfn denied(v: u32) u32 {
+    const r = @as(u32, zcall leaf(v)); // identity @as 阻止内联，作为对照
+    observed = r;
+    return r;
+}
+```
+
+在取消驱动下，`inlined` 的 `observed` 变成 `leaf` 的返回值（probe 中为 11）；`denied` 的
+`observed` 保持 0（站点 guard 切断了 `observed = r`）。临时 probe 在指纹 `55c6184e` 上 PASS
+这个差异；它证明的是**当前实现的错误行为**，不是期望语义。
+
+**根因：AstGen 只比较最终 `ret` 的 ref，不检查站点与 `ret` 之间的指令，也不检查站点 ref 的
+其他使用。**
+
+- `AstGen.varDecl` 的 `const` 分支在无显式类型、无 align、`!nodes_need_rl` 时走 `Scope.LocalVal`，
+  `LocalVal.inst` 直接是初值 ref；`zCallExpr` 的返回值就是 `z_call` 的 `call_ref`，没有 alloc/store。
+- `zCallExpr` 把 `ZFnScope.inline_site` 设为该 `call_ref`；`ret` 时 `return r` 经 `nameStratExpr`
+  解析到同一个 `LocalVal.inst`，于是 `fnDeclInner` 看到的 `final_ret_operand == inline_site` 成立。
+- `fnDeclInner` 的候选检查只要求：唯一挂起类 z 元素、`final_ret_operand == site`、站点
+  `inline_site_clean`。`observed = r` 是站点之后的一条 store，但它既不改变 `final_ret_operand`，
+  也不增加 `zcall_count`，也不是 defer，所以候选仍然成立。
+- Sema 看到 `inline_candidate` 后直接合并，`z_call` 与站点 guard 都不存在；取消时 leaf 协作返回，
+  合并体继续执行 `observed = r`，再 ret，drive tail 最后把任务结算为 `.canceled`。非内联 twin 的
+  站点 guard 则在 `observed = r` 之前切断，所以两者可观察不同。
+
+这不是 `const` 本身的问题：`const r = zcall f(); return r;`（中间没有其他操作）是合法的纯尾别名，
+内联正确；probe 也确认它没有 child call。问题只在于“别名让最终 `ret` 的 ref 与站点相同”之后，
+**没有证明站点到 `ret` 之间没有用户操作**。
+
+**候选修法（推荐：AstGen 在 `fnDeclInner` 做位置证明）：**
+
+1. `ZFnScope` 增加 `final_ret_inst: ?Zir.Inst.Index`；`addRet`（`.ret_node` 与 `.ret_load` 两条）
+   在生成 ret 指令后记录它的 index；隐式 ret 置空。`final_ret_operand` 继续保留。
+2. `fnDeclInner` 在现有候选比较之后，要求 `inline_site` 与 `final_ret_inst` 都在当前函数体的
+   **同一顶层指令列表**里；找不到就保守拒绝（分支/子 body 的站点不在当前形状）。
+3. 扫描站点 index 与 `final_ret_inst` 之间的指令，只允许不落用户代码的簿记：
+   `dbg_stmt`／`dbg_var_*`、`save_err_ret_index`、`restore_err_ret_index_unconditional`／
+   `restore_err_ret_index_fn_entry`、`validate_const` 等在合法纯尾别名正例里会出现的记录。
+   任何 store、call、运算、容器、分支、挂起点、defer/errdefer、`observed = r` 之类一律拒绝。
+   白名单必须由正例测试钉住，不要凭直觉把某条用户操作放进去。
+4. 负例 `const r = zcall f(); observed = r; return r;` 必须不置 `inline_candidate`；正例
+   `const r = zcall f(); return r;` 与直接 `return zcall f();` 必须继续内联。
+5. 备选是统计站点 ref 的所有使用（只允许 ret 与上述簿记），而不是位置扫描；位置扫描更简单，
+   也顺带覆盖“站点之后有一条不读 r 的用户操作”的形状。不要选择“拒绝所有 const 别名”：
+   那会丢掉安全且常见的纯尾别名，而且没有解决其他别名形式。
+
+**为什么不是 Sema 兜底：** `inline_candidate` 是 Sema 的输入；Sema 拿到 AIR 时站点已经被合并，
+再检查“站点后是否有操作”需要复算 AstGen 的源码形状。应在 AstGen 的候选检查里补这条位置证明，
+Sema 继续只负责 callee/type 条件。
+
+**验收：**
+
+- 在 `tests/zfn-inline.zig` 增加正例（无中间操作的 const 别名）与负例（中间有 store/读/调用），
+  负例必须在 `zcall-inline` 门的 IR 里仍调用 leaf；正例仍无 call edge。
+- 增加取消回归：负例在 `.canceled` 后 `observed` 必须保持 0，正例/未内联 twin 与现有
+  `zfn-inline-cancel` 的终态断言一致。
+- 全量 Debug `run-tests`/`run-reject`/`run-unit`、`gates`、`zcall-inline`、
+  `zcall-tail-cancel`；ReleaseFast/Small 定向；帧读数按新增负例重新取（负例会保留 child 槽）。
+- 修好后把临时 probe 删除或转成正式钉子；`open-issues.md` 水线按实际重取。
+
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
 **优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
