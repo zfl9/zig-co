@@ -8720,11 +8720,18 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     }
 
     const prev_z_site_inlined = sema.z_site_inlined;
-    sema.z_site_inlined = false;
     defer sema.z_site_inlined = prev_z_site_inlined;
+    sema.z_site_inlined = false;
 
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, site.call_dbg_node, .z_call);
+
+    // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
+    // not have shrunk below our entry point. The cut below drops only our own appended suffix;
+    // the merged path also returns without cutting, so a shrink here would silently drop caller
+    // instructions. (If upstream ever reuses or backfills, this fires instead of miscutting.)
+    assert(block.instructions.items.len >= call_start);
+
     // z-dialect: the site merged its callee (`analyzeCall` decided from the body's pure-tail bit
     // and the UserRet identity). There is no `z_call` and no inner `.call` to cut: the callee body
     // is already in this block, its `ret` became the merge block's value, and the caller's return
@@ -8732,16 +8739,13 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // that fact requires the live plain defers at the site to be empty, so there is no cancel
     // cleanup to attach; a range here would mean the tail bit no longer describes the site.
     if (sema.z_site_inlined) {
-        const user_ret_ty = sema.z_inline_user_ret;
         if (site.cleanup_body != null)
             @panic("z-dialect: merged zcall site carries a cancel cleanup");
+        const user_ret_ty = sema.z_inline_user_ret;
         if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
         return inner_call;
     }
-    // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
-    // not have shrunk below our entry point; the cut below drops only our own appended suffix.
-    // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
-    assert(block.instructions.items.len >= call_start);
+
     // UserRet (FuncType already rewritten to DriveStatus). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
     // template ref would miss for poisoned-UserRet shapes); UserRet feeds the z instruction below.
@@ -8749,6 +8753,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
         return sema.fail(block, site.call_src, "zcall inner call must be an instruction", .{});
+
     // Cut the inner .call out of the block flow; users see only the outer z instruction.
     // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-dialect
     // re-emits the call site and needs the sources of computed arguments (constants and .arg
