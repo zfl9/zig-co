@@ -94,6 +94,12 @@ AIR 层没有 defer/errdefer 标签：`.@"defer"` 分派后只留下 body 分析
 codegen 与机器码不再区分 defer/errdefer。z 方言还另有一条不是 defer 标签的表示：`zcall` 站点的
 cancel cleanup。它是站点 payload 的克隆 range（§7），不是 AIR 的 defer 指令。
 
+这条表示对普通 `inline fn` 和 `zcall` 站点内联同样成立：两者都走 Sema 的 `Block.Inlining`，callee
+的 `ret` 只被改成到 inline merge 的 `br`；errdefer 的 `.@"defer"` / `.defer_err_code` 在源码 `ret`
+之前，Sema 已在 `ret` 变成 `br` 之前把 body 展开成普通 AIR。因此触发点仍是 callee 的错误出口；
+正常 return 与取消（cancel 不是 error 退出）都不跑 errdefer。错误 trace 的插入点会随 inline 变化，
+那是 trace/debug 的 shading，不是 errdefer 的触发条件。
+
 ### 2.4 `outer_scope` 决定走到哪一层
 
 - **块自然结束**：`blockExpr` 传父 scope，于是只结算本 block 的 defer（内层 block 结束时
