@@ -20,7 +20,7 @@ zfn worker(id: u32, times: u32) u32 {
     return id * times;
 }
 
-zfn driver() u32 {
+zfn compositor() u32 {
     const total = zcall worker(3, 4); // nesting: the child frame lives in the parent's children slots
     return total + 1;
 }
@@ -29,7 +29,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const task = try @spawn(alloc, driver, .{}); // runs to the first suspend point (worker's z_yield #1)
+    const task = try @spawn(alloc, compositor, .{}); // runs to the first suspend point (worker's z_yield #1)
     defer task.free(alloc);
     var resumes: u32 = 0;
     while (task.state == .yielded) {

@@ -17,7 +17,7 @@ pub const ZContext = struct {
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const t = try @spawn(gpa.allocator(), b.driver_b, .{});
+    const t = try @spawn(gpa.allocator(), b.root_b, .{});
     while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 5) return error.BadResult;
 }

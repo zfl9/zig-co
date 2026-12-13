@@ -20,7 +20,7 @@ zfn classify(n: u32) Kind {
     return if (n == 0) .a else .b;
 }
 
-zfn driver(n: u32) u32 {
+zfn kind_code(n: u32) u32 {
     switch (zcall classify(n)) {
         .a => return 1,
         .b => return 2,
@@ -30,7 +30,7 @@ zfn driver(n: u32) u32 {
 pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
-    const t = try @spawn(heap.allocator(), driver, .{7});
+    const t = try @spawn(heap.allocator(), kind_code, .{7});
     defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     switch (t.state) {

@@ -20,13 +20,13 @@ zfn leaf() u32 {
 }
 
 zfn mid(alloc: std.mem.Allocator) u32 {
-    const sub = @spawn(alloc, leaf, .{}) catch return 0;
-    defer sub.free(alloc);
+    const t = @spawn(alloc, leaf, .{}) catch return 0;
+    defer t.free(alloc);
     // Suspend between the spawn and the drive: the task handle stays live across the suspension.
     @yield();
-    while (sub.state == .yielded) @resume(sub, {});
-    if (sub.state != .done) return 1;
-    return sub.state.done;
+    while (t.state == .yielded) @resume(t, {});
+    if (t.state != .done) return 1;
+    return t.state.done;
 }
 
 pub fn main() !void {

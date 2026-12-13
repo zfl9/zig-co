@@ -25,7 +25,7 @@ zfn sleeper() u32 {
 // allows @spawn/@resume/@cancel anywhere, and the drive layer does not care which kind of body
 // issued it: the spawn writes the target zfn's lowered address into the task head, so the resume
 // that follows reads it from there rather than from any route-specific state.
-zfn driver(mode: u32) u32 {
+zfn supervisor(mode: u32) u32 {
     const alloc = std.heap.page_allocator;
     if (mode == 0) {
         const t = @spawn(alloc, callee, .{10}) catch return 90;
@@ -53,7 +53,7 @@ zfn driver(mode: u32) u32 {
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
     { // resume path: two resumes from a leaf body, both task values observed
-        const t = try @spawn(alloc, driver, .{@as(u32, 0)});
+        const t = try @spawn(alloc, supervisor, .{@as(u32, 0)});
         defer t.free(alloc);
         if (t.state != .yielded) return error.WantYieldedFirst;
         @resume(t, 1);
@@ -62,11 +62,11 @@ pub fn main() !void {
             .done => |r| r,
             else => return error.WantDoneResume,
         };
-        // 22 from the task plus the two resume args this driver took.
+        // 22 from the task plus the two resume args this supervisor took.
         if (got != 25) return error.Want25;
     }
     { // cancel path: a leaf body cancels a suspended task and reads the finale
-        const t = try @spawn(alloc, driver, .{@as(u32, 1)});
+        const t = try @spawn(alloc, supervisor, .{@as(u32, 1)});
         defer t.free(alloc);
         if (t.state != .yielded) return error.WantYieldedCancel;
         @resume(t, 1);

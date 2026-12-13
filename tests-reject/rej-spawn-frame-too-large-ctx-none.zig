@@ -24,7 +24,7 @@ zfn worker() u32 {
     return big[0];
 }
 
-zfn driver() u32 {
+zfn launcher() u32 {
     _ = @spawn(std.heap.page_allocator, worker, .{}) catch return 3;
     @yield(); // A zfn needs a suspension point; the refused spawn is not one.
     return 1;
@@ -33,6 +33,6 @@ zfn driver() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, driver, .{});
+    const root = try @spawn(alloc, launcher, .{});
     while (root.state == .yielded) @resume(root, {});
 }

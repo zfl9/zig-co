@@ -18,7 +18,7 @@ zfn ready() bool {
     return true;
 }
 
-zfn driver() u32 {
+zfn branch_on_ready() u32 {
     if (zcall ready()) return 1;
     return 2;
 }
@@ -26,7 +26,7 @@ zfn driver() u32 {
 pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
-    const t = try @spawn(heap.allocator(), driver, .{});
+    const t = try @spawn(heap.allocator(), branch_on_ready, .{});
     defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     switch (t.state) {

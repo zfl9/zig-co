@@ -135,7 +135,7 @@ zfn hinted_try_aggregate(x: u32) Reject!u64 {
     return payload.a +% payload.d;
 }
 
-zfn hinted_try_driver(x: u32) u32 {
+zfn hinted_try_sum(x: u32) u32 {
     var sum: u32 = 0;
     sum +%= zcall hinted_try(x) catch 1000;
     sum +%= zcall hinted_try_cold(x) catch 1000;
@@ -403,8 +403,8 @@ pub fn main() !void {
     try expectTask(alloc, hinted_cold_if, one, 301);
     try expectTask(alloc, hinted_both_cold_if, zero, 400);
     try expectTask(alloc, hinted_both_cold_if, one, 401);
-    try expectTask(alloc, hinted_try_driver, one, 9);
-    try expectTask(alloc, hinted_try_driver, zero, 3000);
+    try expectTask(alloc, hinted_try_sum, one, 9);
+    try expectTask(alloc, hinted_try_sum, zero, 3000);
     try expectTask(alloc, hinted_switch, zero, 1);
     try expectTask(alloc, hinted_switch, one, 2);
     try expectTask(alloc, hinted_switch, other, 4);

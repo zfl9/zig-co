@@ -21,7 +21,7 @@ zfn child_b() u32 {
     return 5;
 }
 
-pub zfn driver_b() u32 {
+pub zfn root_b() u32 {
     @yield();
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const t = @spawn(gpa.allocator(), child_b, .{}) catch return 0;

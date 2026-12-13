@@ -25,10 +25,10 @@ zfn mid(alloc: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
                                         if (n > 9) {
                                             if (n > 10) {
                                                 if (n > 11) {
-                                                    const sub = try @spawn(alloc, leaf, .{7});
-                                                    defer sub.free(alloc);
-                                                    while (sub.state == .yielded) @resume(sub, {});
-                                                    const got: u32 = try sub.state.done;
+                                                    const t = try @spawn(alloc, leaf, .{7});
+                                                    defer t.free(alloc);
+                                                    while (t.state == .yielded) @resume(t, {});
+                                                    const got: u32 = try t.state.done;
                                                     return a + got + 1;
                                                 }
                                             }

@@ -11,7 +11,7 @@ pub const ZContext = struct {
 // it cancels something that just completed. Assertion: the cancel neither aborts nor moves the state
 // (still `.done`) nor sets the cancel flag, and the lowered body's defer ran exactly once on its normal path.
 //
-// Shape note: the driver carries one @yield because a zfn is defined by containing @yield or zcall
+// Shape note: the supervisor carries one @yield because a zfn is defined by containing @yield or zcall
 // (spec, primitives section). @spawn/@resume are ordinary primitives usable anywhere, but being a
 // spawn target requires being a zfn, so a zfn cannot exist without a suspension primitive of its
 // own; the two parks it does perform belong to the callee it drives.
@@ -21,12 +21,12 @@ zfn callee() error{OutOfMemory}!u32 {
     @yield();
     return 7;
 }
-zfn driver(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
+zfn supervisor(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer g_defer += 1;
     @yield();
-    const sub = try @spawn(alloc, callee, .{});
-    defer sub.free(alloc);
-    while (sub.state == .yielded) @resume(sub, {});
+    const t = try @spawn(alloc, callee, .{});
+    defer t.free(alloc);
+    while (t.state == .yielded) @resume(t, {});
     g_tail += 1;
     return 1;
 }
@@ -34,7 +34,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const task = try @spawn(alloc, driver, .{alloc});
+    const task = try @spawn(alloc, supervisor, .{alloc});
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
