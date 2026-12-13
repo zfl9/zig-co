@@ -232,23 +232,90 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 
 ### 5.1 与 pass 的 guard 省列是什么关系
 
-两条**独立的轴**，收益不在同一个度量上：
+两条**独立的决定轴**，产物不同，代码路径也不相交：
 
-| | 裁的是 | 收益 | 作用对象 |
-|---|---|---|---|
-| pass 的 guard 省列（`collectCallTails` → `cancel_guard_elided`） | 一条**仍然存在**的站点上那条 `canceling` 检查要不要发 | 少一次 `canceling` load 与一条 `z_cond_br`（块频、代码尺寸） | 站点级、指令级 |
-| 站点内联 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 |
+| | 裁的是 | 收益 | 作用对象 | 判据 |
+|---|---|---|---|---|
+| pass 的 guard 省列（`collectCallTails` → `cancel_guard_elided`） | 一条**仍然存在**的站点上那条 `canceling` 检查要不要发 | 少一次 `canceling` load 与一条 `z_cond_br`（块频、代码尺寸） | 站点级、指令级 | AIR：`callTailShape` + `callContinuationIsPureReturn` + 无 cleanup child |
+| 站点内联 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 | 源码形状 `inline_candidate` + callee/type 条件 |
 
-两者可以各自成立，且**不是同一个集合**：`x = zcall f(); return x;`（`store_then_ret_load`）会被省 guard，但
-站点与 `ret` 之间有 store/load ⇒ 不是纯尾 ⇒ 不内联；反过来，不在省列集合里的站点（例如站点处有 live
-plain defer）原则上也能内联，只是要另立一条取消论证——本判据刻意不进去（见 §8）。内联删掉站点后，那条
-站点的省列输入就消失了，省列自身的覆盖面因此少一项，其余站点不受影响。
+- **决定互不调用**：内联在 Sema 删掉 `z_call` 后，pass 根本没有这个站点可看；pass 的省列只对留下来的 `z_call` 生效。identity `@as`、`noinline` 等站点会被省 guard 但不会内联（六颗改形钉子就是这种样本）；一旦内联，站点消失，省列对这个站点没有输入。
+- **不是同一个集合**：`x = zcall f(); return x;`（`store_then_ret_load`）会被省 guard，但站点与 `ret` 之间有 store/load ⇒ 不是纯尾 ⇒ 不内联；反过来，不在省列集合里的站点（例如站点处有 live plain defer）不能按当前“删除站点”的变换内联——删掉 `z_call` 会同时删掉 guard 和 cleanup 的宿主，cancel 时该跑的 cleanup 与应切断的尾巴都会失去。要让这种站点内联，必须保留/重建 cleanup 与切断，另立一条取消论证；本判据刻意不进去（见 §8）。
+- **共享语义前提，不共享实现**：两件事都要求“该站点 done 路的取消切断在语义上是空的”。pass 在已有 AIR 上问它，只删一条检查；Sema 在 AIR 还不存在时用源码形状问它，删整层。inline 的等价性不是从 pass 的实现里“调用”出来的，而是这样陈述的：**若这个站点不内联，它会被 pass 省 guard；内联后的行为与这个省 guard 的 twin 相同**。因此源码判据必须是省列判据的子集；这是证明义务，不是运行时依赖，由 §9 的探针/门钉住（⑤ ⇒ `callTailShape` 非空；③ 的 plain 半边 ⇒ 无 cleanup child；② ⇒ `callContinuationIsPureReturn` 接受；内联候选集合 ⊆ `cancel_guard_elided`）。
+- **“完全正交”要加限定**：独立的是决定与产物；不能把“正交”读成“inline 不需要‘切断为空’这个前提”。没有这个前提，删除站点 guard 就不是等价变换；§5.2 展开这条论证。
 
-它俩共享的是**同一个语义事实**——“该站点的取消切断在语义上是空的”——只是两个消费者：pass 在已经
-存在的 AIR 上问它，只删检查；Sema 在 AIR 还不存在时用源码形状问它，删整层。因此**源码级判据必须是
-AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ ⇒ `callTailShape` 非空；③ 的 plain 半边
-⇒ 无 cleanup child；② ⇒ `callContinuationIsPureReturn` 接受），但它靠 probe 钉住而不是靠口头保证：
-内联候选集合 ⊆ `cancel_guard_elided`（见 §9）。
+### 5.2 为什么必须是纯尾：被删掉的是站点自己的 cancel guard
+
+先把“删掉了什么”说准。内联替换的是 **caller 的 `zcall` 站点**，不是 callee 的内部站点：
+
+- caller 的 `z_call` AIR、它的 cancel guard、cleanup child 的宿主、child frame 与参数副本消失；
+- callee body 里仍然存在的 `z_call`/`z_yield` 原样拼进来。`z_call` 带着自己的 guard 与 cleanup，按
+  `Emitter.emitZCall` 的站点规则各自发射；`z_yield` 仍没有 guard（取消在 yield 上是协作式的）。
+  所以“少了一次 cancel cut”少的是 **caller 在站点 done 路上的那次 `canceling` 检查**，不是
+  callee 内部的取消。
+
+**guard 在 cancel 时做什么。** 未内联时，callee 正常完成（函数返回 `.done`，不是 `.yielded`）后，
+站点的 guard 读 `task.canceling`；若为真，走 cancel 分支：有 cleanup 就先执行 cleanup body，然后直接
+到 `done_label`，不再回到站点的 continuation；没有 cleanup 就直接到 `done_label`。它切断的是
+**站点之后到本函数出口之间的 caller 代码**（以及其后的站点），不是 callee 的返回路；已写入的字节
+不动，frame 完好（`z-spec.md` §5.5 的“取消切断边界”）。每一层站点重复这个检查；最外层 drive tail 把
+canceling 下的 `.done` 翻成 `.canceled`，不交付 `*result`。
+
+**如果站点之后还有 caller 代码，删除 guard 就改变了 cancel 语义。** 非纯尾站点上，callee 可能在
+canceling 置位时仍然完成：典型是协作式 leaf 观察到 canceling 后正常 return；也可能是没有在该次
+drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。此时：
+
+- 不内联：站点 guard 看到 canceling，切断 continuation；后面的用户代码不执行，站点 cleanup（若有）
+  执行，最终 `.canceled`。
+- 内联：没有站点 guard，inline body 完成后直接落到 caller 的 continuation；原本应被切断的代码在
+  canceling 下继续执行，cleanup 也没有在站点 cancel arm 上执行的时机。
+
+如果 continuation 读这个站点的结果位置（`.store`／`.container` 等），或把 inline block 的值当作交付，
+观察结果取决于 callee 走到了哪一步：结果位置可能还是调用前的 last-write，也可能已被协作式 leaf 或
+直通转发的 wrapper 写入；inline block 的值只在 inline body 完成时出现，如果 callee 的内部 guard 把
+控制流切到 `done_label`，continuation 根本不会执行。这些都不是“无论 cancel 与否都交付同一个值”的
+稳定结果；`z-spec.md` §5.5 的“结果位置是 last-write 值”只授权 cleanup body 在站点 cancel arm 上
+读它，不授权任意 post-site 用户代码在 canceling 下读它。
+
+**纯尾把这次 cut 变成空的。** 站点是最终 `ret` 的操作数、站点处没有 live plain defer/errdefer 时，
+站点之后只有那条 `ret`/`ret_safe`（zero-width 则没有 store）；当前判据下投递形状是 `.result` 或
+zero-width，`PlanTables.callTailShape` 得到 `.direct_return`/`.zero_width_direct_return`，
+`callContinuationIsPureReturn` 接受。注意 pass 还会省列 `store_then_ret_load`（`x = zcall f(); return x;`）：
+它的 call 读者是 store 而不是 ret，源码上不是最终 `ret` 操作数，所以不在内联候选集合里；§5.1 已把
+这条称为“省列但非纯尾”。这些 continuation 都不是用户代码，也不读结果；因此这个站点会进
+`cancel_guard_elided`。换句话说，**“纯尾”不是内联的审美条件，而是“站点 guard 的取消切断在语义上
+是空的”的源码级充分条件**；删掉整条站点与让 pass 省掉 guard 在这个形状上可观察等价。反过来，只要
+站点之后有用户代码/结果读/cleanup，guard 的 cut 就不是空的，内联必须保留它；当前变换没有保留，
+所以拒绝。
+
+几句容易说错的话：
+
+- **“defer 在 return 前插入”**：Zig 的 `defer` 是作用域退出代码，不是字面插在 `return` 指令前；
+  对本 lowering，live plain defer 会被克隆成站点的 cancel cleanup body（`cloneZDefers`），正常退出时
+  同一作用域再跑一遍。两种路径都意味着站点之后还有代码/cleanup，所以不是纯尾。ZIR/AIR 的精确形状见
+  `2026-10-28-defer-errdefer-lowering.md` §2。errdefer 不参与
+  cancel（取消不是 error 退出），但它使站点的错误出口带上 caller 代码，仍被排除；这正是
+  `inline_site_clean = cleanup.len == 0 and !defer_counts.have_err` 的两个半边。
+- **“callee 返回 .done，AIR 里是 br 跳出 inline block”**：Sema inline 的 `br` 是 callee 的
+  **用户 `ret` 值**汇入 inline block 的 merge，不是 lowering 的 `DriveStatus.done`。callee 内部的
+  `z_call` 仍是真实站点，cancel 时仍走自己的 guard 与 `done_label`；被删的只是 caller 在站点上的
+  guard。真正需要担心的是 **callee body 在 canceling 置位时仍能完成**，此时 inline body 的完成会
+  落到 caller 的 continuation。
+- **“cleanup body 没有挂载点”**：这是表示层的后果（cleanup 是 `z_call` 的 child，站点没了就没有
+  宿主），语义层的根因是站点不纯尾、guard 的 cancel arm 不能省。当前 `inline_candidate` 只在
+  `cleanup_len == 0` 时写；`expandZCall` 对“内联站点却带 cleanup”panic 是兜底。live errdefer 不
+  产生 cleanup child，但仍被 `inline_site_clean` 的 errdefer 半边拒绝——所以“没有 cleanup body”
+  并不完全等价于“第一条满足”。
+- **“只允许一个 z 元素只是为了类别”**：类别保持是必要条件，但不是全部。替换唯一的挂起类元素后，
+  合并体的挂起类集合就是 callee 的；caller 若另有 `zcall`/`zfor`/`@yield`，合并体是 caller 的剩余
+  元素与 callee 元素的并集：leaf callee + caller 的 compositor 元素会直接混用；同类的多站点则要
+  升级成“所有站点同一全局决定”，帧局部量、cleanup 集合与取消证明都不再是单站点局部的。`zfor` 的
+  隐式站点也计入这一类；`has_zfor`/`zcall_count != 1`/`has_yield` 三个条件分别在 AstGen 挡住了
+  它们。这不是取消 cut 的理由，而是第二条独立条件（见 §10.9）。
+
+一句话：**内联删掉的是站点自己的 cancel guard；guard 的职责是 cancel 时切断站点之后的 caller
+代码并运行站点 cleanup。纯尾是“这条切断无事可做”的源码级充分条件；不是纯尾时删 guard 就会让本应
+被切断的代码在 canceling 下继续执行，或丢掉 cleanup。**
 
 ## 6. 内联后的 body 与 pass 不变量
 

@@ -544,10 +544,14 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 内联后的 body 是“caller 的同步前缀 + callee 的 body 原样”：callee 的 `ret` 变成内联块的值，caller
 的 `ret` 把同一值写到同一结果位置。**挂起类 z 元素的种类与数量 = callee 的**（caller 贡献 0，站点被
 替换），所以 caller 的类变成 callee 的类；callee 自己的 lowered body 与帧定义不变，有消费者
-（`@spawn` 目标或别的未内联站点）时照旧发布。判据保证站点本来就在 `collectCallTails` 的
-`cancel_guard_elided` 里（continuation 是纯 return、无 cleanup child），因此取消切断（§5.5）与不内联
-时可观察等价：body 内部的切断点、顺序与 cleanup 集合不变，只是出口从 callee 的 `ret` 变成内联体的
-`ret`。
+（`@spawn` 目标或别的未内联站点）时照旧发布。判据保证：**若这个站点不内联**，它本来就在
+`collectCallTails` 的 `cancel_guard_elided` 里（continuation 是纯 return、无 cleanup child）。
+因此内联删掉站点 guard 与不内联时 pass 省掉该 guard 可观察等价：callee body 内部的站点、guard 与
+cleanup 原样保留；被删的是 caller 在站点上的 guard/cleanup 宿主，切断的目标从“callee 的 `ret` +
+caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。body 内部的切断点、顺序与 cleanup 集合不变，
+只是出口从 callee 的 `ret` 变成内联体的 `ret`。这也是判据要求站点之后无用户代码/结果读/cleanup，
+而不是只要求 callee 可内联的原因：站点 guard 的唯一职责就是 cancel 时切断站点后的 caller 代码并
+运行 cleanup；continuation 不是纯 return 时，删掉站点 guard 会让它在 canceling 下继续执行。
 
 **链式**：`F -> C -> D` 中 C 自己也是纯尾体时，内联后的 body 继续按同一判据内联到 D；判定按分析根独立
 进行，结论只由源码形状与类型同一性决定，不依赖优化档、缓存状态或分析顺序。callee 形状不限（leaf、
@@ -665,9 +669,11 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 所以 cleanup 里读它必须两义都接受（例如“已有值 → 照常清理；未变 → 清理上一次的”），把两者
 当作同一件事的代码在两个实现上会得到不同结果。
 
-**内联后的站点**：内联把 callee 的 body 放到 caller 的站点位置，guard 与 cleanup 集合随 body 原样
-保留；切断的目标从“callee 的 `ret` + caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”，二者由 §5.2
-的判据保证可观察等价。内联体里仍然存在的站点（来自 callee 的 compositor）按本节第 1–4 条各自切断。
+**内联后的站点**：内联把 callee 的 body 放到 caller 的站点位置；callee body 内部仍然存在的站点
+（来自 callee 的 compositor）带着自己的 guard/cleanup 原样保留，按本节第 1–4 条各自切断。被删掉的
+是 **caller 在这个站点上的 guard/cleanup 宿主**；§5.2 的纯尾判据保证：若该站点不内联，pass 会将它
+放进 `cancel_guard_elided`，所以删掉站点与省掉这条 guard 可观察等价。切断的目标从“callee 的 `ret` +
+caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
 #### 5.6 state 流转总图
 ```

@@ -42,6 +42,10 @@
    `defer_normal` 或 `defer_error`；
 3. **不发任何指令**——没有栈槽，也没有“已注册”标志。
 
+所以父指令列表看到的形状是“`%r = call f; .@"defer"(b); .@"defer"(a); ret %r`”，但每条 `.@"defer"` 只带
+`{index, len}`，body 在 `extra` 的 body slice 里，并不把 `call b`／`call a` 线性铺在父列表；
+Sema 在 `.@"defer"` 处才把对应 slice 分析进当前 block。
+
 `errdefer |e|` 的捕获不存值：body 里插一条 `value_placeholder` 指令，`remapped_err_code` 记下
 它的指令下标，站点展开时再绑定（§2.3）。
 
@@ -85,6 +89,10 @@ AstGen 阶段报告。
 
 - 同一段 body 服务任意多个站点，捕获变量在每个站点重新绑定，ZIR 里只有一份；
 - AIR 与机器码里是每个站点一份——这是“复制”，不是“跳转到共享清理例程”。
+
+AIR 层没有 defer/errdefer 标签：`.@"defer"` 分派后只留下 body 分析出的普通 AIR 指令；lowering、
+codegen 与机器码不再区分 defer/errdefer。z 方言还另有一条不是 defer 标签的表示：`zcall` 站点的
+cancel cleanup。它是站点 payload 的克隆 range（§7），不是 AIR 的 defer 指令。
 
 ### 2.4 `outer_scope` 决定走到哪一层
 
