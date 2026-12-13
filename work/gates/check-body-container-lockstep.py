@@ -56,6 +56,7 @@ from zig_source_ast_client import SourceAstError  # noqa: E402
 HOST_LIST = "body_host"
 CONTAINER_LIST = "body_container"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
+SWITCH_HELPER = "isSwitchTag"
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
 # because a switch holds one body per case and `childBodies`' two slots cannot.
@@ -124,6 +125,19 @@ def arms_for(record, source, function_name, selector):
     ]
 
 
+def switch_helper_tags(record, source):
+    """Return the tags `TagSets.isSwitchTag` names in its true arms.
+
+    The walks ask the helper instead of spelling both tags out, so the gate reads the helper's
+    switch once and then treats a walk that calls it as covering the whole set. The `else` arm is
+    the deliberate residual ("every other tag is not a switch") and is not a tag name.
+    """
+    tags: set[str] = set()
+    for labels, _body in arms_for(record, source, SWITCH_HELPER, "tag"):
+        tags |= {label for label in labels if label != "else"}
+    return tags
+
+
 def tag_list(record, source, name):
     """Return the tags of the root `name` array literal.
 
@@ -145,24 +159,27 @@ def tag_list(record, source, name):
     return {normalized(part) for part in expressions.parts(literals[0])}
 
 
-def inst_loc_container_tags(record, source):
+def inst_loc_container_tags(record, source, switch_tags):
     """Return the body-hosting tags each InstLoc walk reaches.
 
     Each walk descends an if/else chain on `inst_tag`; a condition that compares it to a tag is an
-    expression fact `(inst_tag == .tag)`. `singleBodyWindow` supplies the block/loop/inline arms
-    both walks delegate to. Both functions must call that helper: adding an arm to the helper but
-    dropping the call would leave the reach in the helper, not in the walker.
+    expression fact `(inst_tag == .tag)`, and a call to `TagSets.isSwitchTag` reaches the two
+    switch tags by the same predicate the other walks use. `singleBodyWindow` supplies the
+    block/loop/inline arms both walks delegate to. Both functions must call that helper: adding an
+    arm to the helper but dropping the call would leave the reach in the helper, not in the walker.
     """
     expressions = Expressions(record, source)
-    helper_tags: set[str] = set()
+    window_tags: set[str] = set()
     for tags, _body in arms_for(record, source, INST_LOC_HELPER, "inst_tag"):
-        helper_tags |= tags
+        window_tags |= tags
     reached: dict[str, set[str]] = {}
     for name in INST_LOC_WALKS:
         function = one_function(record, source, name)
         if not expressions.calls_named(function["body_span"], INST_LOC_HELPER):
             sys.exit(f"{name}: does not call {INST_LOC_HELPER}")
-        tags: set[str] = set(helper_tags)
+        tags: set[str] = set(window_tags)
+        if "TagSets." + SWITCH_HELPER + "(" in source.slice(function["body_span"]):
+            tags |= switch_tags
         for call in expressions.of_kind(function["body_span"], "call"):
             if "inst_tag==." not in expressions.text(call["span"]):
                 continue
@@ -233,14 +250,22 @@ def main() -> int:
     if extra_hosts != {"z_call"}:
         print("TagSets.body_host adds more than the z_call cleanup host: %s" % ", ".join(sorted(extra_hosts)))
         return 1
+    helper_tags = switch_helper_tags(record, source)
+    if helper_tags != SWITCH_TAGS:
+        print(f"TagSets.{SWITCH_HELPER} names {', '.join(sorted(helper_tags))}, want {', '.join(sorted(SWITCH_TAGS))}")
+        return 1
     checks: set[str] = set()
     for tags, _body in arms_for(record, source, "childBodies", "inst_tag"):
         checks |= tags
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
-    # `childBodies`' two slots cannot. Both walks have to do it, or one of them skips the arms.
+    # `childBodies`' two slots cannot. Both walks have to do it, either by naming both tags or by
+    # asking the helper the gate just checked; one of them skipping the arms is the failure.
     special = set()
     for name in SWITCH_WALKS:
         body = source.slice(one_function(record, source, name)["body_span"])
+        if "TagSets." + SWITCH_HELPER + "(" in body:
+            special |= helper_tags
+            continue
         missing = sorted(tag for tag in SWITCH_TAGS if f"== .{tag}" not in body)
         if missing:
             print(f"{name} does not expand {', '.join(missing)}")
@@ -284,7 +309,7 @@ def main() -> int:
         return 1
 
     expected = listed - INST_LOC_EXCLUDED
-    for name, reached in inst_loc_container_tags(record, source).items():
+    for name, reached in inst_loc_container_tags(record, source, helper_tags).items():
         missing = sorted(expected - reached)
         extra = sorted(reached - expected)
         if missing or extra:

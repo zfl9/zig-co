@@ -471,16 +471,16 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         .try_body => {
             // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) differ in the form their body window
             // rides on, so the owner tag picks the form (closed set - both register in walkBody
-            // above). Anything else is our own registration bug, fail loud (as the unlowered report
-            // does).
+            // above). The switch keeps the four tags in one decision; anything else is our own
+            // registration bug, fail loud (as the unlowered report does).
             const owner_tag = AirView.tagOf(sema, owner);
-            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold)
-                return InstView.payloadAs(sema, owner, .ty_pl_try_ptr).body;
-            if (owner_tag == .@"try" or owner_tag == .try_cold)
-                return InstView.payloadAs(sema, owner, .pl_op_try).body;
-            return abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
-                @intFromEnum(owner), @tagName(owner_tag),
-            });
+            return switch (owner_tag) {
+                .try_ptr, .try_ptr_cold => InstView.payloadAs(sema, owner, .ty_pl_try_ptr).body,
+                .@"try", .try_cold => InstView.payloadAs(sema, owner, .pl_op_try).body,
+                else => abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
+                    @intFromEnum(owner), @tagName(owner_tag),
+                }),
+            };
         },
         .inline_body => return InstView.payloadAs(sema, owner, .ty_pl_dbg_inline_block).body,
         .case_body => {

@@ -123,13 +123,23 @@ fn derivedPointer(state: State) State {
     };
 }
 
+/// Whether the state names a local memory cell rather than an address or carrier value. Every
+/// consumer that treats a cell opaquely asks this predicate; the cell's contents are a separate
+/// question (`cellContent`), and the two cell payloads differ only there.
+fn isCellState(state: State) bool {
+    return switch (state) {
+        .cell_address, .cell_carrier => true,
+        .address, .carrier => false,
+    };
+}
+
 /// The contents state a cell receives when `state` is stored into it. A pointer to a cell is not
 /// the cell's contents, so that shape is left to escape rather than propagated as another level.
 fn cellContent(state: State) ?State {
     return switch (state) {
         .address => .cell_address,
         .carrier => .cell_carrier,
-        else => null,
+        .cell_address, .cell_carrier => null,
     };
 }
 
@@ -144,11 +154,11 @@ fn joinState(a: State, b: State) ?State {
     return switch (a) {
         .address => switch (b) {
             .carrier => .carrier,
-            else => null,
+            .address, .cell_address, .cell_carrier => null,
         },
         .carrier => switch (b) {
             .address => .carrier,
-            else => null,
+            .carrier, .cell_address, .cell_carrier => null,
         },
         .cell_address, .cell_carrier => null,
     };
@@ -593,7 +603,7 @@ const Flow = struct {
                     }
                     // A memory cell's contents are not modeled across a byte copy: moving them
                     // could put the address in a holder the closure never sees.
-                    if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                    if (isCellState(tracked_state)) {
                         return .escape;
                     }
                     return .access;
@@ -616,7 +626,7 @@ const Flow = struct {
                 const bin = InstView.payloadAs(self.sema, user, .ty_pl_bin);
                 if (refIs(bin.lhs, tracked)) {
                     if (tag == .slice) {
-                        if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                        if (isCellState(tracked_state)) {
                             return .escape;
                         }
                         return .{ .derive = .{ .state = .carrier } };
@@ -668,12 +678,12 @@ const Flow = struct {
             },
             .wrap_optional, .wrap_errunion_payload, .wrap_errunion_err => {
                 if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
-                if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
+                if (isCellState(tracked_state)) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_to_slice => {
                 if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
-                if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
+                if (isCellState(tracked_state)) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .bitcast, .addrspace_cast => {
@@ -682,7 +692,7 @@ const Flow = struct {
             },
             .aggregate_init, .union_init => {
                 const state = try self.trackedOperandState(user) orelse return .escape;
-                if (state == .cell_address or state == .cell_carrier) return .escape;
+                if (isCellState(state)) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_elem_val => {
@@ -693,7 +703,7 @@ const Flow = struct {
             },
             .select => {
                 const state = try self.trackedOperandState(user) orelse return .escape;
-                if (state == .cell_address or state == .cell_carrier) return .escape;
+                if (isCellState(state)) return .escape;
                 return .{ .derive = .{ .state = .address } };
             },
 

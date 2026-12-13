@@ -223,6 +223,15 @@ comptime {
     {
         @compileError("emits_nothing must not hold an emitted debug record");
     }
+    // Every tag the switch predicate names must already own a child body. A switch-like tag that
+    // forgets the container set would pass the arm walks and fail the body tree instead, which is
+    // the quiet order of those two failures.
+    for (@typeInfo(Air.Inst.Tag).@"enum".fields) |field| {
+        const tag: Air.Inst.Tag = @field(Air.Inst.Tag, field.name);
+        if (isSwitchTag(tag) and !isBodyContainer(tag)) {
+            @compileError("switch tag " ++ field.name ++ " is not a body container");
+        }
+    }
     if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != count) {
         @compileError(std.fmt.comptimePrint(
             "Air.Inst.Tag now holds {d} tags, {d} when the tag sets were written; place the new tag",
@@ -237,6 +246,29 @@ pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
     return contains(&body_container, tag);
 }
 
+/// True for the two switch instructions whose arms are variable-width case records rather than
+/// fixed child slots. `body_container` also holds both; this predicate answers the narrower
+/// question every arm-expanding walk asks. The `else` is the rule for every other tag, so a new
+/// switch-like tag has to be added here or it will not be expanded as one.
+pub fn isSwitchTag(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .switch_br, .loop_switch_br => true,
+        else => false,
+    };
+}
+
+/// True for the tags whose target is a body index rather than an operand: `br` and
+/// `switch_dispatch` name the container control leaves for, `repeat` names the loop it re-enters.
+/// The operand walk cannot see them -- the field holds an index, not a ref -- so an order check
+/// compares the target against the body set itself. Keeping the set here lets `isSourceControl`
+/// name the group once instead of repeating its members.
+pub fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .br, .repeat, .switch_dispatch => true,
+        else => false,
+    };
+}
+
 /// True for a source control-flow tag: a body container, or a branch/jump the emitter rewrites
 /// before a body is laid down. The body the pass lays down carries none of these -- its control
 /// flow is the label graph -- so the boundary assert can reject every one by name. The body
@@ -244,7 +276,7 @@ pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
 /// features rewrite one instruction into a nested source body (the LLVM backend's
 /// `int_from_float_safe` does), and that body follows the upstream rules rather than this one.
 pub fn isSourceControl(tag: Air.Inst.Tag) bool {
-    return isBodyContainer(tag) or tag == .br or tag == .repeat or tag == .switch_dispatch;
+    return isBodyContainer(tag) or isStructuralRefTag(tag);
 }
 
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside

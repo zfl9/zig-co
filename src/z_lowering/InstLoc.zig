@@ -21,6 +21,7 @@ const InstWriter = @import("./InstWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
+const TagSets = @import("./TagSets.zig");
 const BodyKey = BodyTree.BodyKey;
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
@@ -91,7 +92,7 @@ fn childWalk(owner: Air.Inst.Index, owner_tag: Air.Inst.Tag, body_kind: BodyKind
         .none => false,
         .case_idx => true,
     };
-    const holds_arms = owner_tag == .switch_br or owner_tag == .loop_switch_br;
+    const holds_arms = TagSets.isSwitchTag(owner_tag);
     if (keyed != (body_kind == .case_body) or (keyed and !holds_arms))
         abortCompilation("body key disagrees with the body it names: owner_tag={s} kind={s} keyed={}", .{
             @tagName(owner_tag), @tagName(body_kind), keyed,
@@ -151,7 +152,7 @@ fn locateNextExpansionRec(
             const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
             if (locateNextExpansionRec(sema, cond.then_body.get(), childWalk(inst, inst_tag, .then_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
             if (locateNextExpansionRec(sema, cond.else_body.get(), childWalk(inst, inst_tag, .else_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
-        } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+        } else if (TagSets.isSwitchTag(inst_tag)) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
             // unlowered and the emitter is handed a body it would have carried.
@@ -221,7 +222,7 @@ fn locateInstRec(
             const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
             if (locateInstRec(sema, cond.then_body.get(), target, childWalk(inst, inst_tag, .then_body, .none), depth + 1)) |found| return found;
             if (locateInstRec(sema, cond.else_body.get(), target, childWalk(inst, inst_tag, .else_body, .none), depth + 1)) |found| return found;
-        } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+        } else if (TagSets.isSwitchTag(inst_tag)) {
             // The write-back re-serializes the whole switch payload, so the location has to say
             // which case it came from.
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
@@ -252,6 +253,17 @@ fn assertOwnerTag(sema: *const Sema, owner: Air.Inst.Index, expected: []const Ai
     }
     abortCompilation("a {s} body needs a {s} owner, found {s}: owner={d}", .{
         @tagName(body_kind), @tagName(expected[0]), @tagName(got), @intFromEnum(owner),
+    });
+}
+
+/// Assert that a switch body's owner is one of the two switch tags. The pair lives in
+/// `TagSets.isSwitchTag`, the same predicate every walk that expands a switch arm asks, so a
+/// call-site list cannot drift from the expansion logic.
+fn assertSwitchOwner(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) void {
+    const got = AirView.tagOf(sema, owner);
+    if (TagSets.isSwitchTag(got)) return;
+    abortCompilation("a {s} body needs a switch_br or loop_switch_br owner, found {s}: owner={d}", .{
+        @tagName(body_kind), @tagName(got), @intFromEnum(owner),
     });
 }
 
@@ -364,7 +376,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
         .then_body, .else_body => return condArmOf(sema, bodyOwner(inst_loc), inst_loc.body_kind),
         .case_body, .switch_else_body => {
             const owner = bodyOwner(inst_loc);
-            assertOwnerTag(sema, owner, &.{ .switch_br, .loop_switch_br }, inst_loc.body_kind);
+            assertSwitchOwner(sema, owner, inst_loc.body_kind);
             const case_idx = switchCaseOf(inst_loc);
             return BodyTree.switchArmOf(sema, owner, case_idx) orelse abortCompilation(
                 "a located {s} names an arm the switch does not have: owner={d} case_idx={?d}",
@@ -404,7 +416,7 @@ fn writeSwitchBody(
         ),
         else => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
     }
-    assertOwnerTag(sema, owner, &.{ .switch_br, .loop_switch_br }, body_kind);
+    assertSwitchOwner(sema, owner, body_kind);
     return InstWriter.replaceSwitchArm(sema, owner, case_idx, replacement);
 }
 

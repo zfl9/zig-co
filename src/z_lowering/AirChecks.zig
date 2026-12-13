@@ -9,6 +9,7 @@ const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
+const TagSets = @import("./TagSets.zig");
 const Failure = FailureChannel.Failure;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -135,7 +136,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childBodies`' fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
-            if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+            if (TagSets.isSwitchTag(inst_tag)) {
                 if (try enqueueSwitchArms(sema, gpa, &bodies, inst, queued.depth + 1)) |violation| return violation;
                 continue;
             }
@@ -170,15 +171,6 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_ref_flags, 0);
 }
 
-/// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
-/// container control leaves for, `repeat` names the loop it re-enters. The operand walk cannot see
-/// them -- the field holds an index, not a ref -- so the order check compares the target against
-/// the body set itself. Keeping the list here is what stops the check from covering two of the
-/// three while its comment claims all of them.
-fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
-    return tag == .br or tag == .repeat or tag == .switch_dispatch;
-}
-
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
 /// The member comes from the schema, so a tag whose row names another member fails in `dataAs`
 /// instead of reading the neighbouring union bytes.
@@ -193,7 +185,7 @@ fn structuralRefTarget(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Ta
 /// come first; always holds for legal AIR).
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
-/// Structural references (`isStructuralRefTag`) check only membership in the collected body set
+/// Structural references (`TagSets.isStructuralRefTag`) check only membership in the collected body set
 /// (non-values, no null risk). A non-null answer tells the caller to refuse the body, which is why
 /// the name says `check` rather than `assert` (see `alwaysAssert`).
 fn checkEmitOrder(
@@ -219,7 +211,7 @@ fn checkEmitOrder(
         if (Air.isZFrontendTag(tag)) {
             return FailureChannel.logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
-        if (isStructuralRefTag(tag)) {
+        if (TagSets.isStructuralRefTag(tag)) {
             const target = structuralRefTarget(sema, inst, tag);
             if (!body_members.contains(target)) {
                 return FailureChannel.logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
@@ -243,7 +235,7 @@ fn checkEmitOrder(
         try seen.put(sema.gpa, inst, {});
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
         // `childBodies`' fixed slots cannot hold multiple arms).
-        if (tag == .switch_br or tag == .loop_switch_br) {
+        if (TagSets.isSwitchTag(tag)) {
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
@@ -339,7 +331,7 @@ fn walkBodies(
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
         // that helper expand it.
-        if (tag == .switch_br or tag == .loop_switch_br) {
+        if (TagSets.isSwitchTag(tag)) {
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {

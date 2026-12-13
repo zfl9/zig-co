@@ -1158,18 +1158,29 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     alwaysAssert(self.store_by_def.get(lowered.flag_inst) == null, "the try flag became cross-suspend: inst={d}", .{@intFromEnum(lowered.flag_inst)});
     // The branch is `is_non_err`, so its then prong is the continuation and its else prong is the
     // error path; the weights are the source branch's with the condition inverted. A cold try
-    // states the marker rather than the weight and lets the backend pick the edge form.
-    const branch_hints: Air.ZCondBr.BranchHints = switch (tag) {
-        .@"try", .try_ptr => .{ .then_prong = .likely, .else_prong = .unlikely },
-        .try_cold, .try_ptr_cold => .{ .then_prong = .likely, .else_prong = .cold },
+    // states the marker rather than the weight and lets the backend pick the edge form. The same
+    // switch that classifies the tag also says whether the error body is a cold target, so the
+    // cold membership is written once.
+    const arm: struct {
+        hints: Air.ZCondBr.BranchHints,
+        cold_error_body: bool,
+    } = switch (tag) {
+        .@"try", .try_ptr => .{
+            .hints = .{ .then_prong = .likely, .else_prong = .unlikely },
+            .cold_error_body = false,
+        },
+        .try_cold, .try_ptr_cold => .{
+            .hints = .{ .then_prong = .likely, .else_prong = .cold },
+            .cold_error_body = true,
+        },
         else => abortCompilation("a non-try instruction reached the try arm: tag={s}", .{@tagName(tag)}),
     };
-    if (tag == .try_cold or tag == .try_ptr_cold) self.assertColdLabelTarget(try_body_id);
+    if (arm.cold_error_body) self.assertColdLabelTarget(try_body_id);
     const branch = try self.writer.appendZCondBr(
         lowered.flag_inst.toRef(),
         cont,
         self.bodyLabel(try_body_id),
-        branch_hints,
+        arm.hints,
     );
     try self.emitted_body.append(self.gpa, branch);
     try self.emitBody(try_body_id, try_join);

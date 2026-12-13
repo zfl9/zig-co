@@ -7,6 +7,7 @@ const Zcu = @import("../Zcu.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstSchema = @import("./InstSchema.zig");
 const AirView = @import("./AirView.zig");
+const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -1306,7 +1307,7 @@ const AuditCollect = struct {
 /// first: `pl_op` is the switch's own union member, and a foreign tag is a decode bug.
 fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
     const inst_tag = AirView.tagOf(sema, inst);
-    if (inst_tag != .switch_br and inst_tag != .loop_switch_br)
+    if (!TagSets.isSwitchTag(inst_tag))
         abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
     const payload_off = dataAs(sema, inst, .pl_op).payload;
     if (!switchPayloadFits(sema, payload_off))
