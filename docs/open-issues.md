@@ -401,7 +401,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `57e15c5e1d5e45854ec788fb76c217915ca01205d324e517c90b40f15dc1dd32`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+指纹 `a0944bc2c5abf4d514f66567d9adc41c3bc1f9b12cb2b2c68731a8fa6619dc7f`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-13 cleanup body 普通 child body 化）：`TagSets.body_host = body_container ∪ {z_call}`
 是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通 join），也继续是 suspend
 point 与 non-register。`InstView.childBodies` 解码 `z_call` 的 cleanup slot，`BodyTree` 在正常 walk
@@ -414,7 +414,7 @@ splice。`SlotLoads` 只保留普通 proof/domain 与锚点，cleanup reader 走
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 全量：`./work/run-tests.sh` **822/822 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
-  `./work/run-unit.sh` **157/157 PASS**。
+  `./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
 - 本指纹未重取的面：`run-shape.sh`、全量帧字节（`ZIG_CO_NO_BATCH=1` 的 frame-bytes 汇总）、
   `gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、放置仪器全量汇总，以及 `-OReleaseFast`／
