@@ -240,9 +240,15 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 | 站点内联 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 | 源码形状 `inline_candidate` + callee/type 条件 |
 
 - **决定互不调用**：内联在 Sema 删掉 `z_call` 后，pass 根本没有这个站点可看；pass 的省列只对留下来的 `z_call` 生效。identity `@as`、`noinline` 等站点会被省 guard 但不会内联（六颗改形钉子就是这种样本）；一旦内联，站点消失，省列对这个站点没有输入。
+- **内层站点不自动继承省列**：callee body 里若还有一个未内联的尾 `zcall`，外层内联会把 callee 的 `ret` 变成到 inline merge 的 `br`。inline block 被物化时（Debug 的 `.dbg_inline_block`，或多返回值），内层站点在它自己的 body 里的 continuation 是 `br`；`callContinuationIsPureReturn` 只接受 `ret`/`ret_safe`/`ret_load`，所以会保留内层 guard。只有 inline block 被摊平（单尾 break 且 `need_debug_scope` 为 false；实测 `-OReleaseFast -fstrip`）或内层站点也递归内联时，内层站点才可能省 guard。语义上这条 cut 仍是空的（`br` 到 merge + 外层纯返回），所以这是保守的漏省，不影响正确性；要消掉需要让 pass 看穿 inline block 的 join，是另一条优化。
 - **不是同一个集合**：`x = zcall f(); return x;`（`store_then_ret_load`）会被省 guard，但站点与 `ret` 之间有 store/load ⇒ 不是纯尾 ⇒ 不内联；反过来，不在省列集合里的站点（例如站点处有 live plain defer）不能按当前“删除站点”的变换内联——删掉 `z_call` 会同时删掉 guard 和 cleanup 的宿主，cancel 时该跑的 cleanup 与应切断的尾巴都会失去。要让这种站点内联，必须保留/重建 cleanup 与切断，另立一条取消论证；本判据刻意不进去（见 §8）。
 - **共享语义前提，不共享实现**：两件事都要求“该站点 done 路的取消切断在语义上是空的”。pass 在已有 AIR 上问它，只删一条检查；Sema 在 AIR 还不存在时用源码形状问它，删整层。inline 的等价性不是从 pass 的实现里“调用”出来的，而是这样陈述的：**若这个站点不内联，它会被 pass 省 guard；内联后的行为与这个省 guard 的 twin 相同**。因此源码判据必须是省列判据的子集；这是证明义务，不是运行时依赖，由 §9 的探针/门钉住（⑤ ⇒ `callTailShape` 非空；③ 的 plain 半边 ⇒ 无 cleanup child；② ⇒ `callContinuationIsPureReturn` 接受；内联候选集合 ⊆ `cancel_guard_elided`）。
 - **“完全正交”要加限定**：独立的是决定与产物；不能把“正交”读成“inline 不需要‘切断为空’这个前提”。没有这个前提，删除站点 guard 就不是等价变换；§5.2 展开这条论证。
+
+临时 probe（指纹 `55c6184e`，`--verbose-air`）：`outer -> zcall mid -> zcall noinline leaf`，`mid` 是
+纯尾体、`leaf` 是 `noinline zfn`。Debug 与 `-OReleaseFast`（未 strip）的 `outer` 都有内层站点的
+`load(bool)` + `z_cond_br`；`-OReleaseFast -fstrip` 下这条 guard 消失，内层站点直接汇入外层 `ret`。
+这正好对上前面的“inline block 物化/摊平”条件。
 
 ### 5.2 为什么必须是纯尾：被删掉的是站点自己的 cancel guard
 
