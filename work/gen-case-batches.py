@@ -161,6 +161,15 @@ def context_contract(record, source: SourceText) -> tuple[str, str] | None:
         if members_for_container(record, nested):
             return None
         declared[nested["name"]] = "struct{}"
+    # A hook is a function, and the member/field lists above do not publish functions, so a
+    # context whose only extra declaration is `pub fn on_finish(...)` would otherwise look
+    # shareable and the batch root would silently drop the hook. The function's span decides:
+    # anything written inside the context is a declaration the root cannot copy.
+    context_span = context["span"]
+    for function in record["functions"]:
+        span = function["span"]
+        if context_span["start"] <= span["start"] and span["end"] <= context_span["end"]:
+            return None
     return (declared.get("Result", "void"), declared.get("ResumeArg", "void"))
 
 
