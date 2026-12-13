@@ -171,6 +171,7 @@ comptime {
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
     assertUnique("body_container", &body_container);
+    assertUnique("non_register", &non_register);
     assertUnique("body_host", &body_host);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("body_container", &body_container, "body_host", &body_host);

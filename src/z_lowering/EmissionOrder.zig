@@ -237,6 +237,13 @@ fn bodyDepth(self: *const EmissionOrder, body_id: u32) u32 {
 /// Whether every path from the function entry to `reader` runs through `anchor`. The pair is
 /// ordered by emission position already, so only the body tree can make the answer false.
 ///
+/// This predicate answers the body-tree half of the proof. A cleanup body is a terminal child of the
+/// owning `z_call`, and the cancel arm enters it on the far side of that site's suspension: the body
+/// tree can prove that the anchor leads to the cleanup, but it cannot prove that the anchor's load
+/// and the cleanup reader share a drive segment. Callers that admit a cleanup reader must therefore
+/// ask the suspension graph's `anchorReachesInSegment` as well; a cleanup-specific branch here
+/// cannot stand in for that edge.
+///
 /// The two bodies meet at their lowest common ancestor:
 ///   * the anchor is in the ancestor itself: it is a member laid before the child container that
 ///     leads to the reader (a later member would stand after the child body in the emission order),

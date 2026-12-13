@@ -681,6 +681,7 @@ fn explainInvisibleOperand(
         log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
             def_pos, pos, def_block, block,
         });
+        break;
     }
     if (evidence) |found| {
         return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
