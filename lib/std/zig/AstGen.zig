@@ -89,9 +89,9 @@ const ZFnScope = struct {
     /// `zfor` counts too: its condition emits implicit `zcall` sites and it carries `zcall`'s
     /// placement rules, so the two families share the classification bit.
     has_call: bool,
-    /// z-dialect: whether a `zfor` was seen. A pure tail body cannot contain one: its condition
-    /// emits implicit `zcall` sites that are not source sites, and the tail test below would
-    /// otherwise have to count them (see `is_tail_zcall`).
+    /// z-dialect: whether a `zfor` was seen. The current inline-candidate shape cannot contain
+    /// one: its condition emits implicit `zcall` sites that are not source sites, and the shape
+    /// test below would otherwise have to count them.
     has_zfor: bool = false,
     /// z-dialect: the first `@yield` node of this body. A `zfor` in a leaf reports the mix at the
     /// loop and names the earlier `@yield`, which is closer to both constructs than the function
@@ -101,16 +101,16 @@ const ZFnScope = struct {
     /// not pass through `noteZCall`, so this count is the source-site count by construction.
     zcall_count: u32 = 0,
     /// z-dialect: the source `zcall` site's ZIR ref and whether the site had no live plain defer
-    /// and no live errdefer. Compared against `final_ret_operand` at function exit to decide
-    /// `is_tail_zcall`.
-    tail_site: ?Zir.Inst.Ref = null,
-    tail_site_clean: bool = false,
+    /// and no live errdefer. At function exit it is compared against `final_ret_operand`; when it
+    /// is that operand, the site's payload is marked `inline_candidate`.
+    inline_site: ?Zir.Inst.Ref = null,
+    inline_site_clean: bool = false,
     /// z-dialect: operand of the most recently emitted `ret`, or null when that return has no
     /// value operand on this axis (a bare `return`, `return error.X`, a `try`'s error arm, or the
-    /// implicit return at the end of a body). The tail test needs "the site is the ret operand",
-    /// not "the site is somewhere in the body": an intervening coercion, `try`, or result-location
-    /// store would keep the value from being the operand, and merging the callee body there
-    /// changes which reads the cancel guard would cut.
+    /// implicit return at the end of a body). The inline-candidate shape test needs "the site is
+    /// the ret operand", not "the site is somewhere in the body": an intervening coercion,
+    /// `try`, or result-location store would keep the value from being the operand, and inlining
+    /// the callee body there changes which reads the cancel guard would cut.
     final_ret_operand: ?Zir.Inst.Ref = null,
 };
 /// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result).
@@ -156,6 +156,8 @@ fn setExtra(astgen: *AstGen, index: usize, extra: anytype) void {
             Ast.Node.Offset,
             Ast.Node.OptionalOffset,
             => @bitCast(@intFromEnum(@field(extra, field.name))),
+
+            bool => @intFromBool(@field(extra, field.name)),
 
             i32,
             Zir.Inst.Call.Flags,
@@ -4642,20 +4644,23 @@ fn fnDeclInner(
         _ = try body_gz.addUnTok(.ret_implicit, .void_value, tree.lastToken(body_node));
     }
 
-    // z-dialect: the pure-tail fact. It is a source-body property, so it is decided once here and
-    // carried to Sema in the bits; the per-site type identity check happens there, because a
-    // generic instance's UserRet does not exist at AstGen time. "Final ret operand" is taken from
-    // the last `ret` emitted in this body: a site whose return is followed by another return in
-    // emission order is rejected, which is the conservative side of the same rule.
-    const is_tail_zcall = blk: {
-        if (!is_zfn) break :blk false;
+    // z-dialect: the current inline-candidate shape. The verdict belongs to the site, so it is
+    // written into that site's payload rather than into a function-level bit; Sema adds the
+    // callee/type conditions when it reaches the site. The whole body is still needed to decide
+    // the shape: "only suspension-class z element" and "final ret operand" are body-level facts.
+    // "Final ret operand" is taken from the last `ret` emitted in this body: a site whose return
+    // is followed by another return in emission order is rejected, which is the conservative
+    // side of the same rule.
+    const inline_candidate_site: ?Zir.Inst.Ref = blk: {
+        if (!is_zfn) break :blk null;
         const z_top = astgen.zfn_stack.items[z_scope_base];
-        if (z_top.has_yield or z_top.has_zfor or z_top.zcall_count != 1) break :blk false;
-        if (!z_top.tail_site_clean) break :blk false;
-        const site = z_top.tail_site orelse break :blk false;
-        const ret_operand = z_top.final_ret_operand orelse break :blk false;
-        break :blk ret_operand == site;
+        if (z_top.has_yield or z_top.has_zfor or z_top.zcall_count != 1) break :blk null;
+        if (!z_top.inline_site_clean) break :blk null;
+        const site = z_top.inline_site orelse break :blk null;
+        const ret_operand = z_top.final_ret_operand orelse break :blk null;
+        break :blk if (ret_operand == site) site else null;
     };
+    if (inline_candidate_site) |site| astgen.markZCallInlineCandidate(site);
 
     const func_inst = try decl_gz.addFunc(.{
         .src_node = decl_node,
@@ -4674,7 +4679,6 @@ fn fnDeclInner(
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
         .is_zfn = is_zfn,
-        .is_tail_zcall = is_tail_zcall,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -10550,6 +10554,7 @@ fn callExpr(
                     .callee = callee_obj,
                     .cleanup_index = cleanup.index,
                     .cleanup_len = cleanup.len,
+                    .inline_candidate = false,
                     .flags = flags,
                 })
             else
@@ -10580,6 +10585,7 @@ fn callExpr(
                     .field_name_start = callee_field.field_name_start,
                     .cleanup_index = cleanup.index,
                     .cleanup_len = cleanup.len,
+                    .inline_candidate = false,
                     .flags = flags,
                 })
             else
@@ -10744,16 +10750,40 @@ fn zCallExpr(
     var cleanup: ZBodyRange = .{};
     var call_ref: Zir.Inst.Ref = .none;
     const result = try callExpr(gz, scope, ri, .none, inner, full, &cleanup, &call_ref);
-    // The clone's emptiness is reused as the plain half of the pure-tail test: the live set is the
-    // same walk `genDefers` performs, so asking it twice could drift from the cleanup the site
-    // actually carries. The flat emitter splices this range onto the cancel arm of the site's done
-    // path.
+    // The clone's emptiness is reused as the plain half of the inline-candidate shape test: the
+    // live set is the same walk `genDefers` performs, so asking it twice could drift from the
+    // cleanup the site actually carries. The flat emitter splices this range onto the cancel arm
+    // of the site's done path.
     const fn_gz = gz.astgen.fn_block.?;
     const defer_counts = countDefers(&fn_gz.base, scope);
     const z_top = gz.astgen.zFnScopeTop().?;
-    z_top.tail_site = call_ref;
-    z_top.tail_site_clean = cleanup.len == 0 and !defer_counts.have_err;
+    z_top.inline_site = call_ref;
+    z_top.inline_site_clean = cleanup.len == 0 and !defer_counts.have_err;
     return result;
+}
+
+/// z-dialect: write the shape verdict into the source `zcall` site's payload. The whole body is
+/// needed to decide it, so the payload is patched after the body has been emitted. The bool word
+/// is reserved when the payload is built, so the trailing argument refs still start at
+/// `extra.end`; only its value changes here.
+fn markZCallInlineCandidate(astgen: *AstGen, site: Zir.Inst.Ref) void {
+    const site_index = site.toIndex().?;
+    const payload_index = astgen.instructions.items(.data)[@intFromEnum(site_index)].pl_node.payload_index;
+    switch (astgen.instructions.items(.tag)[@intFromEnum(site_index)]) {
+        .z_call => {
+            const cleanup_len_index = std.meta.fieldIndex(Zir.Inst.ZCall, "cleanup_len").?;
+            assert(astgen.extra.items[@as(usize, payload_index) + cleanup_len_index] == 0);
+            const candidate_index = std.meta.fieldIndex(Zir.Inst.ZCall, "inline_candidate").?;
+            astgen.extra.items[@as(usize, payload_index) + candidate_index] = 1;
+        },
+        .z_field_call => {
+            const cleanup_len_index = std.meta.fieldIndex(Zir.Inst.ZFieldCall, "cleanup_len").?;
+            assert(astgen.extra.items[@as(usize, payload_index) + cleanup_len_index] == 0);
+            const candidate_index = std.meta.fieldIndex(Zir.Inst.ZFieldCall, "inline_candidate").?;
+            astgen.extra.items[@as(usize, payload_index) + candidate_index] = 1;
+        },
+        else => unreachable,
+    }
 }
 
 const Callee = union(enum) {
@@ -12637,8 +12667,6 @@ const GenZir = struct {
             is_inferred_error: bool,
             is_noinline: bool,
             is_zfn: bool,
-            /// z-dialect: the body is a pure tail body (see `ZFnScope` and `Zir.Inst.FuncFancy.Bits`).
-            is_tail_zcall: bool = false,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12725,7 +12753,6 @@ const GenZir = struct {
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
                     .is_zfn = args.is_zfn,
-                    .is_tail_zcall = args.is_tail_zcall,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,

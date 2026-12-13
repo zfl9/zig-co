@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Check that a pure-tail `zcall` site merges its callee, and that denied shapes keep the call.
+"""Check that a `zcall` inline candidate inlines its callee, and that denied shapes keep the call.
 
-The merge is a source-level rewrite: the site's `z_call` and its child frame never reach AIR, so
+Inlining is a source-level rewrite: the site's `z_call` and its child frame never reach AIR, so
 the pre-optimization IR of the wrapper has no call to the callee and the callee's suspensions are
 the wrapper's. Whether the predicate fired is invisible at run time -- both paths produce the same
-value -- so the call edges in the IR are the only evidence. The pins under `tests/zfn-tail-inline*`
+value -- so the call edges in the IR are the only evidence. The pins under `tests/zfn-inline*`
 carry one function per shape:
 
-  * merged: a leaf callee, a chain (`top -> mid -> leaf`), a `defer` in an already-exited block,
+  * inlined: a leaf callee, a chain (`top -> mid -> leaf`), a `defer` in an already-exited block,
     the three UserRet forms (error union, large aggregate, void), a generic callee, a method
     callee, a leaf whose cancellation is observed, and a compositor callee with two sites (the
-    wrapper keeps the compositor's two calls to its own leaf, because those sites are not pure
-    tails);
+    wrapper keeps the compositor's two calls to its own leaf, because those sites are not inline
+    candidates under the current shape);
   * denied: an identity `@as` around the site (the predicate is source-syntactic), a
     post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
     live plain `defer`, a live `errdefer` at the site, a return type that differs from the
@@ -20,13 +20,13 @@ carry one function per shape:
 
 Blind spots, by construction:
   * it reads a fixed symbol list, so renaming a pin's functions fails the lookup instead of passing;
-  * it proves the direct call is gone, not that the merge kept every instruction: a wrapper that
-    merged a callee and then dropped one of its suspension points would still pass the call check,
+  * it proves the direct call is gone, not that inlining kept every instruction: a wrapper that
+    inlined a callee and then dropped one of its suspension points would still pass the call check,
     which is why the value and cancellation assertions live in the pins themselves;
   * the IR is the pre-optimization module, so LLVM's own inlining cannot hide a missing call.
 
 Usage:
-    python3 work/gates/check-zcall-tail-inline.py
+    python3 work/gates/check-zcall-inline.py
 """
 
 import re
@@ -40,27 +40,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-RUN_ROOT = "work/log/gate-zcall-tail-inline"
-IR_ROOT = LOG_ROOT / "gate-zcall-tail-inline"
+RUN_ROOT = "work/log/gate-zcall-inline"
+IR_ROOT = LOG_ROOT / "gate-zcall-inline"
 
 # case -> function -> {callee suffix: expected call count}. A missing callee key means "no call to
 # any function of this case". The call count is per direct call instruction in the function's
 # pre-optimization body.
 EXPECT = {
-    "zfn-tail-inline": {
+    "zfn-inline": {
         "leaf_wrapper": {},
-        "coerced_tail": {"leaf": 1},
+        "coerced_site": {"leaf": 1},
         "add_zero": {"leaf": 1},
-        "field_tail": {"big_leaf": 1},
+        "field_site": {"big_leaf": 1},
         "noinline_wrapper": {"noinline_leaf": 1},
         "method_wrapper": {},
         "top": {},
         "exited_defer": {},
         "live_defer": {"leaf": 1},
         "eu_wrapper": {},
-        "try_tail": {"eu_leaf": 1},
-        "catch_tail": {"eu_leaf": 1},
-        "orelse_tail": {"opt_leaf": 1},
+        "try_site": {"eu_leaf": 1},
+        "catch_site": {"eu_leaf": 1},
+        "orelse_site": {"opt_leaf": 1},
         "generic_wrapper": {},
         "big_wrapper": {},
         "void_wrapper": {},
@@ -69,7 +69,7 @@ EXPECT = {
         "ies_wrapper": {"ies_leaf": 1},
         "ies_caller": {"eu_leaf": 1},
     },
-    "zfn-tail-inline-cancel": {
+    "zfn-inline-cancel": {
         "cancel_root": {},
         "comp_root": {"comp_leaf": 2},
         "errdefer_root": {"cancel_errdefer": 1},
@@ -115,8 +115,8 @@ def main() -> int:
             for callee in actual:
                 if callee not in expected:
                     sys.exit(
-                        f"{case}.{function} still calls {case}.{callee}: the site was not merged "
-                        f"(or the shape should have denied the merge)"
+                        f"{case}.{function} still calls {case}.{callee}: the site was not inlined "
+                        f"(or the shape should have denied the inline)"
                     )
             for callee, want in expected.items():
                 got = actual.count(callee)

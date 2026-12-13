@@ -59,10 +59,6 @@ owner: AnalUnit,
 /// in the case of an inline or comptime function call.
 /// This could be `none`, a `func_decl`, or a `func_instance`.
 func_index: InternPool.Index,
-/// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.is_tail_zcall`). It swaps
-/// with `code`/`func_index` at an inline call, because the bit describes the body whose ZIR is
-/// current: a pure-tail callee must inline its own site when it is itself merged into a caller.
-is_tail_zcall: bool = false,
 /// z-dialect: `analyzeCall` took the z-inline path for the site `expandZCall` is analyzing. The
 /// call has no `z_call` instruction to cut, so the site's consumer needs the signal before it
 /// starts looking for one. Nested sites save and restore it; the value read after `analyzeCall`
@@ -5029,6 +5025,7 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
             // this condition re-enters the same arms, and the clone was taken once at the loop
             // header. The range is read from the payload the same way the explicit forms do.
             .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
+            .inline_candidate = false,
         });
         try sema.storePtr2(block, src, it.payload_slot, src, next_val, src, .store);
         return sema.analyzeIsNull(block, next_val, true);
@@ -5036,7 +5033,7 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     var next_args = [1]Air.Inst.Ref{receiver};
     const next_val = try sema.analyzeCall(block, it.next_fn, it.next_fn_ty, src, src, .auto, false, .{
         .resolved = .{ .src = src, .args = &next_args },
-    }, null, .call);
+    }, null, .call, false);
     try sema.storePtr2(block, src, it.payload_slot, src, next_val, src, .store);
     return sema.analyzeIsNull(block, next_val, true);
 }
@@ -7499,7 +7496,7 @@ fn zirCall(
 
     // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
-    const call_inst = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, modifier, ensure_result_used, args_info, call_dbg_node, .call);
+    const call_inst = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, modifier, ensure_result_used, args_info, call_dbg_node, .call, false);
 
     if (block.ownerModule().error_tracing and
         !block.isComptime() and !block.is_typeof and (input_is_error or pop_error_return_trace))
@@ -8052,7 +8049,7 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
         Air.internedToRef(result_ty.toIntern()),
         Air.internedToRef(resume_arg_ty.toIntern()),
     };
-    const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
+    const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call, false);
     const task_val = try sema.resolveValue(task_ref) orelse
         return sema.fail(block, src, "failed to build @Task() type", .{});
     const task_ty = task_val.toType();
@@ -8452,7 +8449,7 @@ fn zCallCleanupBody(sema: *Sema, cleanup_index: u32, cleanup_len: u32) ?[]const 
 /// references the range either: it is written into the site's own `z_call` payload, and the
 /// lowering tables it as a body from there and treats its members as live instructions.
 ///
-/// `owner` is the `z_call` instruction the site's payload names. A merged site has no such
+/// `owner` is the `z_call` instruction the site's payload names. An inlined site has no such
 /// instruction and cannot carry a cleanup either (see `expandZCall`), so the caller always has one.
 fn attachZCallCleanup(
     sema: *Sema,
@@ -8697,6 +8694,11 @@ const ZCallSite = struct {
     /// when the site had no live plain defer. `expandZCall` analyzes it (never inline) and writes
     /// the resulting member range into the site's own AIR payload.
     cleanup_body: ?[]const Zir.Inst.Index,
+    /// z-dialect: AstGen's shape verdict from the site's ZIR payload. The current shape criterion
+    /// is a pure tail site; the full inline decision also needs the callee and type conditions
+    /// checked in `analyzeCall`. A site synthesized by Sema (a `zfor` condition) has no source
+    /// `zcall` payload and passes false.
+    inline_candidate: bool,
 };
 
 fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
@@ -8724,23 +8726,24 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     sema.z_site_inlined = false;
 
     const call_start: usize = block.instructions.items.len;
-    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, site.call_dbg_node, .z_call);
+    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, site.call_dbg_node, .z_call, site.inline_candidate);
 
     // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
     // not have shrunk below our entry point. The cut below drops only our own appended suffix;
-    // the merged path also returns without cutting, so a shrink here would silently drop caller
+    // the inline path also returns without cutting, so a shrink here would silently drop caller
     // instructions. (If upstream ever reuses or backfills, this fires instead of miscutting.)
     assert(block.instructions.items.len >= call_start);
 
-    // z-dialect: the site merged its callee (`analyzeCall` decided from the body's pure-tail bit
-    // and the UserRet identity). There is no `z_call` and no inner `.call` to cut: the callee body
-    // is already in this block, its `ret` became the merge block's value, and the caller's return
-    // will store that value into the same result location. A merged site is a pure-tail site, and
-    // that fact requires the live plain defers at the site to be empty, so there is no cancel
-    // cleanup to attach; a range here would mean the tail bit no longer describes the site.
+    // z-dialect: the site inlined its callee (`analyzeCall` combined the site's `inline_candidate`
+    // shape verdict with the callee/type conditions). There is no `z_call` and no inner `.call` to
+    // cut: the callee body is already in this block, its `ret` became the inline block's value,
+    // and the caller's return will store that value into the same result location. The current
+    // shape criterion requires the live plain defers at the site to be empty, so there is no
+    // cancel cleanup to attach; a range here would mean `inline_candidate` no longer describes
+    // the site.
     if (sema.z_site_inlined) {
         if (site.cleanup_body != null)
-            @panic("z-dialect: merged zcall site carries a cancel cleanup");
+            @panic("z-dialect: inlined zcall site carries a cancel cleanup");
         const user_ret_ty = sema.z_inline_user_ret;
         if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
         return inner_call;
@@ -8925,6 +8928,7 @@ fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
         .ensure_result_used = ensure_result_used,
         .args_info = args_info,
         .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
+        .inline_candidate = extra.data.inline_candidate,
     });
 }
 
@@ -8985,6 +8989,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .ensure_result_used = ensure_result_used,
         .args_info = args_info,
         .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
+        .inline_candidate = extra.data.inline_candidate,
     });
 }
 /// z-dialect: `@spawn(alloc, f, args)` -> z_spawn z instruction
@@ -9063,7 +9068,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a refusal ever left the
     // call in place.
     var alloc_args: [3]Air.Inst.Ref = .{ alloc_ref, .zero_usize, .one_usize };
-    const alloc_call = try sema.analyzeCall(block, alloc_fn, sema.typeOf(alloc_fn), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &alloc_args } }, null, .call);
+    const alloc_call = try sema.analyzeCall(block, alloc_fn, sema.typeOf(alloc_fn), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &alloc_args } }, null, .call, false);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const contract = try sema.getZContract(block, src);
@@ -9161,7 +9166,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
-    } }, null, .z_call);
+    } }, null, .z_call, false);
     if (inner.toIndexAllowNone() == null) {
         return sema.fail(&ok_sub, src, "z_spawn inner call must be an instruction", .{});
     }
@@ -9371,6 +9376,7 @@ fn callBuiltin(
         .{ .resolved = .{ .src = call_src, .args = args } },
         null,
         operation,
+        false,
     );
 }
 
@@ -9576,6 +9582,10 @@ fn analyzeCall(
     args_info: CallArgsInfo,
     call_dbg_node: ?Zir.Inst.Index,
     operation: CallOperation,
+    // z-dialect: AstGen's shape verdict for a `zcall` site (false for ordinary calls and
+    // Sema-synthesized sites). The full inline decision is made below from this plus the
+    // callee/type conditions; the flag is not a decision.
+    inline_candidate: bool,
 ) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -9673,19 +9683,19 @@ fn analyzeCall(
         break :b .{ nav, file.zir.?, info.zir_body_inst, resolved_func_inst.inst, zir_info };
     } else .{ undefined, undefined, undefined, undefined, undefined };
 
-    // z-dialect: a `zcall` site in a pure tail body may merge its callee's body in place of the
-    // site. The shape half of the predicate is the body's `is_tail_zcall` bit; this half is the
-    // site's: a direct, comptime-known callee whose body exists, no `noinline` directive to
-    // contradict, and no inferred error set, whose identity is per function and whose errors the
-    // merge path does not own. The type-identity half needs the
-    // callee's UserRet, which for a generic instance only exists after the arguments are known,
-    // so it is decided further down. This boolean only authorizes *preparing* to inline: it is
-    // what lets a generic callee's comptime arguments reach `generic_inst_map` so the UserRet
-    // can be evaluated. The body-level shape (final ret operand, no live defer/errdefer) is
-    // AstGen's fact; Sema does not re-walk the body to prove it, and has no assertion for it. A
-    // wrongly set bit on a same-typed post-processing shape is caught by the denied-shape pins
-    // and the call-edge gate; the checks below are Sema's site/type half.
-    const z_inline_possible = operation == .z_call and sema.is_tail_zcall and
+    // z-dialect: a `zcall` site marked by AstGen as an inline candidate may inline its callee's
+    // body in place of the site. The candidate flag is the shape half, carried by the site's ZIR
+    // payload; this half adds the callee/type conditions: a direct, comptime-known callee whose
+    // body exists, no `noinline` directive to contradict, and no inferred error set, whose
+    // identity is per function and whose errors the inline path does not own. The type-identity
+    // half needs the callee's UserRet, which for a generic instance only exists after the
+    // arguments are known, so it is decided further down. This boolean only authorizes *preparing*
+    // to inline: it is what lets a generic callee's comptime arguments reach `generic_inst_map`
+    // so the UserRet can be evaluated. The body-level shape (final ret operand, no live
+    // defer/errdefer) is AstGen's fact; Sema does not re-walk the body to prove it, and has no
+    // assertion for it. A wrongly set flag on a same-typed post-processing shape is caught by the
+    // denied-shape pins and the call-edge gate; the checks below are Sema's site/type half.
+    const z_inline_possible = operation == .z_call and inline_candidate and
         !inline_requested and !block.isComptime() and func_val != null and
         !func_ty_info.is_noinline and !func_ty_info.is_var_args and
         !fn_zir_info.inferred_error_set and sema.fn_ret_ty_ies == null;
@@ -9907,10 +9917,11 @@ fn analyzeCall(
         };
     }
 
-    // z-dialect: the type-identity half of the pure-tail predicate. The callee and the caller
-    // must agree on the UserRet exactly: a coercion at the caller's `return` would make the site
+    // z-dialect: the type-identity half of the inline predicate. The current shape criterion is
+    // a pure tail site. The callee and the caller must agree on the UserRet exactly: a coercion
+    // at the caller's `return` would make the site
     // stop being that return's operand, and `callTailShape` would then give it a cancel guard
-    // whose cut the merge cannot preserve. `.eql` rather than "the coercion is the identity"
+    // whose cut the inline cannot preserve. `.eql` rather than "the coercion is the identity"
     // keeps the predicate free of coercion reasoning; the cost is that error-set widening
     // (`error{OOM}!T` to `anyerror!T`) and inferred sets do not inline.
     var z_inline = false;
@@ -9938,7 +9949,7 @@ fn analyzeCall(
 
         z_inline = z_callee_user_ret.eql(sema.fn_ret_ty, zcu);
         if (z_inline and z_callee_user_ret.zigTypeTag(zcu) == .error_union) {
-            // An explicit spelling can still name another function's inferred set. The merge path
+            // An explicit spelling can still name another function's inferred set. The inline path
             // analyzes the callee with `fn_ret_ty_ies = null`, so it cannot own that set's
             // resolution; keep the site on the ordinary path.
             const set = ip.errorUnionSet(z_callee_user_ret.toIntern());
@@ -10287,7 +10298,6 @@ fn analyzeCall(
     const old_func_index = sema.func_index;
     const old_fn_ret_ty = sema.fn_ret_ty;
     const old_fn_ret_ty_ies = sema.fn_ret_ty_ies;
-    const old_is_tail_zcall = sema.is_tail_zcall;
     const old_error_return_trace_index_on_fn_entry = sema.error_return_trace_index_on_fn_entry;
     defer {
         sema.inst_map.deinit(gpa);
@@ -10298,14 +10308,13 @@ fn analyzeCall(
         sema.func_index = old_func_index;
         sema.fn_ret_ty = old_fn_ret_ty;
         sema.fn_ret_ty_ies = old_fn_ret_ty_ies;
-        sema.is_tail_zcall = old_is_tail_zcall;
         sema.error_return_trace_index_on_fn_entry = old_error_return_trace_index_on_fn_entry;
     }
     sema.inst_map = .{};
     sema.for_loop_states = .empty;
     sema.code = fn_zir;
     sema.func_index = func_val.?.toIntern();
-    // z-dialect: a merged body's `ret` must hand the callee's UserRet to the merge block; the
+    // z-dialect: an inlined body's `ret` must hand the callee's UserRet to the inline block; the
     // machine return (DriveStatus) would make every user-value `ret` coerce to the wrong type.
     // `fn_ret_ty_ies` stays null on the z path: the predicate excludes inferred sets, whose
     // errors the ad-hoc set below collects only for upstream's own inline calls.
@@ -10314,7 +10323,6 @@ fn analyzeCall(
         resolved_ret_ty.errorUnionPayload(zcu),
     ) else resolved_ret_ty;
     sema.fn_ret_ty_ies = if (z_inline) null else if (fn_zir_info.inferred_error_set) &new_ies else null;
-    sema.is_tail_zcall = if (z_inline) fn_zir_info.is_tail_zcall else false;
 
     try sema.inst_map.ensureSpaceForInstructions(gpa, fn_zir_info.param_body);
     for (args, 0..) |arg, arg_idx| {
@@ -10448,8 +10456,8 @@ fn analyzeCall(
         try sema.ensureResultUsed(block, sema.typeOf(maybe_opv), call_src);
     }
 
-    // z-dialect: publish the merge to the site's consumer. Reported after the body analysis, not
-    // at the decision: a nested site inside the merged body saves and restores the flag for its
+    // z-dialect: publish the inline to the site's consumer. Reported after the body analysis, not
+    // at the decision: a nested site inside the inlined body saves and restores the flag for its
     // own call, and the value the consumer reads must be this site's, not the last nested one's.
     if (z_inline) {
         sema.z_site_inlined = true;
@@ -27076,6 +27084,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
         } },
         null,
         .@"@call",
+        false,
     );
 }
 

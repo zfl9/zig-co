@@ -1,15 +1,16 @@
-// A pure-tail `zcall` site merges its callee's body: the child frame, the parameter copies and the
-// call disappear, and the callee's suspension points become the caller's. This case pins the
-// authorized shapes and the values they produce: a leaf callee, a chain of pure-tail wrappers, a
-// call with a `defer` in an already-exited block, and the three UserRet forms (error union, large
-// aggregate, void). The `zfn-tail-inline` gate reads the pre-optimization IR and asserts that each
-// merged wrapper no longer calls its callee, while the twelve denied shapes still do.
+// A `zcall` site marked as an inline candidate inlines its callee's body: the child frame, the
+// parameter copies and the call disappear, and the callee's suspension points become the caller's.
+// The current shape criterion is a pure tail site; this case pins the authorized shapes and the
+// values they produce: a leaf callee, a chain of inline wrappers, a call with a `defer` in an
+// already-exited block, and the three UserRet forms (error union, large aggregate, void). The
+// `zfn-inline` gate reads the pre-optimization IR and asserts that each inlined wrapper no longer
+// calls its callee, while the twelve denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
 // post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
 // live plain `defer`, a live `errdefer`, a return type that differs from the callee's UserRet,
 // and the two inferred-error-set owners (callee and caller) must stay on the ordinary path.
-// None is a diagnostic; they simply do not merge.
+// None is a diagnostic; they simply do not inline.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -41,24 +42,24 @@ zfn leaf_wrapper(v: u32) u32 {
 // Denied: the identity `@as` is folded by Sema, but at the source level the return's operand is
 // the coercion node, not the site. The predicate is syntactic on purpose: it does not reason
 // about whether a given coercion is the identity, so a caller written this way keeps the call.
-zfn coerced_tail(v: u32) u32 {
+zfn coerced_site(v: u32) u32 {
     return @as(u32, zcall leaf(v));
 }
 
 // Denied: the site is followed by an arithmetic operation. The return's operand is the addition,
-// not the raw call ref; merging would have to splice the callee before the addition, which is not
-// a tail position.
+// not the raw call ref; inlining would have to splice the callee before the addition, which is not
+// the current inline-candidate shape.
 zfn add_zero(v: u32) u32 {
     return zcall leaf(v) + 0;
 }
 
 // Denied: field access is a post-processing operation. The return's operand is the field value,
 // not the call ref.
-zfn field_tail(v: u32) u32 {
+zfn field_site(v: u32) u32 {
     return (zcall big_leaf(v)).a;
 }
 
-// Denied: the callee carries `noinline`. The merge is a source-level rewrite of the caller, but
+// Denied: the callee carries `noinline`. Inlining is a source-level rewrite of the caller, but
 // honoring the callee's directive is the point of the boundary; the site stays a call.
 noinline zfn noinline_leaf(v: u32) u32 {
     @yield();
@@ -80,7 +81,7 @@ zfn top(v: u32) u32 {
 zfn exited_defer(v: u32) u32 {
     {
         // The block exits before the site, so this defer is not in the site's live set and must not
-        // block the merge. It still runs at the block's own exit.
+        // block the inline. It still runs at the block's own exit.
         defer exited_defer_ran += 1;
     }
     return zcall leaf(v);
@@ -112,17 +113,17 @@ zfn opt_leaf(v: u32) ?u32 {
 // Denied: `try` inserts an error check and an error-path return after the site. The outer return's
 // operand is the try block, not the call ref; AstGen also records the error-path return with a null
 // operand, so the site cannot be the body's final ret operand either.
-zfn try_tail(v: u32) error{OOM}!u32 {
+zfn try_site(v: u32) error{OOM}!u32 {
     return try zcall eu_leaf(v);
 }
 
 // Denied: `catch` wraps the site in a block; the return's operand is the block result.
-zfn catch_tail(v: u32) u32 {
+zfn catch_site(v: u32) u32 {
     return zcall eu_leaf(v) catch 0;
 }
 
 // Denied: `orelse` is the optional analogue of `catch`; the return's operand is the block result.
-zfn orelse_tail(v: u32) u32 {
+zfn orelse_site(v: u32) u32 {
     return zcall opt_leaf(v) orelse 0;
 }
 
@@ -168,14 +169,14 @@ zfn void_wrapper(v: u32) void {
 
 // Denied: the errdefer is live at the site. The callee's UserRet matches, so this is exactly the
 // shape that would become observable if the errdefer half of the predicate were dropped: on a
-// cancel-driven error return the merged body would run the errdefer, while the ordinary path's
+// cancel-driven error return the inlined body would run the errdefer, while the ordinary path's
 // cancel guard cuts before it.
 zfn live_errdefer(v: u32) error{OOM}!u32 {
     errdefer errdefer_ran = true;
     return zcall eu_leaf(v);
 }
 
-// Denied: the callee's inferred error set is per function, and the merge path cannot own its
+// Denied: the callee's inferred error set is per function, and the inline path cannot own its
 // resolution.
 zfn ies_leaf(v: u32) !u32 {
     @yield();
@@ -187,13 +188,13 @@ zfn ies_wrapper(v: u32) !u32 {
     return zcall ies_leaf(v);
 }
 
-// Denied: the caller itself has an active inferred error set, so the merged body would analyze
+// Denied: the caller itself has an active inferred error set, so the inlined body would analyze
 // under the caller's set ownership.
 zfn ies_caller(v: u32) !u32 {
     return zcall eu_leaf(v);
 }
 
-// Denied: `error{OOM}!u32` widens to `anyerror!u32` at the wrapper's return. A merge would make
+// Denied: `error{OOM}!u32` widens to `anyerror!u32` at the wrapper's return. Inlining would make
 // the site stop being the return's operand, so the type identity is a precondition, not a
 // convenience.
 zfn widening_leaf(v: u32) error{OOM}!u32 {
@@ -218,14 +219,14 @@ zfn run(v: u32) u32 {
     const m = zcall ies_wrapper(v) catch 0;
     const n = zcall ies_caller(v) catch 0;
     const h = zcall generic_wrapper(v);
-    const i = zcall coerced_tail(v);
+    const i = zcall coerced_site(v);
     const j = zcall noinline_wrapper(v);
     const k = zcall method_wrapper(.{ .base = v }, v);
     const o = zcall add_zero(v);
-    const p = zcall field_tail(v);
-    const q = zcall try_tail(v) catch 0;
-    const r = zcall catch_tail(v);
-    const s = zcall orelse_tail(v);
+    const p = zcall field_site(v);
+    const q = zcall try_site(v) catch 0;
+    const r = zcall catch_site(v);
+    const s = zcall orelse_site(v);
     zcall void_wrapper(v);
     return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
         o + p + q + r + s;

@@ -1363,6 +1363,10 @@ const Writer = struct {
         if (extra.data.flags.ensure_result_used) {
             try stream.writeAll("nodiscard ");
         }
+        switch (kind) {
+            .z_direct, .z_field => if (extra.data.inline_candidate) try stream.writeAll("inline_candidate "),
+            .direct, .field => {},
+        }
         try stream.print(".{s}, ", .{@tagName(@as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)))});
         switch (kind) {
             .direct, .z_direct => try self.writeInstRef(stream, extra.data.callee),

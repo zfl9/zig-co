@@ -2907,9 +2907,6 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     defer inner_block.instructions.deinit(gpa);
 
     const fn_info = sema.code.getFnInfo(func.zirBodyInstUnordered(ip).resolve(ip) orelse return error.AnalysisFail);
-    // z-dialect: the pure-tail fact belongs to the body, not to the instance. It decides whether a
-    // site may merge its callee, and is read while this body's ZIR is current.
-    sema.is_tail_zcall = fn_info.is_tail_zcall;
 
     // Here we are performing "runtime semantic analysis" for a function body, which means
     // we must map the parameter ZIR instructions to `arg` AIR instructions.

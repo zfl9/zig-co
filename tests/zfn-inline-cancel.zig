@@ -1,13 +1,13 @@
-// Cancellation crosses a merged pure-tail body unchanged: the suspension point is the callee's,
-// the guard that cuts the caller's tail is the site's (now inside the merged body), and the drive
-// tail still turns a set flag into `.canceled`. This case pins three shapes:
-//   * a leaf callee in a pure-tail wrapper, where the leaf observes `@task().canceling` after its
+// Cancellation crosses an inlined body unchanged: the suspension point is the callee's, the
+// guard that cuts the caller's tail is the site's (now inside the inlined body), and the drive tail
+// still turns a set flag into `.canceled`. This case pins three shapes:
+//   * a leaf callee in an inline wrapper, where the leaf observes `@task().canceling` after its
 //     yield and reports it through a global;
-//   * a compositor callee with two sites, where the first site's guard must cut the whole merged
+//   * a compositor callee with two sites, where the first site's guard must cut the whole inlined
 //     tail (the side effect between the sites must not run);
-//   * a site with a live `errdefer`, which is denied the merge: its guard is what keeps the errdefer
+//   * a site with a live `errdefer`, which is denied the inline: its guard is what keeps the errdefer
 //     from running on the cancel path, and the error the canceled leaf returns must stay dead.
-// The `zfn-tail-inline` gate reads the pre-optimization IR: the first two wrappers must not call
+// The `zfn-inline` gate reads the pre-optimization IR: the first two wrappers must not call
 // their callees, and the denied site must.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
@@ -47,7 +47,7 @@ zfn comp_leaf(v: u32) u32 {
 zfn comp(v: u32) u32 {
     const a = zcall comp_leaf(v);
     // Between the two sites: the first site's done-path guard owns this statement when the task is
-    // canceling, and the merged body must not run it.
+    // canceling, and the inlined body must not run it.
     comp_after_first += 1;
     const b = zcall comp_leaf(a);
     return a + b;

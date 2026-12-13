@@ -92,6 +92,8 @@ pub fn extraData(code: Zir, comptime T: type, index: usize) ExtraData(T) {
             Ast.Node.OptionalOffset,
             => @enumFromInt(@as(i32, @bitCast(code.extra[i]))),
 
+            bool => code.extra[i] != 0,
+
             Inst.Call.Flags,
             Inst.BuiltinCall.Flags,
             Inst.SwitchBlock.Bits,
@@ -1120,13 +1122,14 @@ pub const Inst = struct {
         z_yield,
         /// `zcall callee(args)`: the in-frame zcall instruction, callee written directly.
         /// Uses the `pl_node` union field with payload `ZCall`, which carries the site's cancel
-        /// cleanup range (flags.packed_modifier is always auto). The AST node is the zcall wrapper
-        /// node.
+        /// cleanup range and inline-candidate shape flag (flags.packed_modifier is always auto).
+        /// The AST node is the zcall wrapper node.
         z_call,
         /// `zcall obj.field(args)`: the in-frame zcall instruction reached through field syntax.
         /// Uses the `pl_node` union field with payload `ZFieldCall`, which carries the receiver's
-        /// address and the site's cancel cleanup range. Only Sema can tell a namespace-qualified
-        /// function from a method, so AstGen can not choose a direct `.z_call` payload here.
+        /// address, the site's cancel cleanup range, and the inline-candidate shape flag. Only Sema
+        /// can tell a namespace-qualified function from a method, so AstGen can not choose a direct
+        /// `.z_call` payload here.
         z_field_call,
         /// `@spawn(alloc, f, args)`: the task creation instruction.
         /// Uses the `pl_node` union field with payload `ZSpawn`.
@@ -2750,15 +2753,7 @@ pub const Inst = struct {
             /// z-dialect: the zfn bit (AstGen sets it from fn_proto's main_token;
             /// Sema uses it to recognize coroutine functions and emit the z primitive instructions).
             is_zfn: bool,
-            /// z-dialect: this body is a pure tail body: its only suspension-class z element is
-            /// one source `zcall` site, that site is the operand of the body's final `ret`, and
-            /// the site has no live plain defer and no live errdefer. Sema reads the bit when it
-            /// reaches the site: a matching shape authorizes merging the callee body in place of
-            /// the `z_call`. The bit describes the source body; the
-            /// per-site type identity check stays in Sema, because a generic instance's UserRet
-            /// is only known once the instance is instantiated.
-            is_tail_zcall: bool,
-            _: u21 = undefined,
+            _: u22 = undefined,
         };
     };
 
@@ -3250,10 +3245,12 @@ pub const Inst = struct {
     };
 
     /// z-dialect: payload of `.z_call`. Same flag and argument layout as `Call`, with the site's
-    /// cancel cleanup range at a fixed place ahead of the argument starts. The range is a clone of
-    /// the live plain defers at the site (errdefers excluded), appended to `extra` by AstGen;
-    /// `len == 0` means the site had no live plain defer, and `index` is then meaningless.
-    /// A separate payload, not two more fields on `Call`: ordinary calls never carry a cleanup.
+    /// cancel cleanup range and inline-candidate shape flag at a fixed place ahead of the argument
+    /// starts. The range is a clone of the live plain defers at the site (errdefers excluded),
+    /// appended to `extra` by AstGen; `len == 0` means the site had no live plain defer, and
+    /// `index` is then meaningless.
+    /// A separate payload, not two more fields on `Call`: ordinary calls never carry a cleanup or
+    /// an inline candidate.
     /// The implicit argument starts follow this struct exactly as they follow `Call`.
     pub const ZCall = struct {
         // Note: Flags *must* come first so that unusedResultExpr
@@ -3262,10 +3259,18 @@ pub const Inst = struct {
         callee: Ref,
         cleanup_index: u32,
         cleanup_len: u32,
+        /// z-dialect: AstGen's shape verdict for this site, not the full inline decision. The
+        /// current shape criterion is a pure tail site: one suspension-class z element in the
+        /// body, this site is the final `ret` operand, and the site has no live plain defer or
+        /// errdefer. Sema adds the callee/type conditions (UserRet identity, declaration
+        /// boundaries) and decides whether to inline. AstGen writes the flag only when
+        /// `cleanup_len == 0`; a true flag therefore never accompanies a cleanup range.
+        inline_candidate: bool,
     };
 
     /// z-dialect: payload of `.z_field_call`. Same shape as `FieldCall` with the cancel cleanup
-    /// range appended, for the same reason and with the same `len == 0` meaning as `ZCall`.
+    /// range and inline-candidate shape flag appended, for the same reason and with the same
+    /// `len == 0` meaning as `ZCall`.
     pub const ZFieldCall = struct {
         // Note: Flags *must* come first so that unusedResultExpr
         // can find it when it goes to modify them.
@@ -3275,6 +3280,8 @@ pub const Inst = struct {
         field_name_start: NullTerminatedString,
         cleanup_index: u32,
         cleanup_len: u32,
+        /// z-dialect: same meaning as `ZCall.inline_candidate`.
+        inline_candidate: bool,
     };
 
     /// There is a body of instructions at `extra[body_index..][0..body_len]`.
@@ -5163,9 +5170,6 @@ pub const FnInfo = struct {
     ret_ty_is_generic: bool,
     total_params_len: u32,
     inferred_error_set: bool,
-    /// `is_tail_zcall` of `FuncFancy.Bits`; false for the `func` / `func_inferred` encodings, which
-    /// cannot carry z-dialect functions.
-    is_tail_zcall: bool,
 };
 
 pub fn getParamBody(zir: Zir, fn_inst: Inst.Index) []const Zir.Inst.Index {
@@ -5216,7 +5220,6 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
         ret_ty_body: []const Inst.Index,
         ret_ty_is_generic: bool,
         ies: bool,
-        is_tail_zcall: bool,
     } = switch (tags[@intFromEnum(fn_inst)]) {
         .func, .func_inferred => |tag| blk: {
             const inst_data = datas[@intFromEnum(fn_inst)].pl_node;
@@ -5250,7 +5253,6 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
                 .body = body,
                 .ret_ty_is_generic = extra.data.ret_ty.is_generic,
                 .ies = tag == .func_inferred,
-                .is_tail_zcall = false,
             };
         },
         .func_fancy => blk: {
@@ -5289,7 +5291,6 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
                 .body = body,
                 .ret_ty_is_generic = extra.data.bits.ret_ty_is_generic,
                 .ies = extra.data.bits.is_inferred_error,
-                .is_tail_zcall = extra.data.bits.is_tail_zcall,
             };
         },
         else => unreachable,
@@ -5313,7 +5314,6 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
         .total_params_len = total_params_len,
         .ret_ty_is_generic = info.ret_ty_is_generic,
         .inferred_error_set = info.ies,
-        .is_tail_zcall = info.is_tail_zcall,
     };
 }
 

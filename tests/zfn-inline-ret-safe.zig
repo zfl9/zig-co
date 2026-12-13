@@ -1,10 +1,10 @@
-// A pure-tail merge moves the result store to the caller's `return`: the callee's `return
-// undefined` becomes the merged block's value, and the wrapper's `@setRuntimeSafety(false)` decides
+// Inlining moves the result store to the caller's `return`: the callee's `return
+// undefined` becomes the inline block's value, and the wrapper's `@setRuntimeSafety(false)` decides
 // whether that value is filled with `0xaa`. The callee's safety-on return no longer owns a store,
 // so the poison the wrapper's result location held before the call survives.
 //
-// This is the one observable shading of the merge on an `undefined` value; defined values are
-// unaffected. The non-merged twin is `tests/zfn-ret-safe-fill.zig`: there the callee's own `ret`
+// This is the one observable shading of inlining on an `undefined` value; defined values are
+// unaffected. The non-inlined twin is `tests/zfn-ret-safe-fill.zig`: there the callee's own `ret`
 // owns the store, so its safety scope fills the slot even when the caller is safety-off.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
