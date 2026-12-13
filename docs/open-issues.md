@@ -7,17 +7,18 @@
 
 ## 1. 当前 open 条目
 
-### 纯尾 `zcall` 的 const 别名绕过“站点之后无用户操作”检查
+### 纯尾 `zcall` 的 const 别名绕过“站点到最终 `ret` 的指令区间”检查
 
 **优先级：最高（正确性回归，先于其他优化与功能项）。** 这不是漏省：取消路径上本应被站点 guard
-切断的用户代码，在 `const` 别名形状下会继续执行，产生可观察副作用。
+切断的 call tail，在 `const` 别名形状下会继续执行，产生语言可见行为。判据的规范表述见
+`z-spec.md` §5.2；本条记录的是 AstGen 只比较最终 `ret` 的 ref、没有做 AstGen 指令区间检查的实现缺口。
 
 **当前状态：** 已用临时 probe 复现，尚未修复、尚未转成正式测试。触发形状是：
 
 ```zig
 zfn inlined(v: u32) u32 {
     const r = zcall leaf(v);   // leaf 是普通 leaf；这里被内联
-    observed = r;              // 站点之后的用户操作（store）
+    observed = r;              // 站点之后的 caller-authored store
     return r;                  // 最终 ret 的操作数仍是同一个 zcall ref
 }
 
@@ -48,27 +49,30 @@ zfn denied(v: u32) u32 {
 
 这不是 `const` 本身的问题：`const r = zcall f(); return r;`（中间没有其他操作）是合法的纯尾别名，
 内联正确；probe 也确认它没有 child call。问题只在于“别名让最终 `ret` 的 ref 与站点相同”之后，
-**没有证明站点到 `ret` 之间没有用户操作**。
+**没有证明站点到 `ret` 的指令区间里没有 caller-authored 指令**。
 
-**候选修法（推荐：AstGen 在 `fnDeclInner` 做位置证明）：**
+**候选修法（推荐：AstGen 在 `fnDeclInner` 做指令区间检查）：**
 
 1. `ZFnScope` 增加 `final_ret_inst: ?Zir.Inst.Index`；`addRet`（`.ret_node` 与 `.ret_load` 两条）
    在生成 ret 指令后记录它的 index；隐式 ret 置空。`final_ret_operand` 继续保留。
 2. `fnDeclInner` 在现有候选比较之后，要求 `inline_site` 与 `final_ret_inst` 都在当前函数体的
    **同一顶层指令列表**里；找不到就保守拒绝（分支/子 body 的站点不在当前形状）。
-3. 扫描站点 index 与 `final_ret_inst` 之间的指令，只允许不落用户代码的簿记：
+3. 扫描站点 index 与 `final_ret_inst` 之间的指令，只允许 compiler-generated 指令：
    `dbg_stmt`／`dbg_var_*`、`save_err_ret_index`、`restore_err_ret_index_unconditional`／
    `restore_err_ret_index_fn_entry`、`validate_const` 等在合法纯尾别名正例里会出现的记录。
-   任何 store、call、运算、容器、分支、挂起点、defer/errdefer、`observed = r` 之类一律拒绝。
-   白名单必须由正例测试钉住，不要凭直觉把某条用户操作放进去。
+   任何 store、load、call、运算、容器、分支、挂起点、defer/errdefer、`observed = r` 之类
+   caller-authored 指令一律拒绝。允许集合必须由正例测试钉住，不要凭直觉把某条 caller-authored
+   指令放进去。
 4. 负例 `const r = zcall f(); observed = r; return r;` 必须不置 `inline_candidate`；正例
    `const r = zcall f(); return r;` 与直接 `return zcall f();` 必须继续内联。
-5. 备选是统计站点 ref 的所有使用（只允许 ret 与上述簿记），而不是位置扫描；位置扫描更简单，
-   也顺带覆盖“站点之后有一条不读 r 的用户操作”的形状。不要选择“拒绝所有 const 别名”：
+5. 备选是统计站点 ref 的所有使用（只允许 ret 与上述 compiler-generated 指令），而不是指令区间
+   扫描；指令区间扫描更简单，也顺带覆盖“站点之后有一条不读 r 的 caller-authored 指令”的形状。
+   不要选择“拒绝所有 const 别名”：
    那会丢掉安全且常见的纯尾别名，而且没有解决其他别名形式。
 
 **为什么不是 Sema 兜底：** `inline_candidate` 是 Sema 的输入；Sema 拿到 AIR 时站点已经被合并，
-再检查“站点后是否有操作”需要复算 AstGen 的源码形状。应在 AstGen 的候选检查里补这条位置证明，
+再检查“站点后是否有 caller-authored 指令”需要复算 AstGen 的指令区间。应在 AstGen 的候选检查里
+补这条指令区间检查，
 Sema 继续只负责 callee/type 条件。
 
 **验收：**
@@ -443,6 +447,9 @@ spawn 点报错。
 
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
+**判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
+lowering 的保守漏省，不改变源码判据。**
+
 **优先级：低（纯 lowering 的漏省；不影响正确性，排在 `frame.params` 与 loop switch 两条候选之后）。**
 
 **当前状态：** 外层站点内联一个 callee 后，callee body 里若还留下一个未内联的尾 `zcall`，这个内层
@@ -454,8 +461,8 @@ spawn 点报错。
   + `z_cond_br`；guard 保留。
 - `-OReleaseFast -fstrip`：inline block 被摊平，`outer` 的内层站点直接汇入外层 `ret`；guard 消失。
 
-语义上这条 guard 的 cut 是空的：内层站点的 done 路只到 inline merge，随后是外层的纯返回；没有
-用户代码、结果读或 cleanup。所以这是漏省，不是正确性缺口。**当前没有 pin**，因为改前 IR 是反例。
+语义上这条 guard 的取消切断是空的：内层站点的 done 路只到 inline merge，随后是外层的纯返回；没有
+caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正确性缺口。**当前没有 pin**，因为改前 IR 是反例。
 
 **机理：两道门叠在一起。**
 
@@ -499,14 +506,14 @@ spawn 点报错。
 
 - 新 pin：上面的 `outer -> zcall mid -> zcall noinline leaf` 形状，在物化 inline block 的 Debug
   IR 里，内层站点**没有** `task.canceling` load；另加一个控制形状，让 inline merge 之后的父
-  continuation 有用户操作（例如内联内容之后再计算/读结果），控制形状必须保留 guard。可以扩展现有
+  continuation 有 caller-authored 指令（例如内联内容之后再计算/读结果），控制形状必须保留 guard。可以扩展现有
   `check-zcall-tail-cancel.py` 的 `EXPECT`，或另开一个只读 IR 的门；门必须能区分“内层站点没有
   guard”和“别的 cancel 读”。
-- 运行期取消用例：取消落在内层站点，任务终态 `.canceled`，内层站点之后的用户代码不执行；与未
+- 运行期取消用例：取消落在内层站点，任务终态 `.canceled`，内层站点之后的 caller-authored 指令不执行；与未
   内联 twin 的 `frame-bytes` 读数一致（本条只删 `load(bool)` + `z_cond_br`，不改帧字节）。
 - 全量 `run-tests`/`run-reject`/`run-unit`/`gates`，以及 `zcall-inline`、`zcall-tail-cancel`、
   `zcall-frame-transfer`、`zcall-pc-store`；ReleaseFast/Small 的定向用例。
-- 反例必须保留：普通 `.value_container`（loop/block 容器）、父 continuation 有用户代码、内层站点
+- 反例必须保留：普通 `.value_container`（loop/block 容器）、父 continuation 有 caller-authored 指令、内层站点
   有 cleanup、`br` 不是终止成员，都不能省 guard。
 
 **取舍：** 收益是每个嵌套尾站点少一次 `canceling` load 与一条条件分支，不减少帧、参数或调用层数；

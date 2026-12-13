@@ -539,6 +539,15 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
   不受限，可以含 `@spawn`／`@resume`／`@cancel`／`@task`（它们不是挂起类元素）。AstGen 在
   `fnDeclInner` 收尾时算出这组形状事实，并把“本站点是 inline 候选”写进站点的 `ZCall`／`ZFieldCall`
   payload 字段 `inline_candidate`；这里没有函数级 bit。检测仍需要整个 body，落点仍是站点。
+
+  “操作数本身”是 **AstGen 指令区间**条件，不是 ZIR ref 相等：在同一函数体的**顶层指令序列**中，
+  站点指令之后到最终 `ret` 指令之前，除 compiler-generated 指令（`dbg_*`、
+  `restore_err_ret_index_*`、`validate_const` 等）外，不得出现任何 **caller-authored 指令**——
+  为 caller 源码操作生成的 store、load、call、算术、分支、容器、挂起点、defer/errdefer 都算。
+  这个条件比“运行时确实有语言可见效果”更强、更保守：AstGen 不做效果分析或 DCE，不判断一段
+  caller 代码是否真会被执行；它只用结构位置保证站点的 call tail 里没有 caller-authored 指令。
+  `const r = zcall f(); observed = r; return r;` 的最终 `ret` 虽然解析到同一个 `zcall` ref，
+  中间仍有 caller-authored store，不满足本条；AstGen 必须检查这段指令区间，不能只比较 ref。
 - **类型与可行性（Sema）**：Sema 在 `zirZCall`／`zirZFieldCall` 读出 `inline_candidate`，`analyzeCall`
   再检查 callee 是 comptime 已知的直接调用（含方法语法；receiver 是普通实参）、不是 `noinline`、不是
   变参、callee 的 UserRet 不含推断错误集（包括显式拼写指向另一个函数的推断集），且 caller 自身没有
@@ -554,7 +563,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 因此内联删掉站点 guard 与不内联时 pass 省掉该 guard 可观察等价：callee body 内部的站点、guard 与
 cleanup 原样保留；被删的是 caller 在站点上的 guard/cleanup 宿主，切断的目标从“callee 的 `ret` +
 caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。body 内部的切断点、顺序与 cleanup 集合不变，
-只是出口从 callee 的 `ret` 变成内联体的 `ret`。这也是判据要求站点之后无用户代码/结果读/cleanup，
+只是出口从 callee 的 `ret` 变成内联体的 `ret`。这也是判据要求站点之后无 caller-authored 指令/结果读/cleanup，
 而不是只要求 callee 可内联的原因：站点 guard 的唯一职责就是 cancel 时切断站点后的 caller 代码并
 运行 cleanup；continuation 不是纯 return 时，删掉站点 guard 会让它在 canceling 下继续执行。
 
@@ -607,7 +616,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
    结果由 callee 直写而本帧不读它）时，省略 canceling 检查与执行检查后的路可观察等价，终态翻译仍由
    drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。其余站点不得省略。
-   切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的用户代码）见本节之后的“取消切断边界”小节，
+   切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的 caller 代码）见本节之后的“取消切断边界”小节，
    那里也是“被切断的尾巴”这个词的定义。
    **且不再发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
    frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上写过那个位置，
@@ -643,7 +652,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      `|err|` 捕获）；有捕获时也没有绑定值，且不应在 cancel 上伪造一个 error。
    - **caller 的 post-call defer 不兜底**：`const res = zcall f(); defer res.free();` 的 defer
      在站点**之后**注册，不在站点 cleanup 的 live set（cleanup 取站点处 scope 链的快照）；
-     站点 cancel 时 guard 直接 cut，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
+     站点 cancel 时 guard 直接切断站点之后的 tail，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
      资源，defer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
 
 #### 取消切断边界（`zcall` 站点级，属 §5.5）
@@ -657,7 +666,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    yield 是**交出控制权**，不是一次可被取消的等待。
 2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
    “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 的「资源所有权陷阱」条）。
-3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。
+3. **切断时唯一执行的 caller 代码是该站点的 cleanup body**（plain `defer` 的 live set）。
    **“live set”的边界就是 `defer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的 plain `defer`
    已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
    它从未注册，不执行。两个方向都已钉：`tests/cancel-defer-unwind.zig`（`d1` 在调用前 ⇒ 跑、
