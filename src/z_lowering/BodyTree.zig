@@ -74,6 +74,23 @@ pub const BodyKind = enum {
             else => abortCompilation("body kind {s} has no body container token", .{@tagName(self)}),
         };
     }
+
+    /// Whether a cold branch marker may stand at this body's entry label. The marker is emitted at
+    /// the label's entry, so the block must be entered only by the cold edge: a per-occurrence child
+    /// body qualifies, while the function body, a block/loop/inline body or a shared
+    /// continuation/join/done label is also entered by the normal path. A switch case body is
+    /// per-occurrence even when the switch itself sits in a labeled loop: its label is the dispatch
+    /// target the cold prong names.
+    ///
+    /// The switch is exhaustive, so a new `BodyKind` has to choose a side instead of silently
+    /// reaching the emitter's assertion. The emitter asks this predicate rather than restating the
+    /// list.
+    pub fn isColdLabelTarget(self: BodyKind) bool {
+        return switch (self) {
+            .then_body, .else_body, .try_body, .cleanup_body, .case_body, .switch_else_body => true,
+            .main, .block_body, .loop_body, .inline_body => false,
+        };
+    }
 };
 
 /// The second identifier a body's kind may need: a switch case body is keyed by its case index.

@@ -167,16 +167,13 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
     return self.plan.body_label_of.items[body_id];
 }
 
-/// A cold marker is emitted at its target label's entry, so that block must be entered only by
-/// the cold edge. The pass attaches `.cold` only to per-occurrence child bodies; a loop body's
-/// head would re-run the marker on every iteration, and a shared continuation/join/done label
-/// would mark a block the normal path also enters. A switch case body is per-occurrence even when
-/// the switch itself sits in a labeled loop: its label is the dispatch target the cold prong names.
+/// A cold marker is emitted at its target label's entry, so that block must be entered only by the
+/// cold edge. `BodyKind.isColdLabelTarget` owns the per-occurrence classification; this is the
+/// emitter's re-read of the kind it is about to mark.
 fn assertColdLabelTarget(self: *const Emitter, body_id: u32) void {
     const kind = self.body_tree.bodyKind(body_id);
     alwaysAssert(
-        kind == .then_body or kind == .else_body or kind == .try_body or kind == .cleanup_body or
-            kind == .case_body or kind == .switch_else_body,
+        kind.isColdLabelTarget(),
         "cold marker target is not a per-occurrence body: body={d} kind={s}",
         .{ body_id, @tagName(kind) },
     );
