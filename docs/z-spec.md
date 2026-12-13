@@ -46,6 +46,11 @@ zfn name(params) T { body }
   - **leaf**：含 `@yield`（无 `zcall`/`zfor`）
   - **混用 zcall/zfor 与 @yield → 编译错**
   - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
+  - 分类与混用判定都读**源码形状**（AstGen 的 ZIR 扫描），Sema 的 comptime 裁剪在其后：
+    `if (false) @yield();` 仍通过 leaf 判定（`zcall`／`zfor` 同理通过 compositor 判定），但进入
+    lowering 的 AIR 可以没有任何挂起点；这样的 body 仍按 zfn 布局并正常驱动（`pc` 槽只写入 0、
+    入口 dispatch 只有 entry case、无 child 槽）。两个 comptime 死分支分别写 `@yield` 与 `zcall`
+    也仍然算混用。
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
 - **`zcall` 的站点内联（当前形状判据：纯尾；判据，不是诊断）**：body 的挂起类 z 元素恰好一条源码
