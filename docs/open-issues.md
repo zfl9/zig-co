@@ -367,6 +367,79 @@ spawn 点报错。
 （值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
 能抽得出来。
 
+### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
+
+**优先级：低（纯 lowering 的漏省；不影响正确性，排在 `frame.params` 与 loop switch 两条候选之后）。**
+
+**当前状态：** 外层站点内联一个 callee 后，callee body 里若还留下一个未内联的尾 `zcall`，这个内层
+站点的 cancel guard 仍然是保守保留的。临时 probe（指纹 `55c6184e`）用
+`outer -> zcall mid -> zcall noinline leaf`：`mid` 是纯尾体、`leaf` 是 `noinline zfn`，所以
+`mid` 被 `outer` 内联、`leaf` 的内层站点留在 inline body 里。`--verbose-air` 下：
+
+- Debug 与 `-OReleaseFast`（未 strip）：`outer` 的内层站点后面有 `load(bool)`（`task.canceling`）
+  + `z_cond_br`；guard 保留。
+- `-OReleaseFast -fstrip`：inline block 被摊平，`outer` 的内层站点直接汇入外层 `ret`；guard 消失。
+
+语义上这条 guard 的 cut 是空的：内层站点的 done 路只到 inline merge，随后是外层的纯返回；没有
+用户代码、结果读或 cleanup。所以这是漏省，不是正确性缺口。**当前没有 pin**，因为改前 IR 是反例。
+
+**机理：两道门叠在一起。**
+
+1. 内层站点的结果读者是到 inline merge 的 `br`。按 `collectCallResults` 的单读者规则，它落
+   `CallResultTarget.value_container`；`callTailShape` 对 `.value_container` 直接返回 null，所以
+   `collectCallTails` 在第一道门就跳过。这里是内联 merge 的值容器，不是普通 block/loop 的容器；
+   把 `.value_container` 一律放开会把所有容器尾都变成候选，不能这么做。
+2. 即使把第一道门放开，`callContinuationIsPureReturn` 仍在**站点所属的 body**里扫 continuation：
+   它只接受 `ret`/`ret_safe`/`ret_load` 以及不落代码的记录，遇到指向 inline merge 的 `br` 仍然
+   返回 false。inline block 被摊平时没有这条 `br`，所以第二道门不触发；物化时它一直在。
+
+**候选实现（推荐：受限的 inline-merge continuation，而不是无条件看穿 `br`）：**
+
+1. **BodyTree 暴露 inline merge 关系。** 给 `BodyTree` 加只读访问器，返回一个 body 的 owner
+   （inline body 的 owner 是 `dbg_inline_block`/`block` 的 AIR 指令）和父 body；或在现有
+   `bodyKind` 旁边加 `inlineOwner(body_id)`。只允许沿着 inline body 的 owner 向上走，不能把任意
+   block/loop 的 `br` 当 inline merge。这里有一个实现前必须确认的点：`resolveAnalyzedBlock` 在
+   `need_debug_scope == false` 且多返回值时可能把 inline block 物化成普通 `.block`，而
+   `BodyTree` 按 owner tag 会把它记成 `.block_body`，与源码 block 无法区分；要么给内联块保留一个
+   独立标记（AIR payload 或 BodyTree 的 inline 归属表），要么先只支持 `.dbg_inline_block`
+   （`.inline_body`），不要把普通 `.block_body` 放进来。
+2. **给 `CallTailShape` 增加一种受限形状**，例如 `inline_merge_then_pure_exit`，携带 inline owner。
+   `callTailShape` 只在 `value_container` 的容器等于该站点的 owner、且父 continuation 通过下面的
+   递归检查时返回它；普通 `.value_container` 仍然 null。这样 `targetAcceptsCalleeResult` 的类型
+   检查、`store_filled` 等既有语义不变，只是把“内联 merge 的值容器”从拒绝面里开一个口。
+3. **把 continuation 检查改成携带“当前值”的递归**，而不是只扫描一个 body：
+   - 从站点之后扫当前 body；允许不落代码的记录；
+   - 若遇到终止成员 `br`，且目标是当前 body 的 inline owner，则在父 body 中从 owner 之后
+     继续扫，携带 owner 这个值；
+   - 父 body 只接受 `ret`/`ret_safe`（操作数正是携带的值），或下一个 inline-merge `br`（继续递归）；
+     遇到 store、call、算术、结果读、普通容器、`z_yield`、`z_call`、cleanup 等一律拒绝；
+   - `br` 必须是该 body 的终止成员；用 body 嵌套深度/访问集防环（body tree 本身 parent-first，
+     深度有上限）。
+4. **保留既有 veto**：站点有 cleanup child 时 `collectCallTails` 仍然直接跳过；内层站点自己的
+   `callTailShape` 仍必须成立（例如 `store_then_ret_load` 的 store 仍要 `store_filled`）。
+5. **不要选“把 inline block 提前摊平”**：那会丢 `.dbg_inline_block` 的 debug scope，等于为了
+   lowering 的省列改 Sema 的调试信息；也不要把内层站点的结果改写成外层结果指针，那会动 inline
+   merge 的投递、coercion 与 safety 归属，收益不值得。
+
+**验收：**
+
+- 新 pin：上面的 `outer -> zcall mid -> zcall noinline leaf` 形状，在物化 inline block 的 Debug
+  IR 里，内层站点**没有** `task.canceling` load；另加一个控制形状，让 inline merge 之后的父
+  continuation 有用户操作（例如内联内容之后再计算/读结果），控制形状必须保留 guard。可以扩展现有
+  `check-zcall-tail-cancel.py` 的 `EXPECT`，或另开一个只读 IR 的门；门必须能区分“内层站点没有
+  guard”和“别的 cancel 读”。
+- 运行期取消用例：取消落在内层站点，任务终态 `.canceled`，内层站点之后的用户代码不执行；与未
+  内联 twin 的 `frame-bytes` 读数一致（本条只删 `load(bool)` + `z_cond_br`，不改帧字节）。
+- 全量 `run-tests`/`run-reject`/`run-unit`/`gates`，以及 `zcall-inline`、`zcall-tail-cancel`、
+  `zcall-frame-transfer`、`zcall-pc-store`；ReleaseFast/Small 的定向用例。
+- 反例必须保留：普通 `.value_container`（loop/block 容器）、父 continuation 有用户代码、内层站点
+  有 cleanup、`br` 不是终止成员，都不能省 guard。
+
+**取舍：** 收益是每个嵌套尾站点少一次 `canceling` load 与一条条件分支，不减少帧、参数或调用层数；
+实现要在 `PlanTables` 里加一条跨 body 的受限递归与一个 `CallTailShape` 变体，复杂度高于一条
+`br` 分支。重开判据：真实语料出现“内联 compositor 的尾站点”且 IR/尺寸读数值得，或以后把
+`CallTailShape` 扩成跨 body 的尾证书；否则保持保守，guard 不影响正确性。
+
 ### loop switch re-dispatch 的直接分发（候选）
 
 **优先级：稍低（低于 `frame.params` 两条候选）。** 收益只在 loop switch 的 `continue` 重派发路径；先保留现有 `store_filled`／零位捷径。
