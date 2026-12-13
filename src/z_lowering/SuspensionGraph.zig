@@ -1534,6 +1534,29 @@ test "a cleanup read is a crossing even though no resume reaches it" {
     }
 }
 
+test "a reachable cleanup read is separated by the cancel edge" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 resume, and 1 also branches to 3, the cleanup entry. Node 3 defines
+    // a value that node 4 reads in the same cleanup. The cancel edge is what puts 3 and 4 on the
+    // far side of the site's suspension; without it the read would only be the unreachable fallback
+    // the previous test pins.
+    const edges = [_]u32{ 1, 2, 3, 4 };
+    const offsets = [_]u32{ 0, 1, 3, 3, 4, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(isBitSet(fixture.graph.resume_reachable, 3));
+    try std.testing.expect(isBitSet(fixture.graph.resume_reachable, 4));
+    const spanning = fixture.graph.classifyCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4));
+    try std.testing.expect(spanning.reachable);
+    try std.testing.expectEqual(SuspendCrossing.forward, spanning.crossing);
+    try std.testing.expect(fixture.graph.crossesSuspend(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)));
+    // The cleanup-local definition is already on the far side. The host's bit must not become a new
+    // boundary between that definition and its reader in the same cleanup.
+    try std.testing.expect(!fixture.graph.crossesSuspend(&fixture.pos_of, @enumFromInt(3), @enumFromInt(4)));
+}
+
 test "a witness suspension at or after the read is a back edge" {
     const gpa = std.testing.allocator;
     // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
