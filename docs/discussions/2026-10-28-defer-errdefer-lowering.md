@@ -74,6 +74,12 @@ AstGen 阶段报告。
 `if`/`while`/`switch` 等是 `.maybe`；字面量、算术运算等是 `.never`。`try` / `comptime` /
 `nosuspend` 把问题转发给操作数，`catch` / `orelse` 直接算 `.maybe`。
 
+这只是语法级过近似，**AstGen 不知道 `f()` 的返回类型**；调用一律先算 `.maybe`。`.maybe` 且站点
+有活 errdefer 时，`return f()` 在 return 处发 `ret_is_non_err` + `condbr`：then 臂是普通 defer +
+`ret`，else 臂是普通/errdefer + `ret`。Sema 的 `zirRetIsNonErr` 才用类型和已知值决定条件：不是
+error union 折成 true、静态必错折成 false、运行期 error union 才发 AIR tag test。因此“类型只有
+Sema 知道”不影响 errdefer 的正确性——AstGen 发的是保守检查，Sema 负责折叠或保留。
+
 普通 defer 在正常退出与错误退出**都**展开；errdefer 只出现在错误退出的分支里。顺序由 scope
 链天然给出：**内层先，同一 scope 内按声明逆序**。错误路径上普通 defer 与 errdefer 混在同一
 序列里按同一规则执行——`errdefer A; defer B;` 出错时先 B 后 A。
