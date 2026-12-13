@@ -1,4 +1,4 @@
-# `zcall` 的纯尾内联：判定、等价性与边界
+# `zcall` 的站点内联（当前形状判据：纯尾）：判定、等价性与边界
 
 > 判定档，不作判据：落地时与实现同一批写进 `z-spec.md`；待办与验收口径在 `open-issues.md`；
 > “在声明处标记内联”这条已否决方向的判词在 `closed-issues.md`。
@@ -16,8 +16,10 @@
 | 纯尾 `zcall` | 站点是所在 body 最终 `ret` 的操作数（站点与 `ret` 之间没有值操作、分支、容器） |
 | 挂起类 z 元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel` 是驱动原语，`@task` 是 zfn 内的 task 指针占位：四者都不产生挂起点 |
 | 纯尾体 | 唯一**挂起类** z 元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
-| 纯尾内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
-| `is_tail_zcall` | AstGen 对“这个 body 是纯尾体”的判定结果，随 `Zir.Inst.FuncFancy.Bits` 落地，供 Sema 读 |
+| 站点内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
+| `inline_candidate` | AstGen 的**站点级形状判决**：当前形状成立时，写进该站点 `ZCall`／`ZFieldCall` payload；Sema 再叠加 callee/类型条件。它不等于最终是否内联 |
+| `z_inline_possible` | Sema 在 `analyzeCall` 内合成的站点可行性：`inline_candidate` ∧ callee/声明边界条件；仍是局部量 |
+| `z_inline` | Sema 的最终决定：`z_inline_possible` ∧ callee UserRet 与 caller 返回类型 `.eql`；不写回 ZIR |
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
 
@@ -60,11 +62,11 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 2. callee 的未-lowering AIR 在 pass 里**不存在**：`CallSite.decode` 必须先 `ensureFuncBodyUpToDate(callee)`
    才能从 `zcu.zfn_frame_types` 取到 child 槽要嵌的帧类型，而这一步已经把 callee 的 body 交给它自己的
    `lowerFnBody` 就地重写成状态机。
-3. 合并机制已有实现：实参映射、`ret` → `br`、错误双臂、peer type、`dbg_inline_block` 都在
+3. 内联机制已有实现：实参映射、`ret` → `br`、错误双臂、peer type、`dbg_inline_block` 都在
    `Sema.resolveAnalyzedBlock`。单结果尾 `break` 时它把子 block 的指令**直接 append 进父 block**，
    连 AIR `block` 都不留。
 
-所以内联点只有一个：`Sema.expandZCall` 里对 `analyzeCall` 的调用。合并后的 AIR 与手写 body 同形，
+所以内联点只有一个：`Sema.expandZCall` 里对 `analyzeCall` 的调用。内联后的 AIR 与手写 body 同形，
 **pass 侧零改动**——这正是本仓对这类改动的口径（证明 AIR 满足 pass 既有不变量，而不是给 pass 加能力）。
 
 ## 3. 边界闭集：内联不能动的东西
@@ -72,7 +74,7 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 | 边界 | 现行判据 | 内联为什么不动它 |
 |---|---|---|
 | z 指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 内联只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；内联不改变谁的 body 是 zfn |
-| 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类 z 元素是被**替换**掉的站点 ⇒ 合并体的挂起类 z 元素集合就是 callee 的全部挂起类 z 元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
+| 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类 z 元素是被**替换**掉的站点 ⇒ 内联体的挂起类 z 元素集合就是 callee 的全部挂起类 z 元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
 | 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被内联站点的 guard 本来就在 `PlanTables.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），cut 与 no-cut 可观察等价 |
 | cleanup body 是**站点处 scope 链**的快照 | AstGen `cloneZDefers` 的范围写进站点 payload（`len == 0` 写 `(0, 0)`）→ Sema `zCallCleanupBody` → `expandZCall`／`attachZCallCleanup`；`PlanTables.collectCallTails` 对“有 cleanup child”的站点一律保留 guard | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
 | 结果位置是 last-write 值 | `z-spec.md` §5.5「取消路径上的结果位置语义」 | 判据下站点投递形状恒为 `.result`（或 zero-width），两侧写**同一位置同一值**（§5） |
@@ -89,12 +91,12 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 
 ```
 inline_eligible(site) :=
-    caller.is_tail_zcall            // AstGen 在 fnDeclInner 尾部判定
+    site.inline_candidate            // AstGen 在 fnDeclInner 尾部判定
   ∧ callee 是直接调用（comptime 已知函数值）      // 形状不限，见下
   ∧ callee 的 UserRet .eql caller 的返回类型      // Sema 侧判，理由见下
 ```
 
-`caller.is_tail_zcall` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
+`site.inline_candidate` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
 
 1. body 内**挂起类** z 元素恰好一个，且是一条源码 `zcall`（无 `zfor`、无 `@yield`）；`zfor` 的隐式
    `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数，且一个 `zfor` 会发多条站点；
@@ -112,7 +114,7 @@ inline_eligible(site) :=
 内联（那两条本来也不在“每层参数副本”的收益面上）。
 
 **callee 形状不限**（leaf、compositor，站点数也不限）。判据 ① 保证 caller 无 `@yield` 且唯一挂起类 z 元素
-就是被内联的站点，而站点是被**替换**而不是与 callee 并存：合并体的挂起类 z 元素集合就是 callee 的全部
+就是被内联的站点，而站点是被**替换**而不是与 callee 并存：内联体的挂起类 z 元素集合就是 callee 的全部
 挂起类 z 元素，而 callee 自己早已通过 §1.1 的分类约束 ⇒ 不可能出现混用，**caller 的类变成 callee 的类**。
 内联对 callee 完全透明：callee 的 body、帧类型与调用约定都不变，被改写的是 caller 的 body（把 callee 的
 body 拼到站点位置）；callee 自己的 lowered body 照旧发布，仍可作 `@spawn` 目标或被别的站点调用。两类
@@ -120,9 +122,9 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 自己的 `pc`/`params`/`locals`，它的 children 并进 caller 的 child union（union 宽度不变）。
 
 **拼接不变量：** 判据 ① 与 ③ 合起来说的是“caller 在站点处不提供任何挂起类 z 元素，也不提供任何 defer
-逻辑”，所以内联是一个纯拼接：合并体的**挂起类** z 元素（`z_yield`／`z_call`）**种类与数量与 callee 完全
+逻辑”，所以内联是一个纯拼接：内联体的**挂起类** z 元素（`z_yield`／`z_call`）**种类与数量与 callee 完全
 相同**（caller 贡献 0，被替换的站点也不留）；同步前缀里的 `z_spawn`／`z_resume`／`z_cancel`／`z_task`
-不属于这条不变量，它们在合并体里照常各算一条。两者只在帧与结果落地上不同。这把“语义无变化”化简成
+不属于这条不变量，它们在内联体里照常各算一条。两者只在帧与结果落地上不同。这把“语义无变化”化简成
 一句可检验的话：*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的
 结果位置*；今天它只是跑在子帧里，结果由 callee 的 `ret` 直接写同一个位置。
 
@@ -147,7 +149,7 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 |---|---|---|
 | 挂起类 z 元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 另算 |
 | 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
-| 切断目标重合 | 无后缀 ⇒ “切到合并体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径钉子 |
+| 切断目标重合 | 无后缀 ⇒ “切到内联体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径钉子 |
 
 第三条是 §5 取消论证的干净版本：callee body 内部的切断点、顺序与 cleanup 集合一个没动，只是切断的出口从
 callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec.md` §5.5 已裁定为 dead 的写）。
@@ -165,7 +167,7 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
 
 ### 4.2 为什么是“站点处的 live 集合”，不是“整函数无 defer”
 
-两条 live 判据性质不同，不能合并成一条整函数扫描：
+两条 live 判据性质不同，不能合成一条整函数扫描：
 
 - **plain `defer`**：要求站点处 live plain defer 为空，等价于要求“这个站点本来就在 `cancel_guard_elided`
   里”。`PlanTables.collectCallTails` 的第一道 veto 是“有 cleanup child 就保留 guard”，而 cleanup child
@@ -201,14 +203,14 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
 
 ⇒ 满足判据的站点**必然**落进 `cancel_guard_elided`。这是由判据推出的**子集关系**，不是内联的合法性
 定义（关系见 §5.1）：因此内联的等价性可以直接引用 `z-spec.md` §5.5 步骤 4 的既有授权，不必为取消
-路径再立一条引理。更直接的说法是 §4 的拼接不变量：合并体就是 callee 的 body，所以“内联前后等价”只剩
+路径再立一条引理。更直接的说法是 §4 的拼接不变量：内联体就是 callee 的 body，所以“内联前后等价”只剩
 两件事要核——body 跑在哪个帧、结果由哪条 `ret` 落地。逐事件对照如下：
 
 | 事件 | 不内联（今天） | 内联后 |
 |---|---|---|
-| callee 完成 | callee 的 `ret` 写 caller 的 result location（`.result` 投递） | 合并体的 `ret` 写**同一位置、同一值** |
+| callee 完成 | callee 的 `ret` 写 caller 的 result location（`.result` 投递） | 内联体的 `ret` 写**同一位置、同一值** |
 | canceling 时 | guard 已被省掉 ⇒ 直接走 done 路 | 无 guard ⇒ body 直接退 |
-| caller 自己的 `ret` store | 跑，但 `Emitter.emitRet` 的 `needs_store` 为假（操作数是 call site，值已由 callee 直接写入结果位置）⇒ 不落 store | 跑，`needs_store` 为真（操作数不再是 call site）⇒ 把合并值 store 到同一结果位置 |
+| caller 自己的 `ret` store | 跑，但 `Emitter.emitRet` 的 `needs_store` 为假（操作数是 call site，值已由 callee 直接写入结果位置）⇒ 不落 store | 跑，`needs_store` 为真（操作数不再是 call site）⇒ 把内联值 store 到同一结果位置 |
 | 用户 defer | 站点无 live defer（判据） | 同一作用域退出时同样为空 |
 | 终态 | drive tail 把 canceling 下的 `.done` 翻成 `.canceled` | 同一处 |
 | pc / 序号 / 帧版式 | 实现细节 | 实现细节，见 `z-guide.md` §7 的「不承诺」 |
@@ -233,7 +235,7 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 | | 裁的是 | 收益 | 作用对象 |
 |---|---|---|---|
 | pass 的 guard 省列（`collectCallTails` → `cancel_guard_elided`） | 一条**仍然存在**的站点上那条 `canceling` 检查要不要发 | 少一次 `canceling` load 与一条 `z_cond_br`（块频、代码尺寸） | 站点级、指令级 |
-| 纯尾内联 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 |
+| 站点内联 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 |
 
 两者可以各自成立，且**不是同一个集合**：`x = zcall f(); return x;`（`store_then_ret_load`）会被省 guard，但
 站点与 `ret` 之间有 store/load ⇒ 不是纯尾 ⇒ 不内联；反过来，不在省列集合里的站点（例如站点处有 live
@@ -254,33 +256,35 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 - **帧布局**：caller 不再为这个站点追加“被内联的 callee body的整层”，而是把它的内容直接拿上来——leaf 时是
   `pc`/`params`/`locals` 全部进 caller 的 `locals`（本例 `Req`，48 B）且 `child` 槽消失；compositor 时是它
   自己的 `pc`/`params`/`locals` 消失，它的 children 成为 caller 的 children（union 宽度不变）。
-- **链式 wrapper 自然到不动点**：`is_tail_zcall` 是“当前正在分析的 body”的事实（inline 期间
-  `sema.func_index`/`sema.code` 都是 callee 的），所以 `F → C → D` 里若 C 自己也是纯尾体，内联会在
-  同一次分析里继续走到 D（每一步都是同一个判据、同一条等价性引理）。判定的起点是 Sema 的分析根与引用
+- **链式 wrapper 自然到不动点**：每个站点的 `inline_candidate` 随指令携带；inline 期间
+  `sema.func_index`/`sema.code` 换成 callee 的，callee body 里的站点仍读自己的 payload。所以
+  `F → C → D` 里若 C 自己也是纯尾体，内联会在同一次分析里继续走到 D（每一步都是同一个判据、同一条
+  等价性引理）。判定的起点是 Sema 的分析根与引用
   传播链：`F` 作根时得到“F 的同步前缀 + C 的同步前缀 + D 的 body”；同一个 `C` 若自己成为分析根，会
   独立地做一次同样的判定。两次结论只由源码形状与类型同一性决定，互不共享状态。
 - **pc 空间**：`TagSets.suspend_point` 已同时收录 `z_yield` 与 `z_call`，`FlatPlan` 给它们编同一串稠密
   序号，`Emitter.resumePcRef` 也只有一套 ⇒ 内联只改变谁被编号，不改变编号机制。
 - **帧布局**：caller 变 leaf ⇒ `FrameLayout` 只追加 `locals` 组，不再追加 child 组；被内联的 callee body的 `alloc`
   （本例 `Req`，48 B）提升进 caller 的 `locals`，净收益 = 省掉的 child 槽减去这份 locals。
-- **`air_extra` 借用纪律**：合并让 body 变大；Sema 侧新增路径同样不得在增长后持有切片，pass 侧已由
+- **`air_extra` 借用纪律**：内联让 body 变大；Sema 侧新增路径同样不得在增长后持有切片，pass 侧已由
   `BodyRef`/`BodyCursor` 处理。
-- **失败面**：callee 的错误值经 `br` 交给 caller 的 `ret`，`errdefer` 在合并体里照常于其作用域退出时跑；
+- **失败面**：callee 的错误值经 `br` 交给 caller 的 `ret`，`errdefer` 在内联体里照常于其作用域退出时跑；
   callee 的 inferred error set 仍按实例解析（§7 第 4 条）。
 
 ## 7. 实现清单
 
 1. **AstGen**：`ZFnScope` 加四项观察（站点计数 / 有无 `zfor` / 站点处 live plain defer 与 live errdefer
-   是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾合成 `is_tail_zcall` 一个 bit。live 集合
+   是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾时若形状成立，把 `inline_candidate`
+   写进该站点的 `ZCall`／`ZFieldCall` payload（`markZCallInlineCandidate`），不产生函数级标志。live 集合
    在站点处取：plain 的那一半就是 `cloneZDefers` 已经克隆的集合（`callExpr` 回报 range，`cleanup.len == 0` 即空集），errdefer 的
-   那一半问一次作用域链（`genDefers` 错误面那一族）。因 callee 形状不限，不需要发布 callee 的 shape bit。
+   那一半问一次作用域链（`genDefers` 错误面那一族）。因 callee 形状不限，不需要发布 callee 的形状字段。
    站点计数只数源码 `zcall` 站点；`zfor` 的隐式 `zcall` 站点必须由“有无 `zfor`”这一项独立排除——只靠
    站点计数会把它漏掉。
 2. **Sema `expandZCall`**：谓词命中时 `analyzeCall` 走既有 inline 路径，**不发射 `z_call`**，直接返回
-   合并值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
+   内联值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
    是一条 `.call`。
-3. **merged site 的 cleanup range 必为空**：tail 判据已要求 `tail_site_clean`，所以站点 payload 里
-   写的是 `(0, 0)`；`expandZCall` 在 merged 分支用 panic 钉住 `cleanup_body == null`。不再有 anchor
+3. **inlined site 的 cleanup range 必为空**：tail 判据已要求 `inline_site_clean`，所以站点 payload 里
+   写的是 `(0, 0)`；`expandZCall` 在 inline 分支用 panic 钉住 `cleanup_body == null`。不再有 anchor
    需要清空，也没有“分析后丢弃”的副本。
 4. **`sema.fn_ret_ty` 用 callee 实例的 UserRet**：zfn body 的返回类型是 UserRet（`Zcu/PerThread.zig` 的
    `z_body_ret_ty`），而 inline 路径写的是 `resolved_ret_ty`（zfn 的机器返回是 `DriveStatus`）。
@@ -291,30 +295,32 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
    `param_body` 项做 `inst_map.get(...)`（参数 debug 记录），漏映射即 panic。
 7. **不设 `cc = .inline`**：那会让 callee 没有 runtime body，`@spawn(alloc, f, args)` 与不内联的站点
    一起失效；内联必须是站点级决策，callee 的 body 必须照旧存在。
-8. **`is_tail_zcall` 跟着 body 走**：inline 期间 `sema.func_index`/`sema.code` 已被换成 callee 的，所以这个
-   bit 要与它们同批保存/恢复（否则链式 wrapper 只内联一层）。
+8. **站点 payload 是唯一载体**：`inline_candidate` 随指令走，链式/嵌套内联时每个站点各自带自己的
+   形状判决，Sema 不需要为它保存/恢复 body 状态。`zirZCall`/`zirZFieldCall` 把它读进
+   `ZCallSite.inline_candidate` 并交给 `analyzeCall`；Sema 的最终 `z_inline` 不回写 ZIR（ZIR 共享，
+   泛型实例的 UserRet 可以不同）。
 9. **保留内联站点的 `recordZCallEdge`**：`expandZCall` 在决策之前就记过一条边，它使记录图成为帧嵌入图的
    超集（`F→C→…` 对应内联后的 `F→…`），环检测（含自递归尾 wrapper 的 “recursive zfn” 诊断）无需新逻辑。
-10. **不需要“合并体不混用”自检**：不混由构造保证（caller 无 `@yield`、站点被替换、callee 自身已过 §1.1），
+10. **不需要“内联体不混用”自检**：不混由构造保证（caller 无 `@yield`、站点被替换、callee 自身已过 §1.1），
    在 Sema 再加一道只是重复 AstGen 的源码扫描。
 11. **拼接不变量的可选自检**：内联时对 `child_block.instructions`（callee body 在这次 inline 分析里发出的
-   指令）做一次 z tag 普查，再与合并后 caller 的新增指令对账——两者必须逐 tag 相等。它把 §4 的拼接
-   不变量从“描述”变成“检查”，也抽得到 merge 路径将来多插或少插一条 z 指令的情况（O(body) 一次，与
+   指令）做一次 z tag 普查，再与内联后 caller 的新增指令对账——两者必须逐 tag 相等。它把 §4 的拼接
+   不变量从“描述”变成“检查”，也抽得到 inline 路径将来多插或少插一条 z 指令的情况（O(body) 一次，与
    内联次数同阶）。
 
 ## 8. 本次不做（边界与后续放宽）
 
 - **非纯尾站点（结果投影）**：`return zcall f(...).bytes` 的尾巴含一次读与一次结果板 store，cut 会跳过
-  它们、内联会让它们执行 ⇒ 不是等价变换。要支持，需要把站点边界**结构化保留**：Sema 在合并区之后发一条
+  它们、内联会让它们执行 ⇒ 不是等价变换。要支持，需要把站点边界**结构化保留**：Sema 在内联区之后发一条
   “无 callee 的站点”指令，pass 在它那里照旧发 `if (canceling) { cleanup; → done }`。代价是一个新 AIR
   tag 与它在 `Air.isZFnOnlyTag`、九处后端/`Liveness`/verifier 列表、`TagSets`（不得进 `suspend_point`）、
   `PlanTables`、`Emitter`、`AirChecks`、`attachZCallCleanup` 里的分支。这条路线保住任意尾表达式与 live
   defer，本次不做。
 - **站点处有 live plain defer**：今天就不在 `cancel_guard_elided` 里（cleanup child），所以不在 §5 引理的
-  适用面。它其实**仍然可能是等价的**（内联后合并体照常走到正常退出，同一组 plain defer 以同一顺序跑
+  适用面。它其实**仍然可能是等价的**（内联后内联体照常走到正常退出，同一组 plain defer 以同一顺序跑
   一次；被跳过的只有那条死 store），但那是一个新论证，而且会失去“cleanup 读站点结果位置”这条现行语义
   （§5.5 的「取消路径上的结果位置语义」）。要放开它，先给出该形状的取消路径钉子与结果位置语义的裁定。
-- **多站点 caller**：判据要求站点数为 1；否则合并体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
+- **多站点 caller**：判据要求站点数为 1；否则内联体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
 - **多级内联的限制**：链式纯尾体会自然内联到不动点（§6），不做深度上限；若哪天需要，它是一条**新的资源边界**
   （编译期展开量），不属于本条判据。
 - **no-crossing 参数改走机器实参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义之间
@@ -333,8 +339,8 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   消失的是 callee 自己的 `pc`/`params`/`locals`，`child` 组的宽度（union）不变——两种形态各取一份。
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
 - z 普查（§4 拼接不变量）：内联后的 `read` 与 `request` 的**挂起类** tag（`z_yield`／`z_call`）逐 tag
-  相等；前缀自带的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 按自己的条数另计（合并体 = 前缀的这几项
-  + callee 的挂起类 tag）。挂起类数量不同就是 merge 路径出了问题，而两个 body 的帧读数都会正常、看不出
+  相等；前缀自带的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 按自己的条数另计（内联体 = 前缀的这几项
+  + callee 的挂起类 tag）。挂起类数量不同就是 inline 路径出了问题，而两个 body 的帧读数都会正常、看不出
   异常。
 - 挂起点顺序（§4.1 第二条不变量）：内联后的 `suspend_points` 与 callee 自己的逐项同序（前缀无挂起，
   所以它不参与编号）。
@@ -346,13 +352,13 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 
 钉子：
 
-- `tests/zfn-tail-inline.zig`：正例。业务值断言＋内联后被取消的路径仍产出同一终态。
+- `tests/zfn-inline.zig`：正例。业务值断言＋内联后被取消的路径仍产出同一终态。
 - compositor callee 一例（callee 有两个站点）：内联后取消落在其中一个站点的挂起点上，必须从该站点切断整个
-  合并体的尾巴（不是只切 callee 那半），终态与不内联时一致。
+  内联体的尾巴（不是只切 callee 那半），终态与不内联时一致。
 - 链式纯尾 wrapper（`F → C → D`，C 也是纯尾体）一例：内联到 D，且 D 的帧直接挂在 F 下。
 - 站点之前**已退出块**里的 `defer` 不阻止内联（钉 §4.2 的精准度：它不在作用域链上）。
 - 站点处 live `errdefer` 的形状**不得**内联，且取消路径上 errdefer 不跑（钉 §4.2 的语义必需项）。
-- `tests/zfn-tail-inline-cancel.zig`：取消落在被内联 leaf 的挂起点上，业务读到 `.task_cancel`、请求被
+- `tests/zfn-inline-cancel.zig`：取消落在被内联 leaf 的挂起点上，业务读到 `.task_cancel`、请求被
   cancel、根终态 `.canceled`（钉住“协作不变、强制边界没被搬走”）。
 - UserRet 形态变体：error union / 大结构体 / `void` 各一例，钉 §5 前提 1（`.result` 与 zero-width），
   防止将来的投递改动让等价性论证静默失效。返回类型不一致（如 `error{OOM}!T` → `anyerror!T`）的
@@ -368,18 +374,18 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 
 | 形状 | 为什么拒绝 | 代价 / 重开判据 |
 |---|---|---|
-| callee 声明 `noinline` | `noinline zfn` 是 AstGen 允许的声明（zfn 只禁 `inline`/`export`）。Sema 的既有 inline 路径对 `noinline` 直接报错，而站点合并就是一次源码级 inline；绕过该检查会让用户的指令失效。 | 这类站点走普通 `zcall`，参数副本与子帧保留。若语料出现必须合并的 `noinline` 纯尾站点，先裁定“zfn 的 `noinline` 是否只约束 LLVM”，再决定是否在合并路径里豁免。 |
-| callee 是变参 | 上游 inline 路径拒绝变参调用；zfn 变参没有语料，合并路径没有为此开新论证。 | 同上。 |
-| callee UserRet 含推断错误集 | 合并路径把 `sema.fn_ret_ty_ies` 置空，callee body 的错误无法写进它自己的推断集；而推断集的身份是 per-function，两个函数的推断集不会 `.eql`。显式拼写指向另一个函数的推断集也在此列。 | 推断集的纯尾 wrapper 走普通路径。若某天要用，需要先让合并路径携带 callee 的 IES owner（ad-hoc 集或 shadow），那是新的错误集所有权论证。 |
-| caller 自身有活跃的推断错误集 | 与上一条同一所有权问题：合并体在 caller 的 Sema 里分析，错误会落进 caller 的 set，但判据要求两侧类型完全同一，推断集永远不满足；显式拒绝让边界可读。 | 同上。 |
+| callee 声明 `noinline` | `noinline zfn` 是 AstGen 允许的声明（zfn 只禁 `inline`/`export`）。Sema 的既有 inline 路径对 `noinline` 直接报错，而站点内联就是一次源码级 inline；绕过该检查会让用户的指令失效。 | 这类站点走普通 `zcall`，参数副本与子帧保留。若语料出现必须内联的 `noinline` 纯尾站点，先裁定“zfn 的 `noinline` 是否只约束 LLVM”，再决定是否在内联路径里豁免。 |
+| callee 是变参 | 上游 inline 路径拒绝变参调用；zfn 变参没有语料，内联路径没有为此开新论证。 | 同上。 |
+| callee UserRet 含推断错误集 | 内联路径把 `sema.fn_ret_ty_ies` 置空，callee body 的错误无法写进它自己的推断集；而推断集的身份是 per-function，两个函数的推断集不会 `.eql`。显式拼写指向另一个函数的推断集也在此列。 | 推断集的纯尾 wrapper 走普通路径。若某天要用，需要先让内联路径携带 callee 的 IES owner（ad-hoc 集或 shadow），那是新的错误集所有权论证。 |
+| caller 自身有活跃的推断错误集 | 与上一条同一所有权问题：内联体在 caller 的 Sema 里分析，错误会落进 caller 的 set，但判据要求两侧类型完全同一，推断集永远不满足；显式拒绝让边界可读。 | 同上。 |
 
 `noinline` 与变参是**声明面**的额外条件，不是“类型同一性”的一部分；它们放在
-`z_inline_possible`（站点可行性）里，所以 `is_tail_zcall` 位仍如实描述源码形状。
+`z_inline_possible`（站点可行性）里，所以 `inline_candidate` 字段仍如实描述源码形状。
 
 ### 10.2 判据保持源码形状，不追 AIR 折后的形状
 
 `@as(u32, zcall f())` 在 Sema 里是恒等 coercion（`zirAs` 返回操作数），AIR 的 `ret` 操作数就是
-`z_call`；如果按 AIR 形状判，它应当合并。落地方案**不合并**：判据在 AstGen 看源码节点，站点与
+`z_call`；如果按 AIR 形状判，它应当内联。落地方案**不内联**：判据在 AstGen 看源码节点，站点与
 `return` 之间出现任何节点（包括 identity `@as`）都不满足“站点是 `ret` 的操作数本身”。理由有三条：
 
 1. 判据不依赖 coercion 是否恒等、类型布局或读者计数，任何优化档、任何数据类型下判决相同；
@@ -387,11 +393,11 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
    等用 identity `@as` 把站点留在普通路径），源码判据与 AIR 判据的重合面因此可测；
 3. 恒等 coercion 的收益只是多合一层；当前选择是性能上的保守，不是语义上的不可能（见下段）。
 
-**identity `@as` 本身合并是安全的**：Sema 折掉后 AIR 的 `ret` 操作数就是 `z_call`，
-`callTailShape` 得到 `direct_return`，取消 guard 的省略与不合并时一致。拒绝它不是因为会改变语义，
-而是判据层的保守：`is_tail_zcall` 在 AstGen 还没有类型；Sema 分析 call 时也还没轮到外层 `@as`，
+**identity `@as` 本身内联是安全的**：Sema 折掉后 AIR 的 `ret` 操作数就是 `z_call`，
+`callTailShape` 得到 `direct_return`，取消 guard 的省略与不内联时一致。拒绝它不是因为会改变语义，
+而是判据层的保守：`inline_candidate` 在 AstGen 还没有类型；Sema 分析 call 时也还没轮到外层 `@as`，
 `.eql` 只能比较 UserRet 与 caller 返回类型，不能证明 `@as` 会折成恒等。非恒等 `@as` 会在 call
-与 `ret` 之间留下 coercion，站点就不再是 AIR 的 direct return，merge 的 cancel-guard 证明不成立。
+与 `ret` 之间留下 coercion，站点就不再是 AIR 的 direct return，inline 的 cancel-guard 证明不成立。
 要安全地收这一层，需要新增一条“`as` 目标类型等于 callee UserRet，并且该 `as` 确实折成恒等”的
 信号，并处理嵌套 `@as` 与结果位置；现有钉子也要从 identity `@as` 换成 `noinline` callee 来保留
 普通路径。重开判据：真实语料出现 `return @as(T, zcall f())` 的尾站点，且 frame/param 收益值得；
@@ -406,13 +412,13 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 
 **这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
 值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
-`ret` 的操作数恰好也是这个 `as`，`is_tail_zcall` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
-写进 `call_ref_out`；`tests/zfn-tail-inline.zig` 的 `coerced_tail` 与门 `zcall-tail-inline` 钉住
-“identity `@as` 不合并”。
+`ret` 的操作数恰好也是这个 `as`，`inline_candidate` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
+写进 `call_ref_out`；`tests/zfn-inline.zig` 的 `coerced_site` 与门 `zcall-inline` 钉住
+“identity `@as` 不内联”。
 
-同一钉子组还用 `add_zero`（`zcall leaf(v) + 0`）、`field_tail`（`(zcall big_leaf(v)).a`）、
-`try_tail`（`try zcall eu_leaf(v)`）、`catch_tail`（`zcall eu_leaf(v) catch 0`）与
-`orelse_tail`（`zcall opt_leaf(v) orelse 0`）覆盖“结果被后处理”的形状：返回语句的操作数分别是
+同一钉子组还用 `add_zero`（`zcall leaf(v) + 0`）、`field_site`（`(zcall big_leaf(v)).a`）、
+`try_site`（`try zcall eu_leaf(v)`）、`catch_site`（`zcall eu_leaf(v) catch 0`）与
+`orelse_site`（`zcall opt_leaf(v) orelse 0`）覆盖“结果被后处理”的形状：返回语句的操作数分别是
 加法、字段值、`try` 块、`catch` 块和 `orelse` 块，都不是原始 call ref。`try` 还会在错误臂发射
 一条 `ret` 并把 `final_ret_operand` 记成 null，因此即使外层 `ret` 的操作数碰巧是 call ref，站点
 也不可能成为 body 的最终 ret 操作数。注意 `zcall f().field` 的 `zcall` 前缀会把字段访问吃进自己的
@@ -425,118 +431,127 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
   `generic_inst_map`，供 `evalZFnUserRetType` 求实例的 UserRet。即使最终的 `.eql` 判定失败，这份
   map 也只影响泛型形参/返回类型的求值（运行路径仍按 `args` 建实例），不会改变合法程序的行为。
 - **方法语法**：receiver 是 `args_info` 的 bound arg，`analyzeCall` 的 inline 路径照常把它映射到
-  首个形参；站点合并不需要额外分支。`tests/zfn-tail-inline.zig` 的 `method_wrapper` 钉住这一点。
+  首个形参；站点内联不需要额外分支。`tests/zfn-inline.zig` 的 `method_wrapper` 钉住这一点。
 
 ### 10.4 状态信号与嵌套
 
-- `sema.is_tail_zcall` 与 `code`/`func_index`/`fn_ret_ty` 同批保存和恢复：被合并的 callee 自己若是纯尾体，
-  它的站点必须在同一 Sema 里继续合并（链式到不动点）。
+- `inline_candidate` 是站点 payload 上的字段，不是 Sema 的 body 状态；链式内联时每个站点各自带自己的
+  形状判决，Sema 在 `zirZCall`/`zirZFieldCall` 读出后交给 `analyzeCall`，不需要与 `code`/`func_index`/
+  `fn_ret_ty` 同批保存/恢复。
 - `z_site_inlined`/`z_inline_user_ret` 在 **body 分析之后**才置位，而不是在判定点。嵌套站点会保存并
   恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。
-- `expandZCall` 的 merged 分支要求站点没有 cleanup body：tail 判据保证 payload range 是 `(0, 0)`，
+- `expandZCall` 的 inline 分支要求站点没有 cleanup body：当前纯尾形状判据保证 payload range 是 `(0, 0)`，
   非空即 panic；关联完全是结构性的，没有 anchor 可清空。
 - **形状半由 AstGen 持有，Sema 不重新证明**：最终 `ret` 操作数、无 live defer/errdefer 都在 body
-  退出时由 `fnDeclInner` 的 `tail_site`/`final_ret_operand`/`tail_site_clean` 比较一次定下，Sema
-  的 `z_inline_possible` 只信任 `is_tail_zcall`，没有“站点是最后一条操作”的断言。Sema 的独立守卫是
-  调用形状、`.eql` 类型同一性、`noinline`/变参/推断集，以及 `expandZCall` 的 call 列表与 cleanup
-  锚点断言。若 AstGen 错置该位，`+ 0`/字段/`try` 这类同类型后处理不会被 `.eql` 发现；防线是拒绝
-  形状钉子与 `zcall-tail-inline` 的 call-edge 门。要在 Sema 兜底，需要把站点的 ZIR 索引带进
-  `expandZCall` 并沿 body tree 复算最终 `ret` 位置，那是第二套形状分析，当前不做。
+  退出时由 `fnDeclInner` 的 `inline_site`/`final_ret_operand`/`inline_site_clean` 比较一次定下，并把
+  `inline_candidate` 写进站点 payload；Sema 的 `z_inline_possible` 只信任该字段，没有“站点是最后一条
+  操作”的断言。Sema 的独立守卫是调用形状、`.eql` 类型同一性、`noinline`/变参/推断集，以及
+  `expandZCall` 的 call 列表与 cleanup 断言。若 AstGen 错置该字段，`+ 0`/字段/`try` 这类同类型后处理
+  不会被 `.eql` 发现；防线是拒绝形状钉子与 `zcall-inline` 的 call-edge 门。要在 Sema 兜底，仍需沿
+  body tree 复算最终 `ret` 位置，那是第二套形状分析，当前不做。
 
 ### 10.5 没有实现的拼接自检
 
-§7 第 11 条的可选自检（对 `child_block.instructions` 与合并后新增指令做逐 z tag 对账）没有落地。
+§7 第 11 条的可选自检（对 `child_block.instructions` 与内联后新增指令做逐 z tag 对账）没有落地。
 原因不是成本，而是**对账对象不可靠**：`resolveAnalyzedBlock` 在需要运行时 block 时把子 body 放进
 `air_extra` 的 `Air.Block`/`Air.DbgInlineBlock` 载荷，父 `block.instructions` 只多一条容器指令；只数
-父列表会把“子体在载荷里”误报成“merge 丢了 z tag”。要做对，需要沿 body tree 走嵌套体，那是
+父列表会把“子体在载荷里”误报成“inline 丢了 z tag”。要做对，需要沿 body tree 走嵌套体，那是
 `BodyTree`/`factors` 已有的能力，但会把这次改动扩到 pass 的审计面。当前证据链是：
 
-- `tests/zfn-tail-inline*.zig` 的值、错误、取消与 defer 断言；
-- 门 `zcall-tail-inline` 的 IR call-edge 对账；
+- `tests/zfn-inline*.zig` 的值、错误、取消与 defer 断言；
+- 门 `zcall-inline` 的 IR call-edge 对账；
 - 门 `zcall-tail-cancel` 仍覆盖 pass 的 `direct_return` 省列（identity `@as` 留下的站点）；
-- `frame-bytes` 读数显示合并体没有 child 槽、拒绝形状仍有 child 槽。
+- `frame-bytes` 读数显示内联体没有 child 槽、拒绝形状仍有 child 槽。
 
-重开判据：出现一次 merge 路径多插/少插 z 指令而上述测试全部通过的形状；那时把自检做成沿 body tree
+重开判据：出现一次 inline 路径多插/少插 z 指令而上述测试全部通过的形状；那时把自检做成沿 body tree
 的普查，而不是数顶层列表。
 
 ### 10.6 旧钉子的调整
 
 `zcall-param-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel-pure`、`zcall-result-placement`、
 `zcall-threadlocal-frozen-arg`、`zcall-operand-read-direct` 原来直接写 `return zcall ...`，正是本特性
-要合并的形状。合并后这些门看不到原来的 call/guard/参数传递，因此钉子改成 identity
+要内联的形状。内联后这些门看不到原来的 call/guard/参数传递，因此钉子改成 identity
 `@as(T, zcall ...)`：Sema 仍把它折成直接 return，AIR 形状不变，但源码判据不满足，站点留在普通路径。
 这是**测试形状**的调整，不是产品行为的变化；门要测的 lowering 形状没有变。
 
 ### 10.7 读数
 
-`tests/zfn-tail-inline.zig`（Debug，`--debug-log z_lowering`，`frame-bytes.py`，指纹见提交的
+`tests/zfn-inline.zig`（Debug，`--debug-log z_lowering`，`frame-bytes.py`，指纹见提交的
 `build/stage3/.source-stamp`）：
 
-- 合并后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
+- 内联后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
   `live_errdefer`/`widening_wrapper`：`pc=1 params=4 locals=0 child=8 total=16`。差值是子帧槽；
   跨挂起的 callee 参数变成 caller 自己的 param 槽（同样的 4 B），参数副本与调用消失。
 - `run` 自身不是纯尾体，它的 21 个站点全部保留；帧是 `pc=1 params=4 locals=100 child=24 total=136`。
-  `child` 24 B 是这些未合并 callee 帧的最大者（`try`/`catch`/`orelse` 的站点也会留下子帧），
-  `locals` 100 B 来自 `run` 自己与合并体带进来的局部量。
-  合并后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
+  `child` 24 B 是这些未内联 callee 帧的最大者（`try`/`catch`/`orelse` 的站点也会留下子帧），
+  `locals` 100 B 来自 `run` 自己与内联体带进来的局部量。
+  内联后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
 - 本语料没有事件循环 `read/session` 那种“每层参数副本”形状；本文 §1 的 `112 → 72` 是设计估算，
   不是本测试的读数。当前可复现读数按上面的 `frame-bytes` 命令取。
 
 ### 10.8 结果 store 的 safety 归属
 
-合并把 callee 的 `ret` 变成合并块的值，真正写结果位置的是 **caller 的 `ret`**。因此 `undefined`
-结果的 safety fill 取 caller 的 `block.wantSafety()`：callee 的 `@setRuntimeSafety` 只覆盖合并后的
+内联把 callee 的 `ret` 变成 inline block 的值，真正写结果位置的是 **caller 的 `ret`**。因此 `undefined`
+结果的 safety fill 取 caller 的 `block.wantSafety()`：callee 的 `@setRuntimeSafety` 只覆盖内联后的
 body 内部，不再拥有那条 store。defined 值没有可观察差异；`undefined` 的读取本来就是 UB，fill 是
 store 所在 return 的调试属性。
 
 这是 §5 等价性表述需要补的一句：可观察行为相同的前提是 **defined 值**；`undefined` 的 fill 归属
-随 store 的 return 走。钉子 `tests/zfn-tail-inline-ret-safe.zig`：
-wrapper 是 safety-off、leaf 是 safety-on，合并后 slot 保持 poison；非合并的 twin
+随 store 的 return 走。钉子 `tests/zfn-inline-ret-safe.zig`：
+wrapper 是 safety-off、leaf 是 safety-on，内联后 slot 保持 poison；非内联的 twin
 `tests/zfn-ret-safe-fill.zig` 由 leaf 的 `ret` 填 `0xaa`。
 
 替代方案（把 callee 的 safety 判决 OR 进 caller 的 `ret`，或给 `br` 加 safety 位）没有采用：前者会把
-caller 的 `@setRuntimeSafety(false)` 覆盖掉，后者需要给 merge 路径加新标记，而收益只是给 UB 值的
+caller 的 `@setRuntimeSafety(false)` 覆盖掉，后者需要给 inline 路径加新标记，而收益只是给 UB 值的
 调试填充换一个 owner。重开判据：出现 defined 值上的 fill 差异，或用户裁定 fill 必须跟随 callee 的
 source return。
 
 ### 10.9 判定位置：AstGen 的形状 vs Sema 的类型
 
-`is_tail_zcall` 放在 AstGen，不是把整个合并决定放在那里。它回答的是**源码 body 的形状**：挂起类 z
+形状判定放在 AstGen，不是把整个内联决定放在那里。它回答的是**源码 body 的形状**：挂起类 z
 元素只有一条 `zcall`、没有 `@yield`/`zfor`、站点是最终 `ret` 的操作数、站点处没有 live defer。
 这些事实在 `fnDeclInner` 收尾时已经全部可得：z 元素扫描（`has_yield`/`zfor`/`zcall_count`）、
 每个 `ret` 的操作数 ref、以及 body 顶层最后一条指令是否为 noreturn。Sema 看不到这些源码事实：
 它拿到的是 `if`/`try`/`defer`/`@as` 展开后的 AIR，在站点处也不知道后面还会不会出现另一条
 `ret`；而且 identity `@as` 已被折成直接 return（§10.2），按 AIR 形状判会得到与判据不同的结论。
 
-合并决定仍在 Sema：`z_inline_possible` 检查 callee 的 `noinline`/变参/推断错误集，`UserRet`
-与 caller 返回类型的 `.eql` 需要实例化后的类型（泛型 callee 的 UserRet 在 AstGen 时不存在）。
-所以分工是 **AstGen 记录形状，Sema 在站点做类型与可行性判定**；`is_tail_zcall` 只是授权位，
-不是“AstGen 已经决定合并”。
+判定结果不挂在函数级：AstGen 在 `fnDeclInner` 收尾时把 `inline_candidate` **写进该站点的
+`ZCall`／`ZFieldCall` payload**，因为消费者只有这个站点。这样 Sema 不需要 `FnInfo` 的 body 级标志，
+也不需要 Sema 的 body 级镜像/保存恢复；站点把“形状允许 inline”这个事实随身携带。
+
+内联决定仍在 Sema：`zirZCall`/`zirZFieldCall` 读出 payload 后，`analyzeCall` 的
+`z_inline_possible` 检查 callee 的 `noinline`/变参/推断错误集，`UserRet` 与 caller 返回类型的
+`.eql` 需要实例化后的类型（泛型 callee 的 UserRet 在 AstGen 时不存在）。所以分工是
+**AstGen 记录站点形状，Sema 在站点做类型与可行性判定**；`inline_candidate` 只是形状候选，
+不是“AstGen 已经决定内联”。
+
+ZIR 是共享的：同一个站点在不同泛型实例下可以有不同 UserRet，所以 `z_inline` 的最终值只存在于
+这次 `analyzeCall` 的局部，**Sema 不回写 payload**。
 
 **现行判据比 Lua 的尾调用窄。** 它要求站点是 **body 最终 `ret` 的操作数**：`fnDeclInner` 在 body
 顶层最后一条指令不是 noreturn 时会补一条隐式 `ret`，并把 `final_ret_operand` 清空。于是
 `if (c) return 1; else return zcall leaf(10);` 这种“站点在自己的分支里已经是最后一条操作”的形状
-不会被合并：`if` 在 body 顶层留下的是非 noreturn 的容器/分支标签，隐式 `ret` 清掉了站点。
-用 `frame-bytes` 探针可以看到 wrapper 仍有 `child=8`（站点还在普通 `z_call` 路径上），而不是合并后
+不会被内联：`if` 在 body 顶层留下的是非 noreturn 的容器/分支标签，隐式 `ret` 清掉了站点。
+用 `frame-bytes` 探针可以看到 wrapper 仍有 `child=8`（站点还在普通 `z_call` 路径上），而不是内联后
 的 `child=0`。所以当前要求在实践中是“顶层最终 `return zcall`”，不是“任意控制流尾部的
 `return zcall`”。
 
 **为什么只允许一条站点。** z-dialect 的类约束是：compositor = 含 `zcall`/`zfor` 且无 `@yield`；
-leaf = 含 `@yield` 且无 `zcall`/`zfor`；混用是编译错。合并把站点替换成 callee 的 body，因此
+leaf = 含 `@yield` 且无 `zcall`/`zfor`；混用是编译错。内联把站点替换成 callee 的 body，因此
 caller body 的挂起类集合只有在 caller 自己贡献 0 个挂起类元素时，才恰好等于 callee 的集合。
-两个互斥分支各有一个尾站点时，合并后 body 的集合是**两个 callee body 的并集**：一个 callee 是
-leaf、另一个是 compositor 时，合并体同时含 `@yield` 与 `zcall`，正好落进类约束的禁止区。
-即使两个 callee 同类，`is_tail_zcall` 仍是一个 body 级布尔位，帧局部量、清理集合与取消证明都要从
-“单站点替换”升级成“多站点联合决定”。
+两个互斥分支各有一个尾站点时，内联后 body 的集合是**两个 callee body 的并集**：一个 callee 是
+leaf、另一个是 compositor 时，内联体同时含 `@yield` 与 `zcall`，正好落进类约束的禁止区。
+即使两个 callee 同类，当前 AstGen 也只在**唯一的**站点上置 `inline_candidate`；多站点需要 Sema 的
+全局决定，帧局部量、清理集合与取消证明都要从“单站点替换”升级成“多站点联合决定”。
 
 **若要放宽，两个层次要分开：**
 
 1. **单站点、分支尾**：只把“最终 `ret`”放宽为“站点是它所在路径的最后一条操作”，仍保持
    一条 `zcall` 与类不变。安全，覆盖 `if`/`switch` 分支里的单个尾站点；需要 AstGen 记录每个路径的
-   tail 事实（或让 `endsWithNoReturn` 看穿全 noreturn 的 `if`/`switch`），并补值/错误/取消三类分支
+   尾位置事实（或让 `endsWithNoReturn` 看穿全 noreturn 的 `if`/`switch`），并补值/错误/取消三类分支
    测试。
 2. **多站点、Lua 式尾位置**：每个尾站点一个标记，Sema 做一个**全局决定**——所有尾站点的 callee
-   都可行且属于同一类时全合并，否则一个都不合并（跨类部分合并会制造混用）。帧布局要容纳所有
+   都可行且属于同一类时全内联，否则一个都不内联（跨类部分内联会制造混用）。帧布局要容纳所有
    callee 局部量的并集，取消/清理按各自站点独立成立；读数要重新取。另一条路是放宽“混用”类约束，
    那是语言/规范变更，不是 lowering 的局部改动。
 
@@ -546,7 +561,7 @@ leaf、另一个是 compositor 时，合并体同时含 `@yield` 与 `zcall`，�
 
 ### 10.10 复用的是 Sema 既有的 inline fn 基础设施
 
-纯尾合并没有另开一条 AIR 生成路径。`analyzeCall` 里的 `is_inline_call` 是
+站点内联没有另开一条 AIR 生成路径。`analyzeCall` 里的 `is_inline_call` 是
 `block.isComptime() or inline_requested or z_inline`：`z_inline` 和 `inline fn` 的
 `inline_requested` 走同一段 `Block.Inlining`、同一个 `child_block`、同一个
 `resolveAnalyzedBlock`。所以调用点没有独立的 `call` AIR；callee body 作为 inline block 进入
@@ -555,15 +570,15 @@ caller 的 AIR。区别只在触发条件：`inline fn` 是声明级、语义上
 lowered body/帧。
 
 Sema 侧会留下什么取决于 `need_debug_scope`（非 comptime、非 `@TypeOf`、非 strip）：需要调试
-作用域时建 `.dbg_inline_block`，否则用 `.block`；若 block 没有 merge 或能直接摊进父块，
-`resolveAnalyzedBlock` 也可能不建容器。纯尾站点通常有一个 `ret` 的 merge 结果，所以 Debug
+作用域时建 `.dbg_inline_block`，否则用 `.block`；若 block 没有需要 join 的结果或能直接摊进父块，
+`resolveAnalyzedBlock` 也可能不建容器。站点内联通常有一个 `ret` 的 join 结果，所以 Debug
 构建里会看到 `.dbg_inline_block`，和普通 `inline fn` 调用一样。
 
 lowering pass 对它的处理分两层：
 
 - **规划层**：`BodyTree`/`SuspensionGraph`/`InstLoc` 把 `.dbg_inline_block` 当作
   `.inline_body` 容器遍历，不是忽略。`PlanTables.collectSites` 走 body tree，所以 callee 是
-  compositor 时，其内部 `z_call` 仍然被收集、仍然有自己的 guard；合并掉的站点没有 `z_call`，
+  compositor 时，其内部 `z_call` 仍然被收集、仍然有自己的 guard；内联掉的站点没有 `z_call`，
   因此不在 `call_site_of`，也不会进 `cancel_guard_elided`。
 - **发射层**：`Emitter.emitChild(.inline_body)` 摊开 child body、再发 join；inline body 的入口
   和 join 都是普通 `z_label`。容器本身不发射，调试作用域不打开，`dbg_arg_inline` 参数记录被
@@ -572,46 +587,46 @@ lowering pass 对它的处理分两层：
 
 帧与取消因此没有新的语义：inline block 不产生 child frame，callee 的 alloc/值落在 caller 的帧
 里；block 若携值，按普通 value container 的规则拿槽（`PlanTables.value_containers` 本来就把
-`dbg_inline_block` 算在内）。取消判定只看 `z_call`；合并站点没有 `z_call`，内部站点各自按
+`dbg_inline_block` 算在内）。取消判定只看 `z_call`；内联站点没有 `z_call`，内部站点各自按
 `callTailShape` 判定。代价是调试信息少一个 inline scope，行/变量记录仍在扁平体里；这对
-`inline fn` 调用本来就是这样，不是纯尾合并新引入的。
+`inline fn` 调用本来就是这样，不是站点内联新引入的。
 
-### 10.11 递归检测没有被站点合并绕过
+### 10.11 递归检测没有被站点内联绕过
 
 `expandZCall` 在决定是否内联**之前**调用 `recordZCallEdge`：外层站点先记下
 `caller -> callee`，然后才进入 `analyzeCall`。内联期间 `sema.func_index` 被换成 callee，
 所以 callee body 里的嵌套站点记的是 `callee -> nested`；`analyzeCall` 结束恢复外层
 `func_index`。全局表 `zcu.zcall_edges` 只增不减，`recordZCallEdge` 对重复边去重，
-`hasZCallPath` 在持锁的同一临界区里做可达性查询。合并掉的边不会从表里删除。
+`hasZCallPath` 在持锁的同一临界区里做可达性查询。内联掉的边不会从表里删除。
 
-因此这张图是**源码调用图**，不是合并后的帧嵌入图：它保留了被合并的边，是对后者的可达性
-过近似。合并后若仍存在一条帧嵌入边 `F -> ... -> X`，它在源码图里对应一条经过若干已合并边的
+因此这张图是**源码调用图**，不是内联后的帧嵌入图：它保留了被内联的边，是对后者的可达性
+过近似。内联后若仍存在一条帧嵌入边 `F -> ... -> X`，它在源码图里对应一条经过若干已内联边的
 路径；后者的环必然对应源码图的环，所以不会漏报。代价是纯尾环也被拒：Lua 式
 `return zcall self(...)` 的站点本来会把子帧消掉，但 `z-spec.md` §5.2 把“递归”列为窄拒绝，
-当前语义是**不支持递归 zfn**，与帧大小无关；错误信息的“无限帧类型”说明是未合并边的通用理由，
+当前语义是**不支持递归 zfn**，与帧大小无关；错误信息的“无限帧类型”说明是未内联边的通用理由，
 纯尾环的拒绝是语言规则。
 
-`tests-reject/rej-zfn-recursive-tail.zig` 钉一个间接纯尾环（`a -> b -> a`，两个站点都是
+`tests-reject/rej-zfn-recursive-inline.zig` 钉一个间接纯尾环（`a -> b -> a`，两个站点都是
 `return zcall`）：外层站点已经在内联 `b` 的 body，内层站点在 `b` 的 `func_index` 下记边，
 环仍然闭合；诊断落在内层站点，并带 “called inline here” 的调用链。若以后要把纯尾递归也
-放行，这张图必须改成合并后的图（或把边检查推迟到合并决定之后），那是新的语义设计，不是
+放行，这张图必须改成内联后的图（或把边检查推迟到内联决定之后），那是新的语义设计，不是
 当前实现的遗漏。
 
-### 10.11 error return trace 的插入点
+### 10.12 error return trace 的插入点
 
-error tracing 不是纯尾判据的一部分，但 Sema 确实会为它插入 AIR，而且插入点不在站点：
+error tracing 不是当前纯尾形状判据的一部分，但 Sema 确实会为它插入 AIR，而且插入点不在站点：
 
 - `analyzeCall` 的 inline 路径在 callee body 之前调用 `analyzeSaveErrRetIndex`；模块开启 error tracing
-  时，这里发射 `save_err_return_trace_index`（合并体的前缀，不是站点之后的操作）。
-- callee 的 `ret` 落入 `analyzeRet` 的 `block.inlining` 分支，只发射 `br` 到 merge block；callee 自己
+  时，这里发射 `save_err_return_trace_index`（内联体的前缀，不是站点之后的操作）。
+- callee 的 `ret` 落入 `analyzeRet` 的 `block.inlining` 分支，只发射 `br` 到 inline block；callee 自己
   的 `ret` trace、`ret_safe` 与 `validateRuntimeValue` 都不执行。
 - caller 的 `ret` 仍按 caller 的 `fn_ret_ty` 和 `any_error_tracing` 走 `analyzeIsNonErr` /
-  `retWithErrTracing`，在 caller 的 `ret` 处插入 trace 代码。链式合并（`F -> C -> D`）时每个 callee
+  `retWithErrTracing`，在 caller 的 `ret` 处插入 trace 代码。链式内联（`F -> C -> D`）时每个 callee
   的 `ret` 都只发 `br`，只有最外层 caller 的 `ret` 执行 trace。
 
-所以 error tracing 不会把站点从“最终 `ret` 操作数”变成非尾：判定在 AstGen 已经完成，trace 代码在
+所以 error tracing 不会把站点从“最终 `ret` 操作数”变成非尾：形状判定在 AstGen 已经完成，trace 代码在
 `ret` 处，站点在源码上仍是 `ret` 的操作数。它不改变 defined 值与取消切断，也不引入子帧或参数副本；
-inline 入口的 save 指令会进入合并体的 AIR，帧读数按 tracing 配置取。差异在 trace 的帧组成以及
-`@errorReturnTrace()` 看到的入口索引，和普通 inline call 同层，是 debug/trace shading，不是形状判据。当前 `tests/zfn-tail-inline.zig` 的 `eu_wrapper` 成功/error 路径在默认 tracing 下运行，
+inline 入口的 save 指令会进入内联体的 AIR，帧读数按 tracing 配置取。差异在 trace 的帧组成以及
+`@errorReturnTrace()` 看到的入口索引，和普通 inline call 同层，是 debug/trace shading，不是形状判据。当前 `tests/zfn-inline.zig` 的 `eu_wrapper` 成功/error 路径在默认 tracing 下运行，
 但没有对 trace 内容做断言；若 trace 内容成为契约，需要新增钉子，或把 error tracing 纳入判据（那会
 把这条优化在 Debug 下整体关掉，代价很大）。

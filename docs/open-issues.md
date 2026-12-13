@@ -79,7 +79,7 @@ pass 内正例。
 
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
-**主题：`frame.params` 优化面。** 本条与已落地的纯尾 `zcall` 站点合并（`z-spec.md` §5.2）互补：合并消层，本条消每层剩余的槽／store／load；两者可以叠加。
+**主题：`frame.params` 优化面。** 本条与已落地的 `zcall` 站点内联（`z-spec.md` §5.2；当前纯尾判据）互补：内联消层，本条消每层剩余的槽／store／load；两者可以叠加。
 
 **术语：** `no-crossing` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
@@ -100,7 +100,7 @@ native target 混淆；`frame_slot` 这个拼法在源码里已被 `SpillAnalysi
 store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSite.appendUserParamStores`、
 `TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。
 
-它是**参数开销的第二个杠杆**，与纯尾 `zcall` 站点合并互补而不重叠：合并改的是**层数**（整个被
+它是**参数开销的第二个杠杆**，与 `zcall` 站点内联互补而不重叠：内联改的是**层数**（整个被
 内联体的传参路径消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要走
 `frame.params` 路径**（而不是机器实参路径）。两者叠起来的效果是：链路内联到一层，那一层里
 no-crossing 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
@@ -271,8 +271,8 @@ spawn 点报错。
   `fn` 写 `.zroot` 一律拒（只有 zfn 能用这个角色标记），报文归 `rej-*` 重钉。
 - **`@spawn` 前置条件**：`callee.cc == .zroot` **且** UserRet 与 Result eql（两条各自独立诊断）；
   预期 `rej-*` 首错漂移 ⇒ `annot` 门重钉。
-- **与纯尾内联正交**：`.zroot` 只标 task 入口角色，不改变 body 形状；被标记的 zfn 作为 caller 时，纯尾
-  `zcall` 的判定与内联照常发生（见 `z-spec.md` §5.2）。
+- **与站点内联正交**：`.zroot` 只标 task 入口角色，不改变 body 形状；被标记的 zfn 作为 caller 时，
+  站点内联的判定照常发生（当前纯尾判据，见 `z-spec.md` §5.2）。
 - **`zcall` 不看 cc**：`.zroot` 只标 task 入口资格，不限制这个 zfn 作为别的 zfn 的 callee；`zcall` 只
   按 callee 发布的 `ParamPassing` 事实决定实参走哪条通道（`.zroot` 的 callee 要有 erased 3 参入口，
   因此它的参数全是 `frame_arg`）。它的 lowered body 与帧照旧发布。
@@ -309,7 +309,7 @@ spawn 点报错。
 4. **验收与钉子**：用步骤 2 的读数当基线，对比 `frame-bytes` 的 `params`／`child` 组与 `param-load`
    计数；钉子按本条“收益与验收”那几条（`undef` 误填、`&a` 负向对照、`.zroot` 的 root 参数仍走帧）。
 
-**纯尾内联在这条线之外**：它的改动面是 AstGen（`is_tail_zcall` bit）与 `Sema.expandZCall`／`analyzeCall`，
+**站点内联在这条线之外**：它的改动面是 AstGen（站点 payload 的 `inline_candidate`）与 `Sema.expandZCall`／`analyzeCall`，
 不碰 `PlanTables`／`FrameSignature`／`FrameLayout`／`CallSite`／`Emitter` ——两者唯一共享的是 spec 条文与
 语料。所以它可以与步骤 3／4 并行，但**读数要分步取**：内联会先让部分层的参数消失，混在一起测就分不
 清收益归谁。
@@ -401,8 +401,11 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `a0944bc2c5abf4d514f66567d9adc41c3bc1f9b12cb2b2c68731a8fa6619dc7f`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-13 cleanup body 普通 child body 化）：`TagSets.body_host = body_container ∪ {z_call}`
+指纹 `55c6184e94d94ea5ad8310ce9259e29bb427b3e84a538311828896354c8cace0`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-13 cleanup body 普通 child body 化 + `zcall` 站点内联 payload 化）：
+`z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
+纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
+`FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。`TagSets.body_host = body_container ∪ {z_call}`
 是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通 join），也继续是 suspend
 point 与 non-register。`InstView.childBodies` 解码 `z_call` 的 cleanup slot，`BodyTree` 在正常 walk
 中登记 `cleanup_body`，`InstLoc.singleBodyWindow` 统一读写，`EmissionOrder` 在站点后递归，
@@ -416,9 +419,11 @@ splice。`SlotLoads` 只保留普通 proof/domain 与锚点，cleanup reader 走
 - Debug 全量：`./work/run-tests.sh` **822/822 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
   `./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
-- 本指纹未重取的面：`run-shape.sh`、全量帧字节（`ZIG_CO_NO_BATCH=1` 的 frame-bytes 汇总）、
-  `gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、放置仪器全量汇总，以及 `-OReleaseFast`／
-  `-OReleaseSmall` 全量。上一水线的形状/帧读数在指纹 `7a193202` 上测得（见 git 与
-  `perf-baseline.md`），不迁移为本指纹读数。
+- 形状编译：`./work/run-shape.sh` **156/156 PASS**。
+- Release 定向：特性与六颗改形钉子在 `-OReleaseFast`／`-OReleaseSmall` 下各 **9/9 PASS**。
+- 本指纹未重取的面：全量帧字节（`ZIG_CO_NO_BATCH=1` 的 frame-bytes 汇总）、形状矩阵的
+  `frame_bytes`/`zfn_insts`/`zfn_blocks` 指标、`gates/sweep.sh`、`probe-zfn-debug.sh`、
+  `run-bug.sh`、放置仪器全量汇总，以及 `-OReleaseFast`／`-OReleaseSmall` 全量。形状/帧读数最近一次
+  在指纹 `d22e4eb5` 上测得（见 `perf-baseline.md`），不迁移为本指纹读数。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

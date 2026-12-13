@@ -8,7 +8,7 @@
 ## 1. 是什么 / 不是什么
 
 * **是** ✓：给 Zig 加的**协作式**并发原语 —— `zfn`（可挂起函数，帧是值类型、零栈外分配 ✓）、
-  `@yield`（挂起点，返回事件 ✓）、`zcall`（**同栈**嵌套调用，子帧内联进父帧；纯尾站点合并时连子帧都省去 ✓）、
+  `@yield`（挂起点，返回事件 ✓）、`zcall`（**同栈**嵌套调用，子帧内联进父帧；站点内联（当前纯尾判据）时连子帧都省去 ✓）、
   `@spawn`/`@resume`/`@cancel`/`@Task`（任务化与事件驱动 ✓）；
 * **不是** ✗：async/await（上游 0.15 已把 async 语法整体删除 ✓，本仓只做加法 ✓）、也不是生成器（generator ✓）；
 * **协作式** ✓：取消是**请求标志** ✓ —— `@cancel` 置位并驱动一次 ✓，`zfn` 侧在**挂起点**自查并清理 ✓
@@ -121,7 +121,7 @@ pub const ZContext = struct {
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；前提：`t` 有效且不是当前 task 自己（自取消 = UB ✗），也不与其他 drive 未同步并发 ✗；`canceling` 已置位或终态任务 = no-op ✓（幂等，不追溯改判 ✓） |
 | `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
-| `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓；`return zcall ...` 的纯尾站点在判据满足时把 callee body 并入当前 body，没有 child frame 与参数副本 ✓ |
+| `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓；`return zcall ...` 的站点在 `inline_candidate` 与类型判据满足时把 callee body 内联进当前 body，没有 child frame 与参数副本 ✓ |
 | `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
 | `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
@@ -207,7 +207,7 @@ zfn session(ctx: *Ctx) u32 {
 * `defer` / `errdefer` **体内**挂起（`@yield`、`zcall` 或 `zfor`）✓；
 * **comptime 内**使用原语（`@spawn`/`@resume`/`@cancel`/`@yield`/`zcall`/`zfor`/`@task` ✓）；
 * **递归**（直接 ✓ 或间接 ✓）—— 指 `zcall` 链上的递归：调用点的边先记入 zcall 图，闭合环的那次调用
-  在 Sema 报 `recursive zfn`。未合并站点还会把子帧按值嵌进父帧，环会让帧类型无限；纯尾合并的站点
+  在 Sema 报 `recursive zfn`。未内联站点还会把子帧按值嵌进父帧，环会让帧类型无限；内联后的站点
   不产生子帧，但同一道图判定仍拒绝递归（源码级展开没有不动点保证）。`@spawn` 的递归（自 spawn /
   互相 spawn）**不受此限** ✓：新 task 单独分配，发起 @spawn 的帧只存指针，环只是用户程序。
 
