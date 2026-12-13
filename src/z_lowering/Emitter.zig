@@ -107,8 +107,8 @@ layout: *const SlotLayout,
 store_by_def: *const StoreByDef,
 /// Loads that bring a value back out of its slot, keyed by the instruction they are laid down in
 /// front of. A use sits on paths that no suspend point continuation dominates, so it reads the slot
-/// where it stands; a load hoisted above its readers (cleanup entry, cycle preheader) is keyed by
-/// the dominating instruction instead. See `LoadsBefore` for the two hoisted placements.
+/// where it stands; a load hoisted above its readers (a cycle preheader, a branch, or a delivery
+/// point) is keyed by the dominating instruction instead. See `LoadsBefore` for the splice rules.
 loads_before: *const LoadsBefore,
 /// The run this walk is laying down, one mark per instruction it begins. The edge check compares
 /// the flat body with the suspension graph, and the flat body alone cannot say which instruction's
