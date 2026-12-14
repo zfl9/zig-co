@@ -117,7 +117,7 @@ stub ELF linker 在编译期被排除，构建链使用 LLD。Ubuntu 24.04（gcc
 = 7–17 分钟），直接用 zig2 增量构建 stage3（`work/build.sh` 默认即采用此路径）：
 
 ```bash
-work/build.sh              # 自动判定为增量 = build/zig2 build ... -Doptimize=Debug
+work/build.sh              # 自动判定为增量（先 reconfigure，再 build/zig2 build ...）
 work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需要）
 ```
 
@@ -126,9 +126,14 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 （`ZIG_STAGE2_SOURCES`）。于是改任意 `.zig` 都会连带重生成 `zig2.c`（需 zig1.wasm + 系统
 `cc1`）→ **7 分钟**。直接调用 `zig2 build` 跳过整条链，只重新编译变化的文件。
 **参数不重复声明**：`CMakeLists.txt` configure 期把组装好的参数表写到 `build/stage3.args`，
-`build.sh` 读它调用——仍是一处定义。stage3 的版本 metadata 不在参数表里：它由 `build.zig` 每次
-构建设时从源码树现算（`sourceFingerprint`），所以 cmake 目标、`cmake --install` 与增量路径拿到
-同一个值，既不需要传，也不会被 configure 期冻住。
+`build.sh` 读它调用——仍是一处定义。**两条路径都先跑同一条 configure 命令**（抽成一个函数）：
+已有树的 no-op reconfigure 实测 ~0.5 s（首次需发现 LLVM，~4 s），`config.h` 内容不变时不会被重写，
+`stage3.args` 每轮重写但字节相同，且两者都不是 `zig2 build` 的 cache 键，所以不会引起重编。
+理由：这张表是 cmake 对“决定编译器的那几个事实”的**投影**，增量路径不跑 cmake，读到的是上次
+configure 冻住的那份——在选项改动后它会静默地继续按旧 profile 构建（`BUILD OK` 照打）。
+stage3 的版本 metadata 不在参数表里：它由 `build.zig` 每次构建时从源码树现算
+（`sourceFingerprint`），所以 cmake 目标、`cmake --install` 与增量路径拿到同一个值，既不需要传，
+也不会被 configure 期冻住。
 
 ### 2.1.1 编译前预检（preflight）
 

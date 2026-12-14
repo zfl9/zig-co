@@ -13,9 +13,9 @@
 #     evaluates its options before doing anything, so `zig build --help` with the pair exits 1
 #     and names both flags;
 #  2. the configured tree builds stage3 with the slimmed environment -- `build/stage3.args` is
-#     written at configure time and read back verbatim by the incremental path, so a configured
-#     tree that overrides `-Ddev` to anything else would build a different compiler than the one
-#     this repository tests;
+#     cmake's projection of the options, and both build paths now configure before reading it, so
+#     a red here means the source (CMakeLists.txt or the cmake argv in work/build.sh) produces
+#     these arguments, not that a stale configure survived;
 #  3. the default itself lives in `build.zig` and `CMakeLists.txt` only carries an explicit
 #     override -- otherwise the two would declare the same fact twice, and a configure from an
 #     older cache could produce the right args while the tree looks correct;
