@@ -141,8 +141,17 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   恢复；`params` 指向的 tuple 只在首驱 callee 的 entry 段被读，而 no-crossing 判据保证这些读都在
   callee 的第一个挂起点之前，指针无需跨挂起存活。`@resume`／`@cancel` 的擦除调用签名为四参，最后
   一个恒传 null。
-- **callee 序言：** `machine_arg` 参数的读者改为读 tuple 字段（`params` 非空时；读者全在 entry 段）；
-  `frame_arg` 参数照旧读 `frame.params` 槽。`.arg` 仍按占槽参数序列生成；`assertParamSlotSequence`／
+- **callee 参数读回：** `machine_arg` 参数的读者不再从帧槽取，而是走 `params` tuple 字段——但**不强制
+  在 callee 序言把每个参数一次全 load**。tuple 字段的 load 走现有的槽 load 通用引擎
+  （`SlotLoads`：按读者分组、循环内提升到容器 preheader、条件分支臂合并、同段多读共享一条 load），
+  所以 `if` 臂里的读者只在臂内 load，循环里的读者按内层 preheader 的可行性决定 load 位置，多个读者
+  可以共用一条。与普通帧参数唯一的区别是**可用性范围**：tuple 只在首驱、第一个挂起点之前的段里
+  有效，resume 时 `params` 为 `null`、tuple 存储不在；因此不能使用 `insertSlotLoads` 的
+  `at_entry = true` entry 回退（那条 load 落在 entry dispatch 之前的序言里、每个 drive 都会跑，
+  resume 会解引用 `null`）。走 `groupReaders`／`installGroupedLoads` 这条不生成 entry load 的路径
+  （或把 `SlotAvailability` 扩成“仅首段可用”的显式种类），preheader 被拒时保留在读者锚点即可，正确性
+  不受影响。字段指针的派生也不能在 resume 路径上对 `null` 做带 `inbounds` 的偏移解引用。
+  `frame_arg` 参数照旧从 `frame.params` 槽取。`.arg` 仍按占槽参数序列生成；`assertParamSlotSequence`／
   `assertPrologueSlotsWritten` 的槽计数改为只覆盖 `frame_arg`，并另查 `machine_arg` 的 tuple 字段覆盖。
 
 **每站点只发一条 `.call`：** 扁平化后的 AIR 没有 LLVM IR 的 phi／block argument，分支不携带值
@@ -163,8 +172,10 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
 **收益与验收：** no-crossing 参数不再占 `frame.params` 槽（帧字节的 `params` 组下降），每次 resume 的
 机器实参恒定四个指针（不会像“每参数一个机器实参槽”那样随参数数占寄存器／参数栈）；统一四参入口让
 spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，不再有 root 特殊标记。首驱仍需把
-`machine_arg` 字段打包进 tuple（N 条 store）并由 callee entry 读回（N 条 load），这笔值传递成本省不掉，
-换来的是它们不再成为持久帧槽、不再出现在每次 resume 的形参表里；单条 call 也让 LLVM 只有一个可内联点。
+`machine_arg` 字段打包进 tuple（N 条 store），这是 caller 侧省不掉的值传递成本；callee 侧的 tuple
+字段 load 走通用槽 load 引擎按读者位置放置（不是固定 N 条 entry load，最多按读者组数计，可共享），
+换来的仍是这些参数不再成为持久帧槽、不再出现在每次 resume 的形参表里；单条 call 也让 LLVM 只有一个
+可内联点。
 在整型实参寄存器 ≥5 的 ABI（x86_64 SysV、AArch64 等）上，即使叠上 error tracing 的前导 trace 指针，
 五个指针形参仍全走寄存器；寄存器更少的 ABI 按自己的规则溢到栈，签名形状不变。
 
@@ -177,6 +188,9 @@ spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，
   运行用例要覆盖 callee 在挂起前读参数、挂起后继续执行且不读 tuple）；
 - 空 tuple（无 `machine_arg`）两条路径都传 null；
 - 跨挂起读的参数仍走 `frame.params`（`@yield` 后读、循环回边里的 `zcall` 后读）且恢复后值正确；
+- `machine_arg` 的 tuple 字段 load 复用 `SlotLoads` 的放置：读者在 `if` 臂里时 load 落在臂内、循环内
+  读者按 preheader 可行性放在 preheader 或读者锚点、同段多读共享一条；且 gate 断言 `machine_arg` load
+  没有 `.entry` 锚点（不落在 entry dispatch 之前的序言里），resume 路径不会执行对 `null` 的字段读；
 - `&a` 负向对照：地址逃逸进跨挂起使用仍按原规则提升 `a`，与 `params` 路径是两条独立判据；
 - root 的 no-crossing 参数经 `@spawn` 首驱传入；`TaskHead.entry` 四参校验与 `TaskSpawn`／`TaskDrive`
   的 resume/cancel null 路径；
@@ -221,7 +235,7 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
 | `zcall`/`@spawn` 前端 arity、尾随 undef 算术 | 用 `zAbiHiddenStart` 的 `-3` | 自动跟随 `z_hidden_param_count = 4`；逐处核对 `AstGen.z_hidden_param_count` 的消费者 |
 | `frame.params` 槽／`paramSlotFieldAt`／`assertPrologueSlotsWritten` | 每个占槽参数一个槽 | 只给 `frame_arg` 一个槽；`machine_arg`／`no_route` 跳过游标；槽计数断言只覆盖 `frame_arg` |
 | `CallSite.appendUserParamStores` | 写全部占槽参数 | 只写 `frame_arg`；`machine_arg` 走 tuple 打包（新 helper，与 store 同一站点顺序） |
-| `BodyPrologue` 参数读 | 每个 `.arg` 从帧槽 load | `machine_arg` 从 `params` tuple 字段 load（entry 段）；`frame_arg` 照旧；`.arg` 顺序按占槽参数保持 |
+| `BodyPrologue` 参数读 | 每个 `.arg` 从帧槽 load | `machine_arg` 走 `SlotLoads` 从 `params` tuple 字段 load（无 entry 回退，按读者锚点／preheader／分支放置）；`frame_arg` 照旧；`.arg` 顺序按占槽参数保持 |
 | `TaskSpawn` 首驱 | 写 root 帧 params 槽后调三参 entry | 写 `frame_arg` 槽、打包 root 的 `machine_arg` tuple，调四参 entry（空 tuple 传 null） |
 | `TaskDrive` resume/cancel | 调三参 entry | 调四参 entry，`params` 传 null |
 
