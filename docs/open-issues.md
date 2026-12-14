@@ -153,6 +153,18 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   不受影响。字段指针的派生也不能在 resume 路径上对 `null` 做带 `inbounds` 的偏移解引用。
   `frame_arg` 参数照旧从 `frame.params` 槽取。`.arg` 仍按占槽参数序列生成；`assertParamSlotSequence`／
   `assertPrologueSlotsWritten` 的槽计数改为只覆盖 `frame_arg`，并另查 `machine_arg` 的 tuple 字段覆盖。
+- **调试信息：** 用户参数的传参方式变了，debug home 也要分两档：`frame_arg` 参数继续用
+  `dbg_param_ptr` 指向 `frame.params` 槽（跨挂起有效，行为不变）；`machine_arg` 参数没有持久帧槽，
+  **不能**沿用指向 tuple 字段的 `dbg_param_ptr`——tuple 只在首驱存在，resume 时 `params` 为 `null`，
+  挂起帧上的调试器按该位置表达式解引用会读 `null`／失效内存。`machine_arg` 参数要么只在首驱段提供
+  位置（entry 段的 `dbg.value`／字段值），要么在首次挂起后报告为不可用（dropped／optimized-out），
+  绝不能生成 resume 后会解引用 `null` 的位置。源码 `DISubroutineType` 仍只列用户参数；隐藏 ABI 四参
+  不成为 formal parameter，第四个 `params` 按 hidden 局部量处理或明确不进 debug 记录（现有 hidden
+  三参的 `z_task`/`z_frame`/`z_result` 组与其后缀规则一并复核）。同批更新
+  `2026-12-05-zfn-debug-info.md`、`maintenance.md` 的调试条目、`check-zfn-debug-info` 两门、
+  `tests/zfn-debug-vars.zig`／`zfn-debug-shadow.zig` 与 `probe-zfn-debug.sh`：现有 `worker(a,b)` 的
+  `a`/`b` 在 no-crossing 判据下会变成 `machine_arg`，测试要按“首驱后不可用”的新语义改钉，并补一个
+  跨挂起读取的 `frame_arg` 参数对照（仍须 gdb 可读）。
 
 **每站点只发一条 `.call`：** 扁平化后的 AIR 没有 LLVM IR 的 phi／block argument，分支不携带值
 （`Air.ZBr = ZLabel = { id }`），跨 label 的值必须经过 storage。因此不为 setup 与 resume 各发一条 call
@@ -198,6 +210,9 @@ spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，
   null 共享它（可与 `check-param-load.py`／`check-zcall-tail-cancel.py` 同族读 pre-opt IR）；
 - `check-zfn-abi-attrs.py` 的尾部参数识别从“三参”改“四参”；`param-load` 与 `check-param-load.py` 计数
   口径同步。
+- debug info：`frame_arg` 跨挂起参数仍能在挂起帧里被 gdb 读出（`dbg_param_ptr` 指帧槽）；`machine_arg`
+  参数不生成 resume 后会解引用 `null` 的位置表达式，首驱后按不可用处理，debug 门／探针与两份 debug
+  语料同批按此口径改钉。
 
 **LLVM 优化面验收（待实测，按 `conventions.md` §4.1 用 `-femit-llvm-ir` 读优化后模块）：**
 
@@ -229,7 +244,7 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
 | 发出的 call 实参 | `(task, frame, result)` | `(task, frame, result, params)`；`Emitter.emitChildCall`／`TaskSpawn`／`TaskDrive` 同改；resume/cancel 传 null，spawn/zcall setup 传 tuple 指针 |
 | `z_hidden_llvm_args[]` 与 `assert(count == 3)` | 采集隐藏三参 | 采集隐藏四参，`assert(count == 4)`；ABI 属性脚本改从尾部取四参 |
 | `addZfnHiddenParamAttrs`／`assertHiddenRegionsStayTyped` | 接受三个区间 | `params` 不指向隐藏三区（它是 caller 栈上 tuple，不声明隐藏区间对齐／长度属性）；三区间断言不变 |
-| DWARF subroutine type | 只列源码用户参数，隐藏三参作为局部变量 | 源码签名不变；隐藏四参（含 `params`）作为局部变量；`2026-12-05-zfn-debug-info.md` 与钉子复核 |
+| DWARF subroutine type / 用户参数 debug home | 源码签名只列用户参数，隐藏三参作为局部变量；用户参数都用 `dbg_param_ptr` 指帧槽 | 源码签名不变；隐藏四参（含 `params`）作为局部变量；`frame_arg` 仍 `dbg_param_ptr`，`machine_arg` 只做首驱段 home 或显示不可用（不得在 resume 后解引用 `null`）；`2026-12-05-zfn-debug-info.md`、`check-zfn-debug-info*`、debug 语料同批复核 |
 | `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)”识别 zfn | 改成“参数表以隐藏四参结尾（或取尾部四参 + 可选 trace）” |
 | `TaskHead.entry` 四参校验、`@Task()` 唯一性 | 硬校验三参 | 硬校验四参（`*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`）；`@Task()` 仍是单一类型 |
 | `zcall`/`@spawn` 前端 arity、尾随 undef 算术 | 用 `zAbiHiddenStart` 的 `-3` | 自动跟随 `z_hidden_param_count = 4`；逐处核对 `AstGen.z_hidden_param_count` 的消费者 |
