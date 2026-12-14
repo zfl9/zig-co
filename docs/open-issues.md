@@ -114,8 +114,19 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   泛型不同实例的读集可以不同。
 - **first drive（`zcall` setup 与 `@spawn` 首驱）：** 按 callee 发布的 passing fact：`frame_arg` 写进
   子帧／root 帧的 `frame.params` 槽（槽位游标跳过 `machine_arg` 与 `no_route`）；`machine_arg` 打包进
-  tuple（按声明顺序），tuple 放在 caller 当次 drive 的 entry-zone 栈上（per-drive alloca，不进帧），
-  把 tuple 指针作为 `params` 传入。
+  tuple（按声明顺序），把 tuple 指针作为 `params` 传入。tuple 的存储分两条路径，都是 per-drive 栈局部、
+  不进帧：
+  - **zcall：** 必然在 zfn body 内，所以在 zfn 的 entry-zone 放**一个**共享 MachineParams 存储槽
+    （per-drive alloca）；大小取所有 `zcall` 站点非空 tuple 的最大 `abiSize`，对齐取最大 `abiAlignment`
+    ——与 `SlotLayout.ChildSlot` 从 call-site 汇总“最大的 child frame + 最严对齐”同形，只是搬到了
+    栈上。每个站点 setup 把槽地址 bitcast 成自己的 `?*const Tuple` 并写字段；空 tuple 站点直接传
+    `null`，不碰这个槽。同一次 drive 内各站点顺序执行，一个站点的 tuple 只活到其 callee entry 段读完
+    （callee 首个挂起点之前），生命期不重叠；递归调用是新栈帧自己的 alloca，不共享调用者的槽。
+  - **`@spawn`：** 展开是就地插入的一段 drive 序列，可以出现在普通函数或 zfn，既不能依赖也不能干涉
+    宿主函数的帧／栈布局；因此每个 spawn 站点自持一个普通栈 `.alloc`（per-drive 栈局部）装自己的
+    tuple，不同 spawn 站点不复用。落实现有 emitter 的一处接线：zfn 的 emitter 只把 `layout.alloc_stack`
+    里的 `.alloc` 铺进 emitted body，而 spawn 展开在 layout 发布之后；这个 pass 生成的 `.alloc` 必须被
+    登记为栈局部（不能只插进 AIR 就指望被发射），普通函数的 body 则天然按普通 AIR 走。
 - **空 tuple：** 没有 `machine_arg`（全是 `frame_arg` 或没有 user params）时，first call 也传 `null`，
   不建 tuple、不建指针槽；`params` 两条路径都是 `null` 常量。
 - **resume／cancel：** `params` 恒传 `null`。不重跑 setup，续体只从 `task`／`frame`／`result` 与自己的帧
@@ -205,7 +216,8 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
    跟改；所有调用传 `null_params`，prologue 仍从 `frame.params` 读全部参数。行为不变，只是签名恒定为
    四参；这一步把 ABI 改动与 `params` 真实使用分开。
 3. **启用 `machine_arg` 路径**：`frame.params` 槽游标与 `appendUserParamStores` 只覆盖 `frame_arg`；
-   `CallSite`/`TaskSpawn` 打包 tuple（entry-zone 栈）；`BodyPrologue` 的 `machine_arg` 读 tuple 字段；
+   `CallSite` 在 zfn entry-zone 汇总共享 MachineParams 槽并按站点打包 tuple，`TaskSpawn` 为每个 spawn
+   站点发自己的栈 `.alloc` 并登记让 emitter 铺下；`BodyPrologue` 的 `machine_arg` 读 tuple 字段；
    `Emitter.emitChildCall` 落地共享指针槽与单条 `.call`（setup 写 tuple 指针／resume 续体写 null／merge
    load 一次）。空 tuple 走恒 null 捷径。此步**不要**混进内联。
 4. **验收与钉子**：按上面“收益与验收”的钉子清单取 `frame-bytes` 的 `params`／`child` 组与
