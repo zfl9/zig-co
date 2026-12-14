@@ -61,6 +61,14 @@ PROBE_DIR="$PROJ_ROOT/tests-probe/cross-targets"
 zig_co_cache_lock cross
 CACHE_DIR="$(zig_co_cache cross/local)"
 GCACHE_DIR="$(zig_co_cache cross/global)"
+# Exported as well as passed as flags to every compile below: the staleness check asks the compiler
+# to evaluate `build.zig -Dprint-source-stamp`, which compiles the build runner before any of those
+# flag-bearing compiles start. Unset, that one entry would land in `./.zig-cache` and
+# `~/.cache/zig` -- outside this group's budget, trims and clear event -- and this tree would not own
+# it. An export covers every compiler this script starts, including one it does not spell out.
+ZIG_LOCAL_CACHE_DIR="$CACHE_DIR"
+ZIG_GLOBAL_CACHE_DIR="$GCACHE_DIR"
+export ZIG_LOCAL_CACHE_DIR ZIG_GLOBAL_CACHE_DIR
 CACHE_STAMP_FILE="$LOG_ROOT/.cross-target-cache-stamp"
 
 ZIG="${ZIG_CO_ZIG:-$DEFAULT_ZIG}"

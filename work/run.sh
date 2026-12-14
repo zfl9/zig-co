@@ -128,9 +128,23 @@ exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 Z_BASE="$PROJ_ROOT/build/stage3/bin/zig"
+Z="${ZIG_CO_ZIG:-$Z_BASE}"
 # shellcheck source=lib/source-stamp.sh
 source "$PROJ_ROOT/work/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
+
+# ===== Test cache isolation =====
+# The caches are project-private (lib/dir.sh), never the default ~/.cache/zig: this fork and stock
+# zig both report "0.15.2", cache manifests key on the version string, and entries reused across
+# binaries surface as false compile errors, easily misjudged as code bugs.
+# This comes before the staleness check below because that check runs a compiler: it asks the
+# compiler to evaluate `build.zig -Dprint-source-stamp`, which compiles the build runner first. With
+# the pair unset at that point the entry lands in `./.zig-cache` and `~/.cache/zig` -- outside this
+# tree's budgets, its trims and the group lock -- and nothing else in this tree would own it. The
+# value it proves is the tests group's business anyway: it changes exactly when the compiler does.
+zig_co_use_cache tests/local
+TEST_CACHE="$ZIG_LOCAL_CACHE_DIR"
+TEST_GCACHE="$ZIG_GLOBAL_CACHE_DIR"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or
 # $SHORT results are untrusted. Compares the fingerprint recorded by build.sh against a
@@ -146,19 +160,11 @@ if [ -z "${ZIG_CO_ZIG:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_
         exit 2
     fi
 fi
-Z="${ZIG_CO_ZIG:-$Z_BASE}"
-
-# ===== Test cache isolation =====
-# The caches are project-private (lib/dir.sh), never the default ~/.cache/zig: this fork and stock
-# zig both report "0.15.2", cache manifests key on the version string, and entries reused across
-# binaries surface as false compile errors, easily misjudged as code bugs.
 # Version-stamp guard: the caches auto-clear after a compiler rebuild. The stamp is the binary's
 # sha256, so a rebuild with identical content still hits, and any content change clears even when
 # the mtime did not (git operations, clock skew). It clears the shared stage3 global too, because
 # entries built by the old binary are exactly what the stamp says is stale.
-zig_co_use_cache tests/local
-TEST_CACHE="$ZIG_LOCAL_CACHE_DIR"
-TEST_GCACHE="$ZIG_GLOBAL_CACHE_DIR"
+#
 # The stamp lives outside both caches. Trimming the global cache drops the whole directory, so a
 # stamp stored inside it would vanish and look like a compiler change on the next run, throwing away
 # the local cache for nothing. work/log is already ignored and never pruned.
