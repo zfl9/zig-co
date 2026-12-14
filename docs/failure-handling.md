@@ -377,6 +377,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报最早那条，`loads` 数全部。
   cleanup body 的 reader 与普通 reader 走同一套分组，不再有 cleanup 专用 anchor kind，也不再有
   `body_id != 0` 的补充行；`body_id` 仍保留为形参自己 body 的编号（当前为 0）。
+- `param-crossing: func=... def=... crossing=... passing=...` —— 每个多值 `.arg` 一行（单值参数没有
+  `.arg`，也没有这一行）。`crossing` 取 `none`／`crossed`（任一 emitted reader 与 `.arg` 之间有挂起点
+  跨越，`unknown` 计入 `crossed`）；`passing` 取 `stack`／`frame`，与 `crossing` 一一对应
+  （`none ⇔ stack`、`crossed ⇔ frame`）。它记录 `ParamPassing.decide` 的判据，是 `frame.params` 槽数
+  下降的分子与 `param-load` 两档的区分来源；`check-param-crossing.py` 门钉住关系与两类都出现。
 - `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   —— 每个有 reader 的形参一行：`body_id` 是形参自己的 body（0），`anchor`
   是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`branch` 时是那条 `cond_br`），

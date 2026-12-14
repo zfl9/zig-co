@@ -340,6 +340,13 @@ generation: u32 = 0,
 /// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
 zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: how each declared runtime user parameter of a lowered zfn reaches the callee body.
+/// Published with `zfn_frame_types` in the same critical section, so a call site and the callee
+/// prologue observe one decision. `none` marks a single-valued parameter (no `.arg`), `stack` a
+/// multi-valued parameter consumed only before the first suspension (packed into `stack_params_ty`),
+/// and `frame` a multi-valued parameter read across a suspension (stored in `frame.params`).
+/// Guarded by comp.mutex.
+zfn_param_passing: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamPassing) = .empty,
 /// z-dialect: zfn user return types keyed by the function (declaration or generic instance).
 /// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Written only by `registerZUserRetType`. Guard: comp.mutex,
@@ -411,6 +418,24 @@ z_on_finish_ptr_ty: InternPool.Index = .none,
 /// the error). Same single-threaded story as `z_ctx_ty` above.
 z_ctx_validation_failed: bool = false,
 
+/// z-dialect: the three ways a declared runtime user parameter reaches its callee body.
+pub const ParamPassing = enum {
+    /// A single-valued parameter; it has no `.arg` and occupies no passing path.
+    none,
+    /// A multi-valued parameter whose readers all execute before the first suspension, packed into
+    /// the callee's `StackParams` tuple and passed through the hidden `params` pointer.
+    stack,
+    /// A multi-valued parameter read across a suspension, stored in a `frame.params` slot.
+    frame,
+};
+
+/// z-dialect: the published passing decision for one zfn instance.
+pub const ZFnParamPassing = struct {
+    /// One entry per declared runtime user parameter, in declaration order (including `none`).
+    passing: []const ParamPassing,
+    /// The `StackParams` tuple type for the `stack` parameters; `.none` when no parameter is `stack`.
+    stack_params_ty: InternPool.Index,
+};
 pub const IncrementalDebugState = struct {
     /// All container types in the ZCU, even dead ones.
     /// Value is the generation the type was created on.
@@ -2868,6 +2893,8 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
         zcu.zfn_frame_types.deinit(gpa);
+        for (zcu.zfn_param_passing.values()) |entry| gpa.free(entry.passing);
+        zcu.zfn_param_passing.deinit(gpa);
         zcu.zfn_user_ret_types.deinit(gpa);
         zcu.zfn_user_ret_types_by_nav.deinit(gpa);
         var edge_it = zcu.zcall_edges.iterator();

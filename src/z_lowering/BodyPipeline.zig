@@ -19,6 +19,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const LoweredTry = @import("./LoweredTry.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const OriginMarks = @import("./OriginMarks.zig");
+const ParamPassing = @import("./ParamPassing.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -94,6 +95,9 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
+    if (zcu.zfn_param_passing.fetchSwapRemove(func_index)) |entry| {
+        zcu.gpa.free(entry.value.passing);
+    }
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
@@ -382,6 +386,30 @@ fn lowerZFnBodyInner(
     }
     try LoweredTry.lower(&session, &tables);
     try PlanSession.buildEmissionAnalysis(&session);
+    // The passing decision reads the finished emission order and suspension graph, and it must
+    // exist before the frame layout sizes `frame.params` from the `frame` parameters alone.
+    const user_param_types = blk: {
+        const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
+        const fn_info = zcu.typeToFunc(fn_ty) orelse
+            abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
+        const all_params = fn_info.param_types.get(&zcu.intern_pool);
+        if (all_params.len < TaskHead.z_hidden_param_count) {
+            abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI tail", .{
+                @intFromEnum(func_index),
+            });
+        }
+        break :blk all_params[0 .. all_params.len - TaskHead.z_hidden_param_count];
+    };
+    var param_facts = try ParamPassing.decide(
+        pt,
+        sema,
+        func_index,
+        user_param_types,
+        params.user_param_insts.items,
+        &session.emission_order,
+        &session.graph,
+    );
+    defer param_facts.deinit(gpa);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
@@ -407,6 +435,7 @@ fn lowerZFnBodyInner(
         .tables = &tables,
         .main = main,
         .params = &params,
+        .param_facts = &param_facts,
         .drive_status_ty = drive_status_ty,
         .result_ty = result_ty,
         .result_has_bits = result_has_bits,
@@ -432,6 +461,7 @@ const BodyEmissionInputs = struct {
     tables: *PlanTables,
     main: []const Air.Inst.Index,
     params: *const ZFnParams,
+    param_facts: *ParamPassing.Facts,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
@@ -453,6 +483,7 @@ const BodyEmission = struct {
     tables: *PlanTables,
     main: []const Air.Inst.Index,
     params: *const ZFnParams,
+    param_facts: *ParamPassing.Facts,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
@@ -484,6 +515,7 @@ const BodyEmission = struct {
             .tables = inputs.tables,
             .main = inputs.main,
             .params = inputs.params,
+            .param_facts = inputs.param_facts,
             .drive_status_ty = inputs.drive_status_ty,
             .result_ty = inputs.result_ty,
             .result_has_bits = inputs.result_has_bits,
@@ -556,6 +588,8 @@ const BodyEmission = struct {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         try zcu.zfn_frame_types.put(self.gpa, self.func_index, self.slot_layout.frame_ty.toIntern());
+        try zcu.zfn_param_passing.put(self.gpa, self.func_index, self.param_facts.publication());
+        self.param_facts.markPublished();
     }
 
     /// Expand every spawn site after the frame is published and before the walk lays the body

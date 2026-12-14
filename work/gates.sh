@@ -574,6 +574,11 @@ gate zcall-inline python3 "$G/check-zcall-inline.py"
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
 # pre-optimization IR of its eighteen pins is the only evidence (work/gates/check-param-load.py).
+# Parameter passing decision: every multi-valued user parameter is classified `stack` (no reader
+# crosses a suspension) or `frame` (a reader crosses one), the two events must agree with the
+# crossing they report, and single-valued parameters must produce no event at all
+# (work/gates/check-param-crossing.py).
+gate param-crossing python3 "$G/check-param-crossing.py"
 gate param-load python3 "$G/check-param-load.py"
 # Value-container load placement: a container is written by every branch that delivers into it, so
 # its readers cannot use the single-write preheader grouping. Readers that share one ordinary body,
