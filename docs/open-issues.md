@@ -477,8 +477,8 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `1ce71c1fbe40760895c11e5dec1f5241cc67e0c7a07165bd36243035474636d4`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-14 站点→`ret` 区间改取全局指令位点 + 嵌套 return 的别名钉子 + 指纹查询的 cache 角色与 stamp 校验）：
+指纹 `648abec712ab77315ccb0ebeccf986237069476438d6976b8fb1f885514c4710`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-14 站点→`ret` 区间改取全局指令位点 + 嵌套 return 的别名钉子 + 指纹查询的 cache 角色与 stamp 校验；下列读数在 `648abec7` 上重取，与 `1ce71c1f` 同值——两代只差 `AstGen.zig` 的一处注释）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
 `FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
