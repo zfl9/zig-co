@@ -77,7 +77,7 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### no-crossing 用户参数经统一 `params` 指针走机器实参（减少每层 `frame.params` 落盘）
+### no-crossing 用户参数经统一 `params` 指针走 stack 传参（减少每层 `frame.params` 落盘）
 
 **主题：`frame.params` 优化面。** 本条与已落地的 `zcall` 站点内联（`z-spec.md` §5.2；当前纯尾判据）互补：
 内联改的是**层数**（被内联体的传参路径整体消失）；本条改的是**每层里哪些参数还占 `frame.params` 槽**，
@@ -87,14 +87,15 @@ pass 内正例。
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
 切分**，不是文本位置：读在源码里写得早、却被循环回边重执行时，它仍跨了挂起点，不能进这一档。
 
-事实用 `ParamPassing = enum { no_route, machine_arg, frame_arg }` 发布（与 `AllocStorage.decidePlacement`
+事实用 `ParamPassing = enum { no_route, stack_arg, frame_arg }` 发布（与 `AllocStorage.decidePlacement`
 同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
-`zfn_frame_types` 同批发布）——三态枚举不另立取反布尔。三档都是**传递路径**名：`machine_arg` 打包进
+`zfn_frame_types` 同批发布）——三态枚举不另立取反布尔。三档都是**传递路径**名：`stack_arg` 打包进
 callee 发布的 tuple，经统一 ABI 参数 `params` 传入；`frame_arg` 走 `frame.params` 的一个槽（槽本身仍叫
 param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数，不占任何传递路径（同今天的
 `paramNeedsSlot == false`）。`params` 是第四 ABI 参数的形参名，与 `task`／`frame`／`result` 同风格；
-源码中需要与用户侧实参区分时叫它 machine args／machine params。不叫“通道”（那个词在 `FailureChannel`
-里已归失败报告）。
+callee 侧单个参数叫 `stack_param`，调用侧实参可叫 `stack_arg`；打包与共享存储的类型叫 `StackParams`。
+`stack` 指 `params` 指向的 per-drive entry-zone 栈 tuple，不是调用约定溢到调用栈上的 ABI 实参。
+不叫“通道”（那个词在 `FailureChannel` 里已归失败报告）。
 
 **现状：** 未实现。lowered zfn 的机器签名现为 `(task, frame, result)`，用户实参只有帧这一条传参路径
 （`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参 store 进
@@ -110,13 +111,13 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   标记，`@spawn` 只剩现有 UserRet == Result 的校验。root 自己的 no-crossing 参数也走 `params` 路径
   （`@spawn` 首驱组 tuple 传给 head 的擦除四参入口）。
 - **callee 发布的事实**（与 `zfn_frame_types` 同批、同一时刻可读）：每参数的 `ParamPassing`，以及
-  tuple 类型／`machine_arg` 字段表（按声明顺序，字段类型就是各参数声明类型）。按 func 实例发布，
+  `StackParams` tuple 类型／`stack_param` 字段表（按声明顺序，字段类型就是各参数声明类型）。按 func 实例发布，
   泛型不同实例的读集可以不同。
 - **first drive（`zcall` setup 与 `@spawn` 首驱）：** 按 callee 发布的 passing fact：`frame_arg` 写进
-  子帧／root 帧的 `frame.params` 槽（槽位游标跳过 `machine_arg` 与 `no_route`）；`machine_arg` 打包进
+  子帧／root 帧的 `frame.params` 槽（槽位游标跳过 `stack_arg` 与 `no_route`）；`stack_arg` 打包进
   tuple（按声明顺序），把 tuple 指针作为 `params` 传入。tuple 的存储分两条路径，都是 per-drive 栈局部、
   不进帧：
-  - **zcall：** 必然在 zfn body 内，所以在 zfn 的 entry-zone 放**一个**共享 MachineParams 存储槽
+  - **zcall：** 必然在 zfn body 内，所以在 zfn 的 entry-zone 放**一个**共享 `StackParams` 存储槽
     （per-drive alloca）；**size 与 align 分别取最大值**：`abiSize` 取所有 `zcall` 站点非空 tuple 的
     最大者，`abiAlignment` 也独立取最大者——最大的 size 不一定带最大的 align，两者可以来自不同的
     站点 tuple。这正是 `SlotLayout.ChildSlot.init` 的做法（`widerChildFrameType` 单独选最大 size，
@@ -130,18 +131,18 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
     tuple，不同 spawn 站点不复用。落实现有 emitter 的一处接线：zfn 的 emitter 只把 `layout.alloc_stack`
     里的 `.alloc` 铺进 emitted body，而 spawn 展开在 layout 发布之后；这个 pass 生成的 `.alloc` 必须被
     登记为栈局部（不能只插进 AIR 就指望被发射），普通函数的 body 则天然按普通 AIR 走。
-  - **两个 entry-zone 槽的边界：** `zcall` 传参面最多需要两个 per-drive 槽：共享 MachineParams
+  - **两个 entry-zone 槽的边界：** `zcall` 传参面最多需要两个 per-drive 槽：共享 `StackParams`
     union（最大 tuple 的 size／align）与 `params` 指针槽（一个可空指针对齐的字）。它们只在至少一个
-    `zcall` 站点有非空 `machine_arg` tuple 时存在；没有这样的站点（无 `zcall`、或全部是空 tuple）
+    `zcall` 站点有非空 `stack_arg` tuple 时存在；没有这样的站点（无 `zcall`、或全部是空 tuple）
     时两者都不建，`params` 恒传 null。若该 zfn 里还有 `@spawn` 站点，那些站点按上一条各自额外占一个
     自持的栈 `.alloc`，与这两个 zcall 槽不复用。
-- **空 tuple：** 没有 `machine_arg`（全是 `frame_arg` 或没有 user params）时，first call 也传 `null`，
+- **空 tuple：** 没有 `stack_arg`（全是 `frame_arg` 或没有 user params）时，first call 也传 `null`，
   不建 tuple、不建指针槽；`params` 两条路径都是 `null` 常量。
 - **resume／cancel：** `params` 恒传 `null`。不重跑 setup，续体只从 `task`／`frame`／`result` 与自己的帧
   恢复；`params` 指向的 tuple 只在首驱 callee 的 entry 段被读，而 no-crossing 判据保证这些读都在
   callee 的第一个挂起点之前，指针无需跨挂起存活。`@resume`／`@cancel` 的擦除调用签名为四参，最后
   一个恒传 null。
-- **callee 参数读回：** `machine_arg` 参数的读者不再从帧槽取，而是走 `params` tuple 字段——但**不强制
+- **callee 参数读回：** `stack_arg` 参数的读者不再从帧槽取，而是走 `params` tuple 字段——但**不强制
   在 callee 序言把每个参数一次全 load**。tuple 字段的 load 走现有的槽 load 通用引擎
   （`SlotLoads`：按读者分组、循环内提升到容器 preheader、条件分支臂合并、同段多读共享一条 load），
   所以 `if` 臂里的读者只在臂内 load，循环里的读者按内层 preheader 的可行性决定 load 位置，多个读者
@@ -152,18 +153,18 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   （或把 `SlotAvailability` 扩成“仅首段可用”的显式种类），preheader 被拒时保留在读者锚点即可，正确性
   不受影响。字段指针的派生也不能在 resume 路径上对 `null` 做带 `inbounds` 的偏移解引用。
   `frame_arg` 参数照旧从 `frame.params` 槽取。`.arg` 仍按占槽参数序列生成；`assertParamSlotSequence`／
-  `assertPrologueSlotsWritten` 的槽计数改为只覆盖 `frame_arg`，并另查 `machine_arg` 的 tuple 字段覆盖。
+  `assertPrologueSlotsWritten` 的槽计数改为只覆盖 `frame_arg`，并另查 `stack_arg` 的 tuple 字段覆盖。
 - **调试信息：** 用户参数的传参方式变了，debug home 也要分两档：`frame_arg` 参数继续用
-  `dbg_param_ptr` 指向 `frame.params` 槽（跨挂起有效，行为不变）；`machine_arg` 参数没有持久帧槽，
+  `dbg_param_ptr` 指向 `frame.params` 槽（跨挂起有效，行为不变）；`stack_arg` 参数没有持久帧槽，
   **不能**沿用指向 tuple 字段的 `dbg_param_ptr`——tuple 只在首驱存在，resume 时 `params` 为 `null`，
-  挂起帧上的调试器按该位置表达式解引用会读 `null`／失效内存。`machine_arg` 参数要么只在首驱段提供
+  挂起帧上的调试器按该位置表达式解引用会读 `null`／失效内存。`stack_arg` 参数要么只在首驱段提供
   位置（entry 段的 `dbg.value`／字段值），要么在首次挂起后报告为不可用（dropped／optimized-out），
   绝不能生成 resume 后会解引用 `null` 的位置。源码 `DISubroutineType` 仍只列用户参数；隐藏 ABI 四参
   不成为 formal parameter，第四个 `params` 按 hidden 局部量处理或明确不进 debug 记录（现有 hidden
   三参的 `z_task`/`z_frame`/`z_result` 组与其后缀规则一并复核）。同批更新
   `2026-12-05-zfn-debug-info.md`、`maintenance.md` 的调试条目、`check-zfn-debug-info` 两门、
   `tests/zfn-debug-vars.zig`／`zfn-debug-shadow.zig` 与 `probe-zfn-debug.sh`：现有 `worker(a,b)` 的
-  `a`/`b` 在 no-crossing 判据下会变成 `machine_arg`，测试要按“首驱后不可用”的新语义改钉，并补一个
+  `a`/`b` 在 no-crossing 判据下会变成 `stack_arg`，测试要按“首驱后不可用”的新语义改钉，并补一个
   跨挂起读取的 `frame_arg` 参数对照（仍须 gdb 可读）。
 
 **每站点只发一条 `.call`：** 扁平化后的 AIR 没有 LLVM IR 的 phi／block argument，分支不携带值
@@ -182,9 +183,9 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
 - 空 tuple 时连这个槽也省掉：`params` 恒 null，单条 call 直接用 null 常量。
 
 **收益与验收：** no-crossing 参数不再占 `frame.params` 槽（帧字节的 `params` 组下降），每次 resume 的
-机器实参恒定四个指针（不会像“每参数一个机器实参槽”那样随参数数占寄存器／参数栈）；统一四参入口让
+ABI 实参恒定四个指针（不会像“每参数一个 ABI 实参槽”那样随参数数占寄存器／参数栈）；统一四参入口让
 spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，不再有 root 特殊标记。首驱仍需把
-`machine_arg` 字段打包进 tuple（N 条 store），这是 caller 侧省不掉的值传递成本；callee 侧的 tuple
+`stack_arg` 字段打包进 tuple（N 条 store），这是 caller 侧省不掉的值传递成本；callee 侧的 tuple
 字段 load 走通用槽 load 引擎按读者位置放置（不是固定 N 条 entry load，最多按读者组数计，可共享），
 换来的仍是这些参数不再成为持久帧槽、不再出现在每次 resume 的形参表里；单条 call 也让 LLVM 只有一个
 可内联点。
@@ -195,13 +196,13 @@ spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，
 与 `param-crossing:`（或 `param-load` 改口径后的读数）；动机器签名前必须有 `z-spec.md` §3.1／§4／§5.1／
 §5.2 的条文改写、`tests/` 正例与 `tests-reject/` 改钉清单。**钉子必须包含：**
 
-- setup 路径的 `machine_arg` 真值能到 callee（非空 tuple 解包后字段顺序与类型正确）；
+- setup 路径的 `stack_arg` 真值能到 callee（非空 tuple 解包后字段顺序与类型正确）；
 - 续体路径的 `params` 是 null（IR 门或探针钉住两前驱汇合后的实参；resume 若误传 stale 指针是静默错值，
   运行用例要覆盖 callee 在挂起前读参数、挂起后继续执行且不读 tuple）；
-- 空 tuple（无 `machine_arg`）两条路径都传 null；
+- 空 tuple（无 `stack_arg`）两条路径都传 null；
 - 跨挂起读的参数仍走 `frame.params`（`@yield` 后读、循环回边里的 `zcall` 后读）且恢复后值正确；
-- `machine_arg` 的 tuple 字段 load 复用 `SlotLoads` 的放置：读者在 `if` 臂里时 load 落在臂内、循环内
-  读者按 preheader 可行性放在 preheader 或读者锚点、同段多读共享一条；且 gate 断言 `machine_arg` load
+- `stack_arg` 的 tuple 字段 load 复用 `SlotLoads` 的放置：读者在 `if` 臂里时 load 落在臂内、循环内
+  读者按 preheader 可行性放在 preheader 或读者锚点、同段多读共享一条；且 gate 断言 `stack_arg` load
   没有 `.entry` 锚点（不落在 entry dispatch 之前的序言里），resume 路径不会执行对 `null` 的字段读；
 - `&a` 负向对照：地址逃逸进跨挂起使用仍按原规则提升 `a`，与 `params` 路径是两条独立判据；
 - root 的 no-crossing 参数经 `@spawn` 首驱传入；`TaskHead.entry` 四参校验与 `TaskSpawn`／`TaskDrive`
@@ -210,7 +211,7 @@ spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，
   null 共享它（可与 `check-param-load.py`／`check-zcall-tail-cancel.py` 同族读 pre-opt IR）；
 - `check-zfn-abi-attrs.py` 的尾部参数识别从“三参”改“四参”；`param-load` 与 `check-param-load.py` 计数
   口径同步。
-- debug info：`frame_arg` 跨挂起参数仍能在挂起帧里被 gdb 读出（`dbg_param_ptr` 指帧槽）；`machine_arg`
+- debug info：`frame_arg` 跨挂起参数仍能在挂起帧里被 gdb 读出（`dbg_param_ptr` 指帧槽）；`stack_arg`
   参数不生成 resume 后会解引用 `null` 的位置表达式，首驱后按不可用处理，debug 门／探针与两份 debug
   语料同批按此口径改钉。
 
@@ -244,29 +245,29 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
 | 发出的 call 实参 | `(task, frame, result)` | `(task, frame, result, params)`；`Emitter.emitChildCall`／`TaskSpawn`／`TaskDrive` 同改；resume/cancel 传 null，spawn/zcall setup 传 tuple 指针 |
 | `z_hidden_llvm_args[]` 与 `assert(count == 3)` | 采集隐藏三参 | 采集隐藏四参，`assert(count == 4)`；ABI 属性脚本改从尾部取四参 |
 | `addZfnHiddenParamAttrs`／`assertHiddenRegionsStayTyped` | 接受三个区间 | `params` 不指向隐藏三区（它是 caller 栈上 tuple，不声明隐藏区间对齐／长度属性）；三区间断言不变 |
-| DWARF subroutine type / 用户参数 debug home | 源码签名只列用户参数，隐藏三参作为局部变量；用户参数都用 `dbg_param_ptr` 指帧槽 | 源码签名不变；隐藏四参（含 `params`）作为局部变量；`frame_arg` 仍 `dbg_param_ptr`，`machine_arg` 只做首驱段 home 或显示不可用（不得在 resume 后解引用 `null`）；`2026-12-05-zfn-debug-info.md`、`check-zfn-debug-info*`、debug 语料同批复核 |
+| DWARF subroutine type / 用户参数 debug home | 源码签名只列用户参数，隐藏三参作为局部变量；用户参数都用 `dbg_param_ptr` 指帧槽 | 源码签名不变；隐藏四参（含 `params`）作为局部变量；`frame_arg` 仍 `dbg_param_ptr`，`stack_arg` 只做首驱段 home 或显示不可用（不得在 resume 后解引用 `null`）；`2026-12-05-zfn-debug-info.md`、`check-zfn-debug-info*`、debug 语料同批复核 |
 | `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)”识别 zfn | 改成“参数表以隐藏四参结尾（或取尾部四参 + 可选 trace）” |
 | `TaskHead.entry` 四参校验、`@Task()` 唯一性 | 硬校验三参 | 硬校验四参（`*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`）；`@Task()` 仍是单一类型 |
 | `zcall`/`@spawn` 前端 arity、尾随 undef 算术 | 用 `zAbiHiddenStart` 的 `-3` | 自动跟随 `z_hidden_param_count = 4`；逐处核对 `AstGen.z_hidden_param_count` 的消费者 |
-| `frame.params` 槽／`paramSlotFieldAt`／`assertPrologueSlotsWritten` | 每个占槽参数一个槽 | 只给 `frame_arg` 一个槽；`machine_arg`／`no_route` 跳过游标；槽计数断言只覆盖 `frame_arg` |
-| `CallSite.appendUserParamStores` | 写全部占槽参数 | 只写 `frame_arg`；`machine_arg` 走 tuple 打包（新 helper，与 store 同一站点顺序） |
-| `BodyPrologue` 参数读 | 每个 `.arg` 从帧槽 load | `machine_arg` 走 `SlotLoads` 从 `params` tuple 字段 load（无 entry 回退，按读者锚点／preheader／分支放置）；`frame_arg` 照旧；`.arg` 顺序按占槽参数保持 |
-| `TaskSpawn` 首驱 | 写 root 帧 params 槽后调三参 entry | 写 `frame_arg` 槽、打包 root 的 `machine_arg` tuple，调四参 entry（空 tuple 传 null） |
+| `frame.params` 槽／`paramSlotFieldAt`／`assertPrologueSlotsWritten` | 每个占槽参数一个槽 | 只给 `frame_arg` 一个槽；`stack_arg`／`no_route` 跳过游标；槽计数断言只覆盖 `frame_arg` |
+| `CallSite.appendUserParamStores` | 写全部占槽参数 | 只写 `frame_arg`；`stack_arg` 走 tuple 打包（新 helper，与 store 同一站点顺序） |
+| `BodyPrologue` 参数读 | 每个 `.arg` 从帧槽 load | `stack_arg` 走 `SlotLoads` 从 `params` tuple 字段 load（无 entry 回退，按读者锚点／preheader／分支放置）；`frame_arg` 照旧；`.arg` 顺序按占槽参数保持 |
+| `TaskSpawn` 首驱 | 写 root 帧 params 槽后调三参 entry | 写 `frame_arg` 槽、打包 root 的 `stack_arg` tuple，调四参 entry（空 tuple 传 null） |
 | `TaskDrive` resume/cancel | 调三参 entry | 调四参 entry，`params` 传 null |
 
 **实现顺序（每步可独立验证，避免混入内联）：**
 
 1. **只读发布 `ParamPassing` + tuple 类型**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填
    `ParamPassing` 与 tuple 类型 → 与 `zfn_frame_types` 同批发布 → 加 `param-crossing: func=… def=…
-   crossing=… passing=…` 日志与计数门（同时断言 `crossing=none ⇒ passing=machine_arg`，`no_route` 除外）。
+   crossing=… passing=…` 日志与计数门（同时断言 `crossing=none ⇒ passing=stack_arg`，`no_route` 除外）。
    此刻所有占槽参数仍按 `frame_arg` 发射，功能零变化；这就是普查读数，也是回退点。
 2. **统一四参 ABI 管道（params 恒传 null）**：`z_hidden_param_count` 3→4、类型与 AIR `.arg` 加第四个
    隐藏参数、`iterateParamTypes`/`airArg`/`TaskHead.entry`/`TaskSpawn`/`TaskDrive`/ABI 属性门/调试信息
    跟改；所有调用传 `null_params`，prologue 仍从 `frame.params` 读全部参数。行为不变，只是签名恒定为
    四参；这一步把 ABI 改动与 `params` 真实使用分开。
-3. **启用 `machine_arg` 路径**：`frame.params` 槽游标与 `appendUserParamStores` 只覆盖 `frame_arg`；
-   `CallSite` 在 zfn entry-zone 汇总共享 MachineParams 槽并按站点打包 tuple，`TaskSpawn` 为每个 spawn
-   站点发自己的栈 `.alloc` 并登记让 emitter 铺下；`BodyPrologue` 的 `machine_arg` 读 tuple 字段；
+3. **启用 `stack_arg` 路径**：`frame.params` 槽游标与 `appendUserParamStores` 只覆盖 `frame_arg`；
+   `CallSite` 在 zfn entry-zone 汇总共享 `StackParams` 槽并按站点打包 tuple，`TaskSpawn` 为每个 spawn
+   站点发自己的栈 `.alloc` 并登记让 emitter 铺下；`BodyPrologue` 的 `stack_arg` 读 tuple 字段；
    `Emitter.emitChildCall` 落地共享指针槽与单条 `.call`（setup 写 tuple 指针／resume 续体写 null／merge
    load 一次）。空 tuple 走恒 null 捷径。此步**不要**混进内联。
 4. **验收与钉子**：按上面“收益与验收”的钉子清单取 `frame-bytes` 的 `params`／`child` 组与
