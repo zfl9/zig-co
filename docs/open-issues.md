@@ -87,11 +87,11 @@ pass 内正例。
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
 切分**，不是文本位置：读在源码里写得早、却被循环回边重执行时，它仍跨了挂起点，不能进这一档。
 
-事实用 `ParamPassing = enum { no_route, stack, frame }` 发布（与 `AllocStorage.decidePlacement`
+事实用 `ParamPassing = enum { none, stack, frame }` 发布（与 `AllocStorage.decidePlacement`
 同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
 `zfn_frame_types` 同批发布）——三态枚举不另立取反布尔。三档都是**传递路径**名：`stack` 打包进
 callee 发布的 tuple，经统一 ABI 参数 `params` 传入；`frame` 走 `frame.params` 的一个槽（槽本身仍叫
-param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数，不占任何传递路径（同今天的
+param slot，`_slot` 继续只表示版式单元）；`none` 是单值参数，不占任何传递路径（同今天的
 `paramNeedsSlot == false`）。`params` 是第四 ABI 参数的形参名，与 `task`／`frame`／`result` 同风格；
 callee 侧单个 `stack` 参数叫 `stack_param`，打包与共享存储的类型叫 `StackParams`；`stack`／`frame` 作为
 `ParamPassing` 的成员名已经自带命名空间，枚举成员不再带 `_arg` 后缀。
@@ -115,7 +115,7 @@ callee 侧单个 `stack` 参数叫 `stack_param`，打包与共享存储的类�
   `StackParams` tuple 类型／`stack_param` 字段表（按声明顺序，字段类型就是各参数声明类型）。按 func 实例发布，
   泛型不同实例的读集可以不同。
 - **first drive（`zcall` setup 与 `@spawn` 首驱）：** 按 callee 发布的 passing fact：`frame` 写进
-  子帧／root 帧的 `frame.params` 槽（槽位游标跳过 `stack` 与 `no_route`）；`stack` 打包进
+  子帧／root 帧的 `frame.params` 槽（槽位游标跳过 `stack` 与 `none`）；`stack` 打包进
   tuple（按声明顺序），把 tuple 指针作为 `params` 传入。tuple 的存储分两条路径，都是 per-drive 栈局部、
   不进帧：
   - **zcall：** 必然在 zfn body 内，所以在 zfn 的 entry-zone 放**一个**共享 `StackParams` 存储槽
@@ -250,7 +250,7 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
 | `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)”识别 zfn | 改成“参数表以隐藏四参结尾（或取尾部四参 + 可选 trace）” |
 | `TaskHead.entry` 四参校验、`@Task()` 唯一性 | 硬校验三参 | 硬校验四参（`*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`）；`@Task()` 仍是单一类型 |
 | `zcall`/`@spawn` 前端 arity、尾随 undef 算术 | 用 `zAbiHiddenStart` 的 `-3` | 自动跟随 `z_hidden_param_count = 4`；逐处核对 `AstGen.z_hidden_param_count` 的消费者 |
-| `frame.params` 槽／`paramSlotFieldAt`／`assertPrologueSlotsWritten` | 每个占槽参数一个槽 | 只给 `frame` 一个槽；`stack`／`no_route` 跳过游标；槽计数断言只覆盖 `frame` |
+| `frame.params` 槽／`paramSlotFieldAt`／`assertPrologueSlotsWritten` | 每个占槽参数一个槽 | 只给 `frame` 一个槽；`stack`／`none` 跳过游标；槽计数断言只覆盖 `frame` |
 | `CallSite.appendUserParamStores` | 写全部占槽参数 | 只写 `frame`；`stack` 走 tuple 打包（新 helper，与 store 同一站点顺序） |
 | `BodyPrologue` 参数读 | 每个 `.arg` 从帧槽 load | `stack` 走 `SlotLoads` 从 `params` tuple 字段 load（无 entry 回退，按读者锚点／preheader／分支放置）；`frame` 照旧；`.arg` 顺序按占槽参数保持 |
 | `TaskSpawn` 首驱 | 写 root 帧 params 槽后调三参 entry | 写 `frame` 槽、打包 root 的 `stack` tuple，调四参 entry（空 tuple 传 null） |
@@ -260,7 +260,7 @@ count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄
 
 1. **只读发布 `ParamPassing` + tuple 类型**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填
    `ParamPassing` 与 tuple 类型 → 与 `zfn_frame_types` 同批发布 → 加 `param-crossing: func=… def=…
-   crossing=… passing=…` 日志与计数门（同时断言 `crossing=none ⇒ passing=stack_arg`，`no_route` 除外）。
+   crossing=… passing=…` 日志与计数门（同时断言 `crossing=none ⇒ passing=stack`，`none` 除外）。
    此刻所有占槽参数仍按 `frame` 发射，功能零变化；这就是普查读数，也是回退点。
 2. **统一四参 ABI 管道（params 恒传 null）**：`z_hidden_param_count` 3→4、类型与 AIR `.arg` 加第四个
    隐藏参数、`iterateParamTypes`/`airArg`/`TaskHead.entry`/`TaskSpawn`/`TaskDrive`/ABI 属性门/调试信息
