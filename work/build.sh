@@ -120,20 +120,12 @@ STAGE3_ZIG="$ZIG_SRC/$PREFIX/bin/zig"
 source "$PROJ_ROOT/work/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
 
-# stage3 identifies itself with the sources it was compiled from rather than with the commit:
-# git metadata is not content, so keying its cache on the commit made a documentation-only
-# commit recompile the whole compiler. zig2 keeps the commit-based string it was configured
-# with, which is right - it changes only on --full. The same value is written to the staleness
-# stamp below, so the binary's identity and what run.sh compares against cannot disagree.
-SOURCE_FP="$(zig_co_source_fingerprint "$ZIG_SRC")"
-# A trailing-dot version ("0.15.2+co.") is rejected by std.SemanticVersion.parse, which
-# src/Builtin.zig runs with `catch unreachable` in every program this compiler builds, so an
-# empty fingerprint would produce a compiler that cannot compile anything. Fail loudly here
-# instead of emitting it.
-if [ -z "$SOURCE_FP" ]; then
-    echo "ERROR: the source fingerprint of $ZIG_SRC came back empty; refusing to build." >&2
-    exit 2
-fi
+# stage3 identifies itself with the sources it was compiled from rather than with the commit: git
+# metadata is not content, so keying its cache on the commit made a documentation-only commit
+# recompile the whole compiler. Nothing here computes that value -- `build.zig` derives it from the
+# tree on every build, so the cmake target, `cmake --install` and the incremental path below all
+# get the same metadata without being told. The successful build's own `zig version` fills the
+# staleness stamp below, which keeps the recorded value and the binary's identity identical.
 
 # Parallelism for the make/gcc half only, i.e. the bootstrap that compiles 11 C/C++
 # translation units, two of them ~230-250MB of generated C. Unbounded would risk
@@ -197,8 +189,12 @@ on_exit() {
     elif [ "$rc" -eq 0 ] && grep -q "BUILD_DONE" "$LOG_FILE"; then
         # Record what the new binary was built from, so run.sh can detect a source tree that
         # has moved on. Only on success: a failed build leaves the previous stamp in place,
-        # which correctly keeps describing the binary still on disk.
-        printf '%s\n' "$SOURCE_FP" > "$SOURCE_STAMP"
+        # which correctly keeps describing the binary still on disk. The value is read back from
+        # the binary (`0.15.2+co.<fingerprint>`) rather than assumed, so the stamp states what the
+        # compiler is, and a change to how the fingerprint is computed cannot desync the two.
+        if [ -x "$STAGE3_ZIG" ]; then
+            "$STAGE3_ZIG" version | sed 's/^.*+co\.//' > "$SOURCE_STAMP"
+        fi
         echo "==== BUILD OK - log: $LOG_FILE ===="
     else
         echo ""
@@ -336,8 +332,7 @@ if [ "$BUILD_MODE" = "full" ]; then
         -DZIG_STAGE3_OPTIMIZE=ReleaseSafe \
         -DZIG_STAGE3_DEV_DIAGNOSTICS=on ${CMAKE_TARGET_ARGS} \
         -DZIG_SHARED_LLVM=on ${LLVM_DISCOVERY_ARGS} \
-        -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}" \
-        -DZIG_STAGE3_VERSION_METADATA="$SOURCE_FP"
+        -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}"
 
     # The stage3 target runs unconditionally, so nothing forces a rebuild by deleting the
     # binary.
@@ -351,12 +346,10 @@ else
 
     # Arguments come from the file the configure step wrote, so this path cannot drift
     # from the cmake path (see the note beside the export in CMakeLists.txt).
-    # The version metadata is restated rather than read back: that file holds what a configure
-    # froze, and this path builds stage3 without reconfiguring, so its copy would still
-    # describe the tree as it was then. No -j is passed: zig owns the concurrency of its own
-    # compilation.
+    # Nothing about the version is restated here: stage3's metadata is derived from the tree by
+    # build.zig on every build, which is also why this path cannot drift from the cmake one. No -j
+    # is passed: zig owns the concurrency of its own compilation.
     mapfile -t STAGE3_ARGS < build/stage3.args
-    STAGE3_ARGS+=("-Dversion-metadata=$SOURCE_FP")
     echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} (args: build/stage3.args) ==="
     time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}"
 fi

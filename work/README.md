@@ -133,7 +133,7 @@ Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures 
 
 | file | used by |
 |---|---|
-| `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
+| `source-stamp.sh` | `work/build.sh` and the run engine: queries the source fingerprint that refuses a stale compiler (thin wrapper over `build.zig`'s `-Dprint-source-stamp`) |
 | `optimize-mode.sh` | `work/run.sh`: the optimize mode named by `ZIG_CO_ZFLAGS`, parsed the way the compiler parses `-O`, and the per-unit compile budget that mode earns (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |

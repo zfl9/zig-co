@@ -123,7 +123,7 @@ C 文件的 `extra_flags`。整个编译的缓存键在 `addNonIncrementalStuffT
 `cc_argv` 里，不会被折叠。`zig cc -O3` 与 `zig build-exe -OReleaseFast` 最终都是 `-O3`，但缓存键不同，会留下
 两份等价条目；这是可接受的重复，正确性优先于去重。
 
-编译器源码变化由版本串隔离：`work/build.sh` 把 stage3 的源码指纹作为版本 metadata 传入，
+编译器源码变化由版本串隔离：stage3 的版本 metadata 就是源码指纹（`build.zig` 现算），
 `Compilation.create` 会 hash `build_options.version`，所以重新构建后的编译器不会复用旧的对象缓存。
 如果绕开 `work/build.sh` 用固定版本串构建，则需要手动清缓存或显式 bump 版本/缓存 schema。
 

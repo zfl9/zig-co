@@ -30,7 +30,10 @@
 #     turn the compiler's own `unreachable` into undefined behavior (a panic becomes a silent
 #     SIGSEGV) and strip the symbols a backtrace needs. Debug and ReleaseSafe are the two that
 #     keep the diagnostics, and ReleaseSafe is the documented default;
-#  6. a request for a compiled-out backend is refused as an error. `-ofmt=c` is a documented CLI
+#  6. the source fingerprint has one implementation, in `build.zig`, and no producer of this tree
+#     passes one: a script-computed fingerprint would be a second definition, and the value it
+#     freezes at configure time disagrees with the tree as soon as a source file changes;
+#  7. a request for a compiled-out backend is refused as an error. `-ofmt=c` is a documented CLI
 #     request, and the compiled-out backend is a property of the configured environment: without
 #     the refusal it reaches that backend's `dev.check` and aborts the process, which is
 #     indistinguishable from a compiler bug on the user's side.
@@ -150,7 +153,21 @@ else
     fail "CMakeLists.txt no longer turns ZIG_STAGE3_DEV_DIAGNOSTICS into -Dlog -Ddebug-extensions"
 fi
 
-# 6. The compiled-out C backend is refused as an error, not reached as an abort.
+# 6. One implementation of the source fingerprint, owned by build.zig.
+if grep -q '^fn sourceFingerprint' "$BUILD_DIR/build.zig" \
+    && grep -q 'print-source-stamp' "$BUILD_DIR/build.zig"; then
+    :
+else
+    fail "build.zig no longer owns the source fingerprint (sourceFingerprint / -Dprint-source-stamp)"
+fi
+if grep -q 'ZIG_STAGE3_VERSION' "$BUILD_DIR/CMakeLists.txt"; then
+    fail "CMakeLists.txt configures a version metadata again; build.zig derives it from the tree for every producer"
+fi
+if [ -f "$BUILD_DIR/build/stage3.args" ] && grep -q -- '-Dversion-metadata\|-Dversion-string' "$BUILD_DIR/build/stage3.args"; then
+    fail "build/stage3.args pins the version; the fingerprint must come from the tree at build time"
+fi
+
+# 7. The compiled-out C backend is refused as an error, not reached as an abort.
 scratch="$(zig_co_scratch_dir gate-build-config)"
 printf 'export fn f() void {}\n' >"$scratch/probe.zig"
 probe_rc=0
@@ -173,4 +190,4 @@ if [ "$failures" -ne 0 ]; then
     echo "build config: FAIL ($failures problem(s))" >&2
     exit 1
 fi
-echo "build config: OK  stage3_dev=llvm_only mismatch=rejected dev_options=paired safe_mode=checked c_backend=refused"
+echo "build config: OK  stage3_dev=llvm_only mismatch=rejected dev_options=paired safe_mode=checked fingerprint=build_zig c_backend=refused"

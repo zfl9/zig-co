@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **46 个上游文件，+6,992 / −413** |
+| **代码面** | **46 个上游文件，+7,016 / −458** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -57,10 +57,10 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 |---|---|
 | 修改的上游文件 | **46** |
 | 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,505 行） |
-| 上游侵入 | **+6,992 / −413** |
-| 新增总量 | 25,732 + 6,992 = **32,724 行** |
-| lowering 占比 | (60 + 25,505) / 32,724 = **78.2%** |
-| 改写强度 | 413 / (6,992 + 413) = **5.6%** |
+| 上游侵入 | **+7,016 / −458** |
+| 新增总量 | 25,732 + 7,016 = **32,748 行** |
+| lowering 占比 | (60 + 25,505) / 32,748 = **78.2%** |
+| 改写强度 | 458 / (7,016 + 458) = **5.6%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
@@ -134,12 +134,12 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 `dbg_param_ptr` 在后端只按既有调试记录同一路透传（非 LLVM 后端不必实现新语义），所以 C 组带 backstop 的各文件同时也带这一条；新增 tag 本身是 AIR 面差异，上游合并时按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
-**D. 驱动 / 构建 / 工具（7 个，+442 / −62）**
+**D. 驱动 / 构建 / 工具（7 个，+466 / −107）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `CMakeLists.txt` | +138/−24 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` 两个 cache 变量 |
-| `build.zig` | +97/−12 | 版本推导、`dev` 默认、LLVM 默认 |
+| `CMakeLists.txt` | +130/−23 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` 两个 cache 变量 |
+| `build.zig` | +129/−58 | 版本推导换成 `sourceFingerprint`（`-Dprint-source-stamp` 对外暴露）、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
 | `src/print_zir.zig` | +97/−4 | ZIR 打印（z 指令、for 三 tag、`type_query`） |
 | `src/main.zig` | +28/−8 | `-fno-llvm` / `-fno-lld` 忽略；`CBackendUnavailable` 的文案；`-O1`/`-O2` 原样转发给 Clang；`log_level` 与分配器把 ReleaseSafe 划进开发档（stage3 就构建在这一档：`--debug-log` 的调用点不被 comptime 裁掉，且不用 `DebugAllocator`） |
@@ -250,7 +250,7 @@ CRASH）。门：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibili
 删除的 371 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
 剩下六处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这些改写点自身的改动而变；§1 的合计才是每次重测就换的那一份）：
 
-1. `CMakeLists.txt` + `build.zig`（30 行）：上游的 `git describe` 版本推导被替换成指纹注入
+1. `CMakeLists.txt` + `build.zig`：上游的 `git describe` 版本推导被替换成 `build.zig` 现算的源码指纹（单一实现，`-Dprint-source-stamp` 对外暴露）
 2. `src/Sema.zig`（22 行）：`wantSafetyByMode` 提取、`.zir_call` 的 `num_args`、`analyzeCall` 的
    `inferred_error_set` 分支、`func_index` 参数化
 3. `src/codegen/llvm.zig`（28 行）：`iterateParamTypes` 重构

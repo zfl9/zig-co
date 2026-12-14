@@ -59,7 +59,7 @@ build runner 由驱动从 `${zig_lib}/compiler/build_runner.zig` 载入（`src/m
 - 只改 `lib/compiler/` 源码、不重建，`./zig build` 仍用旧副本；
 - 手改安装副本 `build/stage3/lib/zig/compiler/build_runner.zig` 只在下一次构建前有效，之后被覆盖。
 
-`lib/compiler/` 在源码指纹范围内（`work/lib/source-stamp.sh` 的 `find` 列表包含它），指纹变化让
+`lib/compiler/` 在源码指纹范围内（`build.zig` 的 `sourceFingerprint` 根列表包含它），指纹变化让
 stage3 重编；bootstrap 链没变，不需要 `--full`。
 
 ---

@@ -300,7 +300,7 @@ if [ "$ZIG" = "$default_zig_real" ] && [ "$ALLOW_STALE" != 1 ] && [ "${ZIG_CO_AL
     source "$SCRIPT_DIR/lib/source-stamp.sh"
     stamp_path="$(zig_co_source_stamp_path "$PROJ_ROOT")"
     recorded="$(cat "$stamp_path" 2>/dev/null || echo none)"
-    current="$(zig_co_source_fingerprint "$PROJ_ROOT")"
+    current="$(zig_co_source_fingerprint "$PROJ_ROOT" "$ZIG")"
     if [ "$recorded" != "$current" ]; then
         die "compiler $ZIG does not match the current sources; rebuild first (./work/build.sh) or pass --allow-stale"
     fi

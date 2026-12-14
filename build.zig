@@ -14,6 +14,17 @@ const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 15, .patch = 2 
 const stack_size = 46 * 1024 * 1024;
 
 pub fn build(b: *std.Build) !void {
+    // `work/lib/source-stamp.sh` asks for the fingerprint through here: a print-and-exit path keeps
+    // the hash in exactly one implementation, and because it exits before any step exists, the
+    // build runner has no summary to print.
+    if (b.option(bool, "print-source-stamp", "Print the source fingerprint used as build metadata, then exit") orelse false) {
+        const fp = try sourceFingerprint(b);
+        var out: [65]u8 = undefined;
+        @memcpy(out[0..fp.len], fp);
+        out[fp.len] = '\n';
+        try std.fs.File.stdout().writeAll(out[0 .. fp.len + 1]);
+        std.process.exit(0);
+    }
     const only_c = b.option(bool, "only-c", "Translate the Zig compiler to C code, with only the C backend enabled") orelse false;
     const target = b.standardTargetOptions(.{
         .default_target = .{
@@ -258,120 +269,25 @@ pub fn build(b: *std.Build) !void {
     const enable_logging = b.option(bool, "log", "Enable debug logging with --debug-log") orelse is_debug;
     const enable_link_snapshots = b.option(bool, "link-snapshot", "Whether to enable linker state snapshots") orelse false;
 
-    const opt_version_string = b.option([]const u8, "version-string", "Override Zig version string. Default is to find out with git.");
-    // z fork: work/build.sh identifies the compiler with a fingerprint of the sources it is
-    // compiled from, so that stage3's cache key follows its content instead of the
-    // repository's history. Supplying the metadata skips the git lookup entirely; the base,
-    // including the +co marker, is unchanged.
-    const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+co.').");
+    const opt_version_string = b.option([]const u8, "version-string", "Override the base Zig version string. Default is the vendored upstream version with the +co marker.");
+    // The metadata after `+` is part of every cache key, so it must follow the content of the
+    // binary that carries it instead of the repository's history: a documentation-only commit must
+    // not invalidate the compiler cache. The default is therefore a fingerprint of this tree,
+    // computed here -- the one place every build path (cmake target, `cmake --install`, a hand
+    // `zig build`) goes through, so no caller has to pass it and none can disagree. See
+    // `docs/build-guide.md`.
+    const opt_version_metadata = b.option([]const u8, "version-metadata", "Override the stage3 build metadata (the part after '+co.'). Default is the source fingerprint.");
+    const metadata = opt_version_metadata orelse try sourceFingerprint(b);
+    if (metadata.len == 0) failEmptyMetadata();
     const version_slice = if (opt_version_string) |version| blk: {
-        // A pinned string decides the base and any metadata it already carries, but the metadata
-        // option still identifies the sources stage3 was compiled from; dropping it silently would
-        // let a pinned build stop following its own content, which its cache key is derived from.
-        const metadata = opt_version_metadata orelse break :blk version;
-        if (metadata.len == 0) failEmptyMetadata();
-        // Build metadata exists only after `+`, so a pinned string without one gets the fork's
-        // marker first: appending to `0.15.2` would produce `0.15.2.<metadata>`, which is not semver.
+        // Build metadata exists only after `+`, so a pinned base without one gets the fork's marker
+        // first: appending to `0.15.2` would produce `0.15.2.<metadata>`, which is not semver.
         if (mem.indexOfScalar(u8, version, '+') != null)
             break :blk b.fmt("{s}.{s}", .{ version, metadata });
         break :blk b.fmt("{s}+co.{s}", .{ version, metadata });
     } else v: {
         const version_string = b.fmt("{d}.{d}.{d}+co", .{ zig_version.major, zig_version.minor, zig_version.patch });
-        if (opt_version_metadata) |metadata| {
-            if (metadata.len == 0) failEmptyMetadata();
-            break :v b.fmt("{s}.{s}", .{ version_string, metadata });
-        }
-
-        if (!std.process.can_spawn) {
-            std.debug.print("error: version info cannot be retrieved from git. Zig version must be provided using -Dversion-string\n", .{});
-            std.process.exit(1);
-        }
-
-        var code: u8 = undefined;
-        const git_describe_untrimmed = b.runAllowFail(&[_][]const u8{
-            "git",
-            "-C", b.build_root.path orelse ".", // affects the --git-dir argument
-            "--git-dir", ".git", // affected by the -C argument
-            "describe", "--match",    "*.*.*", //
-            "--tags",   "--abbrev=9",
-        }, &code, .Ignore) catch {
-            // No tag in this fork's repo: fall back to `git rev-parse` for the
-            // commit hash, giving the dev version 0.15.2+co.<commit_hash>.
-            const git_rev = b.runAllowFail(&[_][]const u8{
-                "git",
-                "-C",
-                b.build_root.path orelse ".",
-                "rev-parse",
-                "--short=9",
-                "HEAD",
-            }, &code, .Ignore) catch {
-                break :v version_string;
-            };
-            const git_rev_trimmed = mem.trim(u8, git_rev, " \n\r");
-            if (git_rev_trimmed.len == 0) break :v version_string;
-            break :v b.fmt("{s}.{s}", .{ version_string, git_rev_trimmed });
-        };
-        const git_describe = mem.trim(u8, git_describe_untrimmed, " \n\r");
-
-        switch (mem.count(u8, git_describe, "-")) {
-            0 => {
-                // Tagged release version (e.g. 0.10.0): 0.15.2+co (base already carries +co)
-                const version_string_nosuffix = b.fmt("{d}.{d}.{d}", .{ zig_version.major, zig_version.minor, zig_version.patch });
-                if (!mem.eql(u8, git_describe, version_string_nosuffix)) {
-                    std.debug.print("Zig version '{s}' does not match Git tag '{s}'\n", .{ version_string, git_describe });
-                    std.process.exit(1);
-                }
-                break :v version_string;
-            },
-            2 => {
-                // Untagged development build: 0.15.2+co.<commit_hash>.
-                // (Official format is -dev.N+hash; we use +co.<hash> build metadata
-                // instead so that semver precedence equals upstream 0.15.2 and
-                // version checks like `patch == 2` keep passing.)
-                var it = mem.splitScalar(u8, git_describe, '-');
-                const tagged_ancestor = it.first();
-                const commit_height = it.next().?;
-                const commit_id = it.next().?;
-
-                _ = commit_height; // unused: we do not encode commit height
-
-                const ancestor_ver = try std.SemanticVersion.parse(tagged_ancestor);
-                // z fork: the base stays on the upstream patch this tree vendors, so the nearest
-                // tag is normally *equal* to it. Equality is therefore expected once that tag is
-                // fetched; a newer ancestor tag means the base no longer describes the tree.
-                if (zig_version.order(ancestor_ver) == .lt) {
-                    std.debug.print("Zig version '{f}' must not be older than tagged ancestor '{f}'\n", .{ zig_version, ancestor_ver });
-                    std.process.exit(1);
-                }
-
-                // Check that the commit hash is prefixed with a 'g' (a Git convention).
-                if (commit_id.len < 1 or commit_id[0] != 'g') {
-                    std.debug.print("Unexpected `git describe` output: {s}\n", .{git_describe});
-                    break :v version_string;
-                }
-
-                // The version is reformatted in accordance with the https://semver.org specification.
-                break :v b.fmt("{s}.{s}", .{ version_string, commit_id[1..] });
-            },
-            else => {
-                std.debug.print("Unexpected `git describe` output: {s}\n", .{git_describe});
-                // Unexpected format (e.g. tag with a `v` prefix): fall back to
-                // `git rev-parse` so the dev version still carries a commit hash.
-                const git_rev = b.runAllowFail(&[_][]const u8{
-                    "git",
-                    "-C",
-                    b.build_root.path orelse ".",
-                    "rev-parse",
-                    "--short=9",
-                    "HEAD",
-                }, &code, .Ignore) catch {
-                    break :v version_string;
-                };
-                const git_rev_trimmed = mem.trim(u8, git_rev, " \n\r");
-                if (git_rev_trimmed.len == 0) break :v version_string;
-                break :v b.fmt("{s}.{s}", .{ version_string, git_rev_trimmed });
-            },
-        }
+        break :v b.fmt("{s}.{s}", .{ version_string, metadata });
     };
     const version = try b.allocator.dupeZ(u8, version_slice);
     exe_options.addOption([:0]const u8, "version", version);
@@ -1568,4 +1484,72 @@ fn failEmptyMetadata() noreturn {
     std.debug.print("error: -Dversion-metadata must not be empty: it is appended after a dot, " ++
         "so the version would end in one and std.SemanticVersion rejects it\n", .{});
     std.process.exit(1);
+}
+
+/// Fingerprint of every input the compiler is built from: `src/` (Zig plus the C++ sources and
+/// headers CMake links into it), `lib/std/` (compiled against whole, entries outside `lib/std/zig`
+/// included), `lib/compiler/` (the `aro` modules `translate_c` imports) and the files that configure
+/// the build. All file types: a type filter is how an earlier scope lost the C++ sources.
+///
+/// The digest is taken over the byte-wise sorted relative paths and their contents, so a rename
+/// counts as a change, moving the checkout does not, and no locale can reorder the list. This is
+/// the only implementation; the shell helper asks it instead of reimplementing it.
+fn sourceFingerprint(b: *std.Build) ![]const u8 {
+    const roots = [_][]const u8{
+        "src",       "lib/std",       "lib/compiler",
+        "build.zig", "build.zig.zon", "CMakeLists.txt",
+    };
+    const allocator = b.allocator;
+    const File = struct { path: []const u8, abs: []const u8 };
+    const root = b.build_root.path orelse ".";
+
+    var files: std.ArrayListUnmanaged(File) = .empty;
+    defer files.deinit(allocator);
+
+    for (roots) |rel_root| {
+        const abs_root = try std.fs.path.join(allocator, &.{ root, rel_root });
+        const stat = std.fs.cwd().statFile(abs_root) catch |err| switch (err) {
+            // Same tolerance as the `find` this replaced: a tree without one of the roots (an
+            // exported tarball has no CMakeLists.txt) still has a fingerprint.
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        switch (stat.kind) {
+            .directory => {
+                var dir = try std.fs.cwd().openDir(abs_root, .{ .iterate = true });
+                defer dir.close();
+                var walker = try dir.walk(allocator);
+                defer walker.deinit();
+                while (try walker.next()) |entry| {
+                    if (entry.kind != .file) continue;
+                    try files.append(allocator, .{
+                        .path = try std.fs.path.join(allocator, &.{ rel_root, entry.path }),
+                        .abs = try std.fs.path.join(allocator, &.{ abs_root, entry.path }),
+                    });
+                }
+            },
+            .file => try files.append(allocator, .{ .path = rel_root, .abs = abs_root }),
+            else => {},
+        }
+    }
+
+    std.mem.sort(File, files.items, {}, struct {
+        fn lessThan(_: void, a: File, b_: File) bool {
+            return std.mem.order(u8, a.path, b_.path) == .lt;
+        }
+    }.lessThan);
+
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    var len: [8]u8 = undefined;
+    for (files.items) |file| {
+        const contents = try std.fs.cwd().readFileAlloc(allocator, file.abs, std.math.maxInt(usize));
+        std.mem.writeInt(u64, &len, file.path.len, .little);
+        hash.update(&len);
+        hash.update(file.path);
+        std.mem.writeInt(u64, &len, contents.len, .little);
+        hash.update(&len);
+        hash.update(contents);
+    }
+    const digest = hash.finalResult();
+    return allocator.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
 }

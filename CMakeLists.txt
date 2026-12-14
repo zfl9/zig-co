@@ -983,18 +983,11 @@ if(NOT "${ZIG_VERSION}" STREQUAL "")
   list(APPEND ZIG_BUILD_ARGS "-Dversion-string=${ZIG_VERSION}")
 endif()
 
-# stage3's identity, kept apart from the bootstrap one: work/build.sh passes a fingerprint of
-# the sources stage3 is compiled from, so its cache key moves when the compiler's content does
-# and stays put when only the repository's history does. Deliberately not part of
-# ZIG_BUILD_ARGS, which is written to build/stage3.args and read back verbatim by the
-# incremental path: a value frozen at configure time goes stale there as soon as a source file
-# changes, which is why the two are separate lists.
-set(ZIG_STAGE3_VERSION_METADATA "" CACHE STRING
-    "Build metadata identifying stage3 (work/build.sh passes a source fingerprint).")
-set(ZIG_STAGE3_VERSION_ARGS "")
-if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL "")
-  list(APPEND ZIG_STAGE3_VERSION_ARGS "-Dversion-metadata=${ZIG_STAGE3_VERSION_METADATA}")
-endif()
+# stage3's identity is not configured here. `build.zig` derives the build metadata from the
+# sources in front of it on every invocation (`sourceFingerprint`), so the cache key follows the
+# compiler's content rather than the repository's history, and every producer of this tree -- this
+# target, the incremental path in work/build.sh, `cmake --install` -- derives the same value
+# instead of being told one that a configure could freeze or a caller could forget.
 
 set(ZIG_EXTRA_BUILD_ARGS "" CACHE STRING "Extra zig build args")
 if(ZIG_EXTRA_BUILD_ARGS)
@@ -1085,7 +1078,7 @@ set(ZIG2_WORKING_DIR "${PROJECT_SOURCE_DIR}")
 # a warm tree costs ~0.3s; changing the version string or any source file costs a full
 # rebuild, and both of those mean the compiler really did change.
 add_custom_target(stage3 ALL
-  COMMAND zig2 build --prefix "${PROJECT_BINARY_DIR}/stage3" ${ZIG_BUILD_ARGS} ${ZIG_STAGE3_VERSION_ARGS}
+  COMMAND zig2 build --prefix "${PROJECT_BINARY_DIR}/stage3" ${ZIG_BUILD_ARGS}
   COMMENT "Building stage3"
   WORKING_DIRECTORY "${ZIG2_WORKING_DIR}"
 )

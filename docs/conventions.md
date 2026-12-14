@@ -421,13 +421,16 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 
 - **fn id 每次编译漂移**（cache 状态不同 InternPool 编号不同）——跨构建对照日志必然得出假结论；
   日志对照必须同一次构建的输出。
-- **编译器二进制按内容指纹判陈旧，不按 mtime**：`work/build.sh` 构建成功时把源码树的 sha256 写进
-  `build/stage3/.source-stamp`，`work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1`
-  放行）；判定逻辑集中在 `work/lib/source-stamp.sh`。指纹覆盖**编译器的全部构建输入**：`src/`
-  （含 CMake 链接进去的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、
-  `CMakeLists.txt`，**不按文件类型过滤**——只扫 `*.zig` 时 C++ 源、`aro` 模块与构建配置都在摘要之外。
-  指纹按**字节序**计算（脚本内 `export LC_ALL=C`），跨机可比：默认 locale 下 `sort` 会按 collation
-  重排文件列表，同一份源码在不同宿主上算出不同值；行尾 CRLF 是另一独立因素。
+- **编译器二进制按内容指纹判陈旧，不按 mtime**：`build.zig` 的 `sourceFingerprint` 是唯一实现，
+  它同时产生 stage3 的版本 metadata 与陈旧判据；`work/build.sh` 构建成功后从二进制自己
+  （`build/stage3/bin/zig version` 的 `+co.` 之后）把值写进 `build/stage3/.source-stamp`，
+  `work/run.sh` 在跑矩阵前通过 `zig build -Dprint-source-stamp` 重算并比对，不一致则拒绝
+  （`ZIG_CO_ALLOW_STALE=1` 放行）；`work/lib/source-stamp.sh` 只是这两条查询的薄包装，**不再自己
+  计算**。指纹覆盖**编译器的全部构建输入**：`src/`（含 CMake 链接进去的 `.cpp`/`.h`）、
+  `lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，**不按文件类型过滤**
+  ——只扫 `*.zig` 时 C++ 源、`aro` 模块与构建配置都在摘要之外。相对路径按**字节序**排序后连同内容
+  一起进 sha256：重命名算改动、移动 checkout 不算，且不经过 locale，跨机可比；行尾 CRLF 是另一
+  独立因素。
   **构建输出必须看到 `BUILD OK` 行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制。
 
 ### 4.1 `work/log` 布局契约
@@ -738,8 +741,8 @@ release：0.15.2+co
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **metadata 随产物性质不同**：`+` 后参与缓存键，所以它必须跟随
   **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
-  hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/lib/source-stamp.sh`
-  的 `zig_co_source_fingerprint`，与陈旧检查同源）。
+  hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`build.zig` 的 `sourceFingerprint`，
+  与陈旧检查同一实现）。
 - **缓存隔离**：cache manifest 以版本串为键，+co 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**：全部落在项目内，按“什么使之失效”分组（树、预算与裁剪见 §1.1）。构建缓存的失效点是
   **zig2** 变化，测试缓存是 **stage3** 变化；`run.sh` 的版本戳守卫在 stage3 变化时整删自用缓存，
@@ -747,11 +750,11 @@ release：0.15.2+co
 - **版本戳外置**：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 
-**实施位置**：拼装只在 `build.zig` 一处，跑套件的脚本只提供 metadata——`zig2` 的 hash 由
-`CMakeLists.txt` 的 `ZIG_VERSION_*` 块追加，stage3 的指纹由 `work/build.sh` 经
-`-DZIG_STAGE3_VERSION_METADATA` 传入；机制与特殊覆盖（`-DZIG_VERSION`／`-Dversion-string`）见
-`build-guide.md`。**禁止**把版本串硬编码进 `work/build.sh`，也禁止从 `build.zig` 反向解析版本串——
-那会造出第二个构造点。
+**实施位置**：拼装只在 `build.zig` 一处——`zig2` 的 hash 由 `CMakeLists.txt` 的 `ZIG_VERSION_*`
+块追加，stage3 的指纹由同一文件里的 `sourceFingerprint` 现算，没有调用方需要提供；机制与特殊覆盖
+（`-DZIG_VERSION`／`-Dversion-string`／`-Dversion-metadata`）见 `build-guide.md`。**禁止**把版本串
+硬编码进 `work/build.sh`，也禁止在任何一处重新实现指纹（脚本只查询
+`zig build -Dprint-source-stamp`）——那会造出第二个构造点。
 
 ## 7. 代码纪律（高内聚·低耦合·最小侵入）
 

@@ -139,7 +139,7 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 # ZIG_CO_ALLOW_STALE=1 admits an unbuilt tree explicitly.
 if [ -z "${ZIG_CO_ZIG:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     recorded=$(cat "$SOURCE_STAMP" 2>/dev/null || echo none)
-    current=$(zig_co_source_fingerprint "$PROJ_ROOT")
+    current=$(zig_co_source_fingerprint "$PROJ_ROOT" "$Z_BASE")
     if [ "$recorded" != "$current" ]; then
         echo "ERROR: compiler $Z_BASE does not match the current sources, $SHORT results untrusted." >&2
         echo "  rebuild first: ./work/build.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2

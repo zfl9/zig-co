@@ -1,38 +1,35 @@
-# source-stamp.sh -- shared helper: fingerprint of the sources the stage3 compiler is built
-# from. Sourced by build.sh (which records it after a successful build) and by run.sh (which
-# verifies it before a matrix). One definition, so the two can never disagree about scope;
-# a silent mismatch would disable the check entirely. Not executable on its own.
+# source-stamp.sh -- shared helper: the fingerprint of the sources the stage3 compiler is built
+# from. Sourced by build.sh (which records it after a successful build), run.sh and
+# run-cross-targets.sh (which verify it before a matrix).
 #
-# Why content instead of mtime: git pull and branch checkouts rewrite file times without
-# changing content, so comparing timestamps reports an unbuilt tree after every pull even
-# though the binary still matches. Verified on this repository, where a pull plus a branch
-# swap touched src/arch/*/CodeGen.zig while the sources were byte-identical.
+# There is exactly one implementation, and it is not here: `build.zig`'s `sourceFingerprint`
+# computes the digest, and `zig build -Dprint-source-stamp` exposes it. That function also feeds
+# the compiler's own version metadata, so the value in `build/stage3/.source-stamp` and the one
+# baked into the binary cannot drift -- the same reason a second shell implementation was wrong.
 #
-# Scope: every input the compiler is built from, not only its Zig sources -- `src/` (Zig plus the
-# C++ sources and headers CMake links into it), `lib/std/` (compiled against whole: entries outside
-# lib/std/zig are loaded too, e.g. co.zig), `lib/compiler/` (the `aro` modules `translate_c`
-# imports), and the files that configure the build (`build.zig`, `build.zig.zon`, CMakeLists.txt). A
-# `.zig`-only scan left the C++ sources, those modules and the build configuration outside the digest,
-# so a compiler built before such an edit satisfied the staleness check -- and the incremental path
-# does not even read CMakeLists.txt, which freezes its arguments in build/stage3.args.
+# Why content instead of mtime: git pull and branch checkouts rewrite file times without changing
+# content, so comparing timestamps reports an unbuilt tree after every pull even though the
+# binary still matches.
 #
-# All file types, not just *.zig: the roots above carry no generated artifacts, and a file type
-# filter is exactly how the previous scope lost half the inputs.
+# Scope lives in build.zig, not here: `src/` (Zig plus the C++ sources and headers CMake links
+# into it), `lib/std/` (compiled against whole, entries outside lib/std/zig included),
+# `lib/compiler/` (the `aro` modules `translate_c` imports) and the files that configure the build
+# (`build.zig`, `build.zig.zon`, `CMakeLists.txt`), all file types.
 
-# Print the fingerprint of the source tree rooted at $1. Paths enter the digest as well, so
-# a rename counts as a change; they are relative to the root, so moving the checkout does not.
+# Print the fingerprint of the source tree rooted at $1, using the compiler at $2 (default
+# $1/zig, the tree's own).
+#
+# The build script is read from the tree, so the answer describes the sources as they are now even
+# when the compiler in $2 is older. A failure leaves the output empty, which the callers treat as
+# "does not match" -- the safe direction for a staleness check.
 zig_co_source_fingerprint() {
-    local root="$1"
+    local root="$1" zig="${2:-$1/zig}"
+    [ -x "$zig" ] || return 1
     (
         cd "$root" || return 1
-        # Byte-wise ordering: sort is locale-sensitive, and a UTF-8 collation (a common host
-        # default) reorders the file list, so an identical tree would otherwise fingerprint
-        # differently per host -- a handoff's value computed under en_US.UTF-8 disagreed with
-        # the C-locale one for exactly this reason.
-        export LC_ALL=C
-        find src lib/std lib/compiler build.zig build.zig.zon CMakeLists.txt \
-            -type f -print0 2>/dev/null | sort -z \
-            | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1
+        # A failure leaves the output empty (the callers treat that as "does not match"), and
+        # must not abort a caller running under `set -e`.
+        "$zig" build -Dprint-source-stamp --summary none 2>/dev/null || true
     )
 }
 

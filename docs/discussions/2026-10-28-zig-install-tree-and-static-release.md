@@ -595,7 +595,7 @@ LLVM 构建是一次性基础设施，不属于 Zig 的增量构建循环；每�
 - `build.zig`：`flat` 选项、`installDirectory`、`static-llvm`、`use-zig-libcxx`、
   `addStaticLlvmOptionsToModule`、`llvm_libs` / `clang_libs` / `lld_libs`
 - `CMakeLists.txt`：`ZIG_STATIC`（含 “not compatible with glibc”）、`ZIG_STATIC_LLVM`、
-  `ZIG_SHARED_LLVM`、`ZIG_TARGET_TRIPLE`、`ZIG_NO_LIB`、`ZIG_STAGE3_DEV_ENV`
+  `ZIG_SHARED_LLVM`、`ZIG_TARGET_TRIPLE`、`ZIG_NO_LIB`、`ZIG_STAGE3_DEV_ENV`、`ZIG_STAGE3_OPTIMIZE`、`ZIG_STAGE3_DEV_DIAGNOSTICS`
 - `cmake/Findllvm.cmake`：20.x 版本判定、共享/静态形态、必需 target 列表
 - `cmake/Findlld.cmake`：整库优先，退化为组件 `.a` 列表
 - `src/libs/glibc.zig`：`abilists_path`、`buildCrtFile`、`buildSharedObjects`

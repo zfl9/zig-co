@@ -477,7 +477,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `c1991e036e1ea9f3b12137154f0db371be17b227749e7400fefa187a07b401fb`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+指纹 `a09d14ab8a6962c945d894013b062b8570080c4744d0153b4379769e6e069156`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
 本水线（2026-12-14 stage3 转 ReleaseSafe + 纯尾站点的指令区间判据 + 门的两处结构化 + cleanup 内 `alloc` 转发的钉子）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
@@ -518,7 +518,7 @@ cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两�
   编译那个 Debug 测试模块）。
 - 结构门：`./work/gates.sh` **pass=62 red=0 skip=0**（109–111 s；`zfn-debug-info` 按模式拆成正例与
   strip 两门，`mode-scope` 只留 release 判定，`glossary` 从 10.2 s 降到 2.4 s，`build-config` 新增
-  dev 选项、安全模式、C 后端拒绝三条）。
+  dev 选项、安全模式、指纹单一实现、C 后端拒绝四条）。
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**（48–50 s）；`shape-matrix.py metrics` 合计
   **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
