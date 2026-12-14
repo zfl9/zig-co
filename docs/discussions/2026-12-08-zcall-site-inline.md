@@ -267,6 +267,11 @@ caller 指令）；“caller-authored 指令”与“compiler-generated 指令�
 `zTailIntervalIsBookkeeping` 回答（站点实参前缀之后到最终 `ret` 的全局指令位点之间只允许簿记），
 所以常量别名（`const r = zcall f(); observed = r; return r;`）不会被当成纯尾：它的 `ret`
 操作数与站点是同一个 ref，但区间里的 store 是 caller-authored 指令。
+“指令”而不是“语句”是这条判据的关键：`defer`/`errdefer` 语句本身不向指令表发射任何东西（它
+的 body 作为一个 range 进 `astgen.extra`），落在区间里的是 body 自己的指令。所以站点**之后**
+声明的 defer 靠 body 里的 store/call 被拒（`tests/zfn-inline.zig` 的 `alias_defer_tail` /
+`alias_errdefer_tail`，取消结果钉在 `zfn-inline-cancel` 的 `defer_tail`），而空 body 的 defer 可以
+接受——它没有可观察效果。
 
 **guard 在 cancel 时做什么。** 未内联时，callee 正常完成（函数返回 `.done`，不是 `.yielded`）后，
 站点的 guard 读 `task.canceling`；若为真，走 cancel 分支：有 cleanup 就先执行 cleanup body，然后直接

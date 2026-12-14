@@ -540,16 +540,19 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
   `fnDeclInner` 收尾时算出这组形状事实，并把“本站点是 inline 候选”写进站点的 `ZCall`／`ZFieldCall`
   payload 字段 `inline_candidate`；这里没有函数级 bit。检测仍需要整个 body，落点仍是站点。
 
-  “操作数本身”是 **AstGen 指令区间**条件，不是 ZIR ref 相等：在同一函数体的**顶层指令序列**中，
-  站点指令之后到最终 `ret` 指令之前，除 compiler-generated 指令（`dbg_*`、
-  `restore_err_ret_index_*`、`validate_const` 等）外，不得出现任何 **caller-authored 指令**——
-  为 caller 源码操作生成的 store、load、call、算术、分支、容器、挂起点、defer/errdefer 都算。
-  这个条件比“运行时确实有语言可见效果”更强、更保守：AstGen 不做效果分析或 DCE，不判断一段
-  caller 代码是否真会被执行；它只用结构位置保证站点的 call tail 里没有 caller-authored 指令。
+  “操作数本身”是 **AstGen 指令区间**条件，不是 ZIR ref 相等：在**全局指令表**中，站点自己的实参前缀
+  之后到最终 `ret` 指令之前，除 compiler-generated 指令（`dbg_*`、`restore_err_ret_index_*`、
+  `validate_const` 等）外，不得出现任何 **caller-authored 指令**——为 caller 源码操作生成的
+  store、load、call、算术、分支、容器、挂起点、defer/errdefer 都算。这个条件比“运行时确实有
+  语言可见效果”更强、更保守：AstGen 不做效果分析或 DCE，不判断一段 caller 代码是否真会被执行；
+  它只用结构位置保证站点的 call tail 里没有 caller-authored 指令。
   `const r = zcall f(); observed = r; return r;` 的最终 `ret` 虽然解析到同一个 `zcall` ref，
   中间仍有 caller-authored store，不满足本条；AstGen 必须检查这段指令区间，不能只比较 ref
-  （实现：`AstGen.zTailIntervalIsBookkeeping`，区间从站点自己的实参前缀之后取到最终 `ret`，两端都是
-  全局指令表的位点：站点自己的实参不在其中，而块内站点跨过的那些指令在退栈后仍留在窗口里）。
+  （实现：`AstGen.zTailIntervalIsBookkeeping`，两端都是全局指令表的位点，所以块内站点/`ret` 在退栈后
+  仍指向同一条指令；站点自己的实参前缀在窗口之前，不进区间）。
+  "指令"而不是"语句"是刻意的：`defer`/`errdefer` 语句本身不向任何指令表发射东西（它的 body 作为
+  一个 range 进 `astgen.extra`），它的 body 指令才落在全局表里；所以站点之后声明的 defer 靠 body
+  里的那条 store/call 被拒，而空 body 的 defer 可以接受——它没有可观察效果。
 - **类型与可行性（Sema）**：Sema 在 `zirZCall`／`zirZFieldCall` 读出 `inline_candidate`，`analyzeCall`
   再检查 callee 是 comptime 已知的直接调用（含方法语法；receiver 是普通实参）、不是 `noinline`、不是
   变参、callee 的 UserRet 不含推断错误集（包括显式拼写指向另一个函数的推断集），且 caller 自身没有

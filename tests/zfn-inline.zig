@@ -5,14 +5,14 @@
 // already-exited block, a `const` alias with nothing between the site and the return, and the three
 // UserRet forms (error union, large aggregate, void). The `zfn-inline` gate reads the
 // pre-optimization IR and asserts that each inlined wrapper no longer calls its callee, while the
-// fourteen denied shapes still do.
+// sixteen denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
 // post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose tail
-// still runs caller code (from the function body or from an `if` arm), a `noinline` callee, a live
-// plain `defer`, a live `errdefer`, a return type that differs from the callee's UserRet, and the
-// two inferred-error-set owners (callee and caller) must stay on the ordinary path. None is a
-// diagnostic; they simply do not inline.
+// still runs caller code (from the function body or from an `if` arm), a `defer`/`errdefer`
+// declared after the site, a `noinline` callee, a live plain `defer`, a live `errdefer`, a return
+// type that differs from the callee's UserRet, and the two inferred-error-set owners (callee and
+// caller) must stay on the ordinary path. None is a diagnostic; they simply do not inline.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -32,6 +32,8 @@ var exited_defer_ran: u32 = 0;
 var live_defer_ran: u32 = 0;
 var errdefer_ran: bool = false;
 var alias_observed: u32 = 0;
+var tail_defer_ran: u32 = 0;
+var tail_errdefer_ran: u32 = 0;
 
 zfn leaf(v: u32) u32 {
     @yield();
@@ -60,7 +62,6 @@ zfn alias_tail_observed(v: u32) u32 {
 }
 
 var arm_observed: u32 = 0;
-
 // Denied: the same alias, but the `return` stands inside an `if` arm, so the caller-authored store
 // between the site and the return lives in a block rather than in the function body's own statement
 // list. The rule is about the emitted interval, not about which scope wrote it, so a position taken
@@ -75,6 +76,25 @@ zfn alias_arm(v: u32) u32 {
         return r;
     }
     unreachable;
+}
+
+// Denied: a `defer` declared after the site. The `defer` statement emits nothing into the enclosing
+// body's instruction list -- its body is spliced into `astgen.extra` as a range -- so a scan of that
+// list would see an empty tail. The body's own instructions are emitted into the instruction list
+// the scan does read, which is why the shape is refused. Inlining would delete the site's cancel
+// guard, and the canceled path in `zfn-inline-cancel` pins that this defer must not run there.
+zfn alias_defer_tail(v: u32) u32 {
+    const r = zcall leaf(v);
+    defer tail_defer_ran +%= 1;
+    return r;
+}
+
+// Denied: the same shape with `errdefer`. The error path never runs, but the body's instructions are
+// emitted where the interval reads them, so the shape is refused for the same reason.
+zfn alias_errdefer_tail(v: u32) u32 {
+    const r = zcall leaf(v);
+    errdefer tail_errdefer_ran +%= 1;
+    return r;
 }
 
 // Denied: the site is followed by an arithmetic operation. The return's operand is the addition,
@@ -269,9 +289,11 @@ zfn run(v: u32) u32 {
     const t = zcall alias_tail(v);
     const u = zcall alias_tail_observed(v);
     const w = zcall alias_arm(v);
+    const x = zcall alias_defer_tail(v);
+    const y = zcall alias_errdefer_tail(v);
     zcall void_wrapper(v);
     return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
-        o + p + q + r + s + t + u + w;
+        o + p + q + r + s + t + u + w + x + y;
 }
 
 pub fn main() !void {
@@ -283,7 +305,7 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 286) return error.Want286,
+        .done => |value| if (value != 308) return error.Want308,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
@@ -291,4 +313,6 @@ pub fn main() !void {
     if (errdefer_ran) return error.ErrdeferMustNotRun;
     if (alias_observed != 11) return error.AliasObserved;
     if (arm_observed != 11) return error.ArmObserved;
+    if (tail_defer_ran != 1) return error.TailDeferMustRun;
+    if (tail_errdefer_ran != 0) return error.TailErrdeferMustNotRun;
 }

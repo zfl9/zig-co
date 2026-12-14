@@ -478,7 +478,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 ## 2. 当前水线（唯一基准）
 
 指纹 `648abec712ab77315ccb0ebeccf986237069476438d6976b8fb1f885514c4710`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-14 站点→`ret` 区间改取全局指令位点 + 嵌套 return 的别名钉子 + 指纹查询的 cache 角色与 stamp 校验；下列读数在 `648abec7` 上重取，与 `1ce71c1f` 同值——两代只差 `AstGen.zig` 的一处注释）：
+本水线（2026-12-14 站点→`ret` 区间改取全局指令位点 + 嵌套 return / 站点后 defer 的别名钉子 + 指纹查询的 cache 角色与 stamp 校验；下列读数在 `648abec7` 上重取，与 `1ce71c1f` 同值——两代只差 `AstGen.zig` 的一处注释）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
 `FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
@@ -522,9 +522,10 @@ cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两�
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**（48–50 s）；`shape-matrix.py metrics` 合计
   **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  （256–258 s）⇒ **24,824 B**（826 例语料／794 例有帧／1,488 帧；四组 19,764 ＋ padding 5,060；均帧
-  16.7 B）。较 `a09d14ab` 的 24,808 B 多 16 B，全部来自 `tests/zfn-inline.zig` 新增的 `alias_arm`
-  钉子：同一编译器、把这些钉子换回旧语料复测，四组与合计都仍是 24,808 B。
+  （256–258 s）⇒ **24,880 B**（826 例语料／794 例有帧／1,491 帧；四组 19,811 ＋ padding 5,069；均帧
+  16.7 B）。较 `a09d14ab` 的 24,808 B 多 72 B／+4 帧，全部来自本轮新增的拒绝钉子（`alias_arm`、
+  `alias_defer_tail`、`alias_errdefer_tail`、`defer_tail`）：两次读数之间编译器只改过注释
+  （`1ce71c1f` → `648abec7`），同一编译器、把这些钉子换回旧语料复测，四组与合计仍是 24,808 B。
 - Release 全量：`-OReleaseFast` **823/823 PASS**（115–119 s）、`-OReleaseSmall` **823/823 PASS**
   （49–52 s）
   （三例 `mode-scope: safety-only` 被排除，total 变小不静默）。

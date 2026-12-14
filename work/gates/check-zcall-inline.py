@@ -61,6 +61,8 @@ EXPECT = {
         "alias_tail": {},
         "alias_tail_observed": {"leaf": 1},
         "alias_arm": {"leaf": 1},
+        "alias_defer_tail": {"leaf": 1},
+        "alias_errdefer_tail": {"leaf": 1},
         "live_defer": {"leaf": 1},
         "eu_wrapper": {},
         "try_site": {"eu_leaf": 1},
@@ -80,6 +82,7 @@ EXPECT = {
         "errdefer_root": {"cancel_errdefer": 1},
         "cancel_errdefer": {"cancel_eu_leaf": 1},
         "alias_store_root": {"cancel_leaf": 1},
+        "defer_tail_root": {"cancel_leaf": 1},
     },
 }
 

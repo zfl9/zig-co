@@ -10,6 +10,9 @@
 //   * a `const` alias whose tail still runs caller code, which is denied the inline: its site's
 //     guard is what cuts that store on the cancel path, and the emitted-interval scan is what
 //     keeps the site a call.
+//   * a `defer` declared after the site, denied for the same reason and through a different door:
+//     the `defer` statement emits nothing into the tail the scan reads, while its body's
+//     instructions do land there, so the cancel path keeps the guard that skips the defer.
 // The `zfn-inline` gate reads the pre-optimization IR: the first two wrappers must not call
 // their callees, and the denied sites must.
 const std = @import("std");
@@ -83,6 +86,7 @@ zfn errdefer_root(v: u32) u32 {
 }
 
 var alias_store_ran: u32 = 0;
+var tail_defer_ran: u32 = 0;
 
 // Denied the inline: the `const` alias keeps `return r`'s operand equal to the site ref, but the
 // store stands between the site and the return. Inlining would delete this site's cancel guard and
@@ -95,6 +99,20 @@ zfn alias_store(v: u32) u32 {
 
 zfn alias_store_root(v: u32) u32 {
     return zcall alias_store(v);
+}
+
+// Denied the inline: the `defer` is declared after the site, and a `defer` statement emits nothing
+// into the enclosing body's instruction list -- its body becomes a range in `astgen.extra`. What the
+// interval does see is that body's own instructions. Inlining would delete the site's cancel guard,
+// so a canceled drive would reach the caller's exit and run this defer.
+zfn defer_tail(v: u32) u32 {
+    const r = zcall cancel_leaf(v);
+    defer tail_defer_ran +%= 1;
+    return r;
+}
+
+zfn defer_tail_root(v: u32) u32 {
+    return zcall defer_tail(v);
 }
 
 fn driveToDone(task: *@Task()) !u32 {
@@ -176,5 +194,22 @@ pub fn main() !void {
         @cancel(task, {});
         try driveCanceled(task);
         if (alias_store_ran != 0) return error.AliasStoreTailMustBeCut;
+    }
+
+    tail_defer_ran = 0;
+    {
+        const task = try @spawn(alloc, defer_tail_root, .{10});
+        defer task.free(alloc);
+        if (try driveToDone(task) != 11) return error.DeferTailWant11;
+        if (tail_defer_ran != 1) return error.DeferTailNormalMustRun;
+    }
+    tail_defer_ran = 0;
+    {
+        const task = try @spawn(alloc, defer_tail_root, .{10});
+        defer task.free(alloc);
+        if (task.state != .yielded) return error.WantParked;
+        @cancel(task, {});
+        try driveCanceled(task);
+        if (tail_defer_ran != 0) return error.DeferTailCancelMustBeCut;
     }
 }
