@@ -100,13 +100,20 @@ const ZFnScope = struct {
     /// z-dialect: source `zcall` sites emitted so far in this body. `zfor`'s implicit sites do
     /// not pass through `noteZCall`, so this count is the source-site count by construction.
     zcall_count: u32 = 0,
-    /// z-dialect: the source `zcall` site's ZIR ref and its position in the enclosing body's
-    /// instruction list, plus whether the site had no live plain defer and no live errdefer. At
-    /// function exit the ref is compared against `final_ret_operand` and the position against
+    /// z-dialect: the source `zcall` site's ZIR ref and the position just past its argument
+    /// prefix, plus whether the site had no live plain defer and no live errdefer. Both positions
+    /// in this pair are in `astgen.instructions`, which is append-only: an index recorded inside a
+    /// nested block still names the instruction it was taken at after that block unwinds. A
+    /// position in the emitting body's list would not, because `unstack` truncates the list every
+    /// scope shares and the instructions emitted afterwards reuse those indices.
+    /// The site side is past the call, not the call itself: `callExpr` reserves the call's slot
+    /// before it emits the arguments, so an interval starting at the call would contain the
+    /// synchronous argument prefix, which may hold anything.
+    /// At function exit the ref is compared against `final_ret_operand` and the position against
     /// `final_ret_pos`; when both match and the interval between them is bookkeeping only, the
     /// site's payload is marked `inline_candidate`.
     inline_site: ?Zir.Inst.Ref = null,
-    inline_site_pos: ?usize = null,
+    inline_site_tail_pos: ?usize = null,
     inline_site_clean: bool = false,
     /// z-dialect: operand of the most recently emitted `ret`, or null when that return has no
     /// value operand on this axis (a bare `return`, `return error.X`, a `try`'s error arm, or the
@@ -115,8 +122,9 @@ const ZFnScope = struct {
     /// `try`, or result-location store would keep the value from being the operand, and inlining
     /// the callee body there changes which reads the cancel guard would cut.
     final_ret_operand: ?Zir.Inst.Ref = null,
-    /// z-dialect: that same `ret`'s position in the enclosing body's instruction list, or null
-    /// when `final_ret_operand` is.
+    /// z-dialect: that same `ret`'s position in `astgen.instructions` (see
+    /// `inline_site_tail_pos` for why that list and not the emitting body's), or null when
+    /// `final_ret_operand` is.
     /// The operand comparison alone does not prove the site's call tail is empty: a `const` alias
     /// keeps `return r`'s operand equal to the site ref while caller-authored instructions still
     /// stand between the site and the return, and inlining there would delete the cancel guard
@@ -4670,7 +4678,7 @@ fn fnDeclInner(
         if (z_top.has_yield or z_top.has_zfor or z_top.zcall_count != 1) break :blk null;
         if (!z_top.inline_site_clean) break :blk null;
         const site = z_top.inline_site orelse break :blk null;
-        const site_pos = z_top.inline_site_pos orelse break :blk null;
+        const tail_pos = z_top.inline_site_tail_pos orelse break :blk null;
         const ret_operand = z_top.final_ret_operand orelse break :blk null;
         if (ret_operand != site) break :blk null;
         const ret_pos = z_top.final_ret_pos orelse break :blk null;
@@ -4678,7 +4686,7 @@ fn fnDeclInner(
         // caller wrote stands between them. Both are required: the ref alone accepts a `const`
         // alias whose tail still runs caller code, and the interval alone would accept a site
         // whose result is post-processed after it.
-        if (!zTailIntervalIsBookkeeping(astgen, body_gz.instructions.items, site_pos, ret_pos)) break :blk null;
+        if (!zTailIntervalIsBookkeeping(astgen, tail_pos, ret_pos)) break :blk null;
         break :blk site;
     };
     if (inline_candidate_site) |site| astgen.markZCallInlineCandidate(site);
@@ -10522,10 +10530,6 @@ fn callExpr(
     const call_inst = call_index.toRef();
     try gz.astgen.instructions.append(astgen.gpa, undefined);
     try gz.instructions.append(astgen.gpa, call_index);
-    // The slot is reserved before the argument bodies are emitted, so the site's position is the
-    // one taken here; the argument sub-blocks unwind before this function returns, which leaves
-    // the site as the last entry of the caller's list.
-    if (zcall_site_out) |out| out.list_pos = gz.instructions.items.len - 1;
 
     const scratch_top = astgen.scratch.items.len;
     defer astgen.scratch.items.len = scratch_top;
@@ -10689,9 +10693,10 @@ fn noteZCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// z-dialect: remember the operand and the position of a `ret` emitted into the current function
 /// body. Passing null marks a return whose operand is not a value ref (bare return, error return,
 /// error-path return, or the implicit return at the body's end), which keeps it from ever matching
-/// a site. The position is an index into the enclosing body's instruction list, not a global ZIR
-/// instruction index: the list is what survives the sub-block unwinding, so it is the only
-/// sequence in which "what the caller wrote between the site and the return" is a stable range.
+/// a site. The position indexes `astgen.instructions` -- the list every scope appends to and none
+/// truncates -- so it names the `ret` itself no matter how many blocks unwound after it. A
+/// per-body position cannot: all scopes of one function share one instruction list, `unstack`
+/// truncates it, and whatever is emitted afterwards reuses those indices.
 fn noteZRet(astgen: *AstGen, operand: ?Zir.Inst.Ref, pos: ?usize) void {
     const top = astgen.zFnScopeTop() orelse return;
     if (!top.is_zfn) return;
@@ -10699,8 +10704,8 @@ fn noteZRet(astgen: *AstGen, operand: ?Zir.Inst.Ref, pos: ?usize) void {
     top.final_ret_pos = pos;
 }
 
-/// z-dialect: whether every ZIR instruction the body emitted between the `zcall` site and its
-/// final `return` is compiler bookkeeping rather than caller-authored work.
+/// z-dialect: whether every ZIR instruction emitted between a `zcall` site's argument prefix and
+/// its final `return` is compiler bookkeeping rather than caller-authored work.
 ///
 /// The operand comparison answers "is the returned value the site's result", which a `const`
 /// alias also satisfies while caller-authored instructions stand in between
@@ -10708,24 +10713,21 @@ fn noteZRet(astgen: *AstGen, operand: ?Zir.Inst.Ref, pos: ?usize) void {
 /// guard and let those instructions run on the cancel path, so the shape test has to read the
 /// emitted interval, not just the ref.
 ///
-/// `body_list` is the enclosing body's instruction list and the positions index it. Both come from
-/// that list rather than from `astgen.instructions` because a call reserves its instruction slot
-/// before its argument bodies are emitted, so a global-index interval would contain the arguments
-/// themselves -- the synchronous prefix, which is allowed to hold anything. The body list also
-/// settles the nesting question for free: a site or a return inside a sub-block is gone from it
-/// once that block unwinds, so its position falls outside the list and the shape is refused.
-fn zTailIntervalIsBookkeeping(
-    astgen: *AstGen,
-    body_list: []const Zir.Inst.Index,
-    site_pos: usize,
-    ret_pos: usize,
-) bool {
-    if (ret_pos <= site_pos) return false;
-    if (site_pos >= body_list.len) return false;
-    if (ret_pos >= body_list.len) return false;
+/// Both positions index `astgen.instructions`, the append-only list: a position recorded inside a
+/// nested block still names the same instruction after that block unwinds. Positions in the
+/// emitting body's list would not, because one function shares a single instruction list across
+/// all its scopes and `unstack` truncates it, so a stale position would silently point at a
+/// different instruction and the window would be neither the caller's tail nor empty.
+///
+/// The caller-side position is past the call's arguments (`inline_site_tail_pos`), so the
+/// synchronous argument prefix is outside the window. Everything a site's own tail walked through
+/// -- an `if` arm, a nested statement block -- is inside it, which is what refuses those shapes.
+fn zTailIntervalIsBookkeeping(astgen: *AstGen, tail_pos: usize, ret_pos: usize) bool {
+    if (ret_pos <= tail_pos) return false;
     const tags = astgen.instructions.items(.tag);
-    for (body_list[site_pos + 1 .. ret_pos]) |inst| {
-        if (!isZTailBookkeeping(tags[@intFromEnum(inst)])) return false;
+    if (ret_pos > tags.len) return false;
+    for (tags[tail_pos..ret_pos]) |tag| {
+        if (!isZTailBookkeeping(tag)) return false;
     }
     return true;
 }
@@ -10759,12 +10761,13 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 }
 
 /// z-dialect: a source `zcall` site as `callExpr` emitted it. `inst` is the instruction ref the
-/// payload and Sema key on; `list_pos` is its position in the enclosing body's instruction list,
-/// which is the sequence the inline-candidate interval test scans (see
-/// `zTailIntervalIsBookkeeping`).
+/// payload and Sema key on; `tail_pos` is the first position after the call's argument prefix in
+/// `astgen.instructions`, where the inline-candidate interval starts (see
+/// `zTailIntervalIsBookkeeping`). It is taken after `callExpr` returns, not where the call's slot is
+/// reserved: the arguments are emitted between the two.
 const ZCallSite = struct {
     inst: Zir.Inst.Ref = .none,
-    list_pos: usize = 0,
+    tail_pos: usize = 0,
 };
 
 /// z-dialect: a fresh clone range in `astgen.extra`, named `{index, len}` like the body range
@@ -10841,6 +10844,10 @@ fn zCallExpr(
     var cleanup: ZBodyRange = .{};
     var site: ZCallSite = .{};
     const result = try callExpr(gz, scope, ri, .none, inner, full, &cleanup, &site);
+    // The interval starts after the arguments, and the position is taken here rather than inside
+    // `callExpr` because that function reserves the call's slot before it emits them; the caller's
+    // tail begins where the site's own emission ended.
+    site.tail_pos = gz.astgen.instructions.len;
     // The clone's emptiness is reused as the plain half of the inline-candidate shape test: the
     // live set is the same walk `genDefers` performs, so asking it twice could drift from the
     // cleanup the site actually carries. The flat emitter splices this range onto the cancel arm
@@ -10849,7 +10856,7 @@ fn zCallExpr(
     const defer_counts = countDefers(&fn_gz.base, scope);
     const z_top = gz.astgen.zFnScopeTop().?;
     z_top.inline_site = site.inst;
-    z_top.inline_site_pos = site.list_pos;
+    z_top.inline_site_tail_pos = site.tail_pos;
     z_top.inline_site_clean = cleanup.len == 0 and !defer_counts.have_err;
     return result;
 }
@@ -13904,14 +13911,16 @@ const GenZir = struct {
     }
 
     fn addRet(gz: *GenZir, ri: ResultInfo, operand: Zir.Inst.Ref, node: Ast.Node.Index) !void {
+        // The position is taken from `astgen.instructions`, not from this scope's list: the interval
+        // test needs an index that no later `unstack` can reinterpret (see `noteZRet`).
         switch (ri.rl) {
             .ptr => |ptr_res| {
                 _ = try gz.addUnNode(.ret_load, ptr_res.inst, node);
-                gz.astgen.noteZRet(ptr_res.inst, gz.instructions.items.len - 1);
+                gz.astgen.noteZRet(ptr_res.inst, gz.astgen.instructions.len - 1);
             },
             .coerced_ty => {
                 _ = try gz.addUnNode(.ret_node, operand, node);
-                gz.astgen.noteZRet(operand, gz.instructions.items.len - 1);
+                gz.astgen.noteZRet(operand, gz.astgen.instructions.len - 1);
             },
             else => unreachable,
         }

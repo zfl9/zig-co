@@ -264,7 +264,7 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 caller 指令）；“caller-authored 指令”与“compiler-generated 指令”按 `glossary.md` 的定义区分。
 按判据，源码形状是结构条件，不是效果分析：区间里只要出现 caller-authored 指令就拒绝，即使它
 可能是死代码；这是比“运行时确实有语言可见效果”更强的充分条件。区间检查由 AstGen 的
-`zTailIntervalIsBookkeeping` 回答（站点与最终 `ret` 在 body 指令表中的位置之间只允许簿记），
+`zTailIntervalIsBookkeeping` 回答（站点实参前缀之后到最终 `ret` 的全局指令位点之间只允许簿记），
 所以常量别名（`const r = zcall f(); observed = r; return r;`）不会被当成纯尾：它的 `ret`
 操作数与站点是同一个 ref，但区间里的 store 是 caller-authored 指令。
 

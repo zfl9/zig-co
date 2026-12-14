@@ -14,10 +14,11 @@ carry one function per shape:
     to its own leaf, because those sites are not inline candidates under the current shape);
   * denied: an identity `@as` around the site (the predicate is source-syntactic), a
     post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose
-    tail still runs caller code (the operand ref matches but the emitted interval does not), a
-    `noinline` callee, a live plain `defer`, a live `errdefer` at the site, a return type that
-    differs from the callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two
-    inferred-error-set owners (callee and caller). Each still calls its callee.
+    tail still runs caller code (the operand ref matches but the emitted interval does not; the
+    store may stand in the function body or in an `if` arm), a `noinline` callee, a live plain
+    `defer`, a live `errdefer` at the site, a return type that differs from the callee's UserRet
+    (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set owners (callee and
+    caller). Each still calls its callee.
 
 Blind spots, by construction:
   * it reads a fixed symbol list, so renaming a pin's functions fails the lookup instead of passing;
@@ -59,6 +60,7 @@ EXPECT = {
         "exited_defer": {},
         "alias_tail": {},
         "alias_tail_observed": {"leaf": 1},
+        "alias_arm": {"leaf": 1},
         "live_defer": {"leaf": 1},
         "eu_wrapper": {},
         "try_site": {"eu_leaf": 1},

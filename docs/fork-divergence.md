@@ -87,7 +87,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +813/−65 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 call ref 与 body 表位置、站点 payload 的 `inline_candidate` 回填、`zTailIntervalIsBookkeeping` 的站点→`ret` 区间检查）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
+| `lib/std/zig/AstGen.zig` | +813/−65 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 call ref、实参前缀之后与 `ret` 的全局指令位点、站点 payload 的 `inline_candidate` 回填、`zTailIntervalIsBookkeeping` 的站点→`ret` 区间检查）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
 | `lib/std/zig/Zir.zig` | +290/−6 | `Tag u8→u16`；z 指令载荷；`ZCall`/`ZFieldCall` 的 `inline_candidate` 字段（cleanup range 同载荷）；`for_state`/`for_cond`/`for_capture` 与 `type_query` 两个 `pl_node` 家族 |
 | `lib/std/zig/parser_test.zig` | +72/−0 | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 |
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与 z 原语注册 |

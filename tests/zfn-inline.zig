@@ -5,13 +5,14 @@
 // already-exited block, a `const` alias with nothing between the site and the return, and the three
 // UserRet forms (error union, large aggregate, void). The `zfn-inline` gate reads the
 // pre-optimization IR and asserts that each inlined wrapper no longer calls its callee, while the
-// thirteen denied shapes still do.
+// fourteen denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
 // post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose tail
-// still runs caller code, a `noinline` callee, a live plain `defer`, a live `errdefer`, a return
-// type that differs from the callee's UserRet, and the two inferred-error-set owners (callee and
-// caller) must stay on the ordinary path. None is a diagnostic; they simply do not inline.
+// still runs caller code (from the function body or from an `if` arm), a `noinline` callee, a live
+// plain `defer`, a live `errdefer`, a return type that differs from the callee's UserRet, and the
+// two inferred-error-set owners (callee and caller) must stay on the ordinary path. None is a
+// diagnostic; they simply do not inline.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -56,6 +57,24 @@ zfn alias_tail_observed(v: u32) u32 {
     const r = zcall leaf(v);
     alias_observed = r;
     return r;
+}
+
+var arm_observed: u32 = 0;
+
+// Denied: the same alias, but the `return` stands inside an `if` arm, so the caller-authored store
+// between the site and the return lives in a block rather than in the function body's own statement
+// list. The rule is about the emitted interval, not about which scope wrote it, so a position taken
+// from the arm must still show the store -- the interval is read over the instruction list the
+// compiler only ever appends to, never over a body list whose indices a later block unwind could
+// reinterpret. The `unreachable` after the `if` is what this shape needs to compile: it is the
+// last instruction of the body, so the arm's `return` stays the body's last recorded one.
+zfn alias_arm(v: u32) u32 {
+    if (v > 0) {
+        const r = zcall leaf(v);
+        arm_observed = r;
+        return r;
+    }
+    unreachable;
 }
 
 // Denied: the site is followed by an arithmetic operation. The return's operand is the addition,
@@ -249,9 +268,10 @@ zfn run(v: u32) u32 {
     const s = zcall orelse_site(v);
     const t = zcall alias_tail(v);
     const u = zcall alias_tail_observed(v);
+    const w = zcall alias_arm(v);
     zcall void_wrapper(v);
     return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
-        o + p + q + r + s + t + u;
+        o + p + q + r + s + t + u + w;
 }
 
 pub fn main() !void {
@@ -263,11 +283,12 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 275) return error.Want275,
+        .done => |value| if (value != 286) return error.Want286,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
     if (live_defer_ran != 1) return error.LiveDeferMustRun;
     if (errdefer_ran) return error.ErrdeferMustNotRun;
     if (alias_observed != 11) return error.AliasObserved;
+    if (arm_observed != 11) return error.ArmObserved;
 }

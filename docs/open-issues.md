@@ -477,12 +477,12 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `a09d14ab8a6962c945d894013b062b8570080c4744d0153b4379769e6e069156`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-14 stage3 转 ReleaseSafe + 纯尾站点的指令区间判据 + 门的两处结构化 + cleanup 内 `alloc` 转发的钉子）：
+指纹 `1ce71c1fbe40760895c11e5dec1f5241cc67e0c7a07165bd36243035474636d4`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-14 站点→`ret` 区间改取全局指令位点 + 嵌套 return 的别名钉子 + 指纹查询的 cache 角色与 stamp 校验）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
 `FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
-`AstGen.zTailIntervalIsBookkeeping`：站点与最终 `ret` 在 body 指令表中的位置之间只允许簿记，
+`AstGen.zTailIntervalIsBookkeeping`：站点实参前缀之后到最终 `ret` 的全局指令位点之间只允许簿记，
 所以 `const r = zcall f(); observed = r; return r;` 这类常量别名不再被当成纯尾（它的 `ret`
 操作数与站点是同一个 ref，但区间里的 store 是 caller-authored 指令）。`TagSets.body_host =
 body_container ∪ {z_call}` 是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通
@@ -522,8 +522,9 @@ cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两�
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**（48–50 s）；`shape-matrix.py metrics` 合计
   **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  （256–258 s）⇒ **24,808 B**（826 例语料／794 例有帧／1,487 帧；四组 19,747 ＋ padding 5,061；均帧
-  16.7 B）。较上一读数多 21 B，差额是 `cancel-cleanup-alloc-two-reads` 这一例（语料 +1）。
+  （256–258 s）⇒ **24,824 B**（826 例语料／794 例有帧／1,488 帧；四组 19,764 ＋ padding 5,060；均帧
+  16.7 B）。较 `a09d14ab` 的 24,808 B 多 16 B，全部来自 `tests/zfn-inline.zig` 新增的 `alias_arm`
+  钉子：同一编译器、把这些钉子换回旧语料复测，四组与合计都仍是 24,808 B。
 - Release 全量：`-OReleaseFast` **823/823 PASS**（115–119 s）、`-OReleaseSmall` **823/823 PASS**
   （49–52 s）
   （三例 `mode-scope: safety-only` 被排除，total 变小不静默）。
