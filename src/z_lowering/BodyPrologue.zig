@@ -15,6 +15,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
+const ParamPassing = @import("./ParamPassing.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SlotLoads = @import("./SlotLoads.zig");
@@ -84,6 +85,7 @@ spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
 params: ZFnParams,
+param_facts: *const ParamPassing.Facts,
 frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
 loads_before: *LoadsBefore,
@@ -113,10 +115,44 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
 /// and their `redirectRead` would then find nothing, silently leaving its load dead and reporting an
 /// insertion that did not happen. When an entry load exists, a remaining reference reaches that
 /// dominating load; otherwise `auditUses` performs the same sweep as a check only.
+fn logParamLoad(
+    self: *BodyPrologue,
+    arg_inst: Air.Inst.Index,
+    body_id: u32,
+    anchor: Air.Inst.Index,
+    kind_token: []const u8,
+    readers: u32,
+    loads: u32,
+    reason: ?[]const u8,
+) void {
+    if (reason) |text| {
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d} reason={s}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(arg_inst),
+            body_id,
+            @intFromEnum(anchor),
+            kind_token,
+            readers,
+            loads,
+            text,
+        });
+    } else {
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(arg_inst),
+            body_id,
+            @intFromEnum(anchor),
+            kind_token,
+            readers,
+            loads,
+        });
+    }
+}
+
 fn rewriteParamReaders(
     self: *BodyPrologue,
     arg_inst: Air.Inst.Index,
-    slot_pos: usize,
+    frame_slot: usize,
     entry_root: u32,
     inst_count: u32,
 ) FailureChannel.Error!void {
@@ -127,7 +163,7 @@ fn rewriteParamReaders(
     // A parameter with no emitted reader keeps its frame slot but costs no material: the caller
     // still writes it, and no instruction in this body will load it.
     if (readers.items.len == 0) return;
-    const field = FrameLayout.paramSlotFieldAt(slot_pos);
+    const field = FrameLayout.paramSlotFieldAt(frame_slot);
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
@@ -143,28 +179,15 @@ fn rewriteParamReaders(
     }, readers.items, entry_root);
     const summary = outcome.load;
     const body_id = self.emission_order.bodyOfInst(arg_inst);
-    if (outcome.reason) |reason| {
-        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d} reason={s}", .{
-            @intFromEnum(self.func_index),
-            @intFromEnum(arg_inst),
-            body_id,
-            @intFromEnum(summary.anchor),
-            summary.kind.token(),
-            summary.reader_count,
-            summary.load_count,
-            reason.token(),
-        });
-    } else {
-        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-            @intFromEnum(self.func_index),
-            @intFromEnum(arg_inst),
-            body_id,
-            @intFromEnum(summary.anchor),
-            summary.kind.token(),
-            summary.reader_count,
-            summary.load_count,
-        });
-    }
+    self.logParamLoad(
+        arg_inst,
+        body_id,
+        summary.anchor,
+        summary.kind.token(),
+        summary.reader_count,
+        summary.load_count,
+        if (outcome.reason) |reason| reason.token() else null,
+    );
     if (summary.entry_load) |load| {
         // The emitter re-derives a store destination's parameter root at the continuation. The
         // entry load already names this drive's value there, so record it rather than making the
@@ -174,6 +197,54 @@ fn rewriteParamReaders(
     } else {
         try self.auditUses(inst_count, arg_inst);
     }
+}
+
+/// Rewrite a `stack` parameter's readers to tuple-field loads. The tuple pointer is live only for
+/// the first drive and only before its first suspension, so the grouping runs without the entry
+/// fallback (`groupReaders`, not `insertSlotLoads`) and each group derives its field pointer at the
+/// reader anchor it already proves is first-drive-only. Field pointers are never created in the
+/// prologue: there `params` is a drive-local argument and on a resume it is null.
+fn rewriteStackParamReaders(
+    self: *BodyPrologue,
+    arg_inst: Air.Inst.Index,
+    stack_field: u32,
+    entry_root: u32,
+    inst_count: u32,
+) FailureChannel.Error!void {
+    const engine = self.slotLoads();
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
+    try engine.collectEmittedReaders(arg_inst, &readers);
+    if (readers.items.len == 0) return;
+    if (self.param_facts.stack_params_ty == .none) {
+        abortCompilation("a stack parameter without a published StackParams tuple: inst={d}", .{@intFromEnum(arg_inst)});
+    }
+    const tuple_ty = Type.fromInterned(self.param_facts.stack_params_ty);
+    var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
+    defer groups.deinit(self.gpa);
+    const outcome = try engine.installStackParamLoads(
+        arg_inst,
+        InstView.dataAs(self.sema, arg_inst, .arg).ty.toType(),
+        self.params.params.toRef(),
+        tuple_ty,
+        stack_field,
+        &groups,
+    );
+    const summary = outcome.load;
+    const body_id = self.emission_order.bodyOfInst(arg_inst);
+    self.logParamLoad(
+        arg_inst,
+        body_id,
+        summary.anchor,
+        summary.kind.token(),
+        summary.reader_count,
+        summary.load_count,
+        if (summary.kind == .cycle_container) "admissible" else null,
+    );
+    try self.tables.param_stack_field_ptr.put(self.gpa, arg_inst, outcome.first_field_ptr);
+    try self.tables.param_stack_anchor.put(self.gpa, arg_inst, summary.anchor);
+    try self.tables.param_stack_load.put(self.gpa, arg_inst, outcome.first_load);
+    try self.auditUses(inst_count, arg_inst);
 }
 
 /// Point the body's uses at the material that replaces a function-level value: a frame load for a
@@ -189,8 +260,24 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
-    for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
-        try self.rewriteParamReaders(arg_inst, slot_pos, entry_root, inst_count);
+    for (self.param_facts.entries) |entry| {
+        switch (entry.passing) {
+            .none => abortCompilation("a single-valued parameter reached the prologue entries: inst={d}", .{
+                @intFromEnum(entry.arg_inst),
+            }),
+            .frame => try self.rewriteParamReaders(
+                entry.arg_inst,
+                requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(entry.arg_inst)}),
+                entry_root,
+                inst_count,
+            ),
+            .stack => try self.rewriteStackParamReaders(
+                entry.arg_inst,
+                requirePresent(entry.stack_field, "a stack parameter without a tuple field: inst={d}", .{@intFromEnum(entry.arg_inst)}),
+                entry_root,
+                inst_count,
+            ),
+        }
     }
     // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
     // alloc's uses. The pass's own slot loads are placed below and never take this path.
@@ -1109,27 +1196,79 @@ pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
     try self.emitHiddenDebugRecords();
 }
 
+fn buildParamPtrRecord(
+    self: *BodyPrologue,
+    arg_inst: Air.Inst.Index,
+    field_ptr: Air.Inst.Index,
+) FailureChannel.Error!?Air.Inst.Index {
+    const name = self.paramSourceName(arg_inst) orelse {
+        log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
+            @intFromEnum(self.func_index), @intFromEnum(arg_inst),
+        });
+        return null;
+    };
+    const name_nts = try self.sema.appendAirString(name);
+    return try self.writer.appendInst(.{ .tag = .dbg_param_ptr, .data = .{ .pl_op = .{
+        .payload = @intFromEnum(name_nts),
+        .operand = field_ptr.toRef(),
+    } } });
+}
+
+fn buildParamValueRecord(
+    self: *BodyPrologue,
+    arg_inst: Air.Inst.Index,
+    value_inst: Air.Inst.Index,
+) FailureChannel.Error!?Air.Inst.Index {
+    const name = self.paramSourceName(arg_inst) orelse {
+        log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
+            @intFromEnum(self.func_index), @intFromEnum(arg_inst),
+        });
+        return null;
+    };
+    const name_nts = try self.sema.appendAirString(name);
+    return try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
+        .payload = @intFromEnum(name_nts),
+        .operand = value_inst.toRef(),
+    } } });
+}
+
 fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
-    for (self.params.user_param_insts.items) |arg_inst| {
-        const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
-            log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
-                @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
-                self.paramSourceName(arg_inst) orelse "<unnamed>",
-            });
-            continue;
-        };
-        const name = self.paramSourceName(arg_inst) orelse {
-            log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
-                @intFromEnum(self.func_index), @intFromEnum(arg_inst),
-            });
-            continue;
-        };
-        const name_nts = try self.sema.appendAirString(name);
-        const record = try self.writer.appendInst(.{ .tag = .dbg_param_ptr, .data = .{ .pl_op = .{
-            .payload = @intFromEnum(name_nts),
-            .operand = field_ptr.toRef(),
-        } } });
-        try self.emitted_body.append(self.gpa, record);
+    for (self.param_facts.entries) |entry| {
+        const arg_inst = entry.arg_inst;
+        switch (entry.passing) {
+            .none => abortCompilation("a single-valued parameter reached the debug entries: inst={d}", .{
+                @intFromEnum(arg_inst),
+            }),
+            .frame => {
+                const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
+                    log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
+                        @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
+                        self.paramSourceName(arg_inst) orelse "<unnamed>",
+                    });
+                    continue;
+                };
+                const record = try self.buildParamPtrRecord(arg_inst, field_ptr) orelse continue;
+                try self.emitted_body.append(self.gpa, record);
+            },
+            .stack => {
+                const load_inst = self.tables.param_stack_load.get(arg_inst) orelse {
+                    log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
+                        @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
+                        self.paramSourceName(arg_inst) orelse "<unnamed>",
+                    });
+                    continue;
+                };
+                const anchor = requirePresent(self.tables.param_stack_anchor.get(arg_inst), "a stack parameter load without an anchor: inst={d}", .{
+                    @intFromEnum(arg_inst),
+                });
+                // LLVM drops a formal parameter whose only `dbg.value` is outside the entry block,
+                // so a stack parameter uses a first-drive value record instead. The record rides
+                // the same anchor splice as the field load: it is visible before the first
+                // suspension and absent from the resume path, where the tuple pointer is null.
+                const record = try self.buildParamValueRecord(arg_inst, load_inst) orelse continue;
+                try self.loads_before.add(self.gpa, anchor, record);
+            },
+        }
     }
 }
 
@@ -1200,6 +1339,18 @@ fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
             },
             else => {},
         }
+    }
+    // A stack parameter's formal record is registered in a splice list rather than appended to
+    // `emitted_body`, but it still owns its source name for the hidden-group collision rule.
+    for (self.param_facts.entries) |entry| {
+        const has_home = switch (entry.passing) {
+            .frame => self.tables.param_field_ptr.contains(entry.arg_inst),
+            .stack => self.tables.param_stack_load.contains(entry.arg_inst),
+            .none => false,
+        };
+        if (!has_home) continue;
+        const source_name = self.paramSourceName(entry.arg_inst) orelse continue;
+        if (std.mem.eql(u8, source_name, name)) return true;
     }
     return false;
 }
@@ -1321,7 +1472,11 @@ fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.
     if (self.emission_order.pos_of.contains(operand)) return self.anchorDominates(operand, record);
     // Material this phase's predecessors appended (a frame field pointer, a spill slot pointer)
     // is laid down before the body walk, so it dominates every body member by construction.
-    return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null;
+    if (std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null) return true;
+    // A stack parameter's field pointer lives in a splice list at the reader anchor, so its
+    // dominance is the anchor's domination of the record.
+    if (self.loads_before.anchorOf(operand)) |anchor| return self.anchorDominates(anchor, record);
+    return false;
 }
 
 fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst.Index) bool {
@@ -1338,7 +1493,7 @@ fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
 }
 
 fn isHiddenParam(self: *BodyPrologue, inst: Air.Inst.Index) bool {
-    return inst == self.params.task or inst == self.params.frame or inst == self.params.result;
+    return inst == self.params.task or inst == self.params.frame or inst == self.params.result or inst == self.params.params;
 }
 
 fn debugRecordName(self: *BodyPrologue, inst: Air.Inst.Index) []const u8 {

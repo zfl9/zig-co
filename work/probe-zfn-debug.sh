@@ -42,15 +42,16 @@ fi
 cat >"$CMD" <<'GDB'
 set pagination off
 set confirm off
-break tests/zfn-debug-vars.zig:16
-break tests/zfn-debug-vars.zig:17
-break tests/zfn-debug-vars.zig:25
+break tests/zfn-debug-vars.zig:18
+break tests/zfn-debug-vars.zig:20
+break tests/zfn-debug-vars.zig:28
 run
 echo \nBEFORE_YIELD\n
 info args
 info locals
 p a
 p b
+p c
 p total
 p fixed
 p z_task
@@ -58,13 +59,11 @@ continue
 echo \nAFTER_RESUME\n
 info args
 info locals
-p a
-p b
+p c
 p total
 p fixed
 p z_task
 p *z_task
-p (*z_frame)
 continue
 echo \nORDINARY\n
 info args
@@ -87,18 +86,41 @@ fail() {
 }
 
 # The names and values are the contract; gdb's exact layout is not. `info args` must name the
-# user parameters, and the two source locals must be readable on both sides of the resume.
-[ "$(grep -c '^a = 3$' "$LOG")" -ge 2 ] || fail "a is not readable before and after the yield"
-[ "$(grep -c '^b = 4$' "$LOG")" -ge 2 ] || fail "b is not readable before and after the yield"
-[ "$(grep -c '^total = 3$' "$LOG")" -ge 2 ] || fail "total is not readable before and after the yield"
-[ "$(grep -c '^fixed = 8$' "$LOG")" -ge 2 ] || fail "fixed is not readable before and after the yield"
-[ "$(grep -c '^z_task = 0x' "$LOG")" -ge 2 ] || fail "z_task is not readable before and after the yield"
+# first-drive stack parameters before the yield, the frame parameter stays readable on both sides
+# of the resume, and the stack parameters have no value after the resume rather than a null load.
+section() {
+    awk -v name="$1" -v stop="$2" '
+        $0 == name { on = 1; next }
+        stop != "" && $0 == stop { on = 0 }
+        on { print }
+    ' "$LOG"
+}
+before="$(section BEFORE_YIELD AFTER_RESUME)"
+after="$(section AFTER_RESUME ORDINARY)"
+printf '%s\n' "$before" >"$ROOT/before.txt"
+printf '%s\n' "$after" >"$ROOT/after.txt"
+
+for want in 'a = 3' 'b = 4' 'c = 5' 'total = 3' 'fixed = 8'; do
+    printf '%s\n' "$before" | grep -qx "$want" || fail "before yield: missing '$want'"
+done
+printf '%s\n' "$before" | grep -q '^z_task = 0x' || fail "before yield: z_task is not a Task pointer"
+for want in 'c = 5' 'total = 3' 'fixed = 8' 'both = 7'; do
+    printf '%s\n' "$after" | grep -qx "$want" || fail "after resume: missing frame value '$want'"
+done
+printf '%s\n' "$after" | grep -q '^z_task = 0x' || fail "after resume: z_task is not a Task pointer"
+if printf '%s\n' "$after" | grep -Eq '^(a|b) = (3|4)$'; then
+    fail "after resume: stack parameter still reports its first-drive value"
+fi
+for name in a b; do
+    printf '%s\n' "$after" | grep -Eq "^$name = (<optimized out>|<unavailable>|void)$" \
+        || fail "after resume: stack parameter $name is not reported unavailable"
+done
 grep -q '^seed = 5$' "$LOG" || fail "the ordinary control's seed is not readable"
 grep -q '^doubled = 10$' "$LOG" || fail "the ordinary control's doubled is not readable"
 grep -q '^result = 11$' "$LOG" || fail "the ordinary control's result is not readable"
 grep -q 'state = ' "$LOG" || fail "p *z_task did not expose the Task fields"
-if grep -q 'No symbol "\(a\|b\|total\|fixed\|z_task\|seed\)"' "$LOG"; then
-    fail "a source name is missing"
+if grep -q 'No symbol "\(seed\)"' "$LOG"; then
+    fail "an ordinary source name is missing"
 fi
 
-echo "PASS: zfn args/locals/z_task and the ordinary control are readable; log: $LOG"
+echo "PASS: stack args first-drive-only, frame control readable after resume, ordinary control readable; log: $LOG"

@@ -128,6 +128,8 @@ CASES = (
     ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
     ("zfn-param-body-before-loop", "body-before-loop", 2),
     ("zfn-param-branch-merge", "branch", 1),
+    ("zfn-param-branch-merge-stack", "branch", 1),
+    ("zfn-param-stack-arm-reader", "arm-reader", 1),
     ("zfn-param-two-loops", "two-loops", 2),
     ("zfn-param-two-loops-skippable", "branch-two-loops", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
@@ -157,7 +159,16 @@ PARAM_EVENT = re.compile(
     r"param-load: func=(\d+) def=(\d+) body_id=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
     r"readers=(\d+) loads=(\d+)(?: reason=([a-z-]+))?"
 )
+PARAM_CROSSING = re.compile(
+    r"param-crossing: func=(\d+) def=(\d+) crossing=([a-z]+) passing=([a-z]+)"
+)
 PLAN = re.compile(r"plan: func=(\d+) air_len=(\d+)")
+DERIVED_PTR = re.compile(
+    r"^\s*(" + VALUE + r") = (?:getelementptr|bitcast|addrspacecast)\b[^\n]*\bptr (" + VALUE + r")"
+)
+STACK_GEP = re.compile(
+    r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)(?:, !.*)?$"
+)
 
 
 def scan_param_access(body: str, param_fields: set[int]) -> tuple[list[tuple[int, str, str, int]], list[str]]:
@@ -183,6 +194,101 @@ def scan_param_access(body: str, param_fields: set[int]) -> tuple[list[tuple[int
         load = LOAD.match(line)
         if load is not None and load.group(2) in gepts:
             loads.append((gepts[load.group(2)], block, line.strip(), index))
+        store = STORE.match(line)
+        if store is not None and store.group(1) in gepts:
+            stores.append(line.strip())
+    return loads, stores
+
+
+def function_define_params(ir: str, symbol: str) -> list[str]:
+    """The SSA names of a function definition's parameters in order."""
+    match = re.search(r"^define [^\n]*@" + re.escape(symbol) + r"\(([^\n]*)\)[^\n]*\{$", ir, re.M)
+    if match is None:
+        sys.exit(f"missing the {symbol} definition: the case shape changed")
+    text = match.group(1)
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for pos, char in enumerate(text):
+        if char in "({[":
+            depth += 1
+        elif char in ")}]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:pos].strip())
+            start = pos + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    names = []
+    for part in parts:
+        tokens = [token for token in part.split() if token.startswith("%")]
+        if not tokens:
+            sys.exit(f"{symbol}: a define parameter has no SSA name: {part!r}")
+        names.append(tokens[-1])
+    return names
+
+
+def scan_stack_access(
+    body: str,
+    params_ssa: str,
+    stack_defs: list[int],
+    logical_key_of_def: dict[int, int],
+) -> tuple[list[tuple[int, str, str, int]], list[str]]:
+    """Stack tuple field loads and every store through a derived pointer.
+
+    The hidden `params` argument is the last define parameter (an optional erased pointer; the
+    LLVM line text shows it as a plain `ptr`). Every stack field access derives from it through
+    opaque-pointer casts and a constant-index struct GEP. The tuple type's explicit padding fields
+    are not expected in these scalar-only pins; a GEP index outside the declared stack field count
+    fails the scan instead of being read as another field.
+    """
+    gepts: dict[str, int] = {}
+    derived = {params_ssa}
+    changed = True
+    while changed:
+        changed = False
+        block = "?"
+        for line in body.splitlines():
+            label = BLOCK.match(line)
+            if label is not None:
+                block = label.group(1)
+                continue
+            fake = DERIVED_PTR.match(line)
+            if fake is not None and fake.group(2) in derived and fake.group(1) not in derived:
+                if block == "Entry":
+                    sys.exit(f"stack parameter pointer derivation in Entry: {line.strip()}")
+                derived.add(fake.group(1))
+                changed = True
+            gep = STACK_GEP.match(line)
+            if gep is not None and gep.group(2) in derived:
+                index = int(gep.group(3))
+                if index >= len(stack_defs):
+                    sys.exit(
+                        f"stack tuple GEP index {index} exceeds the {len(stack_defs)} declared "
+                        f"stack field(s): {line.strip()}"
+                    )
+                if block == "Entry":
+                    sys.exit(f"stack tuple field pointer in Entry: {line.strip()}")
+                gepts[gep.group(1)] = index
+                if gep.group(1) not in derived:
+                    derived.add(gep.group(1))
+                    changed = True
+    loads: list[tuple[int, str, str, int]] = []
+    stores: list[str] = []
+    block = "?"
+    for index, line in enumerate(body.splitlines()):
+        label = BLOCK.match(line)
+        if label is not None:
+            block = label.group(1)
+            continue
+        load = LOAD.match(line)
+        if load is not None and load.group(2) in gepts:
+            slot = gepts[load.group(2)]
+            def_idx = stack_defs[slot]
+            logical = logical_key_of_def.get(def_idx)
+            if logical is not None:
+                loads.append((logical, block, line.strip(), index))
         store = STORE.match(line)
         if store is not None and store.group(1) in gepts:
             stores.append(line.strip())
@@ -373,6 +479,28 @@ def main(argv: list[str]) -> int:
         events_by_def = {int(event.group(2)): event for event in ordinary}
         if len(events_by_def) != len(ordinary):
             sys.exit(f"{case}: two ordinary param-load lines name the same def in func {func}")
+        crossings = [
+            (int(match.group(2)), match.group(4))
+            for match in PARAM_CROSSING.finditer(log)
+            if int(match.group(1)) == func
+        ]
+        if len(crossings) < params:
+            sys.exit(
+                f"{case}: {len(crossings)} param-crossing line(s) for the worker, expected at least {params}: {crossings}"
+            )
+        tracked = crossings[:params]
+        logical_key_of_def = {def_idx: PARAM_FIELD_BASE + rank for rank, (def_idx, _) in enumerate(tracked)}
+        frame_defs = [def_idx for def_idx, passing in crossings if passing == "frame"]
+        stack_defs = [def_idx for def_idx, passing in crossings if passing == "stack"]
+        if len(frame_defs) + len(stack_defs) != len(crossings):
+            sys.exit(f"{case}: unknown parameter passing mode in {crossings}")
+        frame_slot_of_def = {def_idx: slot for slot, def_idx in enumerate(frame_defs)}
+        frame_key_of_field = {
+            PARAM_FIELD_BASE + frame_slot_of_def[def_idx]: logical
+            for def_idx, logical in logical_key_of_def.items()
+            if def_idx in frame_slot_of_def
+        }
+        stack_defs_tracked = [def_idx for def_idx in stack_defs if def_idx in logical_key_of_def]
 
         def expect_event(def_idx: int, *, kind: str, readers: int | None = None,
                          loads: int | None = None, reason: str | None = None):
@@ -390,8 +518,20 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: def={def_idx} reason={event.group(8)}, expected {reason}: {event.group(0)}")
             return event
 
+        frame_fields = set(frame_key_of_field)
         param_fields = set(range(PARAM_FIELD_BASE, PARAM_FIELD_BASE + params))
-        loads, stores = scan_param_access(body, param_fields)
+        frame_loads, stores = scan_param_access(body, frame_fields)
+        loads = [(frame_key_of_field[field], block, line, index) for field, block, line, index in frame_loads]
+        if stack_defs_tracked:
+            define_params = function_define_params(ir, symbol)
+            params_ssa = define_params[-1]
+            stack_loads, stack_stores = scan_stack_access(body, params_ssa, stack_defs, logical_key_of_def)
+            loads = sorted(loads + stack_loads, key=lambda row: row[3])
+            stores = stores + stack_stores
+        for def_idx in stack_defs:
+            event = events_by_def.get(def_idx)
+            if event is not None and event.group(5) == "entry":
+                sys.exit(f"{case}: stack parameter def={def_idx} has an entry-anchor load: {event.group(0)}")
         if stores:
             sys.exit(f"{case} stores through the parameter slot: " + "; ".join(stores[:3]))
         blocks = [block for _, block, _, _ in loads]
@@ -460,6 +600,17 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
+            expect_event(0, kind="def_reader", readers=1, loads=1)
+        elif shape == "arm-reader":
+            if len(loads) != 1 or blocks[0] == "Entry" or is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: expected one stack arm load outside Entry/preheader, found {len(loads)} in {blocks}")
+            lines = body.splitlines()
+            branch_targets = set()
+            for line in lines:
+                if re.search(r"\bbr i1\b", line):
+                    branch_targets.update(re.findall(r"label %([A-Za-z_][-A-Za-z0-9_.$]*)", line))
+            if blocks[0] not in branch_targets:
+                sys.exit(f"{case}: the reader block {blocks[0]} is not a conditional branch arm")
             expect_event(0, kind="def_reader", readers=1, loads=1)
         elif shape == "both":
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:

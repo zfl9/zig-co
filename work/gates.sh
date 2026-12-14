@@ -579,6 +579,7 @@ gate zcall-inline python3 "$G/check-zcall-inline.py"
 # crossing they report, and single-valued parameters must produce no event at all
 # (work/gates/check-param-crossing.py).
 gate param-crossing python3 "$G/check-param-crossing.py"
+gate param-stack python3 "$G/check-param-stack.py"
 gate param-load python3 "$G/check-param-load.py"
 # Value-container load placement: a container is written by every branch that delivers into it, so
 # its readers cannot use the single-write preheader grouping. Readers that share one ordinary body,

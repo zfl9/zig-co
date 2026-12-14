@@ -64,6 +64,20 @@ pub const LoadsBefore = struct {
         while (it.next()) |loads| total += @intCast(loads.items.len);
         return total;
     }
+
+    /// The anchor one registered splice instruction is laid down in front of, or null when the
+    /// instruction was not registered. The debug pass asks this of a field pointer a stack-parameter
+    /// load derived, so its dominance question reads the anchor that emits it rather than the
+    /// prologue list it is not part of.
+    pub fn anchorOf(self: *const LoadsBefore, inst: Air.Inst.Index) ?Air.Inst.Index {
+        var it = self.entries.iterator();
+        while (it.next()) |entry| {
+            for (entry.value_ptr.items) |candidate| {
+                if (candidate == inst) return entry.key_ptr.*;
+            }
+        }
+        return null;
+    }
 };
 
 /// Store that parks a definition into its slot, keyed by the definition. The emitter lays it down

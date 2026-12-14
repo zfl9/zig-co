@@ -2708,6 +2708,7 @@ pub const Object = struct {
                 const first_param: usize = if (fn_info.is_zfn) 0 else hidden_start;
                 const last_param: usize = if (fn_info.is_zfn) hidden_start else fn_info.param_types.len;
                 for (first_param..last_param) |i| {
+                    if (fn_info.is_zfn and i < 32 and ((fn_info.comptime_bits >> @intCast(i)) & 1) != 0) continue;
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
@@ -4904,11 +4905,8 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
-    /// The formal-parameter ordinal of the next lowered-zfn user parameter record. The records are
-    /// laid down in declaration order by the prologue, so a dense counter is the ordinal.
-    z_debug_param_index: u32 = 0,
     /// z-dialect: zfn functions (FuncType.is_zfn). Prototypes/args hold only the trailing
-    /// (task,frame,result); leading user args still exist in AIR, lowering gives undef.
+    /// hidden parameters; leading user args still exist in AIR, lowering gives undef.
     is_zfn: bool = false,
     /// Total AIR `.arg` count (is_zfn pre-scan; leading user arg discrimination).
     z_total_args: u32 = 0,
@@ -7823,6 +7821,37 @@ pub const FuncGen = struct {
         } };
     }
 
+    /// The 1-based source formal-parameter number of a lowered zfn's user parameter record. A
+    /// stack parameter's record is laid down at a reader anchor rather than in the prologue, so
+    /// emission order cannot number it. The ZIR declaration's runtime parameter sequence, with the
+    /// same comptime and zero-runtime-bit filter as `lowerDebugType`, is the authoritative order.
+    fn zUserParamArgNo(self: *FuncGen, name: Air.NullTerminatedString) !u32 {
+        const pt = self.ng.pt;
+        const zcu = pt.zcu;
+        const ip = &zcu.intern_pool;
+        const func = zcu.funcInfo(zcu.navValue(self.ng.nav_index).toIntern());
+        const func_zir = func.zir_body_inst.resolveFull(ip) orelse
+            @panic("zfn debug parameter record outside its function body");
+        const file = zcu.fileByIndex(func_zir.file);
+        const zir = &(file.zir orelse @panic("zfn debug parameter record has no ZIR body"));
+        const param_body = zir.getParamBody(func_zir.inst);
+        const wanted = name.toSlice(self.air);
+        const tags = self.air.instructions.items(.tag);
+        const datas = self.air.instructions.items(.data);
+        const user_arg_count = Type.zAbiHiddenStart(true, self.z_total_args);
+        var user_ordinal: u32 = 0;
+        for (self.air.getMainBody()) |inst| {
+            if (tags[@intFromEnum(inst)] != .arg) continue;
+            if (user_ordinal >= user_arg_count) break;
+            const arg_data = datas[@intFromEnum(inst)].arg;
+            user_ordinal += 1;
+            const param_inst = param_body[arg_data.zir_param_index];
+            const param_name = zir.getParamName(param_inst) orelse continue;
+            if (std.mem.eql(u8, zir.nullTerminatedString(param_name), wanted)) return user_ordinal;
+        }
+        @panic("zfn debug parameter record names no source parameter");
+    }
+
     fn airDbgParamPtr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         const o = self.ng.object;
         const pt = self.ng.pt;
@@ -7837,14 +7866,13 @@ pub const FuncGen = struct {
         const old_location = self.wip.debug_location;
         defer self.wip.debug_location = old_location;
         self.wip.debug_location = try self.entryDebugLocation();
-        self.z_debug_param_index += 1;
         const debug_parameter = try o.builder.debugParameter(
             try o.builder.metadataString(name.toSlice(self.air)),
             self.file,
             self.scope,
             lbrace_line,
             try o.lowerDebugType(pt, ptr_ty.childType(zcu)),
-            self.z_debug_param_index,
+            try self.zUserParamArgNo(name),
         );
 
         // LLVM drops a `dbg.declare` of a non-alloca address on a formal parameter, and the

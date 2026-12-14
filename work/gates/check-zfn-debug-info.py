@@ -141,26 +141,88 @@ def hidden_group(
     return vars
 
 
+def check_param_debug_placement(
+    ir: str,
+    worker: str,
+    case: str,
+    mode: str,
+    stack_names: tuple[str, ...],
+    frame_names: tuple[str, ...],
+) -> None:
+    """Stack parameter records live only on the first-drive segment; frame parameter records stay
+    in the prologue so a suspended frame can still read them after resume."""
+    table = variable_table(ir)
+    lines = worker.splitlines()
+    switch_index = None
+    resume_blocks: set[str] = set()
+    block = "?"
+    block_of_line: list[str] = []
+    for index, line in enumerate(lines):
+        label = re.match(r"^([A-Za-z_][-A-Za-z0-9_.$]*):", line)
+        if label is not None:
+            block = label.group(1)
+        block_of_line.append(block)
+        if line.lstrip().startswith("switch "):
+            switch_index = index
+            scope = line
+            cursor = index
+            while "[" not in scope and cursor + 1 < len(lines):
+                cursor += 1
+                scope += " " + lines[cursor]
+            for value, target in re.findall(r"i\d+ (-?\d+), label %([A-Za-z_][-A-Za-z0-9_.$]*)", scope):
+                if int(value) != 0:
+                    resume_blocks.add(target)
+    if switch_index is None:
+        sys.exit(f"{case} ({mode}): worker has no entry dispatch switch")
+    occurrences: dict[str, list[tuple[int, str]]] = {}
+    for index, line in enumerate(lines):
+        match = DBG_CALL.search(line)
+        if match is None or match.group(1) != "value":
+            continue
+        vid = match.group(2)
+        name = table.get(vid, ("", None))[0]
+        occurrences.setdefault(name, []).append((index, block_of_line[index]))
+    for name in stack_names:
+        sites = occurrences.get(name, [])
+        if len(sites) != 1:
+            sys.exit(f"{case} ({mode}): stack parameter {name} has {len(sites)} dbg.value record(s), expected 1: {sites}")
+        index, block = sites[0]
+        if index < switch_index or block in ("Entry",) or block in resume_blocks:
+            sys.exit(
+                f"{case} ({mode}): stack parameter {name} dbg.value sits at line {index} block {block}, "
+                "not only on the first-drive segment"
+            )
+    for name in frame_names:
+        sites = occurrences.get(name, [])
+        if len(sites) != 1 or sites[0][1] != "Entry" or sites[0][0] > switch_index:
+            sys.exit(f"{case} ({mode}): frame parameter {name} is not homed in the prologue: {sites}")
+
+
 def check_positive(ir: str, case: str, mode: str) -> None:
     if case == "zfn-debug-vars":
         worker = function_body(ir, "zfn-debug-vars.worker")
         ordinary = function_body(ir, "zfn-debug-vars.ordinary")
         worker_vars = body_variables(ir, worker)
-        for name, arg in (("a", 1), ("b", 2)):
-            if worker_vars.get(name) != (name, arg):
-                sys.exit(f"{case} ({mode}): {name} is not formal parameter {arg}: {worker_vars.get(name)}")
+        # LLVM drops a formal parameter whose only `dbg.value` lives outside the entry block, so
+        # the no-crossing stack parameters a/b are first-drive local value records; c stays a
+        # source formal parameter (arg 3, counted through the declaration order including a/b).
+        for name, arg in (("a", 1), ("b", 2), ("c", 3)):
+            expected = None if name in ("a", "b") else arg
+            if worker_vars.get(name) != (name, expected):
+                sys.exit(f"{case} ({mode}): {name} has arg={worker_vars.get(name)}, expected {expected}")
         for name in ("total", "fixed"):
             if worker_vars.get(name, (name, None))[1] is not None:
                 sys.exit(f"{case} ({mode}): {name} became a formal parameter")
         table = variable_table(ir)
         declared = {table[vid][0] for kind, vid in debug_calls(worker) if kind == "declare" and vid in table}
         values = {table[vid][0] for kind, vid in debug_calls(worker) if kind == "value" and vid in table}
-        for name in ("a", "b"):
+        for name in ("a", "b", "c"):
             if name not in values:
                 sys.exit(f"{case} ({mode}): {name} is not a formal-parameter dbg.value; values={sorted(values)}")
         for name in ("total", "fixed"):
             if name not in declared:
                 sys.exit(f"{case} ({mode}): {name} has no dbg.declare home; declared={sorted(declared)}")
+        check_param_debug_placement(ir, worker, case, mode, ("a", "b"), ("c",))
         hidden_group(ir, worker, case, mode, "", True)
         ordinary_vars = body_variables(ir, ordinary)
         if ordinary_vars.get("seed", ("", None))[1] != 1:
@@ -172,8 +234,9 @@ def check_positive(ir: str, case: str, mode: str) -> None:
         control = function_body(ir, "catch-min.fallible")
         leaf_vars = body_variables(ir, leaf)
         control_vars = body_variables(ir, control)
-        if leaf_vars.get("v", ("", None))[1] != 1:
-            sys.exit(f"{case} ({mode}): the user parameter v is not formal parameter 1")
+        if leaf_vars.get("v") != ("v", None):
+            sys.exit(f"{case} ({mode}): the stack parameter v is not a first-drive value record: {leaf_vars.get('v')}")
+        check_param_debug_placement(ir, leaf, case, mode, ("v",), ())
         hidden_group(ir, leaf, case, mode, "", True)
         if control_vars.get("v", ("", None))[1] is None:
             sys.exit(f"{case} ({mode}): the ordinary control lost its parameter record")

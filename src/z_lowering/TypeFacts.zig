@@ -85,6 +85,16 @@ pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!
     });
 }
 
+/// The const counterpart of `naturalPtrType` for storage the pass only reads, such as the hidden
+/// `params` tuple pointer the callee unpacks. The const qualifier is part of the `?*const anyopaque`
+/// ABI type, so a read-only derivation cannot reuse the mutable spelling.
+pub fn naturalConstPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
+    return pt.ptrType(.{
+        .child = pointee.toIntern(),
+        .flags = .{ .is_const = true },
+    });
+}
+
 /// Resolve an inferred-error-set type to its concrete error union. Reads only the post-body memo,
 /// so callers run after the owning body is analyzed. `null` means the set is still open: the caller
 /// refuses rather than sizing a guess. Allocation failures propagate, so an "unresolved" report

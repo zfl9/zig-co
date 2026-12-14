@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -24,22 +25,30 @@ const CallSite = @This();
 callee_ref: Air.Inst.Ref,
 user_args: std.ArrayListUnmanaged(CallArg),
 frame_ty: Type,
+/// The callee's published per-parameter passing modes, copied at decode time so the site does not
+/// depend on the Zcu table's later lifetime. One entry per declared runtime user parameter.
+passing: []Zcu.ParamPassing = &.{},
+/// The callee's `StackParams` tuple type, or `.none` when it has no `stack` parameter.
+stack_params_ty: InternPool.Index = .none,
 /// The callee's user return type (`UserRet`; void = void callee). Result placement is settled
 /// later by `PlanTables`/`Delivery`; this field only carries the type identity the site was built
 /// against.
 callee_result_ty: Type,
 
 /// One call argument together with the type that gives it meaning at its site: the callee's declared
-/// parameter type, in both call-site records (`zcall` and `@spawn`). Keeping the pair in one record
-/// prevents the two parallel lists from drifting apart, and using the declared type rather than the
-/// argument's own type makes the frame-slot decision ask the question the callee's body answered.
+/// parameter type and its published passing mode, in both call-site records (`zcall` and `@spawn`).
+/// Keeping the pair in one record prevents the parallel lists from drifting apart, and using the
+/// declared type rather than the argument's own type makes the slot decision ask the question the
+/// callee's body answered.
 pub const CallArg = struct {
     ref: Air.Inst.Ref,
     param_ty: Type,
+    passing: Zcu.ParamPassing,
 };
 
 pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
     self.user_args.deinit(gpa);
+    gpa.free(self.passing);
 }
 
 /// Decode one call site's z instruction into a `CallSite` record, applying the callee,
@@ -143,18 +152,27 @@ pub fn decode(
     if (try TypeFacts.resolveInferredErrorSetUnion(pt, callee_result_ty) == null) {
         return sink.refuse(FailureChannel.decodeCalleeFailure("callee-ies-unresolved"));
     }
-    site.frame_ty = blk: {
+    {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.zfn_frame_types.get(interned_index)) |frame_ty|
-            break :blk Type.fromInterned(frame_ty);
-        // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above has
-        // already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or a failed
-        // one (whose key the pipeline's `dropFrameKeys` removed). Both leave the compilation
-        // failing before this refusal can reach a user, and the instance key is the only one a
-        // frame is published under, so no second lookup could answer for another body.
+        const frame_ty = zcu.zfn_frame_types.get(interned_index) orelse {
+            // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above
+            // has already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or
+            // a failed one (whose key the pipeline's `dropFrameKeys` removed). Both leave the
+            // compilation failing before this refusal can reach a user, and the instance key is the
+            // only one a frame is published under, so no second lookup could answer for another
+            // body.
+            return sink.refuse(FailureChannel.decodeAirFailure("decode"));
+        };
+        site.frame_ty = Type.fromInterned(frame_ty);
+        const published = zcu.zfn_param_passing.get(interned_index) orelse
+            return sink.refuse(FailureChannel.decodeAirFailure("decode"));
+        site.passing = try gpa.dupe(Zcu.ParamPassing, published.passing);
+        site.stack_params_ty = published.stack_params_ty;
+    }
+    if (site.passing.len != user_arg_len) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
-    };
+    }
     // The argument list is filled last because nothing before this point reads it; if a refusal or
     // an allocation error follows, the `errdefer` above releases it. The cursor re-derives the table
     // for each word, so no slice taken before the last Sema re-entry above outlives it. Only the
@@ -165,7 +183,11 @@ pub fn decode(
     const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count];
     for (user_param_types, 0..) |param_ty, arg_idx| {
         const arg_ref = InstView.windowAt(Air.Inst.Ref, call.args, @intCast(arg_idx));
-        site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
+        site.user_args.appendAssumeCapacity(.{
+            .ref = arg_ref,
+            .param_ty = Type.fromInterned(param_ty),
+            .passing = site.passing[arg_idx],
+        });
     }
     return site;
 }
@@ -197,7 +219,10 @@ pub fn appendUserParamStores(
     const gpa = pt.zcu.gpa;
     var slot_pos: usize = 0;
     for (user_args) |arg| {
-        if (!try TypeFacts.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
+        switch (arg.passing) {
+            .none, .stack => continue,
+            .frame => {},
+        }
         const param_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
             frame_ptr_ref,
@@ -209,6 +234,42 @@ pub fn appendUserParamStores(
         slot_pos += 1;
     }
     return slot_pos;
+}
+
+/// Write the `stack` arguments into the callee's `StackParams` tuple through `tuple_ptr_ref` (a
+/// pointer to that tuple in caller-side per-drive storage), in declaration order, and return how
+/// many fields were written. `tuple_ty` is the callee's published tuple type; its field count must
+/// match the `stack` arguments. The companion coverage check reads the same stores back.
+pub fn appendStackParamStores(
+    writer: *AirWriter,
+    pt: Zcu.PerThread,
+    tuple_ptr_ref: Air.Inst.Ref,
+    tuple_ty: Type,
+    user_args: []const CallArg,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    log_context: ?StoreContext,
+) Zcu.SemaError!usize {
+    const gpa = pt.zcu.gpa;
+    var field_pos: usize = 0;
+    for (user_args) |arg| {
+        if (arg.passing != .stack) continue;
+        const field_ptr = try writer.appendStructFieldPtr(
+            Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
+            tuple_ptr_ref,
+            field_pos,
+        );
+        const field_store = try writer.appendStore(field_ptr.toRef(), arg.ref);
+        if (log_context) |context| AirWriter.logAllocStore(writer.sema, arg.ref, context);
+        try out.appendSlice(gpa, &.{ field_ptr, field_store });
+        field_pos += 1;
+    }
+    const tuple_fields = tuple_ty.structFieldCount(pt.zcu);
+    if (field_pos != tuple_fields) {
+        abortCompilation("StackParams tuple has {d} fields but {d} stack arguments were written", .{
+            tuple_fields, field_pos,
+        });
+    }
+    return field_pos;
 }
 
 /// A call site copies its operands into the child frame from the plan, and the emitter reads that

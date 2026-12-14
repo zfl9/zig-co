@@ -15,6 +15,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const AllocStorage = @import("./AllocStorage.zig");
 const Operands = @import("./Operands.zig");
+const ParamPassing = @import("./ParamPassing.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -73,6 +74,15 @@ frame_ty: Type = undefined,
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
+/// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
+/// and strictest site tuple, and one `?*const anyopaque` pointer slot the sites store into. Both
+/// live in the entry zone and are reissued by every drive.
+zcall_stack_params: ?ZcallStackParams = null,
+/// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
+/// per-drive stack storage the flat emitter must lay down, distinct from source allocs in
+/// `alloc_stack` whose placement is partitioned by `AllocStorage`.
+spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
 /// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
 /// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
@@ -88,6 +98,15 @@ loop_switch_bytes: u64 = 0,
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+/// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
+/// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
+/// and strictest site tuple, and one `?*const anyopaque` pointer slot the sites store into. Both
+/// live in the entry zone and are reissued by every drive.
+pub const ZcallStackParams = struct {
+    storage_alloc: Air.Inst.Index,
+    params_slot_alloc: Air.Inst.Index,
+};
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// incumbent so two same-size candidates cannot flip the chosen storage type mid-iteration. Alignment
@@ -125,8 +144,8 @@ pub const ChildSlot = struct {
 const SlotLayoutInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
-    /// The declared runtime parameters, in the order the frame's parameter section stores them.
-    user_param_insts: []const Air.Inst.Index,
+    /// The published per-parameter passing decisions of this body.
+    param_facts: *const ParamPassing.Facts,
     /// The loop switches whose operands take an entry-zone alloca (see `init`), in plan order.
     loop_switch_insts: []const Air.Inst.Index,
     child: ChildSlot,
@@ -147,15 +166,67 @@ const LayoutBuild = struct {
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     layout: *SlotLayout,
 
-    /// Establish the frame's fixed prefix: pc, then the declared parameters in ABI order.
-    fn appendPreambleSlots(self: *LayoutBuild, user_param_insts: []const Air.Inst.Index) Zcu.SemaError!void {
+    /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
+    /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
+    /// neither takes a `frame.params` slot.
+    fn appendPreambleSlots(self: *LayoutBuild, entries: []const ParamPassing.Entry) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         // `FlatPlan.pc_ty` is a `Type`; the layout's append family takes interned types, because a
         // layout slot is storage and never a query.
         try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
-        for (user_param_insts) |arg_inst| {
-            try self.layout.frame.appendParamSlot(gpa, InstView.dataAs(self.sema, arg_inst, .arg).ty.toType().toIntern());
+        var frame_slot: u32 = 0;
+        for (entries) |entry| switch (entry.passing) {
+            .none => abortCompilation("a single-valued parameter reached the frame layout entries", .{}),
+            .stack => {},
+            .frame => {
+                const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
+                    @intFromEnum(entry.arg_inst),
+                });
+                alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
+                    declared_slot, frame_slot,
+                });
+                try self.layout.frame.appendParamSlot(gpa, InstView.dataAs(self.sema, entry.arg_inst, .arg).ty.toType().toIntern());
+                frame_slot += 1;
+            },
+        };
+    }
+
+    /// Reserve the shared `StackParams` storage and `params` pointer slot when any `zcall` site has
+    /// a non-empty stack tuple. The storage's size and alignment are independent maxima over the
+    /// site tuples: the largest tuple need not carry the strictest alignment. Both allocas are
+    /// entry-zone material and are reissued on every drive.
+    fn placeZcallStackParams(self: *LayoutBuild) Zcu.SemaError!void {
+        const pt = self.pt;
+        const gpa = self.sema.gpa;
+        var max_size: u64 = 0;
+        var max_align: InternPool.Alignment = .none;
+        var found = false;
+        var site_it = self.tables.call_site_of.valueIterator();
+        while (site_it.next()) |site| {
+            if (site.stack_params_ty == .none) continue;
+            found = true;
+            const tuple_ty = Type.fromInterned(site.stack_params_ty);
+            max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
+            max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));
         }
+        if (!found) return;
+        const storage_align = if (max_align == .none) InternPool.Alignment.@"1" else max_align;
+        const array_ty = try pt.arrayType(.{ .len = max_size, .child = .u8_type });
+        const storage_ptr_ty = try pt.ptrType(.{
+            .child = array_ty.toIntern(),
+            .flags = .{ .alignment = storage_align },
+        });
+        const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
+        try self.emitted_body.append(gpa, storage_alloc);
+        const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
+        const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
+        const params_slot_ptr_ty = try TypeFacts.naturalPtrType(pt, opt_const_anyopaque_ty);
+        const params_slot_alloc = try self.writer.appendAlloc(params_slot_ptr_ty);
+        try self.emitted_body.append(gpa, params_slot_alloc);
+        self.layout.zcall_stack_params = .{
+            .storage_alloc = storage_alloc,
+            .params_slot_alloc = params_slot_alloc,
+        };
     }
 
     /// Issue each loop switch's entry-zone alloca and record the byte total the placement audit
@@ -261,8 +332,8 @@ const LayoutBuild = struct {
 
     /// Settle store deliveries before asking for cancel tails. `PlanTables` owns the phase check that
     /// makes the first call safe; the second reads the `store_filled` marks that call just wrote.
-    fn settleDeliveryPolicy(self: *LayoutBuild, user_param_insts: []const Air.Inst.Index) Zcu.SemaError!void {
-        try PlanTables.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, user_param_insts);
+    fn settleDeliveryPolicy(self: *LayoutBuild, param_facts: *const ParamPassing.Facts) Zcu.SemaError!void {
+        try PlanTables.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, param_facts);
         try self.tables.collectCallTails(self.sema, &self.session.body_tree);
     }
 
@@ -388,11 +459,12 @@ pub fn init(
         .emitted_body = inputs.emitted_body,
         .layout = &layout,
     };
-    try build.appendPreambleSlots(inputs.user_param_insts);
+    try build.appendPreambleSlots(inputs.param_facts.entries);
     try build.placeLoopSwitchOperands(inputs.loop_switch_insts);
+    try build.placeZcallStackParams();
     try build.placeValueContainers();
     try build.promoteLocals();
-    try build.settleDeliveryPolicy(inputs.user_param_insts);
+    try build.settleDeliveryPolicy(inputs.param_facts);
     try build.placeCallResults();
     try build.placeResumeValues();
     try build.placeSpilledValues();
@@ -406,6 +478,7 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.alloc_stack.deinit(gpa);
     self.call_result_stack.deinit(gpa);
     self.value_container_stack.deinit(gpa);
+    self.spawn_stack_allocs.deinit(gpa);
     self.loop_switch_stack.deinit(gpa);
     self.yield_direct.deinit(gpa);
 }

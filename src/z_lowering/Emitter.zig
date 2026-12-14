@@ -616,9 +616,19 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
     );
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
+    const has_stack_params = site.stack_params_ty != .none;
+    const zcall_stack: ?SlotLayout.ZcallStackParams = if (has_stack_params) blk: {
+        break :blk self.layout.zcall_stack_params orelse
+            return self.failures.refuse(FailureChannel.decodeAirFailure("call-stack-params-layout"));
+    } else null;
+    const merge_label: ?u32 = if (has_stack_params) blk: {
+        const label = self.next_label;
+        self.next_label += 1;
+        break :blk label;
+    } else null;
     {
-        // Prologue coverage for the child frame: the program counter and every parameter slot are
-        // written here, before the call. A resume re-enters past this setup at the continuation
+        // Prologue coverage for the child frame: the program counter and every frame parameter slot
+        // are written here, before the call. A resume re-enters past this setup at the continuation
         // label, so the slots it reads back hold the values written on the first drive.
         const param_slot_count = try CallSite.appendUserParamStores(
             &self.writer,
@@ -629,10 +639,42 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             .call_param,
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
+        if (zcall_stack) |stack_slots| {
+            const tuple_ty = Type.fromInterned(site.stack_params_ty);
+            const tuple_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, tuple_ty)).toIntern());
+            const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_slots.storage_alloc.toRef());
+            try self.emitted_body.append(self.gpa, setup_tuple_ptr);
+            const stack_field_count = try CallSite.appendStackParamStores(
+                &self.writer,
+                self.pt,
+                setup_tuple_ptr.toRef(),
+                tuple_ty,
+                site.user_args.items,
+                self.emitted_body,
+                .call_param,
+            );
+            FrameLayout.assertStackParamFieldsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
+            const tuple_const_ptr = try self.writer.appendBitcast(self.base_refs.const_anyopaque_ptr_ty_ref, setup_tuple_ptr.toRef());
+            const tuple_opt = try self.writer.appendWrapOptional(self.base_refs.opt_const_anyopaque_ty_ref, tuple_const_ptr.toRef());
+            const slot_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), tuple_opt.toRef());
+            const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}));
+            try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, slot_store, setup_jump });
+        }
     }
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
-    // again on this side of the label instead of borrowing the setup's value.
+    // again on this side of the label instead of borrowing the setup's value. A non-empty stack
+    // tuple writes the shared pointer slot to null on this resume path and both paths meet at the
+    // merge label, where the slot is loaded once for the single call below.
     try self.emitLabel(continuation_label);
+    var params_arg: Air.Inst.Ref = self.base_refs.null_opt_const_anyopaque_ref;
+    if (zcall_stack) |stack_slots| {
+        const null_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), self.base_refs.null_opt_const_anyopaque_ref);
+        try self.emitted_body.append(self.gpa, null_store);
+        try self.emitLabel(merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{}));
+        const params_load = try self.writer.appendLoad(self.base_refs.opt_const_anyopaque_ty_ref, stack_slots.params_slot_alloc.toRef());
+        try self.emitted_body.append(self.gpa, params_load);
+        params_arg = params_load.toRef();
+    }
     const child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
     const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
@@ -667,7 +709,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         self.task_arg_ref,
         child_arg.toRef(),
         result_arg,
-        self.base_refs.null_opt_const_anyopaque_ref,
+        params_arg,
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
     const suspend_ordinal = self.plan.suspend_ordinal_of.get(z_inst) orelse
@@ -965,7 +1007,9 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             // the promotion decision left on the stack is the exception: nothing else defines
             // its storage, so its `alloc` is laid down here, where its uses run.
             .alloc => {
-                if (self.layout.alloc_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
+                if (self.layout.alloc_stack.contains(inst) or self.layout.spawn_stack_allocs.contains(inst)) {
+                    try self.emitted_body.append(self.gpa, inst);
+                }
             },
             // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
             // own. Its former readers already name the surviving load; laying it down would leave a

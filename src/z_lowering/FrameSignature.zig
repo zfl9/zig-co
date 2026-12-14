@@ -97,6 +97,7 @@ const UseCheck = struct {
             const outside_frame = self.layout.alloc_stack.contains(operand) or
                 self.layout.call_result_stack.contains(operand) or
                 self.layout.value_container_stack.contains(operand) or
+                self.layout.spawn_stack_allocs.contains(operand) or
                 self.layout.yield_direct.contains(operand);
             if (!outside_frame) continue;
             if (!self.emission_order.pos_of.contains(operand)) continue;

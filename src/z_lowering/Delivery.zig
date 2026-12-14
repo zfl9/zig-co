@@ -11,7 +11,9 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
-const FrameLayout = @import("./FrameLayout.zig");
+const ParamPassing = @import("./ParamPassing.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// A delivery destination compiled into the steps the emitter replays. The admission builds it from
 /// the AIR as it stands *before* the prologue rewrites the source's operands, and that is the point
@@ -102,7 +104,7 @@ pub fn compileDeliveryPlace(
     sema: *const Sema,
     steps: *std.ArrayListUnmanaged(DeliveryStep),
     alloc_frame: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
-    user_param_insts: []const Air.Inst.Index,
+    param_facts: *const ParamPassing.Facts,
     ref: Air.Inst.Ref,
 ) Zcu.SemaError!?DeliveryRoot {
     const dest_inst = ref.toIndexAllowNone() orelse {
@@ -113,7 +115,7 @@ pub fn compileDeliveryPlace(
         return DeliveryRoot{ .constant_or_abi_arg = ref };
     };
     if (InstView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
-        const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, field_ptr.base) orelse return null;
+        const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, field_ptr.base) orelse return null;
         try steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,
             .field = field_ptr.field_idx,
@@ -126,7 +128,7 @@ pub fn compileDeliveryPlace(
         .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
         .bitcast => blk: {
             const bitcast = InstView.dataAs(sema, dest_inst, .ty_op);
-            const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, bitcast.operand) orelse
+            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, bitcast.operand) orelse
                 return null;
             try steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
             break :blk base;
@@ -140,7 +142,7 @@ pub fn compileDeliveryPlace(
         .slice_elem_ptr => blk: {
             const elem = InstView.payloadAs(sema, dest_inst, .ty_pl_bin);
             if (elem.rhs.toInternedAllowNone() == null) return null;
-            const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, elem.lhs) orelse return null;
+            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, elem.lhs) orelse return null;
             try steps.append(sema.gpa, .{ .slice_elem_ptr = .{
                 .ptr_ty = elem.ty,
                 .index = elem.rhs,
@@ -151,27 +153,28 @@ pub fn compileDeliveryPlace(
         // pointer in the entry zone. A local the promotion decision left on the stack is refused:
         // its `alloc` is the first drive's stack address.
         .alloc => if (alloc_frame.contains(dest_inst)) DeliveryRoot{ .local = dest_inst } else null,
-        // A parameter is a leaf either way: a user parameter's value is frame storage the call setup
-        // wrote, and the hidden quadruple are real drive arguments. Which of the two it is decides how
-        // the step is replayed, not whether the place has a leaf.
-        .arg => if (paramSlotField(user_param_insts, dest_inst)) |field|
-            DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } }
-        else
-            DeliveryRoot{ .constant_or_abi_arg = ref },
+        // A user parameter's leaf follows its published passing mode: a `frame` parameter has a
+        // persistent frame slot, a `stack` parameter lives only in the first drive's tuple and is
+        // refused as a place root, and an `.arg` outside the user entries is one of the hidden ABI
+        // arguments. Which of the three it is decides how the step is replayed, not whether the
+        // instruction has a leaf.
+        .arg => blk: {
+            const passing = param_facts.passingOf(dest_inst) orelse
+                break :blk DeliveryRoot{ .constant_or_abi_arg = ref };
+            switch (passing) {
+                .frame => {
+                    const field = param_facts.frameFieldOf(dest_inst) orelse
+                        abortCompilation("a frame parameter without a frame field: inst={d}", .{@intFromEnum(dest_inst)});
+                    break :blk DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } };
+                },
+                .stack => break :blk null,
+                .none => abortCompilation("a single-valued parameter reached the delivery entries: inst={d}", .{
+                    @intFromEnum(dest_inst),
+                }),
+            }
+        },
         else => null,
     };
-}
-
-/// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
-/// prefix: the hidden quadruple follows its own ABI order and has no frame slot. Both the place leaf and
-/// the store-delivery admission ask through here, so the field a delivery derives cannot drift from
-/// the one the call setup wrote.
-pub fn paramSlotField(user_param_insts: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
-    for (user_param_insts, 0..) |candidate, slot_pos| {
-        if (candidate != arg_inst) continue;
-        return FrameLayout.paramSlotFieldAt(slot_pos);
-    }
-    return null;
 }
 
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of

@@ -15,6 +15,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
+const ParamPassing = @import("./ParamPassing.zig");
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
@@ -100,10 +101,18 @@ call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// continuation past that root never runs it. The delivery re-reads the frame field only when
 /// this table has no entry for the parameter (see `Emitter.emitDeliveryRoot`).
 param_entry_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The field pointer `rewriteParamReaders` built for a parameter's frame slot, keyed by its `.arg`
+/// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
 /// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
 /// pointer just to name it, so its formal parameter record is skipped.
 param_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The first tuple field pointer `rewriteStackParamReaders` derived for a `stack` parameter and the
+/// reader anchor carrying it. The debug pass registers the parameter's formal record in the same
+/// anchor's splice list, so the record exists only on the first-drive segment.
+param_stack_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+param_stack_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The first stack tuple field load laid down for a `stack` parameter: the value the debug record
+/// names as its first-drive `dbg.value` home.
+param_stack_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
 /// whose definition is parked across a suspension names this pointer instead of the value.
 spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
@@ -188,6 +197,9 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.call_result_frame_requests.deinit(gpa);
     self.param_entry_load.deinit(gpa);
     self.param_field_ptr.deinit(gpa);
+    self.param_stack_field_ptr.deinit(gpa);
+    self.param_stack_anchor.deinit(gpa);
+    self.param_stack_load.deinit(gpa);
     self.spill_slot_ptr.deinit(gpa);
     self.debug_dropped.deinit(gpa);
     self.alloc_insts.deinit(gpa);
@@ -680,8 +692,9 @@ const StoreDeliveryAdmission = struct {
     /// The placements the alloc loop produced. Passed in so the phase check can tell a finished loop
     /// from an empty table instead of trusting the caller's order.
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// Declared runtime parameters in frame order; a destination leaf names one of their slots.
-    user_param_insts: []const Air.Inst.Index,
+    /// The body's published passing decisions; a destination leaf names a `frame` parameter slot,
+    /// while a `stack` parameter and the hidden tail are refused as store destinations.
+    param_facts: *const ParamPassing.Facts,
 
     /// Admit or drop every store-shaped target. An admitted site keeps its entry, records the
     /// destination's origin -- compiling the place into steps when the delivery derives it again --
@@ -700,7 +713,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const origin = try compileStoreDestination(self.sema, tables, self.user_param_insts, store_inst);
+            const origin = try compileStoreDestination(self.sema, tables, self.param_facts, store_inst);
             const destination_origin = origin orelse {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
@@ -737,13 +750,13 @@ pub fn settleStoreDeliveries(
     sema: *const Sema,
     tables: *PlanTables,
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    user_param_insts: []const Air.Inst.Index,
+    param_facts: *const ParamPassing.Facts,
 ) Zcu.SemaError!void {
     const admission: StoreDeliveryAdmission = .{
         .tables = tables,
         .sema = sema,
         .alloc_stack = alloc_stack,
-        .user_param_insts = user_param_insts,
+        .param_facts = param_facts,
     };
     admission.assertAllocPlaced();
     try admission.settle();
@@ -774,7 +787,7 @@ pub fn settleStoreDeliveries(
 fn compileStoreDestination(
     sema: *const Sema,
     tables: *PlanTables,
-    user_param_insts: []const Air.Inst.Index,
+    param_facts: *const ParamPassing.Facts,
     store_inst: Air.Inst.Index,
 ) Zcu.SemaError!?StoreDestinationOrigin {
     const dest_ref = InstView.dataAs(sema, store_inst, .bin_op).lhs;
@@ -786,10 +799,16 @@ fn compileStoreDestination(
                 if (!tables.alloc_frame.contains(dest_inst)) return null;
                 return StoreDestinationOrigin{ .operand = {} };
             },
-            // A hidden `.arg` names the drive's raw frame, task or result pointer, which no source
-            // shape stores through. The step compiler accepts an `.arg` leaf for the projections,
-            // so the refusal belongs to the destination itself.
-            .arg => if (Delivery.paramSlotField(user_param_insts, dest_inst) == null) return null,
+            // A hidden `.arg` names the drive's raw frame, task, result or params pointer, which no
+            // source shape stores through; a `stack` parameter has no persistent home after the
+            // first drive. Only a `frame` parameter is a leaf the step compiler may derive.
+            .arg => switch (param_facts.passingOf(dest_inst) orelse return null) {
+                .frame => {},
+                .stack => return null,
+                .none => abortCompilation("a single-valued parameter reached the store destination: inst={d}", .{
+                    @intFromEnum(dest_inst),
+                }),
+            },
             else => {},
         }
     }
@@ -802,7 +821,7 @@ fn compileStoreDestination(
         sema,
         &tables.delivery_steps,
         &tables.alloc_frame,
-        user_param_insts,
+        param_facts,
         dest_ref,
     );
     const root = compiled orelse {

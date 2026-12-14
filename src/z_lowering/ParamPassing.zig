@@ -16,18 +16,20 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const FrameLayout = @import("./FrameLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ParamPassing = Zcu.ParamPassing;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
+const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// One multi-valued parameter's decision, parallel to the callee's `.arg` sequence. `stack_field`
 /// is the field index inside `StackParams` for a `stack` parameter; `frame_slot` is the slot index
 /// inside `frame.params` for a `frame` parameter. The other field is null.
-const Entry = struct {
+pub const Entry = struct {
     arg_inst: Air.Inst.Index,
     passing: ParamPassing,
     stack_field: ?u32 = null,
@@ -58,6 +60,26 @@ pub const Facts = struct {
     pub fn markPublished(self: *Facts) void {
         self.owns_passing = false;
         self.passing = &.{};
+    }
+
+    /// The passing mode of one multi-valued parameter's `.arg`, or null when the instruction is not
+    /// one of the user's multi-valued parameters (the hidden ABI tail has no entry here).
+    pub fn passingOf(self: *const Facts, arg_inst: Air.Inst.Index) ?ParamPassing {
+        for (self.entries) |entry| {
+            if (entry.arg_inst == arg_inst) return entry.passing;
+        }
+        return null;
+    }
+
+    /// The `frame.params` field index of one `.arg`; null for a `stack` parameter and for the
+    /// hidden tail.
+    pub fn frameFieldOf(self: *const Facts, arg_inst: Air.Inst.Index) ?u32 {
+        for (self.entries) |entry| {
+            if (entry.arg_inst != arg_inst) continue;
+            if (entry.passing != .frame) return null;
+            return FrameLayout.paramSlotFieldAt(requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(arg_inst)}));
+        }
+        return null;
     }
 };
 

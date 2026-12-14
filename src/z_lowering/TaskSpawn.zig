@@ -34,9 +34,14 @@ const log = FailureChannel.log;
 pub const Expansion = struct {
     count: u32 = 0,
     rewritten_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Per-site stack allocas holding the spawn target's `StackParams` tuple. A zfn body registers
+    /// them in its flat layout so the emitter lays them down and the frame proof can check their
+    /// segment; an ordinary body appends them to its own AIR and needs no record.
+    stack_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 
     pub fn deinit(self: *Expansion, gpa: std.mem.Allocator) void {
         self.rewritten_insts.deinit(gpa);
+        self.stack_allocs.deinit(gpa);
     }
 };
 
@@ -62,6 +67,7 @@ pub fn expand(
     if (out) |record| {
         record.count = 0;
         record.rewritten_insts.clearRetainingCapacity();
+        record.stack_allocs.clearRetainingCapacity();
     }
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
@@ -79,7 +85,7 @@ pub fn expand(
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
         // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
-        expandSpawnOne(pt, sema, z_inst, located.inst_loc, sink) catch |err| switch (err) {
+        expandSpawnOne(pt, sema, z_inst, located.inst_loc, sink, out) catch |err| switch (err) {
             error.ZLoweringFail => {
                 try failed_expansions.put(gpa, z_inst, {});
                 continue;
@@ -179,14 +185,20 @@ const SpawnSite = struct {
     spawn_inst_loc: InstLoc,
     task_init_pos: usize,
     first_call_pos: usize,
+    /// The callee's published per-parameter passing modes, copied at decode time so the site does
+    /// not depend on the Zcu table's later lifetime. One entry per declared runtime user parameter.
+    passing: []Zcu.ParamPassing = &.{},
+    /// The callee's `StackParams` tuple type, or `.none` when it has no `stack` parameter.
+    stack_params_ty: InternPool.Index = .none,
     /// Owned copies of the init arguments and of the user arguments, each paired with the callee's
-    /// declared parameter type (see `CallArg`).
+    /// declared parameter type and passing mode (see `CallArg`).
     init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
     user_args: std.ArrayListUnmanaged(CallArg) = .empty,
 
     fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
         self.init_args.deinit(gpa);
         self.user_args.deinit(gpa);
+        gpa.free(self.passing);
     }
 
     /// Decode one `z_spawn` z instruction at the location the search handed over. A refusal means
@@ -250,7 +262,10 @@ const SpawnSite = struct {
             return spawnRefusal(sink, "callee-func-type-unavailable", null)).param_types.len;
         if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
         if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
-        const frame_ty = try resolveRootFrameType(pt, callee_value.toIntern(), sink);
+        var registration = try resolveRootRegistration(pt, callee_value.toIntern(), sink);
+        errdefer zcu.gpa.free(registration.passing);
+        if (registration.passing.len != user_arg_len) return spawnRefusal(sink, "callee-param-passing-count", null);
+        const frame_ty = registration.frame_ty;
         // The callee analysis above is the last re-entry into Sema; both argument tables are read
         // word by word below, each window re-deriving its base, so no slice outlives the calls in
         // between.
@@ -360,6 +375,8 @@ const SpawnSite = struct {
             .error_union_ty = z_inst_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
+            .passing = registration.passing,
+            .stack_params_ty = registration.stack_params_ty,
             .callee_result_ty = callee_result_ty,
             .state_union_ty = head.state_union_ty,
             .state_tag_ty = head.state_tag_ty,
@@ -376,6 +393,7 @@ const SpawnSite = struct {
             .task_init_pos = task_init_pos,
             .first_call_pos = first_call_pos,
         };
+        registration.passing = &.{};
         errdefer site.deinit(zcu.gpa);
         try site.init_args.appendSlice(zcu.gpa, spawn.init_args.get());
         try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_len));
@@ -389,7 +407,11 @@ const SpawnSite = struct {
         const declared_params = callee_func.param_types.get(ip);
         for (declared_params[0..user_arg_len], 0..) |param_ty, arg_idx| {
             const user_arg = InstView.windowAt(Air.Inst.Ref, inner_call.args, @intCast(arg_idx));
-            site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .param_ty = Type.fromInterned(param_ty) });
+            site.user_args.appendAssumeCapacity(.{
+                .ref = user_arg,
+                .param_ty = Type.fromInterned(param_ty),
+                .passing = site.passing[arg_idx],
+            });
         }
         return site;
     }
@@ -417,12 +439,21 @@ const SpawnSite = struct {
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
 /// unlock/lock while the `defer` covers the function's own reads on every exit path.
-fn resolveRootFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!Type {
+const CalleeRegistration = struct {
+    frame_ty: Type,
+    /// Owned copy of the callee's passing decisions; the caller releases it with `deinit`.
+    passing: []Zcu.ParamPassing,
+    stack_params_ty: InternPool.Index,
+};
+
+fn resolveRootRegistration(pt: Zcu.PerThread, callee: InternPool.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!CalleeRegistration {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.zfn_frame_types.get(callee)) |frame_ty| return Type.fromInterned(frame_ty);
+    if (zcu.zfn_frame_types.get(callee)) |frame_ty| {
+        return copyRegistration(zcu, callee, Type.fromInterned(frame_ty), sink);
+    }
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee is refused instead of
     // reading the wrong union field.
@@ -443,8 +474,26 @@ fn resolveRootFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fail
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
     zcu.comp.mutex.lock();
-    if (zcu.zfn_frame_types.get(callee)) |frame_ty| return Type.fromInterned(frame_ty);
+    if (zcu.zfn_frame_types.get(callee)) |frame_ty| {
+        return copyRegistration(zcu, callee, Type.fromInterned(frame_ty), sink);
+    }
     return spawnRefusal(sink, "root-frame-not-registered", null);
+}
+
+fn copyRegistration(
+    zcu: *Zcu,
+    callee: InternPool.Index,
+    frame_ty: Type,
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!CalleeRegistration {
+    const published = zcu.zfn_param_passing.get(callee) orelse
+        return spawnRefusal(sink, "root-param-passing-not-registered", null);
+    const passing = try zcu.gpa.dupe(Zcu.ParamPassing, published.passing);
+    return .{
+        .frame_ty = frame_ty,
+        .passing = passing,
+        .stack_params_ty = published.stack_params_ty,
+    };
 }
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
@@ -466,6 +515,7 @@ fn expandSpawnOne(
     z_inst: Air.Inst.Index,
     inst_loc: InstLoc,
     sink: *FailureChannel.FailureSink,
+    expansion_out: ?*Expansion,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -505,6 +555,7 @@ fn expandSpawnOne(
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
+    const params_arg = try emitSpawnParams(&writer, pt, &site, &task_init_insts, expansion_out);
     const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr_inst, &task_init_insts);
     // Fill `spawn_alloc`'s two placeholder arguments in place. The first argument is the allocator
     // Sema resolved and stays as it is; the other two are field positions in the call's decoded
@@ -535,7 +586,7 @@ fn expandSpawnOne(
         head.task_inst.toRef(),
         frame.erased_ptr.toRef(),
         result_ref,
-        try TaskHead.nullParamsRef(pt),
+        params_arg,
     });
     // First-call state branch, inserted after the erased first call; the drive result is read in place.
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
@@ -831,6 +882,45 @@ fn emitSpawnFrame(
     };
 }
 
+/// Build the spawn's `params` argument: a per-site stack tuple carrying the `stack` parameters, or
+/// the typed null when the callee has none. The tuple lives in a fresh ordinary stack `.alloc`
+/// owned by this spawn site; it is written in the task prologue before the first drive and never
+/// reused by another spawn site or by a host zfn's zcall storage.
+fn emitSpawnParams(
+    writer: *AirWriter,
+    pt: Zcu.PerThread,
+    site: *const SpawnSite,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    expansion_out: ?*Expansion,
+) Zcu.SemaError!Air.Inst.Ref {
+    if (site.stack_params_ty == .none) return TaskHead.nullParamsRef(pt);
+    const gpa = pt.zcu.gpa;
+    const tuple_ty = Type.fromInterned(site.stack_params_ty);
+    const tuple_ptr_ty = try TypeFacts.naturalPtrType(pt, tuple_ty);
+    const alloc_inst = try writer.appendAlloc(tuple_ptr_ty);
+    try out.append(gpa, alloc_inst);
+    if (expansion_out) |record| try record.stack_allocs.append(gpa, alloc_inst);
+    const field_count = try CallSite.appendStackParamStores(
+        writer,
+        pt,
+        alloc_inst.toRef(),
+        tuple_ty,
+        site.user_args.items,
+        out,
+        null,
+    );
+    FrameLayout.assertStackParamFieldsWritten(writer.sema, out.items, alloc_inst.toRef(), tuple_ty, field_count, "spawn");
+    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
+    const const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern());
+    const erased_ptr = try writer.appendBitcast(const_anyopaque_ptr_ty_ref, alloc_inst.toRef());
+    try out.append(gpa, erased_ptr);
+    const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
+    const opt_const_anyopaque_ty_ref = Air.internedToRef(opt_const_anyopaque_ty.toIntern());
+    const wrapped = try writer.appendWrapOptional(opt_const_anyopaque_ty_ref, erased_ptr.toRef());
+    try out.append(gpa, wrapped);
+    return wrapped.toRef();
+}
+
 /// Build the result operand the inner call is handed: the `state.done` payload for a result that
 /// occupies bytes (`*UserRet` bitcast to `*anyopaque`, then wrapped optional, matching the hidden
 /// parameter's type), or a typed null for a result with no runtime bits (`void` and every zero-width
@@ -896,6 +986,9 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
         .cond_br,
         .br,
         .dbg_empty_stmt,
+        // A spawn site's own stack tuple allocation. It carries no frame input: its lifetime is the
+        // first drive and the frame proof checks every use stays in that segment.
+        .alloc,
         => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.

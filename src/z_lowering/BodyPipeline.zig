@@ -553,7 +553,7 @@ const BodyEmission = struct {
         self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{
             .session = self.session,
             .tables = self.tables,
-            .user_param_insts = self.params.user_param_insts.items,
+            .param_facts = self.param_facts,
             .loop_switch_insts = loop_switch_insts,
             .child = child,
             .writer = &self.writer,
@@ -614,6 +614,9 @@ const BodyEmission = struct {
         var expansion: TaskSpawn.Expansion = .{};
         defer expansion.deinit(self.gpa);
         try TaskSpawn.expand(self.pt, self.sema, self.failures, &expansion);
+        for (expansion.stack_allocs.items) |alloc_inst| {
+            try self.slot_layout.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
+        }
         if (expansion.count != 0) {
             try self.session.rebuild();
             try signature.assertMatches(.{
@@ -674,6 +677,7 @@ const BodyEmission = struct {
             .emission_order = &self.session.emission_order,
             .graph = &self.session.graph,
             .params = self.params.*,
+            .param_facts = self.param_facts,
             .frame_ptr_inst = frame_ptr_inst,
             .result_ptr = result_ptr,
             .loads_before = &self.loads_before,

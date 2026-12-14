@@ -611,6 +611,50 @@ fn assertWrittenFieldType(
     }
 }
 
+/// Prove a callee's stack-parameter tuple was fully written by a caller prologue: one store per
+/// field, through a field pointer whose pointee is the type the published `StackParams` tuple
+/// declares there. Like the frame parameter check this does not prove which argument filled which
+/// field; it proves every field exists and has the declared shape. Empty tuples are never passed
+/// here, so `field_count` must equal the tuple's field count.
+pub fn assertStackParamFieldsWritten(
+    sema: *const Sema,
+    prologue_insts: []const Air.Inst.Index,
+    tuple_ptr: Air.Inst.Ref,
+    tuple_ty: Type,
+    field_count: usize,
+    prologue_kind: []const u8,
+) void {
+    const zcu = sema.pt.zcu;
+    const declared_fields = tuple_ty.structFieldCount(zcu);
+    if (field_count != declared_fields) {
+        abortCompilation("{s} prologue wrote {d} stack tuple fields but the tuple declares {d}", .{
+            prologue_kind, field_count, declared_fields,
+        });
+    }
+    for (0..field_count) |field| {
+        const store_target = findPrologueStoreTarget(sema, prologue_insts, tuple_ptr, field) orelse {
+            abortCompilation("{s} prologue did not write stack tuple field {d}", .{ prologue_kind, field });
+        };
+        const store_target_inst = store_target.toIndex() orelse {
+            abortCompilation("{s} prologue wrote stack tuple field {d} through a non-instruction pointer", .{
+                prologue_kind, field,
+            });
+        };
+        const field_ptr = InstView.fieldPtrOf(sema, store_target_inst) orelse {
+            abortCompilation("{s} prologue wrote stack tuple field {d} through a non-field pointer", .{
+                prologue_kind, field,
+            });
+        };
+        const written_ty = field_ptr.ptr_ty.toType().childType(zcu);
+        const declared_ty = tuple_ty.fieldType(field, zcu);
+        if (written_ty.toIntern() != declared_ty.toIntern()) {
+            abortCompilation("{s} prologue wrote stack tuple field {d} as {f} but the tuple declares {f}", .{
+                prologue_kind, field, written_ty.fmt(sema.pt), declared_ty.fmt(sema.pt),
+            });
+        }
+    }
+}
+
 /// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
 /// pointer `set_union_tag` tags. Null when the prologue has no such write.
 pub fn findPrologueStoreTarget(

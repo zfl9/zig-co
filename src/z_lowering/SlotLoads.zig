@@ -1126,6 +1126,91 @@ pub fn installGroupedLoads(
     };
 }
 
+/// One `stack` parameter's installed loads: the summary the `param-load` event reports and the
+/// first group's tuple field pointer, which the debug pass reuses for the formal parameter record
+/// at that anchor.
+const StackParamLoadSummary = struct {
+    load: LoadSummary,
+    first_field_ptr: Air.Inst.Index,
+    first_load: Air.Inst.Index,
+};
+
+/// Lay down a `stack` parameter's field reads. The value lives in the caller's per-drive
+/// `StackParams` tuple reached through the hidden `params` argument, so every non-absorbed group
+/// derives its own field pointer at the group's anchor and loads through it:
+/// `optional_payload` -> `bitcast` to `*const StackParams` -> `struct_field_ptr` ->
+/// `load`. The four instructions are registered in that order in front of the anchor and all
+/// readers in the group are redirected to the load. No entry fallback exists here: a resume path
+/// receives a null `params`, so a field pointer may only stand where the first-drive proof puts
+/// it. The earliest group's field pointer is returned for the debug record that shares its anchor.
+pub fn installStackParamLoads(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    params_arg_ref: Air.Inst.Ref,
+    tuple_ty: Type,
+    stack_field: u32,
+    groups: *const ReaderGroups,
+) FailureChannel.Error!StackParamLoadSummary {
+    const pt = self.sema.pt;
+    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
+    const const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern());
+    const tuple_const_ptr_ty = try TypeFacts.naturalConstPtrType(pt, tuple_ty);
+    const tuple_const_ptr_ty_ref = Air.internedToRef(tuple_const_ptr_ty.toIntern());
+    const field_const_ptr_ty = try TypeFacts.naturalConstPtrType(pt, def_ty);
+    const field_const_ptr_ty_ref = Air.internedToRef(field_const_ptr_ty.toIntern());
+    var walker: WritableWalker = .{ .sema = self.sema };
+    const first_index = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+        "a stack parameter load set has no anchor: inst={d}",
+        .{@intFromEnum(def)},
+    );
+    var first_field_ptr: ?Air.Inst.Index = null;
+    var first_load: ?Air.Inst.Index = null;
+    for (groups.groups.items, 0..) |group, index| {
+        if (group.absorbed) continue;
+        const anchor = switch (group.anchor) {
+            .inst => |inst| inst,
+            .entry => abortCompilation("a stack parameter load group is anchored at entry: inst={d}", .{@intFromEnum(def)}),
+        };
+        const optional_payload = try self.writer.appendOptionalPayload(const_anyopaque_ptr_ty_ref, params_arg_ref);
+        const tuple_ptr = try self.writer.appendBitcast(tuple_const_ptr_ty_ref, optional_payload.toRef());
+        const field_ptr = try self.writer.appendStructFieldPtr(field_const_ptr_ty_ref, tuple_ptr.toRef(), stack_field);
+        const load = try self.writer.appendLoad(Air.internedToRef(def_ty.toIntern()), field_ptr.toRef());
+        try self.loads_before.add(self.gpa, anchor, optional_payload);
+        try self.loads_before.add(self.gpa, anchor, tuple_ptr);
+        try self.loads_before.add(self.gpa, anchor, field_ptr);
+        try self.loads_before.add(self.gpa, anchor, load);
+        if (index == first_index) {
+            first_field_ptr = field_ptr;
+            first_load = load;
+        }
+        for (group.members.items) |user| {
+            try self.redirectRead(&walker, user, def, load.toRef());
+        }
+    }
+    const first_group = groups.groups.items[first_index];
+    const first_anchor = switch (first_group.anchor) {
+        .inst => |inst| inst,
+        .entry => abortCompilation("a stack parameter load group is anchored at entry: inst={d}", .{@intFromEnum(def)}),
+    };
+    return .{
+        .load = .{
+            .anchor = first_anchor,
+            .kind = first_group.kind,
+            .reader_count = groups.totalMembers(),
+            .load_count = groups.loadCount(),
+        },
+        .first_field_ptr = first_field_ptr orelse abortCompilation(
+            "a stack parameter load set produced no field pointer: inst={d}",
+            .{@intFromEnum(def)},
+        ),
+        .first_load = first_load orelse abortCompilation(
+            "a stack parameter load set produced no load: inst={d}",
+            .{@intFromEnum(def)},
+        ),
+    };
+}
+
 /// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
 /// it. The caller owns the guards (which readers need a load at all); this is the part every
 /// read shape does the same way.
