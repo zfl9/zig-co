@@ -28,6 +28,7 @@
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
+`ParamPassing.zig`（每参数三档传递判决与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`Delivery.zig`（投递 place 代数）、`PlanTables.zig`（计划表与 store 投递准入）、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
@@ -422,6 +423,19 @@ anchor。
   cleanup reader 在站点前的写点不再有单独的“写点支配站点”证明，跨站点由 graph 判 crossing。
   `check-param-load.py` 的 cleanup 形状按普通 `plain`／`entry-reuse` 更新；`tests/zfn-param-cleanup-*`
   的注释同步。
+- **stack 参数分支**：`ParamPassing.decide` 把每个多值参数判为 `frame` 或 `stack` 并发布在
+  `Zcu.zfn_param_passing`。`stack` 参数不占 `frame.params` 槽，读它的 reader 由
+  `BodyPrologue.rewriteStackParamReaders` 走 `SlotLoads.groupReaders`（**不做** entry 回退）；
+  每个非 absorbed 组在它的 anchor 处登记有序前置片段
+  `[optional_payload, bitcast, struct_field_ptr, load]`（`LoadsBefore` 的列表按注册序铺下），
+  debug 的首驱值记录随后也在同一锚点登记。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
+  字段指针和 load 不得落在 `Entry`（序言）里，resume 路径 `params` 为 null，不执行字段偏移。
+  `CallSite.appendStackParamStores`／`TaskSpawn.emitSpawnParams` 在 caller 侧打包 tuple；
+  `SlotLayout` 在 entry zone 为 zcall 建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
+  各自取最大）与共享 `params` 指针槽，`Emitter.emitChildCall` 在 setup/resume 汇合后只发一条 call；
+  `@spawn` 每个站点自持普通栈 `.alloc`，登记在 `SlotLayout.spawn_stack_allocs`（源 alloc 的
+  `alloc_stack` 仍只归 `AllocStorage` 与 `assertAllocPlacements` 管），并由
+  `FrameSignature` 的展开后证明检查同段。
 
 #### 1.2.9 改帧槽 load 插入
 
@@ -731,12 +745,20 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 
 ### 2.2 DWARF 形状
 
-- 用户参数：lowering 追加 `dbg_param_ptr`，backend 用 `debugParameter`＋
-  `dbg.value(slot pointer, DW_OP_deref)`。LLVM 会丢弃非 alloca 地址上的 formal `dbg.declare`；
-  `DW_OP_deref` 让 gdb 读槽里的值。`arg_no` 按记录顺序从 1 递增。
-- `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 三参不作为源码
+- 用户参数分两档：
+  - `frame` 参数：lowering 追加 `dbg_param_ptr`，backend 用 `debugParameter`＋
+    `dbg.value(slot pointer, DW_OP_deref)`。LLVM 会丢弃非 alloca 地址上的 formal `dbg.declare`；
+    `DW_OP_deref` 让 gdb 读槽里的值。`arg_no` 由 `airDbgParamPtr` 按函数 ZIR 运行期参数序
+    （跳过 comptime 与无运行期位参数，与 `lowerDebugType` 同过滤）计算，不按记录发射顺序。
+  - `stack` 参数：没有持久帧槽，**不能**在序言生成指向 tuple 字段的 `dbg_param_ptr`（resume 时
+    `params` 为 null，位置表达式会解引用 null）。LLVM 只收集入口块里的 formal `dbg.value`，
+    非入口块的 formal 记录会被丢掉；因此 lowering 在首个字段 load 的锚点登记一条首驱值记录
+    （`dbg_var_val`，`arg` 为 0 的 local），与字段指针／load 同在一个前置片段里。首驱挂起前
+    可读，resume 续点不在该 location range 内，gdb 报 unavailable／optimized-out。
+- `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 四参不作为源码
   参数；否则 formal `arg` 与机器实参错位，LLVM 会丢掉用户参数。
-- hidden `z_task`／`z_frame`／`z_result` 是具名 local（`arg` 为 0），不是 formal parameter。
+- hidden `z_task`／`z_frame`／`z_result` 是具名 local（`arg` 为 0），不是 formal parameter；
+  第四隐藏参数 `params` 不生成 debug 记录。
   `z_task` 的 debug 类型由 hidden task 的 ABI 参数位置识别并修正为真实 `*Task`（不能按名字判断，
   否则组后缀名会退回 `*anyopaque`）；`z_frame` 用 `p (*z_frame)`／`p z_frame[0]` 按 slot 位置
   读字段。
@@ -756,18 +778,18 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
 | `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
 | `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
-| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
+| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`param_stack_field_ptr`、`param_stack_anchor`、`param_stack_load`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
 | `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |
 | `src/z_lowering/AllocStorage.zig` | 新记录保持 `silent` |
-| `src/codegen/llvm.zig` | `airDbgParamPtr`、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表、task 类型 |
+| `src/codegen/llvm.zig` | `airDbgParamPtr`（源码序 `arg_no`）、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表（跳过 comptime）、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
 | `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |
-| `work/gates/check-zfn-debug-info.py` | 三种正例；参数/local/hidden、组后缀与 `z_task` 类型的断言 |
+| `work/gates/check-zfn-debug-info.py` | 三种正例；frame formal 的序言 home、stack 参数首驱值记录的位置、local/hidden、组后缀与 `z_task` 类型的断言 |
 | `work/gates/check-zfn-debug-info-strip.py` | 两种去记录模式（`-fstrip`/ReleaseSmall）；pin 的 zfn 体内不得留 `llvm.dbg` 记录 |
-| `work/probe-zfn-debug.sh` | gdb 端到端名字与值 |
-| `tests/zfn-debug-vars.zig` | 参数、`var`、`const`、`@task()`、跨 yield 与普通函数对照 |
+| `work/probe-zfn-debug.sh` | gdb 端到端：首驱 stack 参数可读、resume 后 unavailable、frame 对照可读 |
+| `tests/zfn-debug-vars.zig` | stack 参数（首驱可读、resume 后 unavailable）、frame 参数对照、`var`、`const`、`@task()` 与普通函数对照 |
 | `tests/zfn-debug-shadow.zig` | 用户 `z_task` 冲突时整组 hidden 后缀与运行时值 |
 
 ### 2.4 验证

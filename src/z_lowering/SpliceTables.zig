@@ -23,15 +23,17 @@ const std = @import("std");
 const Air = @import("../Air.zig");
 const alwaysAssert = @import("./FailureChannel.zig").alwaysAssert;
 
-/// Loads laid down in front of an instruction, in the order `add` recorded them.
+/// Ordered prefix splices laid down in front of an instruction, in the order `add` recorded them.
 ///
-/// The key is the instruction the loads must precede. That is usually a reader of the value, but
+/// The key is the instruction the splices must precede. That is usually a reader of the value, but
 /// a preheader hoists one load above its readers and keys on the container that opens the loop. One
-/// instruction can read values that sit in different slots, so
-/// `add` appends; a list is never replaced.
+/// instruction can read values that sit in different slots, so `add` appends; a list is never
+/// replaced.
 ///
-/// A load reads a slot pointer the prologue laid down before the body, so no load depends on another
-/// being emitted first: the list's order is registration order, not a topological order.
+/// A frame parameter load reads a slot pointer the prologue laid down before the body, while a stack
+/// parameter registers an ordered fragment (tuple field pointer derivation, field load and possibly
+/// its debug value record) at the reader anchor. Emission therefore lays the list in registration
+/// order; within one stack fragment every instruction depends on the ones before it.
 pub const LoadsBefore = struct {
     entries: Map = .empty,
 
@@ -56,8 +58,8 @@ pub const LoadsBefore = struct {
         return loads.items;
     }
 
-    /// Total loads registered. `Emitter.assertSplicesLaid` compares it with the loads the walk laid
-    /// down, so a registration no anchor ever reached fails instead of leaving the load unemitted.
+    /// Total splices registered. `Emitter.assertSplicesLaid` compares it with the splices the walk
+    /// laid down, so a registration no anchor ever reached fails instead of leaving it unemitted.
     pub fn totalLoads(self: *const LoadsBefore) u32 {
         var total: u32 = 0;
         var it = self.entries.valueIterator();

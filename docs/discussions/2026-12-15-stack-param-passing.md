@@ -275,11 +275,15 @@ merge_label:                         // 非空时；空 tuple 不需要
 - 无 stack 参数时 `params_arg` 是无条件的 typed null 常量，不建 tuple alloca。
 - 首驱 call 为四参 `(task, root_frame, result, params_arg)`；root frame 与 stack tuple 都在首驱
   之前写完，四条参数与 `TaskHead.entry` 的类型一致。
-- zfn body 的 `BodyEmission.expand` 在 `TaskSpawn.expand` 成功后，把返回的 stack `.alloc` 指令
-  登记进 `slot_layout.alloc_stack`（否则 flat emitter 不会铺下这些 `.alloc`）；普通函数 body 的
-  展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst` 把 `.alloc` 加入白名单，
-  并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；`FrameSignature`
-  的展开后证明把它们按栈值检查跨挂起使用，仍须落在同一 segment。
+- `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
+  宿主 `BodyPipeline` 把它们并入 `slot_layout.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
+  继续只由 `SlotLayout` 的 `appendPreambleSlots` 产生、只归 `AllocStorage` 与 `assertAllocPlacements`
+  管。zfn 的 flat emitter 在 `emitBody` 前把 `slot_layout.spawn_stack_allocs` 的 `.alloc` 一并铺进
+  emitted body；普通函数 body 的展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst`
+  把 `.alloc` 加入白名单，并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；
+  `FrameSignature` 的展开后证明把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查同段使用。
+  这是对“把 `.alloc` 归 `alloc_stack`”的实现期调整：`alloc_stack` 已是 `AllocStorage` 的输入集合，
+  混入展开生成的栈 tuple 会让 `assertAllocPlacements` 与来源审计把一个非源码 alloc 当成帧候选。
 
 ### 5.4 resume／cancel
 
@@ -309,12 +313,11 @@ merge_label:                         // 非空时；空 tuple 不需要
   这些指令只能放在该组锚点之前（与 load 同一锚点的有序前置片段），**不能**放进序言、entry
   dispatch 或任何 resume 可达的路径；`params` 在 resume 时为 null，带 `inbounds` 的字段偏移不能
   在 null 上执行。
-- 为承载“锚点前的一组有序指令”，把 `SpliceTables` 的 `LoadsBefore` 语义扩为有序前置片段表
-  （或新增 `SplicesBefore` 并让 load-only 调用点仍每次注册一条）：锚点处的片段可以是
-  `[optional_payload, bitcast, struct_field_ptr, load]`，也可以是单条 load；`Emitter` 按注册顺序
-  铺下，`assertSplicesLaid` 按条目总数对账。若保留 `LoadsBefore` 名称，必须同步改注释与测试，
-  不能让名字继续声称“load 不依赖前一条指令”。更干净的做法是改为 `SplicesBefore` 并保留
-  “装载” helper 的薄封装。
+- 为承载“锚点前的一组有序指令”，`SpliceTables.LoadsBefore` 的语义扩为**有序前置片段表**：
+  锚点处的片段可以是 `[optional_payload, bitcast, struct_field_ptr, load]`（stack debug 记录存在时
+  再加该记录），也可以是单条 load；`Emitter` 按注册顺序铺下，`assertSplicesLaid` 按条目总数对账。
+  实现保留 `LoadsBefore` 名称（它是“锚点前片段”的唯一注册／消费通道，改名会波及 `SpliceTables`
+  与 emitter 层但买不到行为差异），注释改为声明片段内存在先后依赖，不再声称“load 不依赖前一条”。
 - 字段 load 复用通用分组：同段多读共享一条、`if` 臂内读者只在臂内 load、循环内读者按
   `preheaderFor` 的可行性放在 preheader 或读者锚点、条件分支合并规则照旧；每个 load 仍走
   `redirectRead` 重接 reader 与 call-site 参数表。
@@ -354,8 +357,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `Emitter.emitDeliveryRoot` 的 `.param` 根只服务 `frame` 参数；`param_entry_load` 只对 `frame`
   参数记录，`param_field_ptr` 只给 `frame` 参数与 debug 复用。
 - `dropFrameKeys` 同时移除 `zfn_frame_types` 与 `zfn_param_passing`；本地 `Facts.entries` 由
-  `BodyPipeline` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对展开新增的
-  stack `.alloc` 仍做跨挂起使用检查，不把它们算作帧输入。
+  `BodyPipeline` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对
+  `spawn_stack_allocs` 的 stack `.alloc` 仍做跨挂起使用检查，不把它们算作帧输入。
 
 ## 8. 调试信息
 
@@ -380,26 +383,27 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 - stack 参数**不能**沿用序言里的 `dbg_param_ptr`：序言在每次 drive 都执行，resume 时 `params` 为
   null，指针位置会解引用 null／失效内存。
-- 每个有 reader 的 stack 参数仍发一条 `dbg_param_ptr` formal 记录，但操作数指向该参数**首个**
-  字段 load 组在锚点派生的 tuple 字段指针；记录与字段指针、load 一起注册在该锚点的前置片段里
-  （不得提前到序言或 entry dispatch）。因此该 `dbg.value` 只存在于首驱 segment：首驱挂起前可读，
-  resume 续点不在该定义块支配域内，调试器应显示 unavailable／optimized-out，而不是 null 解引用。
-  无 reader 的 stack 参数仍按 `no-param-pointer` 丢弃记录。
-- **formal 参数编号必须按源码参数顺序计算**：`dbg_param_ptr` 的 `arg_no` 现在由
-  `z_debug_param_index` 在 backend 按发射顺序递增；stack 记录在锚点发射，可能晚于序言里的
-  frame 记录，顺序会与声明顺序不一致。改为在 `airDbgParamPtr` 中按记录名在函数 ZIR 的运行期
-  参数序列里找到源码参数序号（跳过 comptime 参数与 `!hasRuntimeBitsIgnoreComptime` 的参数，
-  与 `lowerDebugType` 的过滤一致）；不再依赖发射顺序计数器。`dbg.value` 的 `DW_OP_deref` 形状
-  保持，`airDbgParamPtr` 的入口 debug location 逻辑保持。
-- 更新调试语料与探针：`tests/zfn-debug-vars.zig` 的 `worker(a,b)` 在 no-crossing 判据下会把
-  `a`/`b` 判成 `stack`；按新语义钉住“首驱挂起前可读、resume 后 unavailable”，并增加一个跨 yield
-  读取的 `frame` 参数对照（挂起后仍可从帧槽读出）；`tests/zfn-debug-shadow.zig` 保持冲突整组后缀
-  语义（`param_shadow` 的 `z_task` 在 yield 前读，若要在 resume 后读则同样会成为 `frame`；
-  语料注释同步）。`work/gates/check-zfn-debug-info.py` 更新正例判断：stack formal 的
-  `dbg.value` 只在首驱段、不在 entry dispatch／序言；frame formal 的 `dbg.value` 在序言且跨
-  yield 有效；hidden 三名组与后缀检查保持。`work/probe-zfn-debug.sh` 更新 gdb 断言：yield 前
-  stack 参数可读，resume 后 stack 参数不可读（无值／optimized out），frame 对照可读，`z_task`
-  与普通函数对照不变。`check-zfn-debug-info-strip.py` 的 strip 不变原则不变。
+- 实测定案：**不为 stack 参数发 formal 记录**。LLVM 只收集入口块里的 formal `dbg.value`；
+  stack 记录若锚在首驱 reader 锚点（不在入口块），formal `dbg.value` 会被丢弃。因此
+  `BodyPrologue.emitParamDebugRecords` 在首个字段 load 的锚点（由 `rewriteStackParamReaders` 登记）
+  发一条 `dbg_var_val` 值记录
+  （`arg = 0` 的 local），与字段指针、load 一起注册在该锚点的前置片段；不新增 AIR tag、slot、
+  load 或 alloca。首驱挂起前 gdb 可读，resume 后不在 location range 内，显示 unavailable／
+  optimized-out。无 reader 的 stack 参数仍不发记录。
+- **formal 参数编号按源码参数顺序计算**：`dbg_param_ptr` 的 `arg_no` 改为 `airDbgParamPtr` 调
+  `zUserParamArgNo`：沿 AIR 主 body 的 `.arg` 顺序（用 `zir_param_index` 对 ZIR `getParamName`）
+  找到 1-based 序号。纯 ZIR 走查不能用：ZIR `param_body` 下标不包含零位参数，而 AIR `.arg`
+  只含运行期有位参数，两者并非一一对应（初版按 ZIR 走查触发 ICE）。`lowerDebugType` 对 comptime
+  形参用 `comptime_bits` 掩码跳过；直接对超界下标调用 `paramIsComptime` 会撞 `u5` 断言并在
+  ReleaseSafe 外破坏分配器。`frame` 形式的 `DW_OP_deref` 形状与入口 debug location 保持。
+- 更新调试语料与探针：`tests/zfn-debug-vars.zig` 的 `worker(a,b)` 判为 `stack`，新增 `c` 为
+  `frame` 对照；按新语义钉住“首驱挂起前可读、resume 后 unavailable”，`c` 跨 yield 仍可读；
+  `tests/zfn-debug-shadow.zig` 保持冲突整组后缀语义。`work/gates/check-zfn-debug-info.py` 按
+  `check_param_debug_placement` 钉：stack 值记录只在首驱段、不在 entry dispatch／序言；frame
+  formal 的 `dbg.value` 在序言且跨 yield 有效；hidden 三名组与后缀检查保持。
+  `work/probe-zfn-debug.sh` 用 gdb 钉：yield 前 stack 参数可读，resume 后 stack 参数不可读，
+  frame 对照可读，`z_task` 与普通函数对照不变。`check-zfn-debug-info-strip.py` 的 strip 不变
+  原则不变。
 
 ## 9. 实施顺序与每步验证
 
@@ -425,9 +429,10 @@ merge_label:                         // 非空时；空 tuple 不需要
    - `SlotLayout` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并建共享
      `StackParams` 存储与 `params` 指针槽；`Emitter.emitChildCall` 落地 setup／resume null／merge
      单 `.call`（空 tuple 走 null 捷径）；`TaskSpawn` 每站点建栈 tuple `.alloc`，`Expansion` 把
-     `.alloc` 登记给 `slot_layout.alloc_stack`，`FrameSignature` 白名单加 `.alloc` 并限定用途。
+     `.alloc` 登记给 `slot_layout.spawn_stack_allocs`，emitter 铺下这些 `.alloc`，`FrameSignature`
+     白名单加 `.alloc`、把 `spawn_stack_allocs` 纳入 `outside_frame` 并限定同段用途。
    - `BodyPrologue` 的 stack 参数改走 `groupReaders`（无 entry fallback）与锚点前置片段派生字段
-     指针；`SpliceTables` 前置片段表支持有序指令序列；`param-load` 事件与 `check-param-load.py`
+     指针；`SpliceTables.LoadsBefore` 语义扩为有序片段表；`param-load` 事件与 `check-param-load.py`
      同步（stack 无 `entry`、frame 槽基数更新、新 stack 钉子）；debug 记录按 §8 调整。
    - 不把站点内联混进这一步；跑受影响关键词与 `run-unit`，再跑全量。
 4. **验收与钉子**：
@@ -443,28 +448,28 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 | 位置 | 同步内容 |
 |---|---|
-| `lib/std/zig/AstGen.zig` | `z_hidden_param_count = 4`；隐藏参数循环生成 `?*const anyopaque` 第四参；注释从三参改四参 |
+| `lib/std/zig/AstGen.zig` | `z_hidden_param_count = 4`；隐藏参数循环生成 `?*const anyopaque` 第四参；注释按四参描述 |
 | `lib/std/co.zig` | `Task.entry` 源码类型四参（含 `?*const anyopaque`） |
 | `src/Type.zig` | `zAbiHiddenStart` 注释与消费者核对（减法自动用新 count） |
-| `src/Sema.zig` | zcall／spawn／zfor 的隐藏尾与 undef/spread 随 count 调整；检查硬编码尾部位置；注释中的隐藏三参更新 |
+| `src/Sema.zig` | zcall／spawn／zfor 的隐藏尾与 undef/spread 随 count 调整；检查硬编码尾部位置；注释按隐藏四参描述 |
 | `src/Zcu.zig` | `ParamPassing`、`ZFnParamPassing`、`zfn_param_passing`、访问器、deinit 释放 |
 | `src/z_lowering/ParamPassing.zig`（新增） | `ParamPassing.decide`／`Facts`／`param-crossing` 日志；门面 `test` 块登记与 import-boundaries 可达 |
 | `src/z_lowering/TaskHead.zig` | `ZFnParams.params`；`TaskHead.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
-| `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropFrameKeys` 双表清理、`ZFnParams` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线 |
-| `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；布局字段记录 |
-| `src/z_lowering/CallSite.zig` | 站点记录 callee passing／tuple；`appendUserParamStores` 只写 frame；`appendStackParamStores`；stack 字段覆盖断言 |
-| `src/z_lowering/TaskSpawn.zig` | 解码 callee passing；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion` 返回 stack alloc；`isExpansionInst` 白名单；`FrameSignature` 配合 |
+| `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropFrameKeys` 双表清理、`ZFnParams` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
+| `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；`spawn_stack_allocs` 集合 |
+| `src/z_lowering/CallSite.zig` | 站点记录 callee passing／tuple（锁内复制）；`appendUserParamStores` 只写 frame；`appendStackParamStores`；缺表即 decode 拒绝 |
+| `src/z_lowering/TaskSpawn.zig` | 解码 callee passing；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
-| `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/merge/单 call/空 tuple 捷径；params 指针槽 load/store；debug 记录保留臂 |
-| `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`param-load` 记录；stack 参数 debug home 与 hidden `z_task`/`z_frame`/`z_result` 组 |
-| `src/z_lowering/SlotLoads.zig` | 不生成 entry load 的路径；stack tuple 字段指针派生与 load 的前置片段安装；reader filter 复用 |
-| `src/z_lowering/SpliceTables.zig` | 前置片段支持有序序列（loads-only 扩展或更名 `SplicesBefore`）；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
+| `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume/merge 单 call/空 tuple 捷径；params 指针槽 load/store；铺下 `spawn_stack_allocs`；debug 记录保留臂 |
+| `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
+| `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
+| `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
 | `src/z_lowering/Delivery.zig`／`PlanTables.zig` | 参数根查 `Facts`：frame 映射、stack 拒绝、隐藏 `.arg` 语义保持；store 目的地准入 |
 | `src/z_lowering/EmittedBody.zig` | `assertHiddenRegionsStayTyped` 仅前三区间；新增 stack splice 的可见性/支配与放置审计配合 |
-| `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；新增 stack 字段覆盖所需 helper |
-| `src/z_lowering/FrameSignature.zig` | 展开新增 stack `.alloc` 的白名单与同段检查 |
+| `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
+| `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |
 | `src/z_lowering/PlacementAudit.zig` | `frame-bytes`/`frame-padding` 的 params 组随 frame 参数缩小；无需新增组 |
-| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[4]` 与 `assert(count==4)`；`addZfnHiddenParamAttrs` 仅前三区间；`lowerDebugType` 四参边界；`airDbgParamPtr` 按源码序计算 formal arg_no；注释三参改四参 |
+| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[4]` 与 `assert(count==4)`；`addZfnHiddenParamAttrs` 仅前三区间；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |
 | `work/instruments/loop-census.py`／`slot-load-census.py` | 隐藏参数尾部识别从 (3,4) 改 (4,5)，位置改尾部四参 |
 
 ### 10.2 必须钉住的语料与门
@@ -531,7 +536,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `docs/failure-handling.md`：`param-load` 口径与新增 `param-crossing` 事件／字段。
 - `docs/glossary.md`：`ParamPassing`／`StackParams`／`params`／zfn ABI 隐藏参数尾／隐藏区间与
   `params` 的区别。
-- `docs/z-guide.md`、`docs/port-checklist.md`、`docs/fork-divergence.md`：隐藏三参→四参的反射／
+- `docs/z-guide.md`、`docs/port-checklist.md`、`docs/fork-divergence.md`：隐藏四参的反射／
   ABI 描述与文件差异读数；`docs/discussions/2026-10-28-zfn-user-params-and-abi.md` 与
   `docs/discussions/2026-12-05-zfn-debug-info.md` 同步现行机制描述（保留各自测量水线）。
 - `docs/open-issues.md`：实现完成后删除同名 open 条目并更新水线；本设计档保留设计/取舍，若实现
@@ -549,7 +554,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | 空 tuple | 不建 tuple、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
 | callee 读 tuple 字段 | 复用 `SlotLoads.groupReaders` 的分组／preheader／分支合并，按 reader 位置 load，每组的字段指针在锚点派生 | 否决“序言一次性展开所有参数 load”：失去按 reader 分组共享与条件臂内放置；字段指针不能在序言派生，否则 resume 的 null 上会做字段偏移／load。preheader 被拒时保留 reader 锚点，不退回 entry load |
 | 参数读集判据 | `ParamPassing.decide` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
-| 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 的 formal 记录挂首个字段指针锚点，随首驱段可用，resume 后不可用；不新增 `dbg_param_val` AIR tag | 否决“延用序言指针”：resume 后会解引用 null；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 改按源码参数序计算，避免记录发射位置改变编号 |
+| 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 用首个字段 load 锚点的 `arg = 0` `dbg_var_val` 值记录，随首驱段可用，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |
 | `none` 与未使用参数 | 单值参数仍 `none`；无 reader 的多值参数判 `stack` 并保留 tuple 字段 | 保持 `typeHasOnePossibleValue` 单一路口；未使用参数仍按声明打包，caller 与 callee 的 tuple 版式不依赖使用信息 |
 | 与站点内联的关系 | 独立判据，内联路径不混进 stack 传参改动 | 内联消除整层；若把两者混在一次改动，无法区分帧字节下降来自哪条规则，也难回滚 |
 
@@ -560,17 +565,16 @@ merge_label:                         // 非空时；空 tuple 不需要
 1. **第四参的机器属性**：`params` 是 `?*const anyopaque`，`addByValParamAttrs` 在 LLVM 原型上给它
    什么默认属性；确认 `addZfnHiddenParamAttrs` 只改前三个区间后，`check-zfn-abi-attrs` 对第四个
    参数的负向断言不会把合法的擦除指针默认属性误判成“隐藏区间 extent”。
-2. **`dbg_param_ptr` 锚点位置的 gdb／LLVM 行为**：确认 stack formal 的 `dbg.value` 在首驱挂起前
-   可读、resume 续点显示 unavailable／optimized-out 且不出现 null 解引用；若 LLVM 对非入口块 formal
-   location 的处理与预期不同，改用首驱段 `dbg.value` 值记录或明确 drop 的边界，但不得回退到序言
-   null 指针位置。同步以实际 gdb 输出更新探针断言。
+2. **`dbg_param_ptr`／值记录的 gdb／LLVM 行为**：实测 LLVM 丢弃非入口块 formal `dbg.value`；
+   因此 stack 参数改用首驱段 `dbg_var_val` 值记录（`arg = 0` local），gdb 在 yield 前可读、
+   resume 后 unavailable，不出现 null 解引用；见 §8.3 与实现档。
 3. **共享存储 alloca 的表示**：用带显式最大对齐的字节数组指针类型承载最大 size／align，确认
    `airAlloc` 发出的 LLVM alloca 尺寸与对齐正确，站点 bitcast 到各自 tuple 类型后字段 GEP 与
    store/load 的 `align` 属性不被低估；若 LLVM 对通过 bitcast 访问的 alloca 推导出过窄对齐，需在
    验证器／属性处固定来源，而不是改验收口径。
-4. **`SpliceTables` 前置片段表的范围**：实现时确认“锚点前置片段可含字段指针派生”不会破坏
-   `Emitter.assertSplicesLaid`、`EmittedBody` 的支配与 origin-mark 检查；若需要把前置片段和普通
-   load 拆成两张表，保持 emit 顺序与计数器对账，不引入第二套 emitter 模式。
+4. **`SpliceTables` 前置片段表的范围**：实测“锚点前置片段可含字段指针派生与 debug 值记录”
+   沿用现有 `LoadsBefore` 通道即可满足 `Emitter.assertSplicesLaid`、`EmittedBody` 的支配与
+   origin-mark 检查，未新增第二张表或第二套 emitter 模式。
 5. **既有 `param-load` 语料的分档重钉**：逐例确认哪些旧 `zfn-param-*` 参数在 `ParamPassing` 下
    自然转为 `stack`、哪些仍是 `frame`；新增/调整语料时遵守“tests are specification”的纪律：
    为每档保留真实 reader 形状的钉子，不把旧 frame 放置钉子简单删成 stack 断言，也不为了维持旧 IR
@@ -578,3 +582,11 @@ merge_label:                         // 非空时；空 tuple 不需要
 6. **读数与登记**：落地后按 `conventions.md` 的取证命令采 `frame-bytes` 的 `params`／`child` 组、
    `param-crossing`／`param-load` 计数与优化面 IR 读数，更新 `perf-baseline.md`、`open-issues.md`
    水线及本档对应段落；未跑的优化档与矩阵不隐含通过。
+
+## 12.2 落地结果与实现记录
+
+实现已落在 `docs/discussions/2026-12-15-stack-param-passing-implementation.md`，记录逐项实现
+取舍（四参 `params` 属性、决策发布、zcall 共享存储与单 call、spawn 自持 `.alloc`、stack reader
+锚点、投递拒绝、调试值记录与源码序 `arg_no`）、新增语料／门与普查读数。本节设计档的现行描述
+已按实际落地方案同步；若两者再出现分歧，以 `docs/z-spec.md` 与 `maintenance.md` 为准，并同步更新
+两档。

@@ -236,7 +236,7 @@ label: zfor (operand) |capture| { ... }
 |---|---|---|
 | `next` 的声明形式 | `fn` | `zfn` |
 | 条件处的调用 | 普通调用 | `zcall`，可能挂起 |
-| 用户形参数 | 声明的全部形参 | 声明的形参去掉隐藏的 task/frame/result 三参；必须恰好 1 个 |
+| 用户形参数 | 声明的全部形参 | 声明的形参去掉隐藏的 task/frame/result/params 四参；必须恰好 1 个 |
 | 返回值类型 | `fn` 的返回类型 | 声明的**用户返回类型**（z 侧登记，机器返回类型是 `DriveStatus`） |
 | 取消清理 | 无（没有挂起点） | 站点携带循环头处仍然存活的 plain `defer` |
 | 所在函数 | 任意 | compositor（`zfor` 与 `zcall` 一样置 `has_call`） |
@@ -377,7 +377,7 @@ payload_slot = allocLocal(?payload_ty)
   会报成「尚未注册」而不是真原因。
 
 `zfor` 读签名时，用户形参数是 `Type.zAbiHiddenStart(true, param_types.len)`（去掉隐藏的
-task/frame/result 三参），必须恰好 1 个；返回类型是 `zUserRetTypeOfCallee` 取到的**用户**返回类型，
+task/frame/result/params 四参），必须恰好 1 个；返回类型是 `zUserRetTypeOfCallee` 取到的**用户**返回类型，
 不是 `FuncType.return_type`（后者是 `DriveStatus`）。
 
 `allocLocal` 从 `zirAlloc` 抽出，保留 `maybe_comptime_allocs` 与 `base_allocs` 的登记：漏掉会让

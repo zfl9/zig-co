@@ -31,9 +31,11 @@ fallback（§4.6），不是无条件最优。
   drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
 - **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；同一 drive 内重复的组才用 preheader，
   合成锚点只在确实减少动态 load 时成立。
-- **后端不能代劳**。zfn ABI 的三个隐藏指针（task／frame／result）指向同一块分配，刻意不声明
-  `noalias`，相邻 use 之间又常隔 `zcall`、cancel 门、`zspawn` 这类调用与 store；LLVM 既不能
-  证明同址也不能跨调用保活，所以共享必须由 pass 在发射前完成（`2026-11-28-frame-noalias.md`）。
+- **后端不能代劳**。zfn ABI 的前三个隐藏指针（task／frame／result）指向同一块分配，第四参
+  `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，也不声明隐藏区间属性）；
+  前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel 门、`zspawn` 这类调用与
+  store；LLVM 既不能证明同址也不能跨调用保活，所以共享必须由 pass 在发射前完成
+  （`2026-11-28-frame-noalias.md`）。
 
 ## 2. 三个单位与不变量
 

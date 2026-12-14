@@ -27,7 +27,15 @@ The grouping is keyed on the group's anchor, not on its members: a pre-loop read
 inside the loop share the pre-loop load, because that load already runs once per drive. Only a
 group that starts inside the cycle has a frequency to trade.
 
-This gate reads the pre-optimization IR of twenty-five corpus cases. The four original shapes pin one
+A parameter whose readers all execute before the first suspension is `stack`-passed through the
+callee's per-drive `StackParams` tuple instead of a `frame.params` slot. The gate reads the
+`param-crossing` events to classify each worker parameter as `frame` or `stack`, scans frame field
+loads for the frame set and tuple field loads through the hidden `params` argument for the stack
+set, and maps both to the same logical field order so the placement shapes apply to both. A stack
+parameter additionally must have no `entry` anchor, no field-pointer derivation or load in the
+`Entry` block, and its reader in a conditional arm must load inside that arm.
+
+This gate reads the pre-optimization IR of twenty-seven corpus cases. The four original shapes pin one
 reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
 the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
 pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root

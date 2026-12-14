@@ -387,9 +387,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`branch` 时是那条 `cond_br`），
   `anchor_kind` 是闭集 `def_reader`／`body_first`／`cycle_container`／`entry`／`branch`。
   `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余组
-  全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
-  `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `cycle_container`（`admissible`）时出现。
-  它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`param-load` 门钉落点。
+  全部并入，所以通常为 1）。`stack` 参数（由 `param-crossing` 标出）没有 `entry` 锚点：
+  它的 load 从 `params` 指针指向的 tuple 字段派生，只在 anchor 处出现，`reason` 只有可能为
+  `cycle_container` 的 `admissible`。`frame` 参数的 `reason` 在首条 load 为 `entry`
+  （`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或
+  `cycle_container`（`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的
+  census 读数；`param-load` 门按 `param-crossing` 区分两档钉落点。
   该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
   行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
 - `register-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
@@ -568,7 +571,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAirFailure` /
   `decodeAirFailureFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 45 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
-  隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
+  隐藏实参、`spawn_alloc` 的四参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
   剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
