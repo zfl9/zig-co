@@ -10721,7 +10721,9 @@ fn noteZRet(astgen: *AstGen, operand: ?Zir.Inst.Ref, pos: ?usize) void {
 ///
 /// The caller-side position is past the call's arguments (`inline_site_tail_pos`), so the
 /// synchronous argument prefix is outside the window. Everything a site's own tail walked through
-/// -- an `if` arm, a nested statement block -- is inside it, which is what refuses those shapes.
+/// -- an `if` arm, a nested statement block -- is inside it, so a caller-authored instruction
+/// written there is not hidden by the block boundary; the block itself is not what refuses a
+/// shape, only what it emitted is.
 fn zTailIntervalIsBookkeeping(astgen: *AstGen, tail_pos: usize, ret_pos: usize) bool {
     if (ret_pos <= tail_pos) return false;
     const tags = astgen.instructions.items(.tag);
