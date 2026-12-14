@@ -124,6 +124,7 @@ pub const ResolveError = error{
     EmittingLlvmModuleRequiresLlvmBackend,
     LlvmLacksTargetSupport,
     ZigLacksTargetSupport,
+    CBackendUnavailable,
     EmittingBinaryRequiresLlvmLibrary,
     LldIncompatibleObjectFormat,
     LldCannotIncrementallyLink,
@@ -151,6 +152,14 @@ pub const ResolveError = error{
 
 pub fn resolve(options: Options) ResolveError!Config {
     const target = &options.resolved_target.result;
+
+    // z-dialect backend slimming: the C object format is served by the C backend, which this build
+    // compiles out (`dev.env == .llvm_only`). `-ofmt=c` is a documented request, so refuse it here,
+    // where the output format is already known; reaching the backend's `dev.check` would abort the
+    // process, which is indistinguishable from a compiler bug. Both features are checked because
+    // the codegen gate and the object-format writer gate are separate switches.
+    const c_compiled_out = comptime (!dev.env.supports(.c_backend) or !dev.env.supports(.c_linker));
+    if (target.ofmt == .c and c_compiled_out) return error.CBackendUnavailable;
 
     // WASI-only. Resolve the optional exec-model option, defaults to command.
     if (target.os.tag != .wasi and options.wasi_exec_model != null)
@@ -580,4 +589,5 @@ const std = @import("std");
 const Module = @import("../Package.zig").Module;
 const Config = @This();
 const target_util = @import("../target.zig");
+const dev = @import("../dev.zig");
 const build_options = @import("build_options");

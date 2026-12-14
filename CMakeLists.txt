@@ -1055,13 +1055,15 @@ if(NOT "${ZIG_TARGET_DYNAMIC_LINKER}" STREQUAL "")
   list(APPEND ZIG_BUILD_ARGS "-Ddynamic-linker=${ZIG_TARGET_DYNAMIC_LINKER}")
 endif()
 
-# z-dialect backend slimming: build stage3 with only the LLVM codegen backend.
-# Non-LLVM backends are excluded at compile time via `dev.env` (see src/dev.zig).
-# zig2 intentionally stays at `core` (`stage1/config.zig.in` bakes `dev = .core`): the
-# restricted symbol set the translated zig2.c has today. This variable only narrows stage3;
-# set it to `full` to restore all backends there.
-set(ZIG_STAGE3_DEV_ENV "llvm_only" CACHE STRING "dev Env variant used to build stage3")
-list(APPEND ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV})
+# z-dialect backend slimming: stage3 is built with only the LLVM codegen backend. That default
+# lives in `build.zig` (`-Ddev` falls back to `.llvm_only`), and this variable only overrides it:
+# passing the default again here would make CMake a second declaration of the same fact. It is left
+# empty by default and omitted entirely when empty -- `-Ddev=` would reach the option parser as an
+# invalid enum value. zig2 intentionally stays at `core` (`stage1/config.zig.in` bakes it in).
+set(ZIG_STAGE3_DEV_ENV "" CACHE STRING "Override the stage3 dev Env (default: build.zig's llvm_only)")
+if(NOT "${ZIG_STAGE3_DEV_ENV}" STREQUAL "")
+  list(APPEND ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV})
+endif()
 
 # Export the assembled argument list so the iteration path can invoke zig2 directly
 # without restating them (see work/build.sh). Those two paths are not interchangeable:

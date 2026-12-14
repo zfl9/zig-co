@@ -12,11 +12,13 @@
 #  1. the mismatched pair is rejected -- provable by running it: the tree's own build script
 #     evaluates its options before doing anything, so `zig build --help` with the pair exits 1
 #     and names both flags;
-#  2. the configured tree pins stage3 to `llvm_only` -- `build/stage3.args` is written at
-#     configure time and read back verbatim by the incremental path, so a configured tree that
-#     says anything else would build a different compiler than the one this repository tests;
-#  3. `CMakeLists.txt` still declares that setting -- otherwise a configure from an older cache
-#     could produce the same wrong args while the tree looks correct;
+#  2. the configured tree builds stage3 with the slimmed environment -- `build/stage3.args` is
+#     written at configure time and read back verbatim by the incremental path, so a configured
+#     tree that overrides `-Ddev` to anything else would build a different compiler than the one
+#     this repository tests;
+#  3. the default itself lives in `build.zig` and `CMakeLists.txt` only carries an explicit
+#     override -- otherwise the two would declare the same fact twice, and a configure from an
+#     older cache could produce the right args while the tree looks correct;
 #  4. the configured stage3 carries the two dev options, `-Dlog` and `-Ddebug-extensions`. Both
 #     default to `optimize == .Debug` in `build.zig`, so any other optimize mode loses them
 #     silently: `--debug-log` would parse and print nothing, and the crash report and segfault
@@ -27,7 +29,11 @@
 #  5. the configured stage3 does not select an unsafe optimize mode. ReleaseFast and ReleaseSmall
 #     turn the compiler's own `unreachable` into undefined behavior (a panic becomes a silent
 #     SIGSEGV) and strip the symbols a backtrace needs. Debug and ReleaseSafe are the two that
-#     keep the diagnostics, and ReleaseSafe is the documented default.
+#     keep the diagnostics, and ReleaseSafe is the documented default;
+#  6. a request for a compiled-out backend is refused as an error. `-ofmt=c` is a documented CLI
+#     request, and the compiled-out backend is a property of the configured environment: without
+#     the refusal it reaches that backend's `dev.check` and aborts the process, which is
+#     indistinguishable from a compiler bug on the user's side.
 #
 # `--build-dir` exists so the checks can be pointed at mutated copies: a check whose failing
 # shape has never been seen is a check nobody can trust.
@@ -96,13 +102,14 @@ elif ! printf '%s\n' "$mismatch_out" | grep -q -- '-Ddev=llvm_only'; then
     fail "the pair failed (exit $mismatch_rc) but not with the named error; got: $(printf '%s\n' "$mismatch_out" | head -1)"
 fi
 
-# 2. The configured tree pins stage3 to the slimmed environment.
+# 2. The configured tree builds stage3 in the slimmed environment. The default comes from
+# build.zig, so the argument may be absent; what must not happen is an override to something else.
 if [ -f "$BUILD_DIR/build/stage3.args" ]; then
-    if grep -qx -- '-Ddev=llvm_only' "$BUILD_DIR/build/stage3.args"; then
-        :
-    else
-        fail "build/stage3.args does not pin -Ddev=llvm_only; stage3 would be built with the wrong backend set"
-    fi
+    dev_arg=$(grep -- '^-Ddev=' "$BUILD_DIR/build/stage3.args" || true)
+    case "$dev_arg" in
+        "" | -Ddev=llvm_only) ;;
+        *) fail "build/stage3.args sets '$dev_arg'; stage3 would be built with a different backend set than this repository tests" ;;
+    esac
     # 4. The dev options that do not follow a non-Debug optimize mode.
     for dev_option in -Dlog -Ddebug-extensions; do
         if grep -qx -- "$dev_option" "$BUILD_DIR/build/stage3.args"; then
@@ -121,16 +128,17 @@ if [ -f "$BUILD_DIR/build/stage3.args" ]; then
     done <"$BUILD_DIR/build/stage3.args"
 fi
 
-# 3. The declaration the configure step reads is still there.
-if grep -q 'set(ZIG_STAGE3_DEV_ENV "llvm_only"' "$BUILD_DIR/CMakeLists.txt"; then
+# 3. The default lives in build.zig; CMakeLists.txt may only carry an explicit override.
+if grep -q 'else .llvm_only' "$BUILD_DIR/build.zig"; then
     :
 else
-    fail "CMakeLists.txt no longer defaults ZIG_STAGE3_DEV_ENV to llvm_only"
+    fail "build.zig no longer defaults the dev environment to llvm_only"
 fi
-if grep -q 'ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV}' "$BUILD_DIR/CMakeLists.txt"; then
+if grep -q 'set(ZIG_STAGE3_DEV_ENV ""' "$BUILD_DIR/CMakeLists.txt" \
+    && grep -q 'if(NOT "${ZIG_STAGE3_DEV_ENV}" STREQUAL "")' "$BUILD_DIR/CMakeLists.txt"; then
     :
 else
-    fail "CMakeLists.txt no longer passes ZIG_STAGE3_DEV_ENV into ZIG_BUILD_ARGS"
+    fail "CMakeLists.txt no longer leaves the stage3 dev environment to build.zig (it must default to empty and pass the argument only when overridden)"
 fi
 # The knob that carries the request (check 4 reads the result; this one catches the source losing
 # it, which a stale configure would hide). It stays a request, not a consequence of the optimize
@@ -142,8 +150,27 @@ else
     fail "CMakeLists.txt no longer turns ZIG_STAGE3_DEV_DIAGNOSTICS into -Dlog -Ddebug-extensions"
 fi
 
+# 6. The compiled-out C backend is refused as an error, not reached as an abort.
+scratch="$(zig_co_scratch_dir gate-build-config)"
+printf 'export fn f() void {}\n' >"$scratch/probe.zig"
+probe_rc=0
+probe_out=$(cd "$scratch" && ZIG_LOCAL_CACHE_DIR="$scratch/cache" ZIG_GLOBAL_CACHE_DIR="$scratch/cache-global" \
+    "$ZIG_BIN" build-lib probe.zig -ofmt=c -femit-bin=probe.c 2>&1) || probe_rc=$?
+case "$probe_rc" in
+    1)
+        if printf '%s\n' "$probe_out" | grep -q 'C backend is not compiled into this build'; then
+            :
+        else
+            fail "-ofmt=c exited 1 without the C-backend message; got: $(printf '%s\n' "$probe_out" | head -1)"
+        fi
+        ;;
+    *)
+        fail "-ofmt=c exited $probe_rc (a crash, not a refusal); got: $(printf '%s\n' "$probe_out" | head -1)"
+        ;;
+esac
+
 if [ "$failures" -ne 0 ]; then
     echo "build config: FAIL ($failures problem(s))" >&2
     exit 1
 fi
-echo "build config: OK  stage3_dev=llvm_only mismatch=rejected dev_options=paired safe_mode=checked"
+echo "build config: OK  stage3_dev=llvm_only mismatch=rejected dev_options=paired safe_mode=checked c_backend=refused"

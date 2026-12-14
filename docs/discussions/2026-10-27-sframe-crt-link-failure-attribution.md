@@ -98,7 +98,7 @@ stage3 编译用户程序不会进入 stub ELF linker。
 |---|---|---|---|
 | zig1（wasm → C） | `.bootstrap` | `build.zig` 的 `addWasiUpdateStep` 硬编码 | 仅 6 项：`build_exe_command`、`build_obj_command`、`ast_gen`、`sema`、`c_backend`、`c_linker` |
 | zig2 | `.core` | `stage1/config.zig.in` → cmake 生成 `config.zig` | 全部后端与 linker；去掉 `cc`/`translate-c`/`fmt`/`jit` 等 CLI 命令与 `network_listen`、`win32_resource` |
-| zig3 | `.llvm_only` | `CMakeLists.txt` 的 `ZIG_STAGE3_DEV_ENV` → `build/stage3.args` 的 `-Ddev=llvm_only` | LLVM backend + LLD + MachO linker；其余后端与原生 linker 在编译期被排除 |
+| zig3 | `.llvm_only` | `build.zig` 的 `-Ddev` 默认值（`CMakeLists.txt` 只在 `ZIG_STAGE3_DEV_ENV` 被显式覆盖时传 `-Ddev`） | LLVM backend + LLD + MachO linker；其余后端与原生 linker 在编译期被排除 |
 
 裁剪发生在 zig3；zig2 是 `.core`，保留全部后端与 linker，因为它是构建 stage3 的驱动。
 对 stage3 的链接，`src/Compilation/Config.zig` 的 `use_lld` 在 LLVM 后端下仍选 LLD；

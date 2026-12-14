@@ -154,15 +154,20 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | `llvm`（唯一） | LLVM（`build.zig` 默认 `enable_llvm=true`，无需显式 flag） | `build/stage3` | **日常唯一主力**：LLVM 用户后端 |
 
 `-ofmt=c`（C 后端产物）与 LLVM 不支持的目标不在支持集内：它们的后端在源码里存在、在本构建里被
-排除，选到即撞 `dev.check` 的环境断言（`-femit-llvm-*` 与完全没有 Zig 后端的目标仍走
-`LlvmLacksTargetSupport`/`ZigLacksTargetSupport` 诊断）。
+排除。`-ofmt=c` 在 `Compilation.Config.resolve` 里以 `error.CBackendUnavailable` 拒绝，驱动打印
+`the C backend is not compiled into this build of Zig, so -ofmt=c is unavailable`；被编译掉的
+后端不能靠 `dev.check` 的环境断言收场，那会让一次合法的命令行请求变成 abort + 栈回溯，与编译器
+自身崩溃无法区分。`-femit-llvm-*` 与完全没有 Zig 后端的目标仍走
+`LlvmLacksTargetSupport`/`ZigLacksTargetSupport` 诊断。
 
 - 根目录 `zig` 符号链接 → `build/stage3/bin/zig`，由 `work/build.sh` 在每次成功构建后重建：git 只能
   忽略这条路径（上游的 ignore 规则占着它，普通 `zig build` 会在那里放产物），所以新 clone 上手前
   没有它；文档、门与手工命令都用 `./zig` 指本仓编译器。
 - LLVM 开关的**唯一事实来源是 `build.zig`**：`enable_llvm` 默认 `!only_c`（即开），
   `dev` 默认 `.llvm_only`；两者矛盾（声称 LLVM 后端却不链 LLVM）时 configure 期直接报错退出。
-  故 `work/build.sh` 与 `CMakeLists.txt` 均**不再传** `-Denable-llvm`。
+  故 `work/build.sh` 与 `CMakeLists.txt` 均**不再传** `-Denable-llvm`，`CMakeLists.txt` 也不再传
+  `-Ddev`：`ZIG_STAGE3_DEV_ENV` 默认为空，只在显式覆盖（例如 `-DZIG_STAGE3_DEV_ENV=full`）时才
+  加进 stage3 的参数。
 
 **两种开发环境的路径差异（脚本自动探测，切勿手写）**：
 

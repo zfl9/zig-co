@@ -243,7 +243,7 @@ pub fn build(b: *std.Build) !void {
     // `zig cc` fail only at runtime ("clang not available") and whose compiler_rt
     // selection can reach `unreachable`, so reject it here rather than ship it.
     if (dev_env == .llvm_only and !enable_llvm) {
-        std.log.err("`-Ddev=llvm_only` needs LLVM, but it was disabled with `-Denable-llvm=false`", .{});
+        std.log.err("`-Ddev=llvm_only` (the default here) needs LLVM, but it was disabled with `-Denable-llvm=false`", .{});
         std.process.exit(1);
     }
     exe_options.addOption(DevEnv, "dev", dev_env);
@@ -264,18 +264,21 @@ pub fn build(b: *std.Build) !void {
     // repository's history. Supplying the metadata skips the git lookup entirely; the base,
     // including the +co marker, is unchanged.
     const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+co.').");
-    const version_slice = if (opt_version_string) |version| version else v: {
+    const version_slice = if (opt_version_string) |version| blk: {
+        // A pinned string decides the base and any metadata it already carries, but the metadata
+        // option still identifies the sources stage3 was compiled from; dropping it silently would
+        // let a pinned build stop following its own content, which its cache key is derived from.
+        const metadata = opt_version_metadata orelse break :blk version;
+        if (metadata.len == 0) failEmptyMetadata();
+        // Build metadata exists only after `+`, so a pinned string without one gets the fork's
+        // marker first: appending to `0.15.2` would produce `0.15.2.<metadata>`, which is not semver.
+        if (mem.indexOfScalar(u8, version, '+') != null)
+            break :blk b.fmt("{s}.{s}", .{ version, metadata });
+        break :blk b.fmt("{s}+co.{s}", .{ version, metadata });
+    } else v: {
         const version_string = b.fmt("{d}.{d}.{d}+co", .{ zig_version.major, zig_version.minor, zig_version.patch });
-        // An empty metadata spells "0.15.2+co.", which `std.SemanticVersion.parse` rejects and
-        // `src/Builtin.zig` runs with `catch unreachable` -- a compiler that cannot compile anything.
-        // `work/build.sh` refuses an empty fingerprint before it ever calls here; this guard covers
-        // a direct `zig build -Dversion-metadata=`, which has no such caller.
         if (opt_version_metadata) |metadata| {
-            if (metadata.len == 0) {
-                std.debug.print("error: -Dversion-metadata must not be empty: the version " ++
-                    "would end in a trailing dot, which std.SemanticVersion rejects\n", .{});
-                std.process.exit(1);
-            }
+            if (metadata.len == 0) failEmptyMetadata();
             break :v b.fmt("{s}.{s}", .{ version_string, metadata });
         }
 
@@ -1555,4 +1558,14 @@ fn superHtmlCheck(b: *std.Build, html_file: std.Build.LazyPath) *std.Build.Step 
     run_superhtml.addFileArg(html_file);
     run_superhtml.expectExitCode(0);
     return &run_superhtml.step;
+}
+
+/// Refuse an empty `-Dversion-metadata`. The value is appended after a dot, so an empty one spells
+/// `0.15.2+co.`, which `std.SemanticVersion.parse` rejects and `src/Builtin.zig` runs with
+/// `catch unreachable` -- a compiler that cannot compile anything. `work/build.sh` refuses an empty
+/// fingerprint before it calls here; this guard covers a direct `zig build -Dversion-metadata=`.
+fn failEmptyMetadata() noreturn {
+    std.debug.print("error: -Dversion-metadata must not be empty: it is appended after a dot, " ++
+        "so the version would end in one and std.SemanticVersion rejects it\n", .{});
+    std.process.exit(1);
 }
