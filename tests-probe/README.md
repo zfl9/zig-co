@@ -23,7 +23,6 @@ Shape probes (each header states its expected result or rejection):
 |---|---|
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
-| `inline-arm-tail.zig` | a site whose `return` stands inside an `if` arm, in two variants that differ only in the interval the inline-candidate test reads: the arm's tail is bookkeeping only (inlined -- `arm_direct`'s body holds no call to `leaf`) or carries one store between site and return (kept as a call -- `arm_stored` still calls `leaf`). The pair is what attributes the denial to the store rather than to the nested return |
 
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share

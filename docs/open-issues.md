@@ -522,9 +522,9 @@ cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两�
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**（48–50 s）；`shape-matrix.py metrics` 合计
   **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  （256–258 s）⇒ **24,880 B**（826 例语料／794 例有帧／1,491 帧；四组 19,811 ＋ padding 5,069；均帧
-  16.7 B）。较 `a09d14ab` 的 24,808 B 多 72 B／+4 帧，全部来自本轮新增的拒绝钉子（`alias_arm`、
-  `alias_defer_tail`、`alias_errdefer_tail`、`defer_tail`）：两次读数之间编译器只改过注释
+  （256–258 s）⇒ **24,896 B**（826 例语料／794 例有帧／1,492 帧；四组 19,820 ＋ padding 5,076；均帧
+  16.7 B）。较 `a09d14ab` 的 24,808 B 多 88 B／+5 帧，全部来自本轮新增的钉子（`alias_arm`、
+  `arm_tail`、`alias_defer_tail`、`alias_errdefer_tail`、`defer_tail`）：两次读数之间编译器只改过注释
   （`1ce71c1f` → `648abec7`），同一编译器、把这些钉子换回旧语料复测，四组与合计仍是 24,808 B。
 - Release 全量：`-OReleaseFast` **823/823 PASS**（115–119 s）、`-OReleaseSmall` **823/823 PASS**
   （49–52 s）

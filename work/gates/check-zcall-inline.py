@@ -59,6 +59,7 @@ EXPECT = {
         "top": {},
         "exited_defer": {},
         "alias_tail": {},
+        "arm_tail": {},
         "alias_tail_observed": {"leaf": 1},
         "alias_arm": {"leaf": 1},
         "alias_defer_tail": {"leaf": 1},

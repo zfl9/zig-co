@@ -2,10 +2,10 @@
 // parameter copies and the call disappear, and the callee's suspension points become the caller's.
 // The current shape criterion is a pure tail site; this case pins the authorized shapes and the
 // values they produce: a leaf callee, a chain of inline wrappers, a call with a `defer` in an
-// already-exited block, a `const` alias with nothing between the site and the return, and the three
-// UserRet forms (error union, large aggregate, void). The `zfn-inline` gate reads the
-// pre-optimization IR and asserts that each inlined wrapper no longer calls its callee, while the
-// sixteen denied shapes still do.
+// already-exited block, a `const` alias with nothing between the site and the return, a return that
+// stands inside an `if` arm with nothing after it, and the three UserRet forms (error union, large
+// aggregate, void). The `zfn-inline` gate reads the pre-optimization IR and asserts that each
+// inlined wrapper no longer calls its callee, while the sixteen denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
 // post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose tail
@@ -135,6 +135,17 @@ zfn top(v: u32) u32 {
 zfn alias_tail(v: u32) u32 {
     const r = zcall leaf(v);
     return r;
+}
+
+// Authorized: the site's `return` stands inside an `if` arm. The criterion is the emitted interval,
+// not where the `return` sits in the function body, so a nested tail with nothing after the site is
+// the same shape as a top-level one -- the cancel cut has nothing to skip either way. The
+// `unreachable` is what the shape needs to compile: it is the body's last instruction, so the arm's
+// `return` stays the body's last recorded one. `alias_arm` is the denied counterpart, one store in
+// the same arm.
+zfn arm_tail(v: u32) u32 {
+    if (v > 0) return zcall leaf(v);
+    unreachable;
 }
 
 zfn exited_defer(v: u32) u32 {
@@ -291,9 +302,10 @@ zfn run(v: u32) u32 {
     const w = zcall alias_arm(v);
     const x = zcall alias_defer_tail(v);
     const y = zcall alias_errdefer_tail(v);
+    const z = zcall arm_tail(v);
     zcall void_wrapper(v);
     return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
-        o + p + q + r + s + t + u + w + x + y;
+        o + p + q + r + s + t + u + w + x + y + z;
 }
 
 pub fn main() !void {
@@ -305,7 +317,7 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 308) return error.Want308,
+        .done => |value| if (value != 319) return error.Want319,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
