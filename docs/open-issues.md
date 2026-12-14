@@ -477,29 +477,38 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `55c6184e94d94ea5ad8310ce9259e29bb427b3e84a538311828896354c8cace0`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-13 cleanup body 普通 child body 化 + `zcall` 站点内联 payload 化）：
+指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-14 纯尾站点的指令区间判据 + 门的两处结构化）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
-`FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。`TagSets.body_host = body_container ∪ {z_call}`
-是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通 join），也继续是 suspend
-point 与 non-register。`InstView.childBodies` 解码 `z_call` 的 cleanup slot，`BodyTree` 在正常 walk
-中登记 `cleanup_body`，`InstLoc.singleBodyWindow` 统一读写，`EmissionOrder` 在站点后递归，
-`SuspensionGraph` 建 `z_call -> cleanup entry` 的真实 cancel edge，`Emitter.emitZCall` 在 guard 后
-splice。`SlotLoads` 只保留普通 proof/domain 与锚点，cleanup reader 走普通
-`groupByBody`/`preheaderFor`/merge；graph 的 `fillCutRows` 与 `closeResumeReachable` 从挂起点的
-全部 successor（不只 `resume_of`）播种，使站点前的定义与 cleanup reader 判 crossing。判据、取舍与
-每颗钉子的读数变化见 `docs/discussions/2026-12-13-cleanup-child-body.md`。
+`FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
+`AstGen.zTailIntervalIsBookkeeping`：站点与最终 `ret` 在 body 指令表中的位置之间只允许簿记，
+所以 `const r = zcall f(); observed = r; return r;` 这类常量别名不再被当成纯尾（它的 `ret`
+操作数与站点是同一个 ref，但区间里的 store 是 caller-authored 指令）。`TagSets.body_host =
+body_container ∪ {z_call}` 是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通
+join），也继续是 suspend point 与 non-register。`InstView.childBodies` 解码 `z_call` 的 cleanup
+slot，`BodyTree` 在正常 walk 中登记 `cleanup_body`，`InstLoc.singleBodyWindow` 统一读写，
+`EmissionOrder` 在站点后递归，`SuspensionGraph` 建 `z_call -> cleanup entry` 的真实 cancel edge，
+`Emitter.emitZCall` 在 guard 后 splice。`SlotLoads` 只保留普通 proof/domain 与锚点，cleanup
+reader 走普通 `groupByBody`/`preheaderFor`/merge；graph 的 `fillCutRows` 与
+`closeResumeReachable` 从挂起点的全部 successor（不只 `resume_of`）播种，使站点前的定义与
+cleanup reader 判 crossing。门的两处结构化：`body-containers` 要求 `TagSets.isSwitchTag` 是某个
+分支的**条件**且该分支展开臂（不再是文本命中），`tag-placement` 要求每个 tag 集都有唯一性钉子
+（`assertUnique` 或作为 `assertSubset` 的 subset）。判据、取舍与每颗钉子的读数变化见
+`docs/discussions/2026-12-13-cleanup-child-body.md` 与
+`docs/discussions/2026-12-08-zcall-site-inline.md`。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **822/822 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **825/825 PASS**；`./work/run-reject.sh` **150/150 REJECT**；
   `./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
-- 形状编译：`./work/run-shape.sh` **156/156 PASS**。
-- Release 定向：特性与六颗改形钉子在 `-OReleaseFast`／`-OReleaseSmall` 下各 **9/9 PASS**。
-- 本指纹未重取的面：全量帧字节（`ZIG_CO_NO_BATCH=1` 的 frame-bytes 汇总）、形状矩阵的
-  `frame_bytes`/`zfn_insts`/`zfn_blocks` 指标、`gates/sweep.sh`、`probe-zfn-debug.sh`、
-  `run-bug.sh`、放置仪器全量汇总，以及 `-OReleaseFast`／`-OReleaseSmall` 全量。形状/帧读数最近一次
-  在指纹 `d22e4eb5` 上测得（见 `perf-baseline.md`），不迁移为本指纹读数。
+- 形状编译：`./work/run-shape.sh` **156/156 PASS**；`shape-matrix.py metrics` 合计
+  **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
+- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+  ⇒ **24,787 B**（825 例语料／793 例有帧／1,485 帧；四组 19,732 ＋ padding 5,055；均帧 16.7 B）。
+- Release 全量：`-OReleaseFast` **822/822 PASS**、`-OReleaseSmall` **822/822 PASS**（三例
+  `mode-scope: safety-only` 被排除，total 变小不静默）。
+- 本指纹未重取的面：`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
+  `run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

@@ -56,20 +56,19 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,884 行） |
-| 上游侵入 | **+6,769 / −381** |
-| 新增总量 | 26,111 + 6,769 = **32,880 行** |
-| lowering 占比 | (60 + 25,884) / 32,880 = **78.9%** |
-| 改写强度 | 381 / (6,769 + 381) = **5.3%** |
+| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,505 行） |
+| 上游侵入 | **+6,943 / −407** |
+| 新增总量 | 25,732 + 6,943 = **32,675 行** |
+| lowering 占比 | (60 + 25,505) / 32,675 = **78.2%** |
+| 改写强度 | 407 / (6,943 + 407) = **5.5%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
-有删除的文件 **31** 个，删除总计 381 行；其余 **15** 个文件是**纯加法**。
+有删除的文件 **32** 个，删除总计 407 行；其余 **14** 个文件是**纯加法**。
 
-读数时点：2026-12-12，上游 pin `e4cbd752`，源码 HEAD `e26f0793`（本档提交前；`docs/` 不参与该 diff），树指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`。
-之后的 cleanup 普通 child body 与 `zcall` 站点内联 payload 改动没有重取逐文件计数；机制名按当前代码，
-计数仍是这个时点的读数。命令
+读数时点：2026-12-14，上游 pin `e4cbd752`，源码 HEAD `8aa3391e`（本档提交前；`docs/` 不参与该 diff），树指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`。
+命令
 （`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -84,12 +83,12 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 2. 按角色分组
 
-**A. 词法 / 语法 / ZIR（11 个，+1,159 / −62）** —— 语言面的定义（z 方言；两处非 z 差异的逐文件面在 §2A／§2B）
+**A. 词法 / 语法 / ZIR（11 个，+1,323 / −83）** —— 语言面的定义（z 方言；两处非 z 差异的逐文件面在 §2A／§2B）
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +662/−42 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 `call_ref`、站点 payload 的 `inline_candidate` 回填）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
-| `lib/std/zig/Zir.zig` | +277/−8 | `Tag u8→u16`；z 指令载荷；`ZCall`/`ZFieldCall` 的 `inline_candidate` 字段（cleanup range 同载荷）；`for_state`/`for_cond`/`for_capture` 与 `type_query` 两个 `pl_node` 家族 |
+| `lib/std/zig/AstGen.zig` | +813/−65 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 call ref 与 body 表位置、站点 payload 的 `inline_candidate` 回填、`zTailIntervalIsBookkeeping` 的站点→`ret` 区间检查）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
+| `lib/std/zig/Zir.zig` | +290/−6 | `Tag u8→u16`；z 指令载荷；`ZCall`/`ZFieldCall` 的 `inline_candidate` 字段（cleanup range 同载荷）；`for_state`/`for_cond`/`for_capture` 与 `type_query` 两个 `pl_node` 家族 |
 | `lib/std/zig/parser_test.zig` | +72/−0 | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 |
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与 z 原语注册 |
 | `lib/std/zig/AstRlAnnotate.zig` | +37/−1 | 高亮 |
@@ -100,18 +99,18 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/std.zig` | +5/−0 | `pub const co` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+4,206 / −121）**
+**B. 语义 / IR（12 个，+4,202 / −122）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/Sema.zig` | +2,847/−85 | zfn 的语义分析（最大的一块上游侵入）：zfn 契约（`getZContract`）与 UserRet、`zcall` 切块与 cleanup 范围、站点内联（站点 payload 的 `inline_candidate`、`z_inline_possible`/`z_inline`、`z_site_inlined`/`z_inline_user_ret`、`analyzeCall` 的 z inline 路径）、`@spawn`/`@resume`/`@cancel`/`@yield`/`@task`、任务头字段守卫、for 迭代器三 handler 与 `zfor`、类型查询值操作数；5 处 MOD 容纳 |
+| `src/Sema.zig` | +2,846/−86 | zfn 的语义分析（最大的一块上游侵入）：zfn 契约（`getZContract`）与 UserRet、`zcall` 切块与 cleanup 范围、站点内联（站点 payload 的 `inline_candidate`、`z_inline_possible`/`z_inline`、`z_site_inlined`/`z_inline_user_ret`、`analyzeCall` 的 z inline 路径）、`@spawn`/`@resume`/`@cancel`/`@yield`/`@task`、任务头字段守卫、for 迭代器三 handler 与 `zfor`、类型查询值操作数；5 处 MOD 容纳 |
 | `src/InternPool.zig` | +306/−11 | 函数类型/声明 IES 的 `is_zfn` 位、`func_return_override` 与 error union 的解耦（机器返回走 canonical 函数类型）、tuple 布局、`getFuncDeclIesMachineReturn` |
 | `src/Zcu.zig` | +298/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges` |
 | `src/Air.zig` | +396/−13 | `z_` tag 族与四类谓词（`isZFrontendTag`/`isZFnOnlyTag`/`isZInsertedTag`/`hasZTag`）；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷（z switch 的 case 表复用 `SwitchBr` 的 items/ranges/hint 编码）；`dbg_param_ptr`（用户参数的调试记录，非 z tag）；`SwitchBr.hintBagCount` |
 | `src/Air/print.zig` | +116/−2 | `z_` 指令（含 `z_switch_br` 的 case/else label）与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
 | `src/Air/types_resolved.zig` | +67/−0 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的类型解析 |
-| `src/Zcu/PerThread.zig` | +44/−2 | 体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` 迁入；legalize 是 pass 后唯一 AIR 重写的注释 |
+| `src/Zcu/PerThread.zig` | +41/−2 | 体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` 迁入；legalize 是 pass 后唯一 AIR 重写的注释 |
 | `src/Compilation/Config.zig` | +29/−0 | 强制 LLVM / LLD |
 | `src/Air/Legalize.zig` | +25/−2 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的合法化豁免；原位替换/追加子体的 z-dialect 注释（父列表顺序是 codegen follower 规则的前提） |
 | `src/Air/Liveness.zig` | +16/−0 | `z_` tag 与 `dbg_param_ptr` 的 `unreachable` |
@@ -135,14 +134,14 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 `dbg_param_ptr` 在后端只按既有调试记录同一路透传（非 LLVM 后端不必实现新语义），所以 C 组带 backstop 的各文件同时也带这一条；新增 tag 本身是 AIR 面差异，上游合并时按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
-**D. 驱动 / 构建 / 工具（7 个，+389 / −52）**
+**D. 驱动 / 构建 / 工具（7 个，+403 / −56）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
 | `CMakeLists.txt` | +125/−23 | 版本推导、编译单元、stage3 目标 |
 | `build.zig` | +83/−11 | 版本推导、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
-| `src/print_zir.zig` | +83/−0 | ZIR 打印（z 指令、for 三 tag、`type_query`） |
+| `src/print_zir.zig` | +97/−4 | ZIR 打印（z 指令、for 三 tag、`type_query`） |
 | `src/main.zig` | +16/−4 | `-fno-llvm` / `-fno-lld` 忽略 |
 | `lib/compiler/build_runner.zig` | +10/−6 | `zig build` 默认全量摘要（§4） |
 | `src/Compilation.zig` | +9/−8 | C/C++ 优化级别映射（§4） |

@@ -25,8 +25,8 @@
 
 | 问题 | 最近一次读数 | 水线与口径 |
 |---|---|---|
-| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7132／10590／3512** | 2026-12-12，`d22e4eb5`，156 例，Debug，`shape-matrix.py metrics`。相较低水线 `36f10d75` 的 7272／11682／4321，差值来自 `tail-return--*` 的站点内联（整层 body 不再成为独立 zfn）；其余形状未变 |
-| 全量 `tests/` 帧字节 | **24,421 B**（821 例语料／789 例有帧／1,464 帧，四组 19,457＋padding 4,964；均帧 16.7 B） | 2026-12-12，`d22e4eb5`，Debug，逐例 `--debug-log z_lowering`；`locals` 含内联后的 spill 槽。语料较 808 例多三个内联测试，不可与旧合计直接相减 |
+| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7132／10590／3512** | 2026-12-14，`04e66db1`，156 例，Debug，`shape-matrix.py metrics`。与上一水线 `d22e4eb5` 逐项相同：本轮改的是纯尾判据的位置半边（常量别名不再内联）与两处门，形状语料里没有该形状。较更早的 `36f10d75`（7272／11682／4321）差值来自 `tail-return--*` 的站点内联（整层 body 不再成为独立 zfn） |
+| 全量 `tests/` 帧字节 | **24,787 B**（825 例语料／793 例有帧／1,485 帧，四组 19,732＋padding 5,055；均帧 16.7 B） | 2026-12-14，`04e66db1`，Debug，逐例 `--debug-log z_lowering`；`locals` 含内联后的 spill 槽。较上一水线 `d22e4eb5`（24,421 B／821 例／1,464 帧）多 366 B。语料同时多四例（`zfn-inline*` 与 `zfn-pruned-*` 的钉子），且 cleanup body 普通化取消了 cleanup 内 alloc 的转发/预头一律拒绝（`locals` 组因此可动）；两项都不是同语料对照，**不可与旧合计直接相减** |
 | 每任务请求字节（头＋帧＋size-class） | **41.33／57.04（二次幂）／56.28（glibc）** | 2026-12-06，`36f10d75`，1,420 帧；头 `alloc_align` 已落地为 u16。与 2026-11-06 的 647 例口径不同，不能直接相减 |
 | 宽体 `zfn` 编译时间（仅这两个形状） | arms-400 **2.79／3.16 s**；seq-400 **2.82／2.88 s** | 2026-10-18，`1fc4a77b`；全新 cache、`-fno-emit-bin`，同形 ordinary 对照约 2.53 s |
 | 直接 `zcall` 的 caller 形状 | **AIR 57 条／513 B，优化前 IR 24 条** | 2026-11-08，`93edc616`，`tests/zcall-param-frame-transfer.zig`；修前快照见 §2.12／§2.20 |

@@ -497,8 +497,8 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 
 **这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
 值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
-`ret` 的操作数恰好也是这个 `as`，`inline_candidate` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
-写进 `call_ref_out`；`tests/zfn-inline.zig` 的 `coerced_site` 与门 `zcall-inline` 钉住
+`ret` 的操作数恰好也是这个 `as`，`inline_candidate` 被误置为真。`callExpr` 现在把 call 指令自身的 ref 与它在 body 指令表中的
+位置写进 `ZCallSite`；`tests/zfn-inline.zig` 的 `coerced_site` 与门 `zcall-inline` 钉住
 “identity `@as` 不内联”。
 
 同一钉子组还用 `add_zero`（`zcall leaf(v) + 0`）、`field_site`（`(zcall big_leaf(v)).a`）、
