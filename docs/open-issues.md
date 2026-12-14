@@ -182,6 +182,18 @@ spawn 首次驱动、`zcall` 首次驱动与 resume/cancel 共用同一形态，
 - `check-zfn-abi-attrs.py` 的尾部参数识别从“三参”改“四参”；`param-load` 与 `check-param-load.py` 计数
   口径同步。
 
+**LLVM 优化面验收（待实测，按 `conventions.md` §4.1 用 `-femit-llvm-ir` 读优化后模块）：**
+
+- 在 `-OReleaseFast`（及里程碑的 ReleaseSmall）下，共享 `params` 指针槽对应的非逃逸 alloca 与它的
+  store/load 被 mem2reg/SROA 物理消除：模块里不再出现该槽的 alloca 或对它的 load/store，setup 路径
+  的值折成 `&union`（或常量地址），resume 路径折成 `null` 实参；Debug 预优化 IR 里该槽仍在。
+- 该结论要由一条读优化面 IR 的钉子／门固定（形如 `check-param-load.py` 的 pre-opt 读者之外，另挂
+  优化面检查），并配一个含内联与不内联两个 callee 形状的用例：不内联时只有一个 call site、实参是
+  寄存器值；内联时 callee body 只有一份（单 call 点），不出现两份内联体。
+- 同时记录 setup 路径的 tuple 打包 store 与 callee entry 的字段 load 在优化面是否减少（例如内联后
+  被常量传播／SROA 消掉），作为“内存轴收益”的实际读数；若指针槽未被提升，先查是否引入了槽地址逃逸
+  （bitcast 后传 helper、把槽地址传进 call 等），不能直接改验收口径。
+
 **内部不变量审计：“lowered zfn 的 LLVM 机器签名”仍只有一个所有者。** 今天的假设是“隐藏三参，用户参数
 全被窄化掉”；新方案是“隐藏四参，用户参数仍全部不在机器原型里”。`Type.zAbiHiddenStart(is_zfn, count) =
 count - z_hidden_param_count` 的隐藏数量从 3 变 4，自身仍是唯一窄化点。约束：
