@@ -142,8 +142,8 @@ child frame 指针重新 load。
 
 入口取值由 `BodyPrologue.rewriteStorage` 完成：按 body 的 `.arg` 顺序走，第 k 个 user `.arg`
 （从 1 计）对应 `FrameLayout.param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamFieldPtr`
-生成 `%p = struct_field_ptr(frame, k)`，再按 reader 的执行位置发 `load`（prologue、reader 旁、
-容器 preheader 或 cleanup entry）。
+生成 `%p = struct_field_ptr(frame, k)`，再按 reader 的执行位置发 `load`（prologue、reader 旁或
+容器 preheader；cleanup body 的 reader 走同一套规则，cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 
 序言回退时 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
 指令做 `WritableWalker` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，

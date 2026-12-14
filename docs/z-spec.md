@@ -547,7 +547,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
   这个条件比“运行时确实有语言可见效果”更强、更保守：AstGen 不做效果分析或 DCE，不判断一段
   caller 代码是否真会被执行；它只用结构位置保证站点的 call tail 里没有 caller-authored 指令。
   `const r = zcall f(); observed = r; return r;` 的最终 `ret` 虽然解析到同一个 `zcall` ref，
-  中间仍有 caller-authored store，不满足本条；AstGen 必须检查这段指令区间，不能只比较 ref。
+  中间仍有 caller-authored store，不满足本条；AstGen 必须检查这段指令区间，不能只比较 ref
+  （实现：`AstGen.zTailIntervalIsBookkeeping`，区间取 body 指令表的位置，因此站点自己的实参
+  前缀不在其中，子 body 内的站点在块退栈后也不在其中）。
 - **类型与可行性（Sema）**：Sema 在 `zirZCall`／`zirZFieldCall` 读出 `inline_candidate`，`analyzeCall`
   再检查 callee 是 comptime 已知的直接调用（含方法语法；receiver 是普通实参）、不是 `noinline`、不是
   变参、callee 的 UserRet 不含推断错误集（包括显式拼写指向另一个函数的推断集），且 caller 自身没有

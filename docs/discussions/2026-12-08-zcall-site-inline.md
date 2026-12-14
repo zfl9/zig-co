@@ -263,8 +263,10 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 本节把“站点之后”限定为站点 done 路上的 **call tail**（同一 caller body 中站点之后到函数出口的
 caller 指令）；“caller-authored 指令”与“compiler-generated 指令”按 `glossary.md` 的定义区分。
 按判据，源码形状是结构条件，不是效果分析：区间里只要出现 caller-authored 指令就拒绝，即使它
-可能是死代码；这是比“运行时确实有语言可见效果”更强的充分条件。当前 const 别名缺口见
-`open-issues.md` 的最高优先级条。
+可能是死代码；这是比“运行时确实有语言可见效果”更强的充分条件。区间检查由 AstGen 的
+`zTailIntervalIsBookkeeping` 回答（站点与最终 `ret` 在 body 指令表中的位置之间只允许簿记），
+所以常量别名（`const r = zcall f(); observed = r; return r;`）不会被当成纯尾：它的 `ret`
+操作数与站点是同一个 ref，但区间里的 store 是 caller-authored 指令。
 
 **guard 在 cancel 时做什么。** 未内联时，callee 正常完成（函数返回 `.done`，不是 `.yielded`）后，
 站点的 guard 读 `task.canceling`；若为真，走 cancel 分支：有 cleanup 就先执行 cleanup body，然后直接

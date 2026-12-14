@@ -12,9 +12,9 @@ definition cost one load per reader. The placement rule now groups readers by wh
     iteration is unchanged;
   * a group whose readers all repeat inside one drive and share an enclosing cycle container moves
     the load to the container's preheader, which runs once per entry instead of once per iteration;
-  * readers inside a cancel cleanup share one load at the cleanup's entry when the definition
-    dominates the `z_call` site the body was cloned for: the cancel arm enters the body at most once
-    per task, so its arms and any loop it holds are served by that one load;
+  * a reader inside a cancel cleanup takes the same ordinary grouping: the cancel arm is a far-side
+    successor of the owning `z_call` in the suspension graph, so a definition before the site cannot
+    be hoisted into the cleanup, and two mutually exclusive cleanup arms keep one load each;
   * a reader inside an `if` arm and a reader it can reach (the join, or whatever follows the arm)
     share one load in front of that branch when some path reads the slot through both groups; two
     arms that each read once and reach nothing else keep one load each, because every path through
@@ -42,10 +42,10 @@ lines of their compile logs:
   * a value read in a loop-switch case whose other case holds a `zcall`: the call's continuation
     reaches the switch head through the dispatch, so the root proof keeps the load at the reader even
     though the anchor query passes. The case pins the root proof's independent work;
-  * a value read in both arms of an `if` inside a cancel cleanup: one load at the cleanup's entry
-    (the cancel guard's target block) serves both arms, while the ordinary return path keeps one load
-    per arm. The two arms cannot share a body-local anchor, so the entry is the only position that
-    turns two loads into one;
+  * a value read in both arms of an `if` inside a cancel cleanup: the arms are mutually exclusive, so
+    the ordinary branch merge keeps one load per arm, and the ordinary return path also keeps one
+    per arm (`(4,4)`). There is no cleanup-specific proof to pin; the shape pins that the cancel
+    edge reaches the cleanup without a hoist across the site;
   * a value read once inside an `if` arm and once after the join: one load in front of the branch,
     read from both sides of it. The branch is the latest anchor the arm body does not rule out, and
     the case pins the load's block to the one the branch's own terminator ends.
@@ -64,11 +64,11 @@ down before them, a body's instructions are contiguous, and a value's scope does
 That guard therefore has no corpus case of its own; the loop-body-definition case pins the same side
 of it (the definition inside the loop keeps its load inside the loop).
 
-The cleanup proof's refusals are unconstructible for the same kind of reason: a `defer` can only name
+The cleanup case's own refusal is unconstructible for the same kind of reason: a `defer` can only name
 instructions in scope that are lexically before it, so a definition inside an arm the site may skip
 has to escape through a `block` result, whose own instruction dominates the site; and a definition
-after the site cannot be named by a defer registered before it. The gate therefore pins the positive
-side (one entry load for the cleanup's arms) and the entry position, not a refusal case.
+after the site cannot be named by a defer registered before it. The gate therefore pins the ordinary
+result (`(4,4)`, `def_reader`) rather than a cleanup-specific refusal.
 
 Usage:
     python3 work/gates/check-register-value-load.py [run-dir]

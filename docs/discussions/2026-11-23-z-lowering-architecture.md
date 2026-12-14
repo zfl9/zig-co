@@ -554,7 +554,7 @@ promotion / spill / placement"五行就是这张表。
 - **不做**：判决。它执行 `SlotLayout` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
 - **牵动**：`param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
   放置之后，`maintenance.md` §1.2.8）。
-- **第一处**：`rewriteStorage` 的 doc（它列出四态放置：reader 旁 / cleanup entry / 容器 preheader / 序言）。
+- **第一处**：`rewriteStorage` 的 doc（它列出三态放置：reader 旁 / 容器 preheader / 序言；cleanup body 的 reader 走普通 body 规则，没有自己的锤点）。
 
 #### `Emitter.zig`（1148 行，4 pub）
 - **职责**：体走查（`emitBody`）＋ 每个 tag 的专属臂：`emitChildCall`（zcall 站点的完整相位）、
