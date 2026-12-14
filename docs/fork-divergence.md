@@ -57,15 +57,15 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 |---|---|
 | 修改的上游文件 | **46** |
 | 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,505 行） |
-| 上游侵入 | **+6,943 / −407** |
-| 新增总量 | 25,732 + 6,943 = **32,675 行** |
-| lowering 占比 | (60 + 25,505) / 32,675 = **78.2%** |
-| 改写强度 | 407 / (6,943 + 407) = **5.5%** |
+| 上游侵入 | **+6,965 / −412** |
+| 新增总量 | 25,732 + 6,965 = **32,697 行** |
+| lowering 占比 | (60 + 25,505) / 32,697 = **78.2%** |
+| 改写强度 | 412 / (6,965 + 412) = **5.6%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
-有删除的文件 **32** 个，删除总计 407 行；其余 **14** 个文件是**纯加法**。
+有删除的文件 **32** 个，删除总计 412 行；其余 **14** 个文件是**纯加法**。
 
 读数时点：2026-12-14，上游 pin `e4cbd752`，源码 HEAD `8aa3391e`（本档提交前；`docs/` 不参与该 diff），树指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`。
 命令
@@ -134,15 +134,15 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 `dbg_param_ptr` 在后端只按既有调试记录同一路透传（非 LLVM 后端不必实现新语义），所以 C 组带 backstop 的各文件同时也带这一条；新增 tag 本身是 AIR 面差异，上游合并时按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
-**D. 驱动 / 构建 / 工具（7 个，+403 / −56）**
+**D. 驱动 / 构建 / 工具（7 个，+425 / −61）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `CMakeLists.txt` | +125/−23 | 版本推导、编译单元、stage3 目标 |
+| `CMakeLists.txt` | +136/−24 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` 两个 cache 变量 |
 | `build.zig` | +83/−11 | 版本推导、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
 | `src/print_zir.zig` | +97/−4 | ZIR 打印（z 指令、for 三 tag、`type_query`） |
-| `src/main.zig` | +16/−4 | `-fno-llvm` / `-fno-lld` 忽略 |
+| `src/main.zig` | +27/−8 | `-fno-llvm` / `-fno-lld` 忽略；`-O1`/`-O2` 原样转发给 Clang；`log_level` 与分配器把 ReleaseSafe 划进开发档（stage3 就构建在这一档：`--debug-log` 的调用点不被 comptime 裁掉，且不用 `DebugAllocator`） |
 | `lib/compiler/build_runner.zig` | +10/−6 | `zig build` 默认全量摘要（§4） |
 | `src/Compilation.zig` | +9/−8 | C/C++ 优化级别映射（§4） |
 

@@ -477,8 +477,8 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-14 纯尾站点的指令区间判据 + 门的两处结构化 + cleanup 内 `alloc` 转发的钉子）：
+指纹 `a9fcd1f6a0553e86f824b62f84513da192e8d9b152cb0657d6aba93f276dd627`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-14 stage3 转 ReleaseSafe + 纯尾站点的指令区间判据 + 门的两处结构化 + cleanup 内 `alloc` 转发的钉子）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
 `FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
@@ -498,22 +498,35 @@ cleanup reader 判 crossing。门的两处结构化：`body-containers` 要求 `
 `docs/discussions/2026-12-13-cleanup-child-body.md` 与
 `docs/discussions/2026-12-08-zcall-site-inline.md`。
 
-- `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **826/826 PASS**；`./work/run-reject.sh` **150/150 REJECT**；
-  `./work/run-unit.sh` **158/158 PASS**。
-- 结构门：`./work/gates.sh` **pass=62 red=0 skip=0**（`zfn-debug-info` 按模式拆成正例与 strip 两门）。
-- 形状编译：`./work/run-shape.sh` **156/156 PASS**；`shape-matrix.py metrics` 合计
-  **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
-- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  ⇒ **24,787 B**（825 例语料／793 例有帧／1,485 帧；四组 19,732 ＋ padding 5,055；均帧 16.7 B）。
-- Release 全量：`-OReleaseFast` **822/822 PASS**、`-OReleaseSmall` **822/822 PASS**（三例
-  `mode-scope: safety-only` 被排除，total 变小不静默）。
 cleanup 体内的用户 `alloc` 走普通 `forwardAllocLoads`：单 store、两条以上直接 load、同一 segment
 的干净区间时，store 之后的第一条 load 存活并服务其余读；`defer` body 的两份副本（正常返回路径与
 cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两路上钉住 cleanup 读到的值，
 门 `alloc-load` 的 `copies` 列要求两份副本各自一条 load。跨站点的形状仍被 `anchorReachesInSegment`
 拒绝（store 在站点前、load 在 cleanup 里不在同一 segment）。
 
+- 编译器：`./work/build.sh --full` **BUILD OK**，stage3 **ReleaseSafe**（安全检查全开、panic 文本、
+  完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成
+  `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与
+  分配器把 ReleaseSafe 划到开发档）。全量 **13 分 18 秒**（stage3 自举 9 分钟）；改一个文件后的
+  增量 **9 分 15 秒**，同内容回退后 **17 秒**。切换前 Debug stage3 的增量为 5 分 12 秒：构建慢
+  约 1.8 倍，换来下面各项快 3–15 倍。旧编译器只留在 `work/tmp/` 做过 A/B，不入库。
+- 输出一致性：同一批用例由 Debug 版与 ReleaseSafe 版编译器各编一次，`-fstrip` 下整份产物逐字节
+  相同；带调试信息时 `.text` 与 pre-opt IR 逐字节相同（差异只有 DIFile 里编译器自身的 lib 路径
+  与 `builtin.zig` 的缓存 hash 目录）。
+- Debug 全量：`./work/run-tests.sh` **826/826 PASS**（34–42 s，两次读数）；`./work/run-reject.sh`
+  **150/150 REJECT**（13–14 s）；`./work/run-unit.sh` **158/158 PASS**（44–45 s，其中约 31 s 是
+  编译那个 Debug 测试模块）。
+- 结构门：`./work/gates.sh` **pass=62 red=0 skip=0**（109–111 s；`zfn-debug-info` 按模式拆成正例与
+  strip 两门，`mode-scope` 只留 release 判定，`glossary` 从 10.2 s 降到 2.4 s，`build-config` 新增
+  dev 选项与安全模式两条）。
+- 形状编译：`./work/run-shape.sh` **156/156 PASS**（48–50 s）；`shape-matrix.py metrics` 合计
+  **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
+- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+  （256–258 s）⇒ **24,808 B**（826 例语料／794 例有帧／1,487 帧；四组 19,747 ＋ padding 5,061；均帧
+  16.7 B）。较上一读数多 21 B，差额是 `cancel-cleanup-alloc-two-reads` 这一例（语料 +1）。
+- Release 全量：`-OReleaseFast` **823/823 PASS**（115–119 s）、`-OReleaseSmall` **823/823 PASS**
+  （49–52 s）
+  （三例 `mode-scope: safety-only` 被排除，total 变小不静默）。
 - 本指纹未重取的面：`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
   `run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 

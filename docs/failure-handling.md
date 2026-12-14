@@ -263,8 +263,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 钉住这两条（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。AIR 绊线
 （`AirChecks.assertLowered`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
-构建模式：`work/build.sh` 把 stage3 钉在 Debug（`-DZIG_STAGE3_OPTIMIZE=Debug`），因为 release
-编译器会把自己的 panic 变成无法归属的 SIGSEGV 并剥掉符号，崩了也不知道崩在哪。**被编译程序**的
+构建模式：`work/build.sh` 把 stage3 钉在 ReleaseSafe（`-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`）：
+安全检查、`std.debug.assert`、panic 文本与调试符号都在，崩溃仍是带 file:line 的栈，而编译器
+编译语料比 Debug 版快一个数量级。ReleaseFast/Small 才是不能用的一档——那里 `unreachable` 是
+真未定义行为，panic 变成无输出的 SIGSEGV 且被 strip。`work/build.sh` 另传
+`-DZIG_STAGE3_DEV_DIAGNOSTICS=on`，由 `CMakeLists.txt` 翻译成 `-Dlog -Ddebug-extensions`（两者的
+默认值只跟 Debug 走；单独设 optimize 不会隐式带上它们），`src/main.zig` 的 `log_level` 与分配器
+两项按 `builtin.mode` 的选择也把 ReleaseSafe 划到开发档；都只落在编译器自身。**被编译程序**的
 优化级别（`ZIG_CO_ZFLAGS=-OReleaseFast`）跟上面这些无关：pass 跑在编译器进程里，不在目标里。
 
 ## 诊断：哪些日志行必须保留

@@ -16,10 +16,21 @@
 #     configure time and read back verbatim by the incremental path, so a configured tree that
 #     says anything else would build a different compiler than the one this repository tests;
 #  3. `CMakeLists.txt` still declares that setting -- otherwise a configure from an older cache
-#     could produce the same wrong args while the tree looks correct.
+#     could produce the same wrong args while the tree looks correct;
+#  4. the configured stage3 carries the two dev options, `-Dlog` and `-Ddebug-extensions`. Both
+#     default to `optimize == .Debug` in `build.zig`, so any other optimize mode loses them
+#     silently: `--debug-log` would parse and print nothing, and the crash report and segfault
+#     handler would be gone, which is exactly the diagnostics this tree's build mode exists for.
+#     They are requested by name (`-DZIG_STAGE3_DEV_DIAGNOSTICS=on`, which `work/build.sh` passes)
+#     rather than implied by the optimize override, so a release build through the same path stays
+#     a release build;
+#  5. the configured stage3 does not select an unsafe optimize mode. ReleaseFast and ReleaseSmall
+#     turn the compiler's own `unreachable` into undefined behavior (a panic becomes a silent
+#     SIGSEGV) and strip the symbols a backtrace needs. Debug and ReleaseSafe are the two that
+#     keep the diagnostics, and ReleaseSafe is the documented default.
 #
-# `--build-dir` exists so the three checks can be pointed at mutated copies: a check whose
-# failing shape has never been seen is a check nobody can trust.
+# `--build-dir` exists so the checks can be pointed at mutated copies: a check whose failing
+# shape has never been seen is a check nobody can trust.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
@@ -92,6 +103,22 @@ if [ -f "$BUILD_DIR/build/stage3.args" ]; then
     else
         fail "build/stage3.args does not pin -Ddev=llvm_only; stage3 would be built with the wrong backend set"
     fi
+    # 4. The dev options that do not follow a non-Debug optimize mode.
+    for dev_option in -Dlog -Ddebug-extensions; do
+        if grep -qx -- "$dev_option" "$BUILD_DIR/build/stage3.args"; then
+            :
+        else
+            fail "build/stage3.args is missing $dev_option; the configured stage3 would drop --debug-log or the crash diagnostics"
+        fi
+    done
+    # 5. No optimize mode whose panics are undefined behavior.
+    while read -r arg; do
+        case "$arg" in
+            -Doptimize=ReleaseFast | -Doptimize=ReleaseSmall)
+                fail "build/stage3.args selects $arg; that mode turns the compiler's own panics into silent SIGSEGVs and strips the backtrace symbols"
+                ;;
+        esac
+    done <"$BUILD_DIR/build/stage3.args"
 fi
 
 # 3. The declaration the configure step reads is still there.
@@ -105,9 +132,18 @@ if grep -q 'ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV}' "$BUILD_DIR/CMakeLists.t
 else
     fail "CMakeLists.txt no longer passes ZIG_STAGE3_DEV_ENV into ZIG_BUILD_ARGS"
 fi
+# The knob that carries the request (check 4 reads the result; this one catches the source losing
+# it, which a stale configure would hide). It stays a request, not a consequence of the optimize
+# override: a ReleaseFast/Small stage3 built through this file does not inherit the dev options.
+if grep -q 'if(ZIG_STAGE3_DEV_DIAGNOSTICS)' "$BUILD_DIR/CMakeLists.txt" \
+    && grep -q 'ZIG_BUILD_ARGS -Dlog -Ddebug-extensions' "$BUILD_DIR/CMakeLists.txt"; then
+    :
+else
+    fail "CMakeLists.txt no longer turns ZIG_STAGE3_DEV_DIAGNOSTICS into -Dlog -Ddebug-extensions"
+fi
 
 if [ "$failures" -ne 0 ]; then
     echo "build config: FAIL ($failures problem(s))" >&2
     exit 1
 fi
-echo "build config: OK  stage3_dev=llvm_only mismatch=rejected"
+echo "build config: OK  stage3_dev=llvm_only mismatch=rejected dev_options=paired safe_mode=checked"

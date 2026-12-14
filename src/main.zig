@@ -46,9 +46,13 @@ pub const std_options: std.Options = .{
     .logFn = log,
     .enable_segfault_handler = false,
 
+    // ReleaseSafe carries the dev compiler here, and the count-line instruments read `log.debug`
+    // output. `std.log` drops a call site at comptime when its level exceeds this one, so a `.info`
+    // floor here would delete the lines before `--debug-log` (a runtime scope filter) could ever
+    // select them: the flag would parse and print nothing.
     .log_level = switch (builtin.mode) {
-        .Debug => .debug,
-        .ReleaseSafe, .ReleaseFast => .info,
+        .Debug, .ReleaseSafe => .debug,
+        .ReleaseFast => .info,
         .ReleaseSmall => .err,
     },
 };
@@ -179,9 +183,12 @@ pub fn main() anyerror!void {
             }
             break :gpa .{ std.heap.raw_c_allocator, false };
         }
+        // ReleaseSafe carries the dev compiler here, and DebugAllocator's per-allocation
+        // bookkeeping plus the `deinit` leak scan are paid by every compile. `-Ddebug-allocator`
+        // still selects it wherever a memory bug is being chased.
         break :gpa switch (builtin.mode) {
-            .Debug, .ReleaseSafe => .{ debug_allocator.allocator(), true },
-            .ReleaseFast, .ReleaseSmall => .{ std.heap.smp_allocator, false },
+            .Debug => .{ debug_allocator.allocator(), true },
+            .ReleaseSafe, .ReleaseFast, .ReleaseSmall => .{ std.heap.smp_allocator, false },
         };
     };
     defer if (is_debug) {

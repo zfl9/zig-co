@@ -36,9 +36,15 @@
 #   while kill -0 $(cat work/log/build.pid); do sleep 15; done
 #   (or poll the tail of work/log/build.log)
 #
-# stage3 is always Debug: a Release compiler turns its own panics into unreachable
-# (SIGSEGV, no output) and strips symbols, making crashes unreportable. zig2 stays
-# Release because it only drives the build.
+# stage3 is ReleaseSafe: the safe mode keeps every safety check, the panic text and the debug
+# info, so a crash is still a message with a stack trace, while the compiler runs its corpus
+# several times faster than a Debug one. ReleaseFast/ReleaseSmall stay out of reach exactly
+# because they turn the compiler's own panics into anonymous SIGSEGVs and drop the symbols.
+# The two diagnostics options that do not follow the mode (-Dlog for `--debug-log`, whose scope
+# filter the count-line instruments read, and -Ddebug-extensions for the crash report and segfault
+# handler) are requested here, at the layer that decides the profile, as
+# -DZIG_STAGE3_DEV_DIAGNOSTICS=on; CMakeLists.txt only carries the request into the build args.
+# zig2 stays Release because it only drives the build.
 #
 # No build arguments are passed: they are defined once in CMakeLists.txt,
 # which this script drives both ways (see the incremental branch).
@@ -303,7 +309,9 @@ if [ "$BUILD_MODE" = "full" ]; then
     mkdir -p "$CACHE_ROOT/build"
 
     # Mixed mode: CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
-    # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
+    # ZIG_STAGE3_OPTIMIZE=ReleaseSafe keeps the compiler we actually run checked and reportable;
+    # DEV_DIAGNOSTICS is the profile's other half (see the header). A build of any other optimize
+    # mode through this file gets exactly the options named here and nothing implicit.
     # ZIG_EXTRA_BUILD_ARGS deliberately carries no -j: it reaches the stage3 zig build, and
     # that is left to zig. Passed explicitly (from an env var, default empty) because it is
     # a CMake cache entry - simply omitting it would leave a stale value from an earlier
@@ -323,9 +331,10 @@ if [ "$BUILD_MODE" = "full" ]; then
         LLVM_DISCOVERY_ARGS="-DZIG_USE_LLVM_CONFIG=on"
         LLVM_DISCOVERY_DESC="llvm-config (shared dylib)"
     fi
-    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, ${LLVM_DISCOVERY_DESC}) ==="
+    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + ReleaseSafe stage3, shared LLVM, ${LLVM_DISCOVERY_DESC}) ==="
     cmake -B build -DCMAKE_PREFIX_PATH="$LLVM_PREFIX" -DCMAKE_BUILD_TYPE=Release \
-        -DZIG_STAGE3_OPTIMIZE=Debug ${CMAKE_TARGET_ARGS} \
+        -DZIG_STAGE3_OPTIMIZE=ReleaseSafe \
+        -DZIG_STAGE3_DEV_DIAGNOSTICS=on ${CMAKE_TARGET_ARGS} \
         -DZIG_SHARED_LLVM=on ${LLVM_DISCOVERY_ARGS} \
         -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}" \
         -DZIG_STAGE3_VERSION_METADATA="$SOURCE_FP"

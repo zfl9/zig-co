@@ -49,13 +49,13 @@ sudo apt install cmake gcc g++
 - **磁盘**：vhdx 动态增长；Debug 构建产物比 Release 翻倍（约 8–16GB），注意剩余空间。
 - **网络**：git push 需 SSH 到 GitHub；WSL2 的 NAT 网络一般直通，无需额外配置。
 
-## 2. 构建步骤（⚠️ 必须混合模式：zig2 Release + stage3 Debug）
+## 2. 构建步骤（⚠️ 必须混合模式：zig2 Release + stage3 ReleaseSafe）
 
 源码树就是仓库根，下面命令在根目录执行：
 
 ```bash
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm-20 \
-      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
+      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=ReleaseSafe \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64 \
       -DZIG_SHARED_LLVM=on -DZIG_USE_LLVM_CONFIG=on
 cmake --build build -j 8
@@ -65,17 +65,29 @@ cmake --build build -j 8
 > 上述手动步骤仅供查参数；**常规一律 `work/build.sh --full`**（它带上 gcc 版本自适应的
 > target 选择、缓存清理、ast 预检与自治日志）。
 
-**⚠️ 关键约束**：**不要用纯 Release / ReleaseFast 构建 stage3**——编译器自身
-panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删除调试符号（gdb 无法解析
-栈帧），崩溃时不提供可定位的信息。
-**必须 `-DZIG_STAGE3_OPTIMIZE=Debug`**（fork 的 CMakeLists 新增开关，自动不 strip），
-断言全开 + panic 消息 + 完整调试符号（gdb 可追栈）。
+**⚠️ 关键约束**：stage3 用 **ReleaseSafe**，不用 ReleaseFast / ReleaseSmall——后两者的
+`unreachable` 是真正的未定义行为，编译器自身的 panic 会变成无输出的 SIGSEGV，`-Dstrip` 还会
+删掉调试符号。ReleaseSafe 保留全部安全检查（整数溢出、边界、`unreachable`、`std.debug.assert`）、
+panic 文本与完整调试符号，崩溃仍是带 file:line 的栈（实测 SIGSEGV 打出符号化回溯）。
+优化打开后，编译器跑语料快一个数量级：本机 826 例矩阵 510s → 34s，62 门 177s → 109s
+（2026-12-14，§3 有构建时长的对照）。
+
+**两个 dev 选项必须显式传**：`-Dlog`（`--debug-log` 的 scope 过滤，计数仪器靠它取数）与
+`-Ddebug-extensions`（崩溃报告、段错误处理器、调试命令）。它们在 `build.zig` 里默认取
+`optimize == .Debug`，换模式就会静默消失。决策放在 `work/build.sh`（它传
+`-DZIG_STAGE3_DEV_DIAGNOSTICS=on`），`CMakeLists.txt` 只把这个请求翻译成参数：用 ReleaseFast/Small
+走同一条 override 路径时不会被动继承这两个选项。
+同理 `src/main.zig` 里两处按 `builtin.mode` 的选择跟随 fork 的开发档：`std.log` 的编译期级别
+把 ReleaseSafe 划进 `.debug`（否则 `log.debug` 调用点被裁掉，`--debug-log` 解析成功但一行不打印），
+分配器把 ReleaseSafe 划回 `smp_allocator`（`DebugAllocator` 的逐次分配簿记与退出时泄漏扫描
+由每次编译买单；`-Ddebug-allocator` 仍可强制）。这三处都只落在编译器自身，见 §2.2 末段。
 
 ### 选项说明
 
 | 选项 | 作用 | 备注 |
 |---|---|---|
-| `-DZIG_STAGE3_OPTIMIZE=Debug` | **stage3 Debug（必须）** | fork 新增 cache 变量，解耦 zig2/stage3 优化；设置后自动不 `-Dstrip` |
+| `-DZIG_STAGE3_OPTIMIZE=ReleaseSafe` | **stage3 ReleaseSafe（必须）** | fork 新增 cache 变量，解耦 zig2/stage3 优化；设置后自动不 `-Dstrip` |
+| `-DZIG_STAGE3_DEV_DIAGNOSTICS=on` | **开发档诊断（必须，`build.sh` 已传）** | 把 `-Dlog`（`--debug-log` 的 scope 过滤）与 `-Ddebug-extensions`（崩溃报告、段错误处理器、调试命令）加进 stage3 的构建参数；两者默认只跟 Debug 模式走 |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 Release（快） | zig2 只是 stage3 构建的驱动进程，必须快 |
 | `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低；**只对 llvm-config 发现路径生效** |
 | `-DZIG_USE_LLVM_CONFIG=on` | 用 `llvm-config` 发现 LLVM 库（而非 `find_package(llvm)` 的逐组件 `.a`） | 共享库独占的安装（如 Arch 的 LLVM 20 只提供 `libLLVM-20.so`）必须加，否则 configure 报一堆 `LLVM_LLVM*_LIB-NOTFOUND`；`build.sh` 已按是否存在逐组件 `.a` 自动探测 |
@@ -187,14 +199,20 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 
 | 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_STAGE3_OPTIMIZE` | 效果 |
 |---|---|---|---|
-| **日常开发 ★（混合）** | `Release` | `Debug` | zig2 Release（快）+ stage3 **Debug**（断言全开、panic 消息、调试符号） |
+| **日常开发 ★（混合）** | `Release` | `ReleaseSafe` | zig2 Release（快）+ stage3 **ReleaseSafe**（安全检查全开、panic 消息、调试符号、编译快） |
+| 追编译器自身缺陷 | `Release` | `Debug` | stage3 Debug：同一份源码逐行可单步；代价是编译语料慢一个数量级，只在需要时临时切换 |
 | 官方 CI 同款 | `Debug` | （默认） | 全 Debug，测试用；zig2 -O0 拖慢迭代 |
 | 发布/性能 | `Release` | （默认） | stage3 ReleaseFast + strip |
 
-**混合模式原理**：zig2 只是 stage3 构建的驱动进程，必须快（Release）；stage3 是调试对象，
-需要 Debug 的断言/栈回溯。官方 CMakeLists 把两者绑在 `CMAKE_BUILD_TYPE` 上，
-本项目 fork 新增 `ZIG_STAGE3_OPTIMIZE` cache 变量解耦（见 `CMakeLists.txt`）。设置后自动
-不追加 `-Dstrip`。
+**混合模式原理**：zig2 只是 stage3 构建的驱动进程，必须快（Release）；stage3 是我们实际运行、
+也是被测试的编译器本体，要的是"检查全开 + 崩溃可读 + 编译快"，ReleaseSafe 同时满足三点。
+官方 CMakeLists 把两者绑在 `CMAKE_BUILD_TYPE` 上，本项目 fork 新增 `ZIG_STAGE3_OPTIMIZE`
+cache 变量解耦（见 `CMakeLists.txt`）。设置后自动不追加 `-Dstrip`，并补齐两个默认只在 Debug
+打开的 dev 选项（`-Dlog`、`-Ddebug-extensions`）。
+
+**这些开关只影响编译器自己**：`log_level` 与分配器是编译器进程的运行时选择，与被编译程序的
+语义无关。同一份 `tests/` 用例由 Debug 版与 ReleaseSafe 版编译器各编一次，`-fstrip` 下产物
+逐字节相同，带调试信息时 `.text` 逐字节相同（差异只有 DIFile 里编译器自身的 lib 路径）。
 
 **Arch Linux 本地构建**：
 
@@ -203,7 +221,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 sudo pacman -S llvm20 clang20 lld20
 # zig 构建接入（显式 target：glibc 2.44 高于 zig 自带的 2.42，并避开 C23 符号）：
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
-      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
+      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=ReleaseSafe \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64 \
       -DZIG_SHARED_LLVM=on -DZIG_USE_LLVM_CONFIG=on
 cmake --build build -j6
@@ -238,8 +256,8 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 |---|---|
 | 磁盘：源码树 + build 目录 | 327MB + 约 4–8GB（Release）；Debug 翻倍 |
 | 内存峰值 | 约 6–8GB（8 线程）；LLD 链接 zig2 时单进程 2–4GB |
-| 全量时间 | zig2（C++ 桥）约 8 分钟；stage3（zig2 build 全量自举）**实测约 12 分钟**；**合计约 20 分钟** |
-| 增量时间 | 改 `src/*.zig` / `lib/std/zig/*.zig` 后运行 `work/build.sh`（增量路径），**约 2–5 分钟**（视改动范围） |
+| 全量时间 | 2026-12-14 实测 `build.sh --full`（ReleaseSafe stage3）**13 分 18 秒**，其中 stage3 自举 9 分钟；旧文档的 Debug 合计约 20 分钟 |
+| 增量时间 | 2026-12-14 实测（ReleaseSafe stage3）：改 `src/z_lowering/TagSets.zig` 一行注释后 `work/build.sh` **9 分 15 秒**；回退该改动再构建 **17 秒**（缓存命中，只重装产物）。Debug 编译器同机曾测 5 分 12 秒，即换档后构建慢约 1.8 倍，换取测试快 3–15 倍 |
 
 ## 4. 构建产物
 
@@ -256,7 +274,7 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改为不带空格的 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。**不要用它传 `-j`**：stage3 的并行度完全交给 zig（见 §2.1 的策略表），该变量只作透传通道。
 4. **LLVM 版本**：0.15.2 绑 major 20；实测 20.1.8 与官方 release 的 20.1.2 同系列、ABI 兼容，无需自编 LLVM。
 5. **Ubuntu 24.04 没有 llvm-20 官方包**（只有 llvm-18）——`apt install llvm-20-dev` 直接失败；必须 apt.llvm.org 的 `llvm.sh 20`（见 §1.1）。Ubuntu 隔离目录 `/usr/lib/llvm-20`（带横线）vs Arch `/usr/lib/llvm20`（无横线）——`work/build.sh` 已自动检测。
-6. **纯 Release 构建的 stage3**：无调试信息——编译器 panic 时不产生输出，gdb 无法解析符号，无法定位。**混合模式（`-DZIG_STAGE3_OPTIMIZE=Debug`）是唯一正确的开发构建**，见 §2。
+6. **ReleaseFast / ReleaseSmall 构建的 stage3**：`unreachable` 变成未定义行为（panic 变成无输出的 SIGSEGV），`-Dstrip` 又删掉调试符号，崩溃时无从定位。开发档固定 `-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`（检查与符号都在），见 §2；只追编译器自身缺陷时临时换 `Debug`。
 
 ## 6. 后台构建（本项目脚本，自治落盘）
 
