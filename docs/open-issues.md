@@ -127,6 +127,11 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
     tuple，不同 spawn 站点不复用。落实现有 emitter 的一处接线：zfn 的 emitter 只把 `layout.alloc_stack`
     里的 `.alloc` 铺进 emitted body，而 spawn 展开在 layout 发布之后；这个 pass 生成的 `.alloc` 必须被
     登记为栈局部（不能只插进 AIR 就指望被发射），普通函数的 body 则天然按普通 AIR 走。
+  - **两个 entry-zone 槽的边界：** `zcall` 传参面最多需要两个 per-drive 槽：共享 MachineParams
+    union（最大 tuple 的 size／align）与 `params` 指针槽（一个可空指针对齐的字）。它们只在至少一个
+    `zcall` 站点有非空 `machine_arg` tuple 时存在；没有这样的站点（无 `zcall`、或全部是空 tuple）
+    时两者都不建，`params` 恒传 null。若该 zfn 里还有 `@spawn` 站点，那些站点按上一条各自额外占一个
+    自持的栈 `.alloc`，与这两个 zcall 槽不复用。
 - **空 tuple：** 没有 `machine_arg`（全是 `frame_arg` 或没有 user params）时，first call 也传 `null`，
   不建 tuple、不建指针槽；`params` 两条路径都是 `null` 常量。
 - **resume／cancel：** `params` 恒传 `null`。不重跑 setup，续体只从 `task`／`frame`／`result` 与自己的帧
