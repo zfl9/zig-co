@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the cases that declare a mode scope, in both directions.
+"""Check the cases that declare a mode scope.
 
 `// mode-scope: safety-only` removes a case from a release matrix, because the runtime check it
 pins is compiled out there. The plan generator honors the directive; this gate keeps it honest.
@@ -11,14 +11,19 @@ silent skip list:
   * a marker somewhere nothing honors it, which reads as "this case is scoped" while every suite
     still compiles it.
 
-Every marked case is therefore compiled and run twice: Debug must PASS, and `-OReleaseFast` must
-report RUNFAIL -- it has to compile and fail at run time, not merely fail to build, since a release
-build of a valid Debug case that stops compiling is a compiler defect this gate must not absorb
-into a green verdict. Directives outside `tests/` are red because no other suite reads them.
+Every marked case is therefore compiled and run with `-OReleaseFast`, which must report RUNFAIL --
+it has to compile and fail at run time, not merely fail to build, since a release build of a valid
+Debug case that stops compiling is a compiler defect this gate must not absorb into a green
+verdict. Directives outside `tests/` are red because no other suite reads them.
+
+The Debug half is the corpus's, not this gate's: the directive excludes a case from release
+matrices only, so the default `run-tests` matrix compiles and runs every marked case and reports
+its verdict there. Compiling it here as well bought a second answer to a question already answered,
+at the price of a second suite per marked case.
 
 The engine is invoked through a one-row plan (`pins.run_pins(..., exact=True)`), so each case is
-selected exactly rather than through the keyword filter, markers are inert for these two runs, and
-each case is compiled on its own; `lib/pins.py` owns the private run root and the shared-cache
+selected exactly rather than through the keyword filter, markers are inert for the run, and each
+case is compiled on its own; `lib/pins.py` owns the private run root and the shared-cache
 environment.
 """
 
@@ -79,13 +84,6 @@ def main() -> int:
         return 0
 
     for case in marked:
-        debug = run_pins((case,), f"{RUN_ROOT}/debug", extra_flags="", exact=True)
-        debug_line = verdict_line(debug.output, case)
-        if debug.rc != 0 or not (debug_line or "").startswith("PASS "):
-            sys.exit(
-                f"mode-scope: {case} must PASS in Debug, but the run reported "
-                f"{debug_line or 'no verdict line'}"
-            )
         release = run_pins((case,), f"{RUN_ROOT}/release", extra_flags="-OReleaseFast", exact=True)
         release_line = verdict_line(release.output, case)
         if release.rc == 0 or not (release_line or "").startswith("RUNFAIL "):
@@ -95,7 +93,7 @@ def main() -> int:
                 "  the case now holds without safety checks, so the marker is stale: remove it "
                 "instead of excluding the case"
             )
-        print(f"mode-scope: {case} PASS Debug / RUNFAIL -OReleaseFast")
+        print(f"mode-scope: {case} RUNFAIL under -OReleaseFast")
     return 0
 
 
