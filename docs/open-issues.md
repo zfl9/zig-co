@@ -478,7 +478,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 ## 2. 当前水线（唯一基准）
 
 指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-14 纯尾站点的指令区间判据 + 门的两处结构化）：
+本水线（2026-12-14 纯尾站点的指令区间判据 + 门的两处结构化 + cleanup 内 `alloc` 转发的钉子）：
 `z_call`／`z_field_call` 的 payload 携带 `inline_candidate`；AstGen 在 `fnDeclInner` 收尾时把当前
 纯尾形状判决写进站点，Sema 在 `zirZCall`／`zirZFieldCall` 读出后叠加 callee/类型条件。没有
 `FnInfo` 的函数级 bit，也没有 Sema 的 body 级镜像。判据的**位置**半边是
@@ -499,7 +499,7 @@ cleanup reader 判 crossing。门的两处结构化：`body-containers` 要求 `
 `docs/discussions/2026-12-08-zcall-site-inline.md`。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **825/825 PASS**；`./work/run-reject.sh` **150/150 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **826/826 PASS**；`./work/run-reject.sh` **150/150 REJECT**；
   `./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**；`shape-matrix.py metrics` 合计
@@ -508,6 +508,12 @@ cleanup reader 判 crossing。门的两处结构化：`body-containers` 要求 `
   ⇒ **24,787 B**（825 例语料／793 例有帧／1,485 帧；四组 19,732 ＋ padding 5,055；均帧 16.7 B）。
 - Release 全量：`-OReleaseFast` **822/822 PASS**、`-OReleaseSmall` **822/822 PASS**（三例
   `mode-scope: safety-only` 被排除，total 变小不静默）。
+cleanup 体内的用户 `alloc` 走普通 `forwardAllocLoads`：单 store、两条以上直接 load、同一 segment
+的干净区间时，store 之后的第一条 load 存活并服务其余读；`defer` body 的两份副本（正常返回路径与
+cancel clone）各自判定，`tests/cancel-cleanup-alloc-two-reads.zig` 在两路上钉住 cleanup 读到的值，
+门 `alloc-load` 的 `copies` 列要求两份副本各自一条 load。跨站点的形状仍被 `anchorReachesInSegment`
+拒绝（store 在站点前、load 在 cleanup 里不在同一 segment）。
+
 - 本指纹未重取的面：`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
   `run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 

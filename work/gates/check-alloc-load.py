@@ -24,6 +24,12 @@ child body, `alloc-two-reads-store-before-loop` puts them in a loop with the sto
 `alloc-two-reads-store-in-loop` puts the store inside the loop body. The runtime assertions pass on
 either load count, which is why the IR is read at all.
 
+A body the emitter lays down twice owes the answer twice: `cancel-cleanup-alloc-two-reads` declares
+a local inside a `defer`, which the normal return path and the cancel clone each lower, so the
+module carries two copies of it. The row names how many copies it expects, and every copy has to
+carry the same load count and the same event; a rule that fires in one copy and refuses in the
+other is exactly the asymmetry this check exists to catch.
+
 
 Usage:
     python3 work/gates/check-alloc-load.py [run-dir]
@@ -43,15 +49,19 @@ from ir_facts import ALLOCA, BLOCK, LOAD, STORE, function_body, load_use_count  
 from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-alloc-load"
-# (case, surviving loads, stores, the shape the IR position must show, the placement line's counts)
+# (case, surviving loads, stores, the shape the IR position must show, the placement line's
+# counts, how many copies of the local the module carries)
 CASES = (
-    ("alloc-two-reads-same-segment", 1, 1, "shared", (1, 1, 0)),
-    ("alloc-two-reads-store-between", 2, 2, "store", (1, 1, 0)),
-    ("alloc-two-reads-call-between", 2, 1, "call", (1, 1, 0)),
-    ("alloc-two-reads-child-block", 1, 1, "shared", (2, 2, 0)),
-    ("alloc-two-reads-store-before-loop", 1, 1, "preheader", (3, 3, 0)),
-    ("alloc-two-reads-store-in-loop", 1, 1, "body", (3, 3, 0)),
-    ("alloc-two-reads-loop-call", 2, 1, "call", (3, 3, 0)),
+    ("alloc-two-reads-same-segment", 1, 1, "shared", (1, 1, 0), 1),
+    ("alloc-two-reads-store-between", 2, 2, "store", (1, 1, 0), 1),
+    ("alloc-two-reads-call-between", 2, 1, "call", (1, 1, 0), 1),
+    ("alloc-two-reads-child-block", 1, 1, "shared", (2, 2, 0), 1),
+    ("alloc-two-reads-store-before-loop", 1, 1, "preheader", (3, 3, 0), 1),
+    ("alloc-two-reads-store-in-loop", 1, 1, "body", (3, 3, 0), 1),
+    ("alloc-two-reads-loop-call", 2, 1, "call", (3, 3, 0), 1),
+    # The defer body is lowered twice (the normal path and the cancel clone), so the local
+    # under test exists twice; both copies take the same rule and each lays one load.
+    ("cancel-cleanup-alloc-two-reads", 1, 1, "shared", (3, 2, 1), 2),
 )
 PLACEMENT = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
 EVENT = re.compile(
@@ -157,12 +167,12 @@ def is_preheader(body: str, block: str) -> bool:
 
 def main(run_dir: str | None) -> int:
     if run_dir is None:
-        pins = run_pins(tuple(case for case, _, _, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins = run_pins(tuple(case for case, _, _, _, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run = pins
     else:
         run = Pins(run_dir=Path(run_dir), rc=0, output="")
-    for case, want_loads, want_stores, shape, placement_counts in CASES:
+    for case, want_loads, want_stores, shape, placement_counts, copies in CASES:
         ir_path = run.run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing pre-optimization module {ir_path}")
@@ -173,52 +183,59 @@ def main(run_dir: str | None) -> int:
         if body is None:
             sys.exit(f"missing worker symbol {case}.worker: the module or the case name changed")
         allocas, loads_by, stores_by = scan_accesses(body)
-        # The pins keep one alloca per store count: the local under test has one store (or two, for
-        # the overwritten pin), and its loads are what the forwarding changed. The loop counters and
-        # accumulators beside it carry more stores, so they cannot be mistaken for it.
+        # The store count isolates the local under test: it has one store (or two, for the
+        # overwritten pin), and its loads are what the forwarding changed. The loop counters and
+        # accumulators beside it carry more stores, so they cannot be mistaken for it. `copies`
+        # counts the identical copies a body lowered twice produces.
         candidates = [name for name in allocas if len(stores_by.get(name, [])) == want_stores]
-        if len(candidates) != 1:
+        if len(candidates) != copies:
             sys.exit(
-                f"{case}: expected one local alloca with {want_stores} stores, found {sorted(candidates)}"
+                f"{case}: expected {copies} local alloca(s) with {want_stores} stores, "
+                f"found {sorted(candidates)}"
             )
-        name = candidates[0]
-        loads = loads_by.get(name, [])
-        stores = stores_by[name]
-        if len(loads) != want_loads:
-            sys.exit(
-                f"{case}: the alloc {name} carries {len(loads)} loads; "
-                f"the {shape} shape must carry {want_loads}"
-            )
-        if want_loads == 1:
-            uses = load_use_count(body, body.splitlines()[loads[0][1]])
-            if uses != 2:
-                sys.exit(f"{case}: the surviving load {loads[0][0]} serves {uses} readers; the pin has two")
-            lines = body.splitlines()
-            block = block_of_line(lines, loads[0][1])
-            if shape == "preheader" and not is_preheader(body, block):
-                sys.exit(f"{case}: the load stands in block {block}, which is not a loop preheader")
-            if shape == "body" and is_preheader(body, block):
-                sys.exit(f"{case}: the load stands in block {block}, a loop preheader; the store is in the loop")
-        elif shape == "store":
-            first, second = loads[0][1], loads[1][1]
-            if not any(first < index < second for index in stores):
-                sys.exit(f"{case}: no store stands between the two loads")
-        elif shape == "call":
-            first, second = loads[0][1], loads[1][1]
-            lines = body.splitlines()
-            if not any(first < index < second and "call " in line and "tick" in line for index, line in enumerate(lines)):
-                sys.exit(f"{case}: no call stands between the two loads")
+        # Every copy owes the same answer: a body lowered twice must not take the rule in one copy
+        # and refuse it in the other.
+        lines = body.splitlines()
+        for name in sorted(candidates):
+            loads = loads_by.get(name, [])
+            stores = stores_by[name]
+            if len(loads) != want_loads:
+                sys.exit(
+                    f"{case}: the alloc {name} carries {len(loads)} loads; "
+                    f"the {shape} shape must carry {want_loads}"
+                )
+            if want_loads == 1:
+                uses = load_use_count(body, lines[loads[0][1]])
+                if uses != 2:
+                    sys.exit(
+                        f"{case}: the surviving load {loads[0][0]} of {name} serves {uses} readers; "
+                        f"the pin has two"
+                    )
+                block = block_of_line(lines, loads[0][1])
+                if shape == "preheader" and not is_preheader(body, block):
+                    sys.exit(f"{case}: the load stands in block {block}, which is not a loop preheader")
+                if shape == "body" and is_preheader(body, block):
+                    sys.exit(f"{case}: the load stands in block {block}, a loop preheader; the store is in the loop")
+            elif shape == "store":
+                first, second = loads[0][1], loads[1][1]
+                if not any(first < index < second for index in stores):
+                    sys.exit(f"{case}: no store stands between the two loads of {name}")
+            elif shape == "call":
+                first, second = loads[0][1], loads[1][1]
+                if not any(first < index < second and "call " in line and "tick" in line for index, line in enumerate(lines)):
+                    sys.exit(f"{case}: no call stands between the two loads of {name}")
         log_path = run.run_dir / f"t_{case}.c.log"
         if not log_path.is_file():
             sys.exit(f"missing compile log {log_path}")
         log_text = log_path.read_text(errors="replace")
         events = EVENT.findall(log_text)
         if want_loads == 1:
-            if len(events) != 1:
-                sys.exit(f"{case}: expected one alloc-load event, found {len(events)}")
-            readers, laid = (int(events[0][index]) for index in (3, 4))
-            if (readers, laid) != (2, 1):
-                sys.exit(f"{case}: alloc-load reported readers={readers} loads={laid}, expected 2/1")
+            if len(events) != copies:
+                sys.exit(f"{case}: expected {copies} alloc-load event(s), found {len(events)}")
+            for event in events:
+                readers, laid = (int(event[index]) for index in (3, 4))
+                if (readers, laid) != (2, 1):
+                    sys.exit(f"{case}: alloc-load reported readers={readers} loads={laid}, expected 2/1")
         elif events:
             sys.exit(f"{case}: alloc-load reported a forwarding that the IR kept: {events[0]}")
         placement = PLACEMENT.search(log_text)
