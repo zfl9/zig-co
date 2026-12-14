@@ -501,7 +501,7 @@ cleanup reader 判 crossing。门的两处结构化：`body-containers` 要求 `
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 全量：`./work/run-tests.sh` **826/826 PASS**；`./work/run-reject.sh` **150/150 REJECT**；
   `./work/run-unit.sh` **158/158 PASS**。
-- 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
+- 结构门：`./work/gates.sh` **pass=62 red=0 skip=0**（`zfn-debug-info` 按模式拆成正例与 strip 两门）。
 - 形状编译：`./work/run-shape.sh` **156/156 PASS**；`shape-matrix.py metrics` 合计
   **7132／10590／3512**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，与上一水线相同）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`

@@ -16,8 +16,12 @@ in a program's behaviour. It pins:
   * when a source record named `z_task`/`z_frame`/`z_result` is emitted, the whole hidden triplet
     receives the same `_` suffix, never a half-suffixed group;
   * a no-reader parameter (`basic-params-yield.counter`'s `limit`) is absent;
-  * Debug/ReleaseSafe/ReleaseFast all carry the records (the only switch is `mod.strip`);
-  * `-fstrip` and default ReleaseSmall carry no debug intrinsic or record at all.
+  * Debug/ReleaseSafe/ReleaseFast all carry the records (the only switch is `mod.strip`).
+
+The two modes that strip the records are the sibling gate
+`check-zfn-debug-info-strip.py`: they answer the opposite question about the same four cases, and
+splitting them lets the pool run both halves at once instead of one slot holding five suites.
+This gate's own cost is three mode passes, one per mode that keeps a record.
 
 Usage:
     python3 work/gates/check-zfn-debug-info.py
@@ -48,11 +52,6 @@ POSITIVE_MODES = (
     ("releasesafe", "-OReleaseSafe"),
     ("releasefast", "-OReleaseFast"),
 )
-NEGATIVE_MODES = (
-    ("fstrip", "-fstrip"),
-    ("releasesmall", "-OReleaseSmall"),
-)
-DEBUG_RECORD = re.compile(r"\bllvm\.dbg\.[A-Za-z_.]+|#dbg_[a-z_]+")
 DBG_CALL = re.compile(r"@llvm\.dbg\.(declare|value)\(metadata [^,]+, metadata !(\d+)")
 VAR = re.compile(r'^!(\d+) = !DILocalVariable\(name: "([^"]*)"(?:, arg: (\d+))?', re.M)
 
@@ -211,21 +210,6 @@ def check_positive(ir: str, case: str, mode: str) -> None:
     sys.exit(f"unpinned case {case}")
 
 
-def check_negative(ir: str, case: str, mode: str) -> None:
-    # The body check is deliberately per-zfn: a module may still hold debug info for an unrelated
-    # ordinary function, and the negative modes disable only the zfn's own records.
-    symbol = {
-        "zfn-debug-vars": "zfn-debug-vars.worker",
-        "catch-min": "catch-min.leaf",
-        "basic-params-yield": "basic-params-yield.counter",
-        "zfn-debug-shadow": "zfn-debug-shadow.shadowed",
-    }[case]
-    body = function_body(ir, symbol)
-    found = DEBUG_RECORD.findall(body)
-    if found:
-        sys.exit(f"{case} ({mode}): {symbol} still has debug records: {found[:3]}")
-
-
 def main() -> int:
     for mode, flag in POSITIVE_MODES:
         pins = run_pins(CASES, f"{RUN_ROOT}/{mode}", extra_flags=flag, extra_env={"ZIG_CO_IR": "pre"})
@@ -236,16 +220,6 @@ def main() -> int:
                 sys.exit(f"missing {path}: the engine kept no module for {case} ({mode})")
             check_positive(path.read_text(errors="replace"), case, mode)
         print(f"{mode}: user parameters/local records/hidden locals present")
-
-    for mode, flag in NEGATIVE_MODES:
-        pins = run_pins(CASES, f"{RUN_ROOT}/{mode}", extra_flags=flag, extra_env={"ZIG_CO_IR": "pre"})
-        pins.require_pass()
-        for case in CASES:
-            path = pins.run_dir / f"t_{case}.pre.ll"
-            if not path.is_file():
-                sys.exit(f"missing {path}: the engine kept no module for {case} ({mode})")
-            check_negative(path.read_text(errors="replace"), case, mode)
-        print(f"{mode}: no zfn debug record or intrinsic")
     return 0
 
 

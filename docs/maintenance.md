@@ -764,7 +764,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | `src/codegen/llvm.zig` | `airDbgParamPtr`、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
 | `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |
-| `work/gates/check-zfn-debug-info.py` | 三种正例与两种负例；参数/local/hidden、组后缀与 `z_task` 类型的断言 |
+| `work/gates/check-zfn-debug-info.py` | 三种正例；参数/local/hidden、组后缀与 `z_task` 类型的断言 |
+| `work/gates/check-zfn-debug-info-strip.py` | 两种去记录模式（`-fstrip`/ReleaseSmall）；pin 的 zfn 体内不得留 `llvm.dbg` 记录 |
 | `work/probe-zfn-debug.sh` | gdb 端到端名字与值 |
 | `tests/zfn-debug-vars.zig` | 参数、`var`、`const`、`@task()`、跨 yield 与普通函数对照 |
 | `tests/zfn-debug-shadow.zig` | 用户 `z_task` 冲突时整组 hidden 后缀与运行时值 |
@@ -772,7 +773,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 ### 2.4 验证
 
 `./work/build.sh`；`./work/run-tests.sh`（全量）、`run-reject`、`run-unit`；`gates.sh` 的 `zfn-debug-info`
-门（默认全量成员；单跑用 `python3 work/gates/check-zfn-debug-info.py`）；`./work/probe-zfn-debug.sh`
+与 `zfn-debug-info-strip` 两门（默认全量成员；单跑用 `python3 work/gates/check-zfn-debug-info.py`
+或 `python3 work/gates/check-zfn-debug-info-strip.py`）；`./work/probe-zfn-debug.sh`
 （需要 gdb）。放置门
 （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
 `value-container-load`、`alloc-load`）的读数必须不变；`zig fmt --check` 与 `work-tree` 干净。
