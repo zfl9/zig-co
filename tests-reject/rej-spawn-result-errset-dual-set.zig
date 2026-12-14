@@ -1,6 +1,6 @@
 // error: @spawn target must return Result 'error{A}!u32', found 'error{B}!u32'
 // Same payload, disjoint per-instance inferred sets ({A} vs {B}): the second spawn fails coercion.
-// Twin pins: each instance owns its own set through its own shadow (no cross-talk).
+// Two instances of one shape, each owning its own set through its own shadow (no cross-talk).
 const std = @import("std");
 pub const ZContext = struct {
     pub const Result = error{A}!u32;

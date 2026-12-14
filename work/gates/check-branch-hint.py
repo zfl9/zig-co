@@ -411,8 +411,9 @@ def main() -> int:
     hinted_wide_cold = switch_cold_markers("hinted_wide_switch", bodies["hinted_wide_switch"], groups)
 
     faults: list[str] = []
-    # Positive controls: the frontend still attaches the hints to the ordinary twins. Without these,
-    # a source form that no longer produces a hint would make the comparison below trivially true.
+    # Positive controls: the frontend still attaches the hints to the ordinary counterparts.
+    # Without these pairs, a source form that no longer produces a hint would make the comparison
+    # below trivially true.
     # `unlikely` on the true prong asks for weights {1, 2000}. The switch weights its `likely`
     # else prong at 2000 and its unhinted case at 1000, and both items of the hinted case at 1; the
     # range case is tested in the else block, and `unlikely` on it asks for {1, 2000} again.

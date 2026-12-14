@@ -2,8 +2,9 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // Real I/O inside a zfn with an inferred error set (`!void`, the natural spelling for fs
 // errors): the set resolves demand-driven, and the spawn Result agrees by coercion
-// (`anyerror` on top). Twin of tests/zfn-fs-write.zig (explicit `anyerror!void` spelling). The file
-// name is relative because the engine runs a case's binary inside that run's own log directory.
+// (`anyerror` on top). Counterpart of tests/zfn-fs-write.zig (explicit `anyerror!void` spelling).
+// The file name is relative because the engine runs a case's binary inside that run's own log
+// directory.
 
 pub const ZContext = struct {
     pub const Result = anyerror!void;
