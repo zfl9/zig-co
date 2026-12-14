@@ -33,7 +33,7 @@
 zfn name(params) T { body }
 ```
 - 语法 = 普通 fn + `zfn` 关键字标记；**签名与普通 fn 完全一致**（无隐参）
-- **类型只能经 `@TypeOf(f)` 取**：源码写 `zfn (params) T` 类型表达式是编译错。该类型带三个隐藏形参、
+- **类型只能经 `@TypeOf(f)` 取**：源码写 `zfn (params) T` 类型表达式是编译错。该类型带四个隐藏形参、
   返回 `DriveStatus`，写下的 `T` 不属于它，可写的拼写只有值自己的类型。
 - **zfn 是普通 fn 的超集**：普通代码（计算/控制流/普通 call/defer/err 处理）全支持
 - **UserRet 必须在 spawn 点可解析**：UserRet 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
@@ -225,13 +225,13 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
 - 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling`（只读；读全部合法，写禁见 §5.2）
-- `entry`：lowered zfn 入口（擦除签名）。源码类型恒为三参
-  `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`；开启 error tracing 时，机器原型在
-  最前面多一个 trace 指针（Debug 默认；`-fno-error-tracing` 与 ReleaseFast/Small 没有），两种形状
-  都由同一份源码生成。`@spawn` 写入、pass 侧 drive 读取，用户禁写；读放行只用于观察（例如比较
-  函数指针）。**`entry` 不是用户调用通道**：`t.entry(task, frame, result)` 即使能通过源码类型检查，
-  也绕过 drive 状态机、resume 协议与取消门卫，调用属 UB；编译器不为 pass/drive 之外的调用提供
-  任何保证。三参不是 ABI 错位：源码级 `@TypeOf` 只看见三个 z hidden，trace 是 `auto` 调用约定按
+- `entry`：lowered zfn 入口（擦除签名）。源码类型恒为四参
+  `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`；开启 error tracing 时，
+  机器原型在最前面多一个 trace 指针（Debug 默认；`-fno-error-tracing` 与 ReleaseFast/Small 没有），
+  两种形状都由同一份源码生成。`@spawn` 写入、pass 侧 drive 读取，用户禁写；读放行只用于观察（例如比较
+  函数指针）。**`entry` 不是用户调用通道**：`t.entry(task, frame, result, params)` 即使能通过源码
+  类型检查，也绕过 drive 状态机、resume 协议与取消门卫，调用属 UB；编译器不为 pass/drive 之外的调用
+  提供任何保证。四参不是 ABI 错位：源码级 `@TypeOf` 看见四个 z hidden，trace 是 `auto` 调用约定按
   构建配置补的前导参数（`zAbiHiddenStart` 只数 z hidden，不数 trace）。
 
 **分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
@@ -267,8 +267,8 @@ Frame(f) = {
                // **位宽自适应**：按最大地址（挂起点数）取 u8/u16/u32（见 §3.1）；首入 = 0；
                // @yield/调用结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `z_switch_br(pc)` 解码到 label（LLVM 层是 `switch`；无 blockaddress、无 indirectbr ✓）
-    params,    // user params 槽（**按需**：只给不止一个可能值的运行期参数，判据见 §3.1）
-               // 首入一次性 store
+    params,    // user params 槽（**按需**：只给 `frame` 档的多值运行期参数，判据见 §3.1）
+               // 首入一次性 store；`stack` 参数走 callee 的 per-drive 栈 tuple，`none` 不占槽
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
                // 局部同等对待 —— 值容器/block 结果、未得栈籍的 alloc 局部、调用结果、`@yield` 的
                // resume 值、以及跨挂起被 spill 的寄存器值。loop-switch 操作数不在本组：它只跨同一
@@ -327,11 +327,22 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
 `pc` 位宽自适应（按最大地址、即挂起点数，取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
-**`params` 的成员判据**：只给**声明运行期参数**里 `typeHasOnePossibleValue` 为 null 的那些，与 callee
-body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾三个隐藏参数
-（`comptime` 形参在实例化时已不在其中）。单值参数（`void`、`struct {}`、`[0]T`、单变体 `enum`／
-`union(enum)`，以及泛型实例或 `anytype` 绑定到这些类型时）**不占槽、不 store、不 load**，body 对它的
-引用直接绑定该类型的唯一值：零宽 store 在 LLVM 下不可表示，而按声明位置寻址槽会让它后面的参数整体错位。
+**参数的传递档位（`ParamPassing`）**：声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾四个隐藏
+参数（`comptime` 形参在实例化时已不在其中）。每个声明运行期参数按 `ParamPassing.decide` 分三档，
+表 `zcu.zfn_param_passing` 与 `zfn_frame_types` 同批发布，caller 与 callee 观察同一判决：
+
+- **`none`**：单值参数（`void`、`struct {}`、`[0]T`、单变体 `enum`／`union(enum)`，以及泛型实例或
+  `anytype` 绑定到这些类型时）。它没有 `.arg`、不占任何传递路径、不 store、不 load，body 对它的引用
+  直接绑定该类型的唯一值：零宽 store 在 LLVM 下不可表示，而按声明位置寻址槽会让它后面的参数整体错位。
+- **`frame`**：多值参数，且存在一个 emitted reader 与它的 `.arg` 之间有挂起点跨越（`SuspendCrossing`
+  不为 `none`；`unknown` 一律计入 crossing）。它占 `frame.params` 的一个槽；槽位游标只数 `frame`
+  成员，`stack` 与 `none` 不推进它。
+- **`stack`**：多值参数，且每个 emitted reader 与它的 `.arg` 之间都没有挂起点跨越（`SuspendCrossing.none`；
+  读在源码里写得早但被回边带到挂起之后的仍算 crossing）。它不占 `frame.params` 槽，首次驱动时按
+  声明序打包进 callee 发布的 `StackParams` tuple（只含 `stack` 参数，字段类型就是声明类型），经隐藏
+  第四参 `params` 传入；没有 reader 的多值参数也属于这一档，仍保留 tuple 字段并由 caller 填值。
+  同一 zfn 实例的 `StackParams` 类型由 `zcu.zfn_param_passing` 的 `stack_params_ty` 发布，没有
+  `stack` 参数时为 `.none`。
 
 **loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初始 store、每个
 `switch_dispatch` 的 store 与随后的 head load 都在同一个 drive 内（resume 的 entry dispatch 只进
@@ -346,8 +357,11 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 
 ### 4. Lowering 模型（lowering pass 核心）
 
-**zfn → lowered zfn**：`fn lowered(task: *@Task(), frame: *Frame(f), result: ?*T) enum{yielded, done}`
-- **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
+**zfn → lowered zfn**：`fn lowered(task: *@Task(), frame: *Frame(f), result: ?*T, params: ?*const anyopaque) enum{yielded, done}`
+- **恒 4 ABI 参数**（task, frame, result, params）；user params 不在签名
+- **`params`** 是 `?*const anyopaque`：首驱由 `@spawn` 或 `zcall` 的 caller 指向本次 drive 的
+  `StackParams` tuple（没有 `stack` 参数时为 `null`）；`@resume`／`@cancel` 以及 `zcall` 的续体路径
+  恒传 `null`（tuple 只在首驱、第一个挂起点之前有效，不跨挂起存活）
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
   内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）
@@ -374,13 +388,16 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 
 #### 4.1 隐藏参数的存储契约
 
-三个隐藏参数指向**同一块分配里的三个字节区间**，ABI 与优化器对它们的假设只落在这三块区间上：
+前三个隐藏参数（`task`、`frame`、`result`）指向**同一块分配里的三个字节区间**，ABI 与优化器对它们的
+假设只落在这三块区间上；第四个 `params` 不指向任务内存，它指向 caller 本次 drive 的栈上 tuple
+（见 §5.1／§5.2），可能为 `null`：
 
 | 参数 | 区间 | 谁写 | 谁读 |
 |---|---|---|---|
 | `task` | `[0, S)`，`S = @sizeOf(@Task())` 的头（分配基址） | spawn 头（`ctx`/`entry`/`alloc_align`/`alloc_size`/`state` tag/`canceling`）、drive（`state` tag、`.resuming` 载荷）、lowered body（`state` tag、`canceling`） | 驱动门卫、`@task()`、lowered body（`.resuming` 载荷） |
 | `frame` | 头之后 `alignForward(@sizeOf(@Task()), alloc_align)` 起的帧；`zcall` 下是 caller 帧的 `child` 槽 | lowered body 的槽（params/locals/child）、spawn 头的首入参数与 `pc` | 同左 |
 | `result` | root：`state.done` 的载荷；`zcall`：`callResultLocation` 解析出的结果位置（caller 的栈/帧槽、store 目的地、值容器槽或 loop-switch 槽） | callee 终态的一次投递 | 发起者（`t.state.done` 或 zcall 结果位置的读者） |
+| `params` | caller 本次 drive 的栈上 `StackParams` tuple（`zcall` 站点共享 entry-zone 存储；`@spawn` 站点自持普通栈 `.alloc`），不进帧、不进任务分配 | caller 首次驱动 setup | callee 的 `stack` 参数读者（只在其首个挂起点之前） |
 
 **两条不变量撑住“区间两两不相交”**（它们就是上表能成立的根据；`assertHiddenRegionsStayTyped` 在每个降低的
 body 上把这两条的 store 形状当内部不变量检查，违反即 `abortCompilation`：整 union store 的落点就是 `*State`，
@@ -393,9 +410,10 @@ body 上把这两条的 store 形状当内部不变量检查，违反即 `abortC
    store（`assertHiddenRegionsStayTyped` 的检查面）。字节级拷贝（`@memcpy` 过 `[*]u8`）不在检查面内：
    那种程序已经在运行时契约之外，类型层没有办法跟住洗过的指针。
 
-**参数属性**：类型擦除给三个参数留下 `align 1`，而后端把 pass 已经证明的事实重新声明上去——
+**参数属性**：类型擦除给前三个参数留下 `align 1`，而后端把 pass 已经证明的事实重新声明上去——
 `task` 取 `@alignOf(@Task())`／`@sizeOf(@Task())`，`frame` 取帧自身的对齐／字节数，`result` 取
 `@alignOf(UserRet)`／`@sizeOf(UserRet)`（无运行期位的结果传 null：不声明 `dereferenceable`）。
+`params` 不是隐藏内存区间，不声明 `align`／`dereferenceable`，也不声明 `noalias`。
 依据就是上面的区间表与 §2 的帧对齐不变式（分配基址对齐 `A ≥ max(@alignOf(@Task()), frame_align)`、
 帧偏移是 `A` 的整数倍、`child` 槽的对齐取候选最大值）；钉子见 `work/gates/check-zfn-abi-attrs.py`。
 
@@ -412,12 +430,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 重开判据：LLVM 给出能约束指针实参写区间的非 ABI 属性；或语料里出现没有任何跨根同字节访问、且必须靠别名承诺才能拿下的可测损失；
 `frame` 另需帧地址不再跨内存往返（自引用局部与取址逃逸被移除，或被逐 body 证明不发生）。
 
-**反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
-（`*anyopaque`／`*anyopaque`／`?*anyopaque`），`calling_convention` 仍是 `auto`；`comptime` 形参在
-实例化后已不在参数表里。error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，
-不出现在 `@TypeOf`/`@typeInfo` 的参数表里。zfn 本身不是可用的调用通道：普通调用、`@call` 与函数
-指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、不能
-误用。按参数个数生成代码的 comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）。
+**反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接四个无名隐藏参数
+（`*anyopaque`／`*anyopaque`／`?*anyopaque`／`?*const anyopaque`），`calling_convention` 仍是 `auto`；
+`comptime` 形参在实例化后已不在参数表里。error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置
+补的机器参数，不出现在 `@TypeOf`/`@typeInfo` 的参数表里。zfn 本身不是可用的调用通道：普通调用、`@call`
+与函数指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、
+不能误用。按参数个数生成代码的 comptime 助手要把这四个位置算进去（`AstGen.z_hidden_param_count`）。
 
 ### 5. 生命周期闭环
 
@@ -435,8 +453,11 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
      （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
      值必须先落在头上，hook 才拿得到它的地址 ✓。**头在 `@spawn` 返回前已构造完** ✓
-4. **store args → frame.params 槽**（一次性；只存占槽参数，判据见 §3.1）
-5. **立即 call root zfn 的 lowered zfn**（无 arg，不需要 .resuming）
+4. **传递用户参数**（一次性，判据见 §3.1）：`frame` 参数 store 进 `frame.params` 槽；`stack` 参数
+   打包进该 spawn 站点自持的栈上 `StackParams` tuple（普通栈 `.alloc`，不复用宿主的 zcall 槽），
+   把 tuple 指针擦成 `?*const anyopaque` 作为第四实参；没有 `stack` 参数时第四实参是 typed null。
+   无 `stack` 参数时不建 tuple、不建任何槽。
+5. **立即 call root zfn 的 lowered zfn**（四参 `(task, root_frame, result, params)`，无 arg，不需要 .resuming）
 6. lowered zfn 返回：
    - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）
    - `.done` → 设 state tag = .done（payload 已由 callee 经 result 指针写入
@@ -461,7 +482,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
   指针；**两者均返回 `void`**、**均允许在零尺寸 ctx 上声明**（`less is more`）、
   **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`）、**panic = 进程终止**。
   Sema 严格校验：非泛型、无 `comptime` 形参、返回 `void`、形参类型精确匹配、**不得声明为 `zfn`**
-  （钩子被 pass 直接调用，而 `zfn` 的机器签名会追加三个隐藏形参、返回 `DriveStatus`）。
+  （钩子被 pass 直接调用，而 `zfn` 的机器签名会追加四个隐藏形参、返回 `DriveStatus`）。
 - **命名分工（已裁决）**：`init` **不改名** —— 它承担**构造**语义（自引用构造的唯一通道），
   与 `on_xxx` 系列的**可选通知钩子**有根本区别；钩子家族统一 `on_` 前缀，构造钩子不入会。
 - **覆盖**：**一切进入终态的路径都调用钩子** —— `@spawn` 首次驱动、`@resume`、`@cancel`，
@@ -492,9 +513,18 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 #### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（entry label 的逻辑地址；整数零，caller 直接写；
    **首入一次性**——恢复点标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
-2. **store args → children.c{k}.params 槽**（首入一次性；只存占槽参数，见 §3.1；参数不可变——args 表达式求值一次；
-   z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
-3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递，单值参数除外（见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）：
+2. **传递用户参数**（首入一次性；见 §3.1；参数不可变——args 表达式求值一次；z_task 侧为每次重传
+   （调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）：`frame` 参数 store 进
+   `children.c{k}.params` 槽；`stack` 参数打包进 caller entry-zone 的共享 `StackParams` 存储槽
+   （所有 zcall 站点非空 tuple 的 `abiSize` 与 `abiAlignment` **分别取最大**；站点数不改变槽数），
+   把指针存进一个共享的 `params` 指针槽。没有 `stack` 参数的站点不碰这两个槽，第四实参直接是
+   typed null；整个 zfn 没有非空 `stack` 站点时两个入口区槽都不存在。
+3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒四参
+   `(task, frame, result, params)`；user args 只经 `frame.params` 与 `params` tuple 传递，单值参数除外
+   （见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）。每个站点只发**一条** `.call`：setup 路径把
+   tuple 指针写进共享指针槽后跳到 merge label；resume 续体路径把 `null` 写进同一槽后落入 merge label，
+   merge 处 load 一次指针槽并只发一次 call 与一次 DriveStatus 比较。因此 resume 的第四个实参恒为
+   `null`（`stack` 参数的读者全部在首驱第一个挂起点之前，tuple 无需跨挂起存活）：
    - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，

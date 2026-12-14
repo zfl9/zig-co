@@ -1091,8 +1091,9 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
 /// prologue built; a source `const` names a constant, the storage behind its load, a spill slot a
 /// real reader forced, or an emitted value in the same segment. A record without such a home is
 /// dropped and counted, because naming a value the body cannot keep would reach the backend as a
-/// dangling reference. The hidden triple is exposed as three named locals over values the prologue
-/// already laid down; it does not become a formal parameter.
+/// dangling reference. The hidden quadruple's task/frame/result are exposed as three named locals
+/// over values the prologue already laid down; `params` carries no debug record, and none of them
+/// becomes a formal parameter.
 pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
     try self.emitParamDebugRecords();
     for (self.emission_order.order.items) |inst| {

@@ -95,7 +95,7 @@ def param_name(part: str) -> str | None:
 def lowered_zfns(ir: str) -> dict[str, tuple[str, str]]:
     """The lowered zfn bodies, keyed by symbol, with the frame parameter's SSA name.
 
-    The hidden triple is the last three `ptr` parameters: task, frame, result (an `auto`-cc
+    The hidden quadruple is the last four `ptr` parameters: task, frame, result, params (an `auto`-cc
     signature adds an error-trace pointer in front). The dispatch switch with an `unreachable`
     default distinguishes the lowered body from an ordinary pointer-taking function.
     """
@@ -103,9 +103,9 @@ def lowered_zfns(ir: str) -> dict[str, tuple[str, str]]:
     for match in DEFINE.finditer(ir):
         symbol, params = match.group(1), match.group(2)
         parts = split_params(params)
-        if len(parts) not in (3, 4) or not all(part.startswith("ptr") for part in parts):
+        if len(parts) not in (4, 5) or not all(part.startswith("ptr") for part in parts):
             continue
-        frame = param_name(parts[-2])
+        frame = param_name(parts[-3])
         if frame is None:
             continue
         end = ir.find(BODY_END, match.end())

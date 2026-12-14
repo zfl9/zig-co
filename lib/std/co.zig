@@ -92,11 +92,11 @@ pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeAr
         ctx: Context,
         /// Erased address of the lowered root zfn (reserved). `@spawn` writes it and the
         /// drive reads it, so the task carries its own identity. The source signature has
-        /// three erased parameters; a build with error tracing prepends one at the
-        /// calling convention. Reading the field is allowed (for example, comparing
-        /// function pointers); calling through it bypasses the drive state machine and
-        /// the cancel guard, so it is undefined behaviour.
-        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus,
+        /// four erased parameters (task, frame, result, params); a build with error tracing
+        /// prepends one at the calling convention. Reading the field is allowed (for example,
+        /// comparing function pointers); calling through it bypasses the drive state machine
+        /// and the cancel guard, so it is undefined behaviour.
+        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus,
         /// Allocation alignment (reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold
         /// just the task pointer, so a drive derives the frame start as

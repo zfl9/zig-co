@@ -579,7 +579,7 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 }
 
 /// Cut one zcall site into four pieces: first-drive setup (child frame, pc zero, parameters),
-/// the continuation label the resume edge enters, the three-pointer call and its status test,
+/// the continuation label the resume edge enters, the four-pointer call and its status test,
 /// and the cancel guard on the done side. The callee writes the call result at the location
 /// `callResultLocation` resolved, so this side never loads it; a result with no bits is handed
 /// a null pointer.
@@ -649,14 +649,15 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     else
         null;
     const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt_anyopaque_ref;
-    // The call carries the ABI's three pointers, not the callee's user parameters: the setup
-    // above wrote those into the child frame and the callee's prologue reads them back. Naming
-    // the task head's `entry` type states that in the AIR -- it is the same erased function
-    // pointer `@spawn` stores and the drive calls through, and the type the backend already
-    // lowers a zfn prototype to. The cast has to sit after the label: the resume edge enters
-    // there, so a value defined on the first-drive path does not dominate it, while the callee
-    // reference is an interned constant. With opaque pointers the cast folds away, so the LLVM
-    // call is unchanged.
+    // The call carries the ABI's four pointers, not the callee's user parameters: the setup
+    // above wrote those into the child frame and the callee's prologue reads them back. The
+    // fourth argument is the typed null stack-parameter tuple pointer; the stack path fills it
+    // from the shared entry-zone slot. Naming the task head's `entry` type states the signature
+    // in the AIR -- it is the same erased function pointer `@spawn` stores and the drive calls
+    // through, and the type the backend already lowers a zfn prototype to. The cast has to sit
+    // after the label: the resume edge enters there, so a value defined on the first-drive path
+    // does not dominate it, while the callee reference is an interned constant. With opaque
+    // pointers the cast folds away, so the LLVM call is unchanged.
     const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
     const erased_callee = try self.writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
@@ -666,6 +667,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         self.task_arg_ref,
         child_arg.toRef(),
         result_arg,
+        self.base_refs.null_opt_const_anyopaque_ref,
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
     const suspend_ordinal = self.plan.suspend_ordinal_of.get(z_inst) orelse

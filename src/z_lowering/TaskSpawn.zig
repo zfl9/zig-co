@@ -220,7 +220,7 @@ const SpawnSite = struct {
         // wrapper z instruction; its callee and user arguments are the site's argument table.
         const inner_call_inst = first_call.toIndexAllowNone() orelse
             return spawnRefusal(sink, "first-call-ref-not-an-index", null);
-        // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
+        // inner .call: callee + user args (trailing hidden slots backfilled later).
         if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal(sink, "first-call-not-a-call", null);
         const inner_call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
         const arg_count: usize = inner_call.args.len;
@@ -528,12 +528,14 @@ fn expandSpawnOne(
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
     // body position is reused below, so the call still runs after every argument store and before
     // the state branch; the entry bitcast comes from the head, which keeps the call direct. The
-    // argument list is the ABI's triple (task, root frame, result); `TaskHead.resolve` proves the
-    // cardinality against the entry signature.
+    // argument list is the ABI's quadruple (task, root frame, result, params); this site has no
+    // stack tuple yet, so `params` is the typed null. `TaskHead.resolve` proves the cardinality
+    // against the entry signature.
     const erased_call_inst = try writer.appendCall(head.entry_val_inst.toRef(), &.{
         head.task_inst.toRef(),
         frame.erased_ptr.toRef(),
         result_ref,
+        try TaskHead.nullParamsRef(pt),
     });
     // First-call state branch, inserted after the erased first call; the drive result is read in place.
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br

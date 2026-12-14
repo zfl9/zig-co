@@ -132,11 +132,11 @@ const ZFnScope = struct {
     /// compiler bookkeeping (see `zTailIntervalIsBookkeeping`).
     final_ret_pos: ?usize = null,
 };
-/// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result).
+/// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result/params).
 /// This is the single definition for the whole compiler: AstGen produces these parameters,
 /// so it owns the count, and Sema.zig / z_lowering.zig / codegen/llvm.zig read it from here.
 /// Untyped comptime_int so no site needs a cast.
-pub const z_hidden_param_count = 3;
+pub const z_hidden_param_count = 4;
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));
@@ -1353,7 +1353,7 @@ fn fnProtoExpr(
         return astgen.failTok(some, "function type cannot have a name", .{});
     }
 
-    // z-dialect: a zfn's type carries the hidden task/frame/result tail and returns DriveStatus,
+    // z-dialect: a zfn's type carries the hidden task/frame/result/params tail and returns DriveStatus,
     // while the written return type is the user signature that only the declaration registers. A
     // written `zfn (u32) u32` would therefore denote a third type: neither what its text says nor
     // what a zfn value has. The only spelling of the real type is `@TypeOf(f)`.
@@ -4497,14 +4497,18 @@ fn fnDeclInner(
     if (is_zfn and is_var_args) {
         return astgen.failTok(fn_proto.ast.fn_token, "zfn cannot be variadic", .{});
     }
-    // z-dialect: append unnamed hidden parameters to the zfn tail (zfn ABI: task/frame/result).
-    // The types are layout-independent (*anyopaque/?*anyopaque); Sema interprets by position and
-    // the pass fills in the real values.
+    // z-dialect: append unnamed hidden parameters to the zfn tail (zfn ABI:
+    // task/frame/result/params). The types are layout-independent erased pointers
+    // (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque); Sema interprets by position and
+    // the pass fills in the real values. The fourth parameter carries the optional StackParams
+    // tuple and is null when the callee has no stack-passed parameter.
     // Unnamed .empty (no scope registration, same as `_`: enters the ZIR stream but not param_insts).
     if (is_zfn) {
         for (0..z_hidden_param_count) |i| {
-            // The last one is result: ?*anyopaque; the rest are *anyopaque.
-            const is_optional = i == z_hidden_param_count - 1;
+            // Task and frame are mutable *anyopaque; result and params are optional, and params
+            // is const because the callee only reads its tuple.
+            const is_optional = i >= 2;
+            const is_const = i == 3;
             var hidden_gz = decl_gz.makeSubBlock(scope);
             defer hidden_gz.unstack();
             const anyopaque_ref: Zir.Inst.Ref = .anyopaque_type;
@@ -4522,7 +4526,7 @@ fn fnDeclInner(
                 .ptr_type = .{
                     .flags = .{
                         .is_allowzero = false,
-                        .is_mutable = true,
+                        .is_mutable = !is_const,
                         .is_volatile = false,
                         .has_sentinel = false,
                         .has_align = false,

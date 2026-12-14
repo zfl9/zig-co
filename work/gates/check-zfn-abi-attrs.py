@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check that a lowered zfn states the true alignment and extent of its hidden parameters.
 
-A lowered zfn takes exactly the hidden triple `(task, frame, result)`, and all three are erased to
-`*anyopaque`/`?*anyopaque` so that one prototype serves every zfn and the task head can name its own
-entry. The erasure costs the alignment: `addByValParamAttrs` can only claim `align 1` for `anyopaque`.
+A lowered zfn takes exactly the hidden quadruple `(task, frame, result, params)`. The first three are
+erased to `*anyopaque`/`?*anyopaque` so that one prototype serves every zfn and the task head can
+name its own entry; the fourth is `?*const anyopaque` for the optional stack tuple. The erasure
+costs the alignment: `addByValParamAttrs` can only claim `align 1` for `anyopaque`.
 That claim is true, so nothing breaks, but it is weaker than what the pass proved, and the transforms
 that must *derive* an alignment without a typed access of their own (widened vector accesses,
 memcpy-style moves, object-size queries) lose the fact. The backend therefore restates each region's
@@ -11,7 +12,7 @@ own alignment and extent from the types the pass registered (the head, the frame
 Nothing else can see this: the program still runs and every frame still reports the same bytes.
 
 This gate reads the pre-optimization IR of the `zcall-chain-result` case and requires, for every
-lowered zfn (a function whose parameter list is the hidden triple, plus the optional trace pointer):
+lowered zfn (a function whose parameter list is the hidden quadruple, plus the optional trace pointer):
   * every hidden parameter carries an `align`;
   * the head's alignment is greater than the erased `1` (the fact is restated, not copied from
     `*anyopaque`), its extent exists, is a multiple of the alignment, and the `(align, extent)` pair
@@ -20,7 +21,9 @@ lowered zfn (a function whose parameter list is the hidden triple, plus the opti
   * the frame's extent exists and is a multiple of its alignment (a one-byte frame legitimately keeps
     `align 1`, so the extent is the frame's signal);
   * the result parameter carries an extent unless the zfn returns no runtime bits, where the extent
-    must be absent (the caller passes a null pointer there).
+    must be absent (the caller passes a null pointer there);
+  * the fourth hidden parameter (`params`) is a caller stack tuple pointer, not one of the three
+    task-memory regions, so it carries no restated `dereferenceable` extent.
 
 Blind spots, by construction:
   * it watches one case, so a hidden-parameter shape only another program reaches is not covered;
@@ -53,16 +56,17 @@ IR_PATH = LOG_ROOT / "gate-zfn-abi-attrs" / "ir.ll"
 # The case's no-result control: a `void`-returning zfn receives a null result pointer, so claiming an
 # extent for it would be a false promise.
 VOID_ZFN = "yield_leaf"
-# A lowered zfn carries the hidden triple, and error tracing prepends one trace pointer to an
-# `auto`-cc signature, so a definition measured here is one whose parameter list is three or four
+# A lowered zfn carries the hidden quadruple, and error tracing prepends one trace pointer to an
+# `auto`-cc signature, so a definition measured here is one whose parameter list is four or five
 # erased pointers. Ordinary functions of the same module have other shapes (the case's `main` takes the
 # trace pointer alone).
 DEFINE = re.compile(r"^define [^\n]*@([A-Za-z_0-9.$-]+)\(([^\n]*)\)[^\n]*\{$", re.M)
 ALIGN = re.compile(r"\balign (\d+)\b")
 DEREF = re.compile(r"\bdereferenceable\((\d+)\)")
-TASK_POS = -3
-FRAME_POS = -2
-RESULT_POS = -1
+TASK_POS = -4
+FRAME_POS = -3
+RESULT_POS = -2
+PARAMS_POS = -1
 
 
 def lowered_zfns(ir: str) -> dict[str, list[str]]:
@@ -73,7 +77,7 @@ def lowered_zfns(ir: str) -> dict[str, list[str]]:
         if not symbol.startswith(CASE + "."):
             continue
         parts = [part.strip() for part in params.split(", ") if part.strip()]
-        if len(parts) not in (3, 4) or not all(part.startswith("ptr") for part in parts):
+        if len(parts) not in (4, 5) or not all(part.startswith("ptr") for part in parts):
             continue
         found[symbol.split(".", 1)[1]] = parts
     return found
@@ -132,6 +136,10 @@ def main() -> int:
                 heads[name] = (align_value, extent)
             if role == "result":
                 saw_occupying_result = True
+        params_param = params[len(params) + PARAMS_POS]
+        if DEREF.search(params_param) is not None:
+            faults.append(f"{name}: the params parameter claims a region extent: {params_param}")
+        readings.append(f"params={'extent!' if DEREF.search(params_param) else 'no-extent'}")
         print(f"{name}: {' '.join(readings)}")
 
     # One head type governs one compilation, so every zfn in the case must read the same pair; a

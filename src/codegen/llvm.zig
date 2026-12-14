@@ -1282,11 +1282,11 @@ pub const Object = struct {
         var args: std.ArrayListUnmanaged(Builder.Value) = .empty;
         defer args.deinit(gpa);
 
-        // z-dialect: the hidden task/frame/result parameters are the last three, and their erased
-        // types cannot carry the alignment and extent the pass proved for the regions they address.
-        // This loop is the only place that knows the zig-parameter-to-LLVM-argument mapping, so the
-        // three argument indexes are collected here and restated after the loop
-        // (`addZfnHiddenParamAttrs`).
+        // z-dialect: the hidden task/frame/result/params parameters are the last four, and the
+        // erased types of the first three cannot carry the alignment and extent the pass proved
+        // for the regions they address. This loop is the only place that knows the
+        // zig-parameter-to-LLVM-argument mapping, so all four argument indexes are collected here
+        // and the first three are restated after the loop (`addZfnHiddenParamAttrs`).
         var z_hidden_llvm_args: [std.zig.AstGen.z_hidden_param_count]u32 =
             .{0} ** std.zig.AstGen.z_hidden_param_count;
         var z_hidden_arg_count: u32 = 0;
@@ -2700,9 +2700,10 @@ pub const Object = struct {
                 }
 
                 // z-dialect: a zfn's DWARF subroutine type is its source signature -- the user
-                // parameters -- not the machine prototype's trailing (task, frame, result) triple.
-                // The triple is exposed as named locals, never formal parameters. Ordinary
-                // functions lower every parameter here (hidden_start is their full count).
+                // parameters -- not the machine prototype's trailing hidden quadruple
+                // (task, frame, result, params). Those are exposed as named locals, never formal
+                // parameters. Ordinary functions lower every parameter here (hidden_start is
+                // their full count).
                 const hidden_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
                 const first_param: usize = if (fn_info.is_zfn) 0 else hidden_start;
                 const last_param: usize = if (fn_info.is_zfn) hidden_start else fn_info.param_types.len;
@@ -4526,8 +4527,8 @@ pub const Object = struct {
 
     /// z-dialect: restate the hidden parameters' true alignment and extent.
     ///
-    /// The three hidden parameters address three byte ranges of one allocation: the task head, the
-    /// frame (trailing the head, or inlined into a caller's frame child slot), and the result slot
+    /// The first three hidden parameters address three byte ranges of one allocation: the task head,
+    /// the frame (trailing the head, or inlined into a caller's frame child slot), and the result slot
     /// (the head's `.done` payload at the root, a caller slot under `zcall`). Their types are erased to
     /// `*anyopaque`/`?*anyopaque` so one prototype serves every zfn and the head can name its own
     /// entry, which leaves `align 1` on the parameter -- an under-claim rather than a false one: every
@@ -4537,6 +4538,10 @@ pub const Object = struct {
     /// already proved are stated here: the frame's own alignment and size, the head's, and the user
     /// result's. `addByValParamAttrs` has claimed `align 1` for the erased type already, so the claim
     /// is replaced instead of being added to (two `align` entries on one parameter are invalid IR).
+    ///
+    /// The fourth hidden parameter (`params`) does not address a task-memory region: it points at a
+    /// caller stack tuple that lives only for the first drive and may be null, so it receives no
+    /// `align`/`dereferenceable` restatement here.
     ///
     /// None of this is `noalias`: the ranges are disjoint as *accesses*, not as objects. The caller
     /// reads a result back through the head (`.done`) and through its own frame (a `zcall` result
@@ -4553,7 +4558,7 @@ pub const Object = struct {
     ) Allocator.Error!void {
         const zcu = pt.zcu;
         const abi = zcu.zHiddenAbiTypesOf(func_index) orelse return;
-        const regions = [std.zig.AstGen.z_hidden_param_count]struct { llvm_arg: u32, ty: Type }{
+        const regions = [3]struct { llvm_arg: u32, ty: Type }{
             .{ .llvm_arg = llvm_args[0], .ty = Type.fromInterned(abi.task_ty) },
             .{ .llvm_arg = llvm_args[1], .ty = Type.fromInterned(abi.frame_ty) },
             .{ .llvm_arg = llvm_args[2], .ty = Type.fromInterned(abi.user_ret_ty) },
@@ -4566,7 +4571,7 @@ pub const Object = struct {
             // through it, so there is no extent to claim (its alignment is the truth `void` gives,
             // `align 1`). `dereferenceable` would be false on a null, so only an occupying result gets
             // one.
-            if (region_pos == std.zig.AstGen.z_hidden_param_count - 1 and
+            if (region_pos == regions.len - 1 and
                 !region.ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
             // The extent is a promise about the caller's allocation; the head carries a `u32` size and
             // a frame past 4 GiB is already refused at spawn, so a value that cannot be stated here is
@@ -7679,7 +7684,7 @@ pub const FuncGen = struct {
         const operand = try self.resolveInst(pl_op.operand);
         const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
         const ptr_ty = self.typeOf(pl_op.operand);
-        // A record the prologue synthesizes (the hidden triple) has no preceding `dbg_stmt`, so
+        // A record the prologue synthesizes (the hidden parameter locals) has no preceding `dbg_stmt`, so
         // the location would be empty and LLVM rejects the intrinsic. Source records still use the
         // statement line; only the empty location falls back to the function entry.
         const old_location = self.wip.debug_location;
@@ -10204,7 +10209,7 @@ pub const FuncGen = struct {
         // narrowed); give undef (z lowering already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
-        // A z function always hides three trailing params (AstGen appends them and an extern
+        // A z function always hides four trailing params (AstGen appends them and an extern
         // zfn is rejected in the frontend), so the boundary cannot underflow; the helper
         // asserts that where it is relied on, and 0 for an ordinary function keeps every
         // ordinary argument a real one.
@@ -10232,11 +10237,11 @@ pub const FuncGen = struct {
         // llvm does not support debug info for naked function arguments
         if (self.is_naked) return arg_val;
 
-        // z-dialect: the hidden triple (task/frame/result) is ABI plumbing, and AstGen appends it
-        // with an empty name, so a DILocalVariable built for it names nothing a debugger can show.
-        // What the variable costs is a Debug-mode home: `alloca` plus the store that fills it, both
-        // in the entry block, so every drive pays them again (a resume re-enters through the pc
-        // dispatch, which the entry block dominates); the other modes pass the value to
+        // z-dialect: the hidden quadruple (task/frame/result/params) is ABI plumbing, and AstGen
+        // appends it with an empty name, so a DILocalVariable built for it names nothing a debugger
+        // can show. What the variable costs is a Debug-mode home: `alloca` plus the store that fills
+        // it, both in the entry block, so every drive pays them again (a resume re-enters through
+        // the pc dispatch, which the entry block dominates); the other modes pass the value to
         // `dbg.value` and it is still nameless. So the hidden parameters carry no debug variable at
         // all. The parameter value itself is unaffected, and the machine prototype stays stated by
         // the zfn arm of `lowerDebugType`. Named user parameters keep their debug info as before.

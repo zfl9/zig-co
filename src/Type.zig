@@ -2438,9 +2438,10 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
 }
 
 /// z-dialect: index where the zfn ABI's hidden tail starts, for an argument list of `count`
-/// entries. AstGen appends `z_hidden_param_count` trailing params to a zfn and the callee reads
-/// the leading user params from the frame (z lowering), so lowering starts at the tail and the
-/// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`
+/// entries. AstGen appends `z_hidden_param_count` trailing params to a zfn and the callee receives
+/// the leading user params through frame slots or its stack tuple (z lowering), so lowering starts
+/// at the tail and the leading user args get no ABI slot; an ordinary function has no tail and
+/// starts at 0. `count`
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
 /// AIR arguments are lowered: both measure the same leading run. Every site that lowers a zfn
 /// argument list takes the boundary from here, so the subtraction has one definition.

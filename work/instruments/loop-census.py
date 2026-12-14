@@ -142,14 +142,14 @@ def lowered_zfns(ir: str, require_dispatch: bool) -> dict[str, tuple[set[str], s
     """Bodies of the functions the lowering emitted, keyed by symbol.
 
     `require_dispatch` demands the dispatch switch (a module straight out of the pass has it); on an
-    optimized module the switch is folded away, so the erased ABI triple is the only signal left.
+    optimized module the switch is folded away, so the erased ABI quadruple is the only signal left.
     """
     found: dict[str, tuple[set[str], str]] = {}
     for match in DEFINE.finditer(ir):
         symbol, params = match.group(1), match.group(2)
         parts = split_params(params)
-        # The erased ABI triple, plus the optional error-trace pointer of an `auto`-cc signature.
-        if len(parts) not in (3, 4) or not all(part.startswith("ptr") for part in parts):
+        # The erased ABI quadruple, plus the optional error-trace pointer of an `auto`-cc signature.
+        if len(parts) not in (4, 5) or not all(part.startswith("ptr") for part in parts):
             continue
         end = ir.find(BODY_END, match.end())
         if end < 0:

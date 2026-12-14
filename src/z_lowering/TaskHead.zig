@@ -32,16 +32,16 @@ state_tag_ty: Type,
 result_ty: Type,
 entry_ty: Type,
 
-/// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
-/// AstGen so the compiler's copies cannot drift.
+/// z-dialect hidden parameter count (task/frame/result/params), read from the producer's
+/// definition in AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// A zfn body's parameters in the order the ABI lays them down: the user's own first, then the
-/// three hidden ones -- task (the allocation base, shared by every frame in the call chain), frame,
-/// and result. The record belongs with the ABI it describes: `BodyPipeline` builds and validates
-/// the split, and the prologue consumes it.
+/// four hidden ones -- task (the allocation base, shared by every frame in the call chain), frame,
+/// result, and params (the optional stack-passed tuple pointer). The record belongs with the ABI it
+/// describes: `BodyPipeline` builds and validates the split, and the prologue consumes it.
 /// `deinit` releases `user_param_insts`: the hidden indices carry no allocation, so a caller may
 /// register the release before the split assigns them.
 pub const ZFnParams = struct {
@@ -49,6 +49,7 @@ pub const ZFnParams = struct {
     task: Air.Inst.Index,
     frame: Air.Inst.Index,
     result: Air.Inst.Index,
+    params: Air.Inst.Index,
 
     pub fn deinit(self: *ZFnParams, gpa: std.mem.Allocator) void {
         self.user_param_insts.deinit(gpa);
@@ -266,23 +267,26 @@ pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
     if (entry_ty.zigTypeTag(zcu) != .pointer) {
         abortCompilation("Task head field 'entry' is not a pointer", .{});
     }
-    // The entry signature is the zfn ABI: the drive calls through it with exactly three
-    // erased arguments (task, frame, result), and the spawn writes the field with a bitcast,
-    // which accepts any function pointer type. So the parameters are proved here or nowhere.
-    // This is the source signature; a build with error tracing prepends a trace pointer at the
-    // calling convention, so the machine form can have four. The field must stay three params
+    // The entry signature is the zfn ABI: the drive calls through it with exactly four
+    // erased arguments (task, frame, result, params), and the spawn writes the field with a
+    // bitcast, which accepts any function pointer type. So the parameters are proved here or
+    // nowhere. This is the source signature; a build with error tracing prepends a trace pointer at
+    // the calling convention, so the machine form can have five. The field must stay four params
     // in source because one type has to cover both build configurations.
     const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
         abortCompilation("Task head field 'entry' does not point at a function", .{});
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+    const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+    const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
     const entry_params = entry_fn_ty.param_types.get(ip);
-    if (entry_params.len != 3 or
+    if (entry_params.len != 4 or
         entry_params[0] != anyopaque_ptr_ty.toIntern() or
         entry_params[1] != anyopaque_ptr_ty.toIntern() or
-        entry_params[2] != opt_anyopaque_ty.toIntern())
+        entry_params[2] != opt_anyopaque_ty.toIntern() or
+        entry_params[3] != opt_const_anyopaque_ty.toIntern())
     {
-        abortCompilation("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
+        abortCompilation("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque)", .{});
     }
     // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
     // before any zfn declaration rewrote its return type, and the drive refuses that case by
@@ -316,10 +320,15 @@ pub const BaseRefs = struct {
     opt_anyopaque_ty: Type,
     opt_anyopaque_ty_ref: Air.Inst.Ref,
     null_opt_anyopaque_ref: Air.Inst.Ref,
+    opt_const_anyopaque_ty: Type,
+    opt_const_anyopaque_ty_ref: Air.Inst.Ref,
+    null_opt_const_anyopaque_ref: Air.Inst.Ref,
 
     pub fn derive(pt: Zcu.PerThread, drive_status_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+        const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+        const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
             .pc_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, pc_ty)).toIntern()),
@@ -330,6 +339,9 @@ pub const BaseRefs = struct {
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
             .anyopaque_ptr_ty = anyopaque_ptr_ty,
             .opt_anyopaque_ty = opt_anyopaque_ty,
+            .opt_const_anyopaque_ty = opt_const_anyopaque_ty,
+            .opt_const_anyopaque_ty_ref = Air.internedToRef(opt_const_anyopaque_ty.toIntern()),
+            .null_opt_const_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern()),
         };
     }
 };
@@ -427,6 +439,15 @@ pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
 pub fn publishedTaskType(zcu: *Zcu) ?Type {
     const task_ty = zcu.zTaskType() orelse return null;
     return Type.fromInterned(task_ty);
+}
+
+/// The typed null `?*const anyopaque` a four-parameter zfn call passes when the callee has no
+/// stack-passed tuple. Kept here so spawn, drive and the lowering emitter share one spelling of
+/// the hidden `params` argument type; the value is an interned constant and needs no instruction.
+pub fn nullParamsRef(pt: Zcu.PerThread) Zcu.SemaError!Air.Inst.Ref {
+    const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+    const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
+    return Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern());
 }
 
 /// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive

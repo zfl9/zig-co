@@ -152,7 +152,7 @@ pub fn compileDeliveryPlace(
         // its `alloc` is the first drive's stack address.
         .alloc => if (alloc_frame.contains(dest_inst)) DeliveryRoot{ .local = dest_inst } else null,
         // A parameter is a leaf either way: a user parameter's value is frame storage the call setup
-        // wrote, and the hidden triple are real drive arguments. Which of the two it is decides how
+        // wrote, and the hidden quadruple are real drive arguments. Which of the two it is decides how
         // the step is replayed, not whether the place has a leaf.
         .arg => if (paramSlotField(user_param_insts, dest_inst)) |field|
             DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } }
@@ -163,7 +163,7 @@ pub fn compileDeliveryPlace(
 }
 
 /// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
-/// prefix: the hidden triple follows its own ABI order and has no frame slot. Both the place leaf and
+/// prefix: the hidden quadruple follows its own ABI order and has no frame slot. Both the place leaf and
 /// the store-delivery admission ask through here, so the field a delivery derives cannot drift from
 /// the one the call setup wrote.
 pub fn paramSlotField(user_param_insts: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {

@@ -125,12 +125,12 @@ def check_function(ir: str, name: str) -> list[str]:
     """Check one caller's pc store placement; return the failure lines."""
     symbol = f"{CASE}.{name}"
     params = define_params(ir, symbol)
-    if len(params) not in (3, 4):
+    if len(params) not in (4, 5):
         sys.exit(
-            f"{symbol} takes {len(params)} parameters, expected the hidden triple "
+            f"{symbol} takes {len(params)} parameters, expected the hidden quadruple "
             "(plus an optional trace pointer)"
         )
-    frame = params[-2]
+    frame = params[-3]
     body = function_body(ir, symbol)
     lines, blocks, block_of = split_blocks(body)
     faults: list[str] = []

@@ -1019,8 +1019,8 @@ const ForIterator = struct {
     /// iterator slot the loop copied a value operand into.
     iterator_ptr: Air.Inst.Ref,
     next_fn: Air.Inst.Ref,
-    /// The callee's declared function type: for a zfn this includes the hidden task/frame/result
-    /// tail, which the condition site backfills with typed undefs.
+    /// The callee's declared function type: for a zfn this includes the hidden
+    /// task/frame/result/params tail, which the condition site backfills with typed undefs.
     next_fn_ty: Type,
     /// Holds the `?T` that `next` returned in the condition, so `for_capture`
     /// can unwrap it without calling `next` a second time.
@@ -4786,8 +4786,8 @@ fn analyzeForIteratorNext(
     iterator_ty: Type,
     /// z-dialect: the loop form. `zirForState` already required it to agree with the callee
     /// (a zfn for `zfor`, an ordinary function otherwise), so this selects how the signature is
-    /// read: a zfn's declared type carries the hidden task/frame/result tail, and its user return
-    /// type lives in the z table instead of the machine return type.
+    /// read: a zfn's declared type carries the hidden task/frame/result/params tail, and its user
+    /// return type lives in the z table instead of the machine return type.
     is_zfor: bool,
 ) CompileError!ForIteratorNext {
     const pt = sema.pt;
@@ -4839,7 +4839,7 @@ fn analyzeForIteratorNext(
             return sema.failWithGenericForIteratorNext(block, src, decl_src);
         }
     }
-    // A zfn's declared type ends in the hidden task/frame/result parameters the call site
+    // A zfn's declared type ends in the hidden task/frame/result/params parameters the call site
     // backfills, so its user parameters stop before that tail; `next` takes exactly one (the
     // receiver) in either form.
     const declared_param_count: u32 = @intCast(func_ty_info.param_types.len);
@@ -4999,8 +4999,8 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
         .by_pointer => it.iterator_ptr,
     };
     if (it.is_zfor) {
-        // The zfn signature ends in the hidden task/frame/result parameters; the pass backfills
-        // their values, so the site only has to satisfy the parameter list with typed undefs.
+        // The zfn signature ends in the hidden task/frame/result/params parameters; the pass
+        // backfills their values, so the site only has to satisfy the parameter list with typed undefs.
         const func_ty_info = zcu.typeToFunc(it.next_fn_ty).?;
         var next_args: [1 + z_hidden_param_count]Air.Inst.Ref = undefined;
         next_args[0] = receiver;
@@ -8084,7 +8084,7 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
 
 /// z-dialect: refuse a `zfn` where the task context requires a hook. A hook is called directly by
 /// the spawn site (`init`) or by the pass (`on_finish`), with the declared parameters and nothing
-/// else, while a `zfn`'s machine signature appends the three hidden zfn parameters and returns
+/// else, while a `zfn`'s machine signature appends the four hidden zfn parameters and returns
 /// DriveStatus -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
 /// the mistake is the `zfn` keyword there, while the validation that finds it runs wherever a task
 /// is created.
@@ -8810,7 +8810,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
 }
 
 /// z-dialect: the user-side argument count of a `zcall` target. A zfn's machine signature appends
-/// `z_hidden_param_count` trailing parameters (task, frame, result) that the pass backfills, so the
+/// `z_hidden_param_count` trailing parameters (task, frame, result, params) that the pass backfills, so the
 /// arguments a user writes must fill the declared parameters minus that tail. Both call paths report
 /// through here, so the same mistake reads the same whether the callee was written directly or
 /// through a field; `subject` names the construct, and `arg_count` is the count the user's side sees. A
@@ -9016,7 +9016,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(block, args_src, "@spawn args must be a tuple, found '{f}'", .{args_ty.fmt(pt)});
     }
     const args_len = args_ty.structFieldCount(zcu);
-    // z-dialect: spread tail-appends 3 hidden undef params (task/frame/result), the pass
+    // z-dialect: spread tail-appends 4 hidden undef params (task/frame/result/params), the pass
     // backfills.
     const spread = try sema.arena.alloc(Air.Inst.Ref, args_len + z_hidden_param_count);
     for (spread[0..args_len], 0..) |*elem, i| {
@@ -9390,7 +9390,7 @@ const CallOperation = enum {
     /// becomes the z instruction (pass expansion).
     z_call,
 };
-/// z-dialect: trailing hidden zfn parameter count (task/frame/result). Defined once by the
+/// z-dialect: trailing hidden zfn parameter count (task/frame/result/params). Defined once by the
 /// producer (AstGen); reading it here keeps the compiler's copies from drifting apart.
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
@@ -9425,7 +9425,7 @@ const CallArgsInfo = union(enum) {
         call_node_offset: std.zig.Ast.Node.Offset,
         /// The number of arguments to this call, not including `bound_arg`.
         num_args: u32,
-        /// z-dialect: trailing hidden zfn parameter count (task/frame/result), always 0 or 3.
+        /// z-dialect: trailing hidden zfn parameter count (task/frame/result/params), always 0 or 4.
         /// Indices past `num_args` get typed undef filled by analyzeArg; the pass
         /// backfills.
         trailing_undefs: u8 = 0,
@@ -9486,7 +9486,7 @@ const CallArgsInfo = union(enum) {
                     break :arg_val zir_call.bound_arg;
                 }
                 const real_arg_idx = arg_index - @intFromBool(has_bound_arg);
-                // z-dialect: zfn trailing hidden params (task/frame/result) filled with typed
+                // z-dialect: zfn trailing hidden params (task/frame/result/params) filled with typed
                 // undef (declaration-time types known, no layout needed; the pass backfills
                 // true pointers).
                 if (real_arg_idx >= zir_call.num_args) {

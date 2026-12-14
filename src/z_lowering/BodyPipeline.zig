@@ -101,7 +101,7 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
-/// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
+/// four hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
 /// The count refusal goes to the body boundary's sink; the caller does not add a reason.
 fn splitBodyParams(
@@ -118,9 +118,9 @@ fn splitBodyParams(
         return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_param_count = arg_count - TaskHead.z_hidden_param_count;
-    // The walk below assigns the three hidden indices; `deinit` releases only the user list, so
+    // The walk below assigns the four hidden indices; `deinit` releases only the user list, so
     // registering the release before they are set cannot read the undefined fields.
-    var params: ZFnParams = .{ .task = undefined, .frame = undefined, .result = undefined };
+    var params: ZFnParams = .{ .task = undefined, .frame = undefined, .result = undefined, .params = undefined };
     errdefer params.deinit(gpa);
     var seen: u32 = 0;
     for (main) |inst| {
@@ -134,6 +134,8 @@ fn splitBodyParams(
             params.frame = inst;
         } else if (seen == user_param_count + 3) {
             params.result = inst;
+        } else if (seen == user_param_count + 4) {
+            params.params = inst;
         }
     }
     return params;
@@ -148,9 +150,9 @@ fn splitBodyParams(
 /// parameter -- silently, because each individual write is well-typed. An internal invariant, hence
 /// panic instead of refusing: no user shape makes it false.
 ///
-/// A zfn's function type spells the user parameters out and then the hidden triple the ABI appends
-/// (task, frame, result); only the prefix is the frame's parameter list, and the `.arg` instructions
-/// for the triple are the last three of the body's own sequence.
+/// A zfn's function type spells the user parameters out and then the hidden quadruple the ABI appends
+/// (task, frame, result, params); only the prefix is the frame's parameter list, and the `.arg`
+/// instructions for the quadruple are the last four of the body's own sequence.
 fn assertParamSlotSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -163,7 +165,7 @@ fn assertParamSlotSequence(
     const fn_info = zcu.typeToFunc(fn_ty) orelse
         abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
     if (fn_info.param_types.len < TaskHead.z_hidden_param_count) {
-        abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI triple", .{
+        abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI tail", .{
             @intFromEnum(func_index),
         });
     }
@@ -634,7 +636,7 @@ const BodyEmission = struct {
         const frame_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, frame_ty)).toIntern());
         // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
         // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
-        // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto
+        // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
         // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
         for (self.main) |inst| {
             if (AirView.tagOf(sema, inst) == .arg) try self.emitted_body.append(gpa, inst);

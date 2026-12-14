@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check that a direct zcall transfers its user parameters through the child frame, not the call.
 
-A lowered zfn takes exactly the hidden triple (task, frame, result); its user parameters live in the
-child frame's parameter section. `emitChildCall` writes them there before the continuation label and
-the callee's prologue loads them back, so the call's argument list is the triple alone. The resume
+A lowered zfn takes exactly the hidden quadruple (task, frame, result, params); its user parameters
+live in the child frame's parameter section. `emitChildCall` writes them there before the continuation
+label and the callee's prologue loads them back, so the call's argument list is the quadruple alone. The resume
 edge enters at the label, so a reload of the stored values to fill user-argument positions would be
 dead weight -- the backend's ABI narrowing drops those positions -- and only the pre-optimization IR
 shows the loads. This gate pins both halves on one case: the callee body must load its parameters
@@ -83,7 +83,12 @@ def function_body(ir: str, symbol: str) -> str | None:
 
 
 def call_arguments(body: str, symbol: str) -> list[list[str]]:
-    """The `%value` of each argument, for every direct call to `symbol` in `body`."""
+    """The value of each argument, for every direct call to `symbol` in `body`.
+
+    An argument can be an SSA name or a literal (`null` for the empty stack-parameter tuple), so
+    splitting on top-level commas and taking each part's last token covers both. Attributes sit
+    between the type and the value inside an argument and never follow the value.
+    """
     marker = f"@{symbol}("
     calls: list[list[str]] = []
     for line in body.splitlines():
@@ -92,7 +97,22 @@ def call_arguments(body: str, symbol: str) -> list[list[str]]:
             continue
         open_pos = start + len(marker) - 1
         end = paren_end(line, open_pos)
-        calls.append(re.findall(VALUE, line[open_pos + 1:end]))
+        text = line[open_pos + 1:end]
+        parts: list[str] = []
+        depth = 0
+        part_start = 0
+        for pos, char in enumerate(text):
+            if char in "({[":
+                depth += 1
+            elif char in ")}]":
+                depth -= 1
+            elif char == "," and depth == 0:
+                parts.append(text[part_start:pos].strip())
+                part_start = pos + 1
+        tail = text[part_start:].strip()
+        if tail:
+            parts.append(tail)
+        calls.append([part.split()[-1] for part in parts if part])
     return calls
 
 
@@ -138,12 +158,12 @@ def main() -> int:
     callee_params = define_params(ir, callee_symbol)
     if callee_params is None:
         sys.exit(f"missing the {callee_symbol} parameter list in {IR_PATH}")
-    # The ABI narrowing leaves the hidden triple alone; error tracing prepends one trace pointer, so
-    # the same signature is three or four parameters. Anything else means the call stopped naming
+    # The ABI narrowing leaves the hidden quadruple alone; error tracing prepends one trace pointer,
+    # so the same signature is four or five parameters. Anything else means the call stopped naming
     # the erased entry, which is the shape this gate is about.
-    if len(callee_params) not in (3, 4):
+    if len(callee_params) not in (4, 5):
         sys.exit(
-            f"{callee_symbol} takes {len(callee_params)} parameters, expected the hidden triple "
+            f"{callee_symbol} takes {len(callee_params)} parameters, expected the hidden quadruple "
             "(plus an optional trace pointer): the case or the zfn ABI changed"
         )
     calls = call_arguments(caller_body, callee_symbol)
@@ -155,10 +175,10 @@ def main() -> int:
             f"{caller_symbol} passes {len(args)} arguments to a {len(callee_params)}-parameter "
             f"{callee_symbol}: the call no longer matches the erased entry"
         )
-    # The hidden triple is the tail of the parameter list (task, frame, result); the frame is the
-    # third from the end, shared by both sides of the call.
-    child_frame = args[-2]
-    frame_loads = loads_through(callee_body, derived_from(callee_body, callee_params[-2]))
+    # The hidden quadruple is the tail of the parameter list (task, frame, result, params); the
+    # frame is the third from the end, shared by both sides of the call.
+    child_frame = args[-3]
+    frame_loads = loads_through(callee_body, derived_from(callee_body, callee_params[-3]))
     if not frame_loads:
         sys.exit(
             f"{callee_symbol} never loads through its frame parameter: the parameter transfer is gone, "
@@ -170,7 +190,7 @@ def main() -> int:
         f"callee_frame_loads={len(frame_loads)}"
     )
     if faults:
-        sys.exit("the caller reloads the child frame instead of calling with the hidden triple: " + "; ".join(faults[:3]))
+        sys.exit("the caller reloads the child frame instead of calling with the hidden quadruple: " + "; ".join(faults[:3]))
     return 0
 
 

@@ -382,7 +382,7 @@ const DriveCallOperands = struct {
     result: Air.Inst.Ref,
 };
 
-/// The two pointers the drive call carries, in the shape its ABI triple expects.
+/// The two pointers the drive call carries, in the shape its ABI quadruple expects.
 ///
 /// The frame offset is derived from the alignment the spawn stored in the head, with
 /// `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` and `S = @sizeOf(@Task())`. Reading a stored offset
@@ -486,10 +486,11 @@ fn emitDriveCalleeOperands(
 
 /// Emit the drive call through the lowered zfn entry the spawn expansion stored in the head.
 ///
-/// The callee is a runtime value here, so the call carries only the ABI triple: a lowered zfn's leading
-/// user parameters live in the frame (the spawn and `zcall` first entries store them there), and the
-/// ABI narrowing dropped them from the prototype -- hence the erased entry type, which is not a
-/// `zfn` (no skipping, exactly three arguments).
+/// The callee is a runtime value here, so the call carries only the ABI quadruple: a lowered zfn's
+/// leading user parameters live in the frame (the spawn and `zcall` first entries store them there),
+/// and the ABI narrowing dropped them from the prototype -- hence the erased entry type, which is
+/// not a `zfn` (no skipping, exactly four arguments). Resume and cancel never carry a stack tuple,
+/// so the fourth argument is the typed null.
 fn emitDriveCall(
     writer: *AirWriter,
     pt: Zcu.PerThread,
@@ -514,6 +515,7 @@ fn emitDriveCall(
         drive_inputs.task_ref,
         operands.frame,
         operands.result,
+        try TaskHead.nullParamsRef(pt),
     });
     try out.append(gpa, drive_call_inst);
     return drive_call_inst;
