@@ -47,6 +47,22 @@
    （已从 `tests-probe/` 移入）；拉到上游形状后转正为 `tests/`，并复核 lowering pass 的零位 loop
    switch 折叠是否已冗余（先看 `singleValueRef` 的调用点：它同时覆盖 zfn 体内非 comptime 的零位
    ref）。
+10. **`zcall` 纯尾判据的静默假设**：形状判据（`AstGen.fnDeclInner` +
+    `zTailIntervalIsBookkeeping`）把三件上游行为当事实用，任一件变了都要重估；机制、发射点普查与
+    “为什么不用每函数 ZIR 列表/结构化路径”的记录在站点内联讨论档的「簿记表的边界」与「为什么读
+    全局指令表」两节（`discussions/2026-12-08-zcall-site-inline.md` §10.13、§10.14）。
+    * `callExpr` 先占 call 槽、再把每个实参发进**自己的 sub-block**；`tail_pos` 取在 `callExpr` 返回
+      之后，所以实参前缀在区间之外。核对：`git diff <old> <new> -- lib/std/zig/AstGen.zig`，看
+      `fn callExpr` 里占槽与 `arg_block` 的相对次序。
+    * `deferStmt` **不向语句所在指令表发射任何指令**（body 作为 range 进 `astgen.extra`）；站点之后
+      声明的 defer 是靠它 body 里的指令被区间看见的。上游若给 defer 加上“语句本身”的指令，方向是
+      保守（更容易拒），但“空 body 的 defer 可接受”这句结论要重写。
+    * 簿记表的 tag 集合与 `.extended` 的 opcode 归属：上游可能改名、新增，或把 `dbg_empty_stmt` /
+      通用 `restore_err_ret_index` 移出 `.extended`。改名会先编译失败（tag 名参与穷尽 switch），
+      新增默认按 caller-authored（保守）；要放宽则按 opcode 点名，并在同一提交里带一个需要它的正例。
+    钉子：`tests/zfn-inline.zig`（正例 `alias_tail`/`arm_tail`，负例 `alias_tail_observed`/
+    `alias_arm`/`alias_defer_tail`/`alias_errdefer_tail`）、`tests/zfn-inline-cancel.zig`（取消结果）、
+    门 `zcall-inline` 的 `EXPECT`（逐符号 call edge）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
@@ -62,7 +78,7 @@
 | `lib/std/zig/tokenizer.zig`、`lib/std/zig/Parse.zig` | 保留字表与 `keyword_for` 的全部入口都要成对加 `zfor`（表达式/类型/标签/语句四类）；`Parse` 不新增 AST tag（`for_full` 共用） ✓ | `./work/run-unit.sh`（`zig fmt: zfor` 往返） ✓、`tests-reject/rej-zfor-*` ✓ |
 | `lib/std/zig/Ast.zig`、`Ast/Render.zig`、`ZonGen.zig`、`AstRlAnnotate.zig`、`lib/std/std.zig` | 节点枚举、渲染、ZON keyword 表、高亮与 `pub const co` 都是纯注册面：上游加节点/关键字时逐个对齐 ✓ | `./work/run-unit.sh` ✓、`check-zon-z-keywords.sh` ✓ |
 | `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓；`for_state`/`for_cond`/`for_capture` 三个 for 迭代器 tag 落在既有 `pl_node` 载荷上，`ForState`/`ForCapture` 是 extra 结构、不新增 `Data` 成员 ✓；`ForState.Flags` 只有 `is_inline`/`is_zfor`，`for_cond` 载荷换 `ForCond`（仍 `pl_node`） ✓；显式 `zcall` 的 direct/field 两条路径各有专用载荷 `ZCall`/`ZFieldCall`（仍 `pl_node`，cleanup range 与 `inline_candidate` 是 extra 字段），`z_field_call` 是新 tag；`type_query` 同样用 `pl_node`/`Block`，`data_tags`/`isNoReturn`/`isAlwaysVoid`/`findTrackableBody` 四处同步 ✓；`inline_candidate` 是站点 payload 字段，没有函数级 bit；`FnInfo` 不携带它 ✓ | `work/gates/check-zir-data-lockstep.py` ✓、`tests/zfn-inline*.zig` ✓ |
-| `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓；`forExpr` 的 for 迭代器骨架（`for_state`/`for_cond`/`for_capture`），操作数以 `.rl = .none` 求值、flags 只有 `is_inline`/`is_zfor` ✓；`zfor` 分支（`noteZFor`、`cloneZDefers`、纯 range/`inline`/comptime 拒绝） ✓；站点内联的源码形状判据（`ZFnScope` 的站点/`final_ret_operand` 跟踪、`callExpr` 把 `cloneZDefers` 的范围写进站点 payload 并复用空集、`ZCallSite` 的 ref 与实参前缀之后的全局位点、`fnDeclInner` 用 `zTailIntervalIsBookkeeping` 检查区间后回填 `inline_candidate`） ✓；十个类型查询 builtin 的操作数包进 `type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests-reject/rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓ |
+| `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓；`forExpr` 的 for 迭代器骨架（`for_state`/`for_cond`/`for_capture`），操作数以 `.rl = .none` 求值、flags 只有 `is_inline`/`is_zfor` ✓；`zfor` 分支（`noteZFor`、`cloneZDefers`、纯 range/`inline`/comptime 拒绝） ✓；站点内联的源码形状判据（`ZFnScope` 的站点/`final_ret_operand` 跟踪、`callExpr` 把 `cloneZDefers` 的范围写进站点 payload 并复用空集、`ZCallSite` 的 ref 与实参前缀之后的全局位点、`fnDeclInner` 用 `zTailIntervalIsBookkeeping` 检查区间后回填 `inline_candidate`；簿记表与全局区间的取舍见讨论档「簿记表的边界」/「为什么读全局指令表」，rebase 核对项见本文流程第 10 条） ✓；十个类型查询 builtin 的操作数包进 `type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests-reject/rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓ |
 | `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/instruments/spawn-result.py` ✓ |
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`Type.isNoReturn`：`noreturn`／`error{}` 各三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓；for 迭代器三 handler、`for_loop_states` 状态表、`allocLocal`／`optionalPayloadValue`，操作数类型（value 复制进 `iterator_slot`／pointer 借用 pointee）与接收者形式分开判定 ✓，`sema.code` 切换时同步换状态表 ✓；`zfor` 的循环形式/callee 配对、zfn `next` 的签名读取与隐藏参数补齐、`zirForCond` 的 zcall 路径、`zCallCleanupBody` 与 `expandZCall`/`attachZCallCleanup`（显式 `zcall`、field 形式与 `zfor` 条件共用同一条 payload → AIR 读取路径） ✓；`zirTypeQuery`／`resolveTypeQueryOperand` 与十个类型查询 handler 的值操作数分派 ✓；站点内联（`ZCallSite.inline_candidate` 来自站点 payload；`z_inline_possible` 在 Sema 叠加 callee/类型条件；`z_site_inlined`/`z_inline_user_ret` 在 body 后置位） ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓、`rej-*empty-error-set*` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests/zfor-*` ✓、`rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓、`tests-reject/rej-type-query-generic-poison.zig` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓；推断错误集 zfn 的机器返回走 canonical 函数类型（`getFuncDeclIesMachineReturn`，与 declared-set 路径同序） ✓ | `tests/task-head-layout.zig` ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓、单测 ✓ |

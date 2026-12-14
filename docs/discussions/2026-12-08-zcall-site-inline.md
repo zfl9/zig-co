@@ -721,3 +721,53 @@ inline 入口的 save 指令会进入内联体的 AIR，帧读数按 tracing 配
 `@errorReturnTrace()` 看到的入口索引，和普通 inline call 同层，是 debug/trace shading，不是形状判据。当前 `tests/zfn-inline.zig` 的 `eu_wrapper` 成功/error 路径在默认 tracing 下运行，
 但没有对 trace 内容做断言；若 trace 内容成为契约，需要新增钉子，或把 error tracing 纳入判据（那会
 把这条优化在 Debug 下整体关掉，代价很大）。
+
+### 10.13 簿记表的边界：`.extended` 整块排除
+
+簿记表（`AstGen.isZTailBookkeeping`）按 **tag** 列举，`.extended` 整块不在表内。理由是它不是
+一条指令，而是一族带 opcode 的记录（`Zir.Inst.Extended` 的联合）：整块放行等于放行它以后新增的
+每一个 opcode，而"新增 opcode 默认仍按 caller-authored 处理"这条闭合性质正是判据的一部分。
+
+本树的发射点普查（2026-12-14；rebase 后重查这两处）：
+
+| opcode | 发射点 | 能否出现在"其余全是簿记"的区间里 |
+|---|---|---|
+| `dbg_empty_stmt` | 只有 `if`/`while`/`for` 的 continuation 簿记（`parent_gz.add`，`ifExpr`、`whileExpr`/`forExpr` 收尾处），紧邻 `condbr`/`block`/`break` | 不能：带它的区间必然已有分支/容器指令，那些本来就不是簿记，形状已被拒 |
+| 通用 `restore_err_ret_index` | 只有 `restoreErrRetIndex` 的 `.block` 目标：`orelse`、`catch`、`if` 的 error union 臂、带 `break` 的错误值块 | 不能：这些形状的操作数不是站点 ref（`catch`/`orelse` 是后处理），或区间里已有 `.block`/`condbr`，形状已被拒 |
+
+所以放宽这两个 opcode 不会把任何真实形状从"拒"变成"内联"：表会变宽，而没有语料能证明它。窄表的
+代价是"某个将来合法的纯尾被保守拒绝"，收益是"新增 opcode 默认不会被放行"。
+
+要支持时形状如下（与 `isZTailBookkeeping` 现在的"未列出的 tag 即 caller-authored"是同一条纪律，
+只多一级）：
+
+```zig
+.extended => switch (astgen.instructions.items(.data)[@intFromEnum(inst)].extended.opcode) {
+    .dbg_empty_stmt, .restore_err_ret_index => true,
+    else => false,
+},
+```
+
+放宽必须与一个**需要它**的正例、以及门 `zcall-inline` 的 `EXPECT` 行同批落地：没有正例的放宽是
+没人覆盖的判定。
+
+### 10.14 为什么读全局指令表，而不是"每函数 ZIR 列表"或结构化路径
+
+判据的两个位点取 `astgen.instructions`（只增不舍），区间是 `[tail_pos, ret_pos)`。三个替代方案都
+不比它好，记在这里避免重复推导：
+
+- **ZIR 收尾后扫"该 zfn 的列表"**：生成完之后函数体只是一个 body range，嵌套的 block/`if` 臂/循环体/
+  defer body/`catch` 臂各自是**独立**的 range（在 `astgen.extra` 里）。站点和 `ret` 落在臂里时，它们
+  **不在**函数体 range 内——要么只能看到顶层（旧设计，看不见嵌套 tail），要么必须按 tag 递归进容器体，
+  那就是第二次结构化遍历，不是"扫一个列表"。
+- **递归遍历并"跳过死代码"**：ZIR 是词法/DFS 结构，没有 CFG 与可达性；`return r; h();` 的 `h()`、
+  `if (comptime 假)` 的两个臂照样被访问。要真正避开死代码就是效果分析/可达性分析，而 §5.2 的判据
+  明确拒绝这条路线（结构条件，不是效果分析）。
+- **"路径精确"**：一旦允许嵌套，"沿哪条路径"就是 CFG 问题（站点在臂内、`ret` 在顶层？两者同臂但中间
+  夹 `switch`？）。AstGen 没有 CFG；有 CFG 的是 pass 侧（`EmissionOrder`/`SuspensionGraph`），而那
+  已经是另一个决策（省 cancel guard），并且"inline 候选 ⊆ 省 guard 集合"是书面的证明义务。
+
+全局区间是**任何从站点到该 ret 的执行路径上指令的超集**（发射是 DFS，`ret` 所在词法区域的所有发射
+指令都落在窗口里），因此"区间里只有簿记 ⇒ 路径上只有簿记 ⇒ 取消切断为空"。超集只带来保守拒绝
+（兄弟分支、`return` 之后的死代码），而这个方向与判据一致：多拒一次只是少一个优化，错放一次是静默的
+行为变化。
