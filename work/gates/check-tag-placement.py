@@ -22,6 +22,14 @@ Finally, TagSets names the hard-coded debug arms with mirror tables so its compt
 can fail the build when an arm and its table disagree. A mirror that stops equaling its table
 would drop that failure silently, so every pair is reconciled here too.
 
+A fourth question guards the comptime audit itself. Every `[_]Air.Inst.Tag{...}` set in `TagSets`
+needs a uniqueness pin -- its own `assertUnique`, or an `assertSubset` that names it as the subset,
+which checks the subset for repeats before comparing members. A set whose pin disappears still
+compiles: `contains` erases duplicates, so the set answers the same questions while its membership
+no longer means one thing, and the next subset/disjoint audit reads the corrupted table. The set
+names come from the declarations and the pins from the `comptime` block, so neither side is a list
+kept here.
+
 Usage:
     python3 work/gates/check-tag-placement.py [--file src/z_lowering.zig]
 """
@@ -88,6 +96,61 @@ def tag_list(record, source, name):
     if len(literals) != 1:
         raise SystemExit(f"{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}")
     return {normalized(part) for part in expressions.parts(literals[0])}
+
+
+def tag_set_names(record, source):
+    """Return every root declaration initialized with a `[_]Air.Inst.Tag{...}` literal.
+
+    The names come from the declarations, not from a list here: a tag set added to `TagSets` is a
+    new name, and a check that spelled the sets out would go stale exactly when it matters.
+    """
+    expressions = Expressions(record, source)
+    names: list[str] = []
+    for declaration in record["root_declarations"]:
+        if declaration["is_import"] or declaration["kind"] != "const":
+            continue
+        # The set *is* the literal: an inferred `const` publishes its initializer as `type_span`,
+        # so the match is the declaration whose initializer is the array literal and not a
+        # declaration that merely contains one (a test block, a factory's body).
+        type_span = declaration["type_span"]
+        literals = [
+            fact
+            for fact in expressions.of_kind(declaration["span"], "array_literal")
+            if expressions.text(fact["base"]) == "Air.Inst.Tag"
+            and fact["span"]["start"] == type_span["start"]
+            and fact["span"]["end"] == type_span["end"]
+        ]
+        if literals:
+            names.append(declaration["name"])
+    return names
+
+
+def unique_pins(record, source):
+    """Return the set names the file-scope `comptime` blocks pin unique.
+
+    Two calls pin one: `assertUnique` names the set directly, and `assertSubset` checks its own
+    subset for repeats before comparing members, so the subset argument is a pin too. The pins are
+    what make a duplicated member a build failure, so a set that loses its pin loses the only
+    check that its membership means one thing. Reading the calls out of the `comptime` block's
+    span keeps the question structural: a commented-out call is not a call.
+    """
+    expressions = Expressions(record, source)
+    pinned: set[str] = set()
+    for declaration in record["root_declarations"]:
+        if declaration["kind"] != "comptime":
+            continue
+        for call in expressions.calls_named(declaration["span"], "assertUnique"):
+            args = expressions.parts(call)
+            if len(args) != 2:
+                continue
+            pinned.add(args[0].strip().strip('"'))
+        for call in expressions.calls_named(declaration["span"], "assertSubset"):
+            args = expressions.parts(call)
+            if len(args) != 4:
+                continue
+            pinned.add(args[0].strip().strip('"'))
+    return pinned
+
 
 def arm_tags(record, source, function_name):
     """Return the tags named by the arms of one function's `emitBody`-shaped switches.
@@ -170,6 +233,19 @@ def main() -> int:
                   f"{', '.join(sorted(mirror ^ table))}")
             print("the comptime pin in TagSets.zig would stop guarding this arm silently")
             return 1
+    tag_sets = set(tag_set_names(record, source))
+    pinned = unique_pins(record, source)
+    unpinned = sorted(tag_sets - pinned)
+    if unpinned:
+        print("tag sets with no `assertUnique` pin in a file-scope `comptime` block: %s"
+              % ", ".join(unpinned))
+        print("a duplicated member would change what the set answers without failing the build")
+        return 1
+    orphan_pins = sorted(pinned - tag_sets)
+    if orphan_pins:
+        print("`assertUnique` pins naming no tag set: %s" % ", ".join(orphan_pins))
+        return 1
+    print("every tag set is pinned unique: %s" % " ".join(sorted(tag_sets)))
     print(
         "emitBody arms accounted for: %d = %d container + %d non-register + %d declared exception(s)"
         % (len(answered), len(answered & containers), len(answered & declared), len(answered & exceptions))

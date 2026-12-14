@@ -35,6 +35,13 @@ instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cl
 by the `z_call` site through `singleBodyWindow` like any other single-body host. The walkers'
 conditions and the `singleBodyWindow` switch are read through expression facts, not line scans.
 
+The walks that ask `TagSets.isSwitchTag` instead of naming both tags are held to the same standard.
+The gate requires a branch whose *condition* is the predicate call -- the condition span comes from
+the index's conditional fact -- and whose body expands the arms (the switch payload decode, or a
+call to a helper that decodes it). A mention in a comment, a call whose result is discarded, or a
+comment standing in for the call while only one tag is handled are all refused, which a text search
+for the call name would have accepted.
+
 Usage:
     python3 work/gates/check-body-container-lockstep.py [--file src/z_lowering.zig]
 """
@@ -70,6 +77,9 @@ INST_LOC_HELPER = "singleBodyWindow"
 # Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
 # cleanup body has no tag of its own: its host is the z_call site, which is not a value container.
 INST_LOC_EXCLUDED = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
+# The switch-payload decode every walk performs inside the branch the predicate decides. Requiring
+# it is what separates "the predicate decides this branch" from "the predicate is mentioned here".
+SWITCH_ARM_DECODE = "pl_op_switch"
 # A method call on the emitter: the one hop an arm's meaning can depend on.
 HELPER_CALL = re.compile(r"self\.(\w+)\(")
 
@@ -129,13 +139,62 @@ def switch_helper_tags(record, source):
     """Return the tags `TagSets.isSwitchTag` names in its true arms.
 
     The walks ask the helper instead of spelling both tags out, so the gate reads the helper's
-    switch once and then treats a walk that calls it as covering the whole set. The `else` arm is
-    the deliberate residual ("every other tag is not a switch") and is not a tag name.
+    switch once and then treats a walk that branches on it as covering the whole set. The `else`
+    arm is the deliberate residual ("every other tag is not a switch") and is not a tag name.
     """
     tags: set[str] = set()
     for labels, _body in arms_for(record, source, SWITCH_HELPER, "tag"):
         tags |= {label for label in labels if label != "else"}
     return tags
+
+
+def decodes_switch_arms(record, source, expressions, branch):
+    """Whether a branch body expands a switch's arms, directly or through one helper.
+
+    `checkLowered` hands the expansion to `enqueueSwitchArms`, while `checkEmitOrder` and the two
+    InstLoc walks decode the payload in place. Both mean the same thing here -- the branch the
+    predicate decided is where the arms are walked -- so the test accepts the decode in the branch
+    or one hop away, the same depth `expands` uses for the emitter's arms.
+    """
+    if SWITCH_ARM_DECODE in source.slice(branch):
+        return True
+    for call in expressions.of_kind(branch, "call"):
+        name = expressions.text(call["name"])
+        matches = [function for function in record["functions"] if function["name"] == name]
+        if len(matches) != 1:
+            continue
+        if SWITCH_ARM_DECODE in source.slice(matches[0]["body_span"]):
+            return True
+    return False
+
+
+def predicate_branch(record, source, function_name, helper):
+    """Whether `function_name` has a branch whose condition is `TagSets.<helper>(...)`.
+
+    The walks ask the predicate instead of naming both tags, so the gate has to know the call
+    *decides a branch*, not merely appears: a mention in a comment, a call whose result is
+    discarded, or a guard wrapped around an unrelated statement would all pass a text search while
+    leaving the arms unexpanded. The condition comes from the index's conditional fact, so the
+    answer is structural, and the branch body must expand the switch's arms -- which is what
+    asking the predicate is for.
+    """
+    function = one_function(record, source, function_name)
+    expressions = Expressions(record, source)
+    call = "TagSets." + helper + "("
+    for conditional in record["conditionals"]:
+        if conditional["function"] != function["id"]:
+            continue
+        condition = "".join(expressions.text(conditional["condition_span"]).split())
+        negated = condition.startswith("!")
+        predicate = condition[1:] if negated else condition
+        if not (predicate.startswith(call) and predicate.endswith(")")):
+            continue
+        branch = conditional["else_span"] if negated else conditional["body_span"]
+        if branch["start"] == branch["end"]:
+            continue
+        if decodes_switch_arms(record, source, expressions, branch):
+            return True
+    return False
 
 
 def tag_list(record, source, name):
@@ -178,7 +237,7 @@ def inst_loc_container_tags(record, source, switch_tags):
         if not expressions.calls_named(function["body_span"], INST_LOC_HELPER):
             sys.exit(f"{name}: does not call {INST_LOC_HELPER}")
         tags: set[str] = set(window_tags)
-        if "TagSets." + SWITCH_HELPER + "(" in source.slice(function["body_span"]):
+        if predicate_branch(record, source, name, SWITCH_HELPER):
             tags |= switch_tags
         for call in expressions.of_kind(function["body_span"], "call"):
             if "inst_tag==." not in expressions.text(call["span"]):
@@ -262,10 +321,10 @@ def main() -> int:
     # asking the helper the gate just checked; one of them skipping the arms is the failure.
     special = set()
     for name in SWITCH_WALKS:
-        body = source.slice(one_function(record, source, name)["body_span"])
-        if "TagSets." + SWITCH_HELPER + "(" in body:
+        if predicate_branch(record, source, name, SWITCH_HELPER):
             special |= helper_tags
             continue
+        body = source.slice(one_function(record, source, name)["body_span"])
         missing = sorted(tag for tag in SWITCH_TAGS if f"== .{tag}" not in body)
         if missing:
             print(f"{name} does not expand {', '.join(missing)}")

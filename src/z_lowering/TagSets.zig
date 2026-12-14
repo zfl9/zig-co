@@ -173,6 +173,9 @@ comptime {
     assertUnique("body_container", &body_container);
     assertUnique("non_register", &non_register);
     assertUnique("body_host", &body_host);
+    // `kept_void_debug_arm` is the one mirror no `assertSubset` names, so its own uniqueness has
+    // no other check. A repeat here would let the mirror agree with its table by accident.
+    assertUnique("kept_void_debug_arm", &kept_void_debug_arm);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("body_container", &body_container, "body_host", &body_host);
     // `body_host` adds exactly `z_call` to the containers. Anything else would either smuggle a

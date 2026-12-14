@@ -76,6 +76,10 @@ pub const ConditionalFact = struct {
     function: ?u32,
     /// The whole statement: `if`, condition, then-branch and the `else` when present.
     span: Span,
+    /// The condition expression, without the parentheses or the `if` keyword. A consumer asking
+    /// "does this branch test X" reads this span; `span.start` to `body_span.start` also holds
+    /// the keyword and any label, so it is not the condition.
+    condition_span: Span,
     /// The `then` expression.
     body_span: Span,
     /// The `else` expression, empty when the statement has no `else`.
@@ -540,6 +544,7 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
                 index.functions.items.len,
             ),
             .span = span,
+            .condition_span = source_ast.nodeSpan(tree, if_statement.ast.cond_expr),
             .body_span = source_ast.nodeSpan(tree, if_statement.ast.then_expr),
             .else_span = else_span,
         });

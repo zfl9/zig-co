@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 WRAPPER = REPO_ROOT / "work" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
