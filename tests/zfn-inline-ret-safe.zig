@@ -4,7 +4,7 @@
 // so the poison the wrapper's result location held before the call survives.
 //
 // This is the one observable shading of inlining on an `undefined` value; defined values are
-// unaffected. The non-inlined twin is `tests/zfn-ret-safe-fill.zig`: there the callee's own `ret`
+// unaffected. The non-inlined counterpart is `tests/zfn-ret-safe-fill.zig`: there the callee's own `ret`
 // owns the store, so its safety scope fills the slot even when the caller is safety-off.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

@@ -75,7 +75,7 @@ zfn nested(id: u32) u32 {
     return sum + id;
 }
 
-zfn twin(id: u32, seed: u32) u32 {
+zfn retained_local(id: u32, seed: u32) u32 {
     var held: u32 = seed;
     // A second write keeps the local a real allocation: a variable with a single write is folded into
     // a value, and then no slot exists for a suspension to invalidate. The condition never holds for
@@ -112,9 +112,9 @@ pub fn main() !void {
         if (n.state == .yielded) @resume(n, {});
     }
     if (n.state.done != 25) return error.Want25;
-    const a = try @spawn(alloc, twin, .{ 1, 3 });
+    const a = try @spawn(alloc, retained_local, .{ 1, 3 });
     defer a.free(alloc);
-    const b = try @spawn(alloc, twin, .{ 2, 555 });
+    const b = try @spawn(alloc, retained_local, .{ 2, 555 });
     defer b.free(alloc);
     while (a.state != .done or b.state != .done) {
         if (a.state == .yielded) @resume(a, {});

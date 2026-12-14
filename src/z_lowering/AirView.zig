@@ -69,7 +69,7 @@ pub fn headerWordCount(comptime T: type) usize {
 /// Decode one extra header, checked against the live table first. A caller with no downgrade to
 /// spend uses this instead of `extraData`: a header past the table would decode the neighbouring
 /// payload as a length, whose body then points anywhere. The return type is `Air.extraData`'s own
-/// anonymous struct rather than a hand-written twin: Zig does not treat two structurally equal
+/// anonymous struct rather than a hand-written copy: Zig does not treat two structurally equal
 /// anonymous structs as the same type.
 pub fn headerOf(
     sema: *const Sema,

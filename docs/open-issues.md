@@ -44,7 +44,7 @@ zfn denied(v: u32) u32 {
   `inline_site_clean`。`observed = r` 是站点之后的一条 store，但它既不改变 `final_ret_operand`，
   也不增加 `zcall_count`，也不是 defer，所以候选仍然成立。
 - Sema 看到 `inline_candidate` 后直接合并，`z_call` 与站点 guard 都不存在；取消时 leaf 协作返回，
-  合并体继续执行 `observed = r`，再 ret，drive tail 最后把任务结算为 `.canceled`。非内联 twin 的
+  合并体继续执行 `observed = r`，再 ret，drive tail 最后把任务结算为 `.canceled`。非内联对照的
   站点 guard 则在 `observed = r` 之前切断，所以两者可观察不同。
 
 这不是 `const` 本身的问题：`const r = zcall f(); return r;`（中间没有其他操作）是合法的纯尾别名，
@@ -79,7 +79,7 @@ Sema 继续只负责 callee/type 条件。
 
 - 在 `tests/zfn-inline.zig` 增加正例（无中间操作的 const 别名）与负例（中间有 store/读/调用），
   负例必须在 `zcall-inline` 门的 IR 里仍调用 leaf；正例仍无 call edge。
-- 增加取消回归：负例在 `.canceled` 后 `observed` 必须保持 0，正例/未内联 twin 与现有
+- 增加取消回归：负例在 `.canceled` 后 `observed` 必须保持 0，正例/未内联对照与现有
   `zfn-inline-cancel` 的终态断言一致。
 - 全量 Debug `run-tests`/`run-reject`/`run-unit`、`gates`、`zcall-inline`、
   `zcall-tail-cancel`；ReleaseFast/Small 定向；帧读数按新增负例重新取（负例会保留 child 槽）。
@@ -95,7 +95,7 @@ Sema 继续只负责 callee/type 条件。
 
 **取舍：** 可以给 `ZCondBr` 增加 `then_cov`/`else_cov`，在 `airZCondBr` 把 coverage 记到目标 label，`airZLabel` 在块入口发射与 `genBody` 相同的 fuzz 片段；但 sancov 的 pc 会用 `blockaddress`，而 zfn 路径目前刻意避免 `blockaddress`/`indirectbr` 以保留内联（`check-dispatch-shape` 也检查这一点）。因此要么只在 `-ffuzz` 下接受该构造并调整门，要么明确记录 zfn 不支持 coverage。
 
-**验收：** 若补上，`-ffuzz` 下 zfn 的 `if` 应与普通 twin 产生同量的 counter/pc，且 `check-branch-hint`/`check-dispatch-shape` 的边界同步更新；若不支持，把边界写进 `z-spec.md` 并用门或测试固定，避免以后被误认为已保留。
+**验收：** 若补上，`-ffuzz` 下 zfn 的 `if` 应与普通对照产生同量的 counter/pc，且 `check-branch-hint`/`check-dispatch-shape` 的边界同步更新；若不支持，把边界写进 `z-spec.md` 并用门或测试固定，避免以后被误认为已保留。
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
@@ -510,7 +510,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
   `check-zcall-tail-cancel.py` 的 `EXPECT`，或另开一个只读 IR 的门；门必须能区分“内层站点没有
   guard”和“别的 cancel 读”。
 - 运行期取消用例：取消落在内层站点，任务终态 `.canceled`，内层站点之后的 caller-authored 指令不执行；与未
-  内联 twin 的 `frame-bytes` 读数一致（本条只删 `load(bool)` + `z_cond_br`，不改帧字节）。
+  内联对照的 `frame-bytes` 读数一致（本条只删 `load(bool)` + `z_cond_br`，不改帧字节）。
 - 全量 `run-tests`/`run-reject`/`run-unit`/`gates`，以及 `zcall-inline`、`zcall-tail-cancel`、
   `zcall-frame-transfer`、`zcall-pc-store`；ReleaseFast/Small 的定向用例。
 - 反例必须保留：普通 `.value_container`（loop/block 容器）、父 continuation 有 caller-authored 指令、内层站点

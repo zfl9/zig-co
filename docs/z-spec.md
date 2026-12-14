@@ -361,7 +361,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
   判决取 caller 的 `block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖内联后的 body 内部。
   defined 值没有可观察差异；`undefined` 的 fill 归属钉在
   `tests/zfn-inline-ret-safe.zig`（caller safety-off + callee safety-on：内联后 slot 保持
-  poison，而非内联的 twin 由 callee 的 `ret` 填 `0xaa`；该形状在 ReleaseFast/Small 同样成立）。
+  poison，而非内联的对照由 callee 的 `ret` 填 `0xaa`；该形状在 ReleaseFast/Small 同样成立）。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 0（entry label 的逻辑地址 ✓，caller 直接写），@yield/调用结果就绪后 = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）

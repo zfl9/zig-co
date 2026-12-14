@@ -5,7 +5,7 @@
 the pass rewrites a `cond_br` into `z_cond_br` compare links and a `switch_br` into a `z_switch_br`
 whose cases name the case-body labels directly. A hint dropped during either rewrite changes
 nothing a test can observe -- the same arms run, the same values come back -- so only the
-pre-optimization IR shows it: with the hint dropped, the ordinary twin's branch carries `!prof`
+pre-optimization IR shows it: with the hint dropped, the ordinary counterpart's branch carries `!prof`
 branch_weights and the lowered one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one ordinary and one lowered shape for each source form
@@ -15,7 +15,8 @@ whose last case and else prong land in the second packed hint bag, and a loop sw
 re-dispatches through `continue :sw`.
 Both sides are asserted. The ordinary side is the positive control: it proves the frontend still attaches the hint, so
 a parse that silently finds nothing cannot read as success. The lowered side is the subject. The
-loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin (`ordinary_loop_switch`)
+loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary counterpart
+(`ordinary_loop_switch`)
 is the runtime value control, because the backend's loop-switch lowering uses a jump table and does
 not carry the case weights.
 
@@ -43,7 +44,7 @@ the count even when the weights happen to match.
 
 A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
 (then = the error path), while the pass's lowered form tests `is_non_err` (then = the
-continuation), so the ordinary twin's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
+continuation), so the ordinary counterpart's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
 both. The pairs `ordinary_try`/`hinted_try`, the by-reference payload pair and the cold pair pin
 that inversion; the cold pair adds the label-marker rule (a lowered cold arm marks its child body's
 label). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
@@ -60,7 +61,7 @@ silently passing.
 
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
-  * the loop switch's own ordinary twin is not the IR reference: the backend's loop-switch path uses a
+  * the loop switch's own ordinary counterpart is not the IR reference: the backend's loop-switch path uses a
     jump table and does not carry the case weights, so the gate compares the lowered loop switch to
     `ordinary_switch`, whose case list and hints it reuses;
   * it asserts the presence or absence of the cold marker, not how the optimizer later places the
@@ -423,13 +424,13 @@ def main() -> int:
     if len(plain_switch_switches) != 1 or sorted(plain_switch_switches[0] or []) != [1, 1, 1000, 2000]:
         faults.append(f"ordinary_switch: switch weights {plain_switch_switches}, want one [1, 1, 1000, 2000]")
 
-    # The subject: each lowered shape carries exactly its ordinary twin's edges, in the same order.
+    # The subject: each lowered shape carries exactly its ordinary counterpart's edges, in the same order.
     # Weights, the case order the switch hands the backend, and the range test all count: a hint
     # dropped anywhere makes the two functions disagree.
     if hinted_if_edges != ordinary_if_edges:
-        faults.append(f"hinted_if: edges {hinted_if_edges}, want the ordinary twin's {ordinary_if_edges}")
+        faults.append(f"hinted_if: edges {hinted_if_edges}, want the ordinary counterpart's {ordinary_if_edges}")
     if hinted_switch_edges != ordinary_switch_edges:
-        faults.append(f"hinted_switch: edges {hinted_switch_edges}, want the ordinary twin's {ordinary_switch_edges}")
+        faults.append(f"hinted_switch: edges {hinted_switch_edges}, want the ordinary counterpart's {ordinary_switch_edges}")
     if hinted_loop_edges != ordinary_switch_edges:
         faults.append(
             f"hinted_loop_switch: edges {hinted_loop_edges}, want ordinary_switch's {ordinary_switch_edges}: "
@@ -448,7 +449,7 @@ def main() -> int:
             "the second hint bag was written or read wrong"
         )
     if hinted_wide_edges != ordinary_wide_edges:
-        faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary twin's {ordinary_wide_edges}")
+        faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary counterpart's {ordinary_wide_edges}")
 
     # A cold switch case and a cold range case: cold is a block marker, not a weight, so neither
     # form carries `!prof` on the switch. Only the marker count and each marker's block distinguish
@@ -456,7 +457,7 @@ def main() -> int:
     if ordinary_cold_switch_edges != ([], []):
         faults.append(f"ordinary_cold_switch: edges {ordinary_cold_switch_edges}, want ([], []): cold is a block marker")
     if hinted_cold_switch_edges != ordinary_cold_switch_edges:
-        faults.append(f"hinted_cold_switch: edges {hinted_cold_switch_edges}, want the ordinary twin's {ordinary_cold_switch_edges}")
+        faults.append(f"hinted_cold_switch: edges {hinted_cold_switch_edges}, want the ordinary counterpart's {ordinary_cold_switch_edges}")
     if ordinary_cold_switch_cold != 2:
         faults.append(f"ordinary_cold_switch: {ordinary_cold_switch_cold} cold markers, want 2 (item and range)")
     if hinted_cold_switch_cold != 2:
@@ -523,7 +524,7 @@ def main() -> int:
     if hinted_both_cold_cold != 1:
         faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold markers, want 1 on the then prong's label")
 
-    # A `try` is the same comparison seen from the other side. The ordinary twin's `lowerTry` tests
+    # A `try` is the same comparison seen from the other side. The ordinary counterpart's `lowerTry` tests
     # `is_err`, so its then prong (the error path) weighs 1; the lowered try tests `is_non_err` and
     # puts the continuation on the then prong, so the same error edge now weighs 1 on the else side.
     # A `try_cold` marks the error body's label: the error side is the else prong, and its block
@@ -533,7 +534,7 @@ def main() -> int:
     if hinted_try_edges != ([[2000, 1]], []):
         faults.append(
             f"hinted_try: edges {hinted_try_edges}, want ([[2000, 1]], []): the lowered try's error arm "
-            "must keep the ordinary twin's weight on the error side"
+            "must keep the ordinary counterpart's weight on the error side"
         )
     if ordinary_try_cold_edges != ([], []):
         faults.append(f"ordinary_try_cold: edges {ordinary_try_cold_edges}, want ([], []): cold is a block marker")

@@ -4,7 +4,7 @@
 // the program still returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
-// weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
+// weights as its ordinary counterpart. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
 // the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong
 // past the first ten-prong hint bag, so both the packing boundary and the block-level marker are
 // exercised. The cold switch pair pins that the marker stands in the block the switch names, not in
@@ -14,7 +14,7 @@
 // so the cold forms here pin the same marker on an `if` and on `try`/`try_cold`, where the try
 // branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides swapped.
 // Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
-// The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin is the value
+// The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary counterpart is the value
 // control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
@@ -82,10 +82,10 @@ zfn hinted_both_cold_if(x: u32) u32 {
     }
 }
 
-// A `try` and a `try_cold` pair. The ordinary twin lowers through the backend's own `lowerTry`,
+// A `try` and a `try_cold` pair. The ordinary counterpart lowers through the backend's own `lowerTry`,
 // whose error edge is the unlikely prong of an `is_err` test; the lowered form branches on
 // `is_non_err` instead, so its continuation is the then prong and its error edge the else one.
-// Both shapes must carry the source edge; the cold twin marks the error body's label. These zfns
+// Both shapes must carry the source edge; the cold counterpart marks the error body's label. These zfns
 // return an error union while the file's `Result` is `u32`, so they are reached through `zcall`
 // (the `Result` gate only constrains `@spawn` targets).
 const Reject = error{Reject};
@@ -184,7 +184,7 @@ zfn hinted_switch(x: u32) u32 {
 // must name the case body's label as the marker's block; a jump pad or a shared label would either
 // move the assume or apply it to a block the normal path enters. The range prong is tested in the
 // range block, so its target is a conditional-branch destination rather than a switch case; the
-// pair covers both families. The ordinary twin is the positive control for the marker.
+// pair covers both families. The ordinary counterpart is the positive control for the marker.
 fn ordinary_cold_switch(x: u32) u32 {
     switch (x) {
         0 => return 10,
