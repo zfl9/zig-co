@@ -8,15 +8,16 @@ value -- so the call edges in the IR are the only evidence. The pins under `test
 carry one function per shape:
 
   * inlined: a leaf callee, a chain (`top -> mid -> leaf`), a `defer` in an already-exited block,
-    the three UserRet forms (error union, large aggregate, void), a generic callee, a method
-    callee, a leaf whose cancellation is observed, and a compositor callee with two sites (the
-    wrapper keeps the compositor's two calls to its own leaf, because those sites are not inline
-    candidates under the current shape);
+    a `const` alias with nothing between the site and the return, the three UserRet forms (error
+    union, large aggregate, void), a generic callee, a method callee, a leaf whose cancellation is
+    observed, and a compositor callee with two sites (the wrapper keeps the compositor's two calls
+    to its own leaf, because those sites are not inline candidates under the current shape);
   * denied: an identity `@as` around the site (the predicate is source-syntactic), a
-    post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
-    live plain `defer`, a live `errdefer` at the site, a return type that differs from the
-    callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set
-    owners (callee and caller). Each still calls its callee.
+    post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose
+    tail still runs caller code (the operand ref matches but the emitted interval does not), a
+    `noinline` callee, a live plain `defer`, a live `errdefer` at the site, a return type that
+    differs from the callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two
+    inferred-error-set owners (callee and caller). Each still calls its callee.
 
 Blind spots, by construction:
   * it reads a fixed symbol list, so renaming a pin's functions fails the lookup instead of passing;
@@ -56,6 +57,8 @@ EXPECT = {
         "method_wrapper": {},
         "top": {},
         "exited_defer": {},
+        "alias_tail": {},
+        "alias_tail_observed": {"leaf": 1},
         "live_defer": {"leaf": 1},
         "eu_wrapper": {},
         "try_site": {"eu_leaf": 1},
@@ -74,6 +77,7 @@ EXPECT = {
         "comp_root": {"comp_leaf": 2},
         "errdefer_root": {"cancel_errdefer": 1},
         "cancel_errdefer": {"cancel_eu_leaf": 1},
+        "alias_store_root": {"cancel_leaf": 1},
     },
 }
 

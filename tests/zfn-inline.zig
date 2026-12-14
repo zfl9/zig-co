@@ -2,15 +2,16 @@
 // parameter copies and the call disappear, and the callee's suspension points become the caller's.
 // The current shape criterion is a pure tail site; this case pins the authorized shapes and the
 // values they produce: a leaf callee, a chain of inline wrappers, a call with a `defer` in an
-// already-exited block, and the three UserRet forms (error union, large aggregate, void). The
-// `zfn-inline` gate reads the pre-optimization IR and asserts that each inlined wrapper no longer
-// calls its callee, while the twelve denied shapes still do.
+// already-exited block, a `const` alias with nothing between the site and the return, and the three
+// UserRet forms (error union, large aggregate, void). The `zfn-inline` gate reads the
+// pre-optimization IR and asserts that each inlined wrapper no longer calls its callee, while the
+// thirteen denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
-// post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
-// live plain `defer`, a live `errdefer`, a return type that differs from the callee's UserRet,
-// and the two inferred-error-set owners (callee and caller) must stay on the ordinary path.
-// None is a diagnostic; they simply do not inline.
+// post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose tail
+// still runs caller code, a `noinline` callee, a live plain `defer`, a live `errdefer`, a return
+// type that differs from the callee's UserRet, and the two inferred-error-set owners (callee and
+// caller) must stay on the ordinary path. None is a diagnostic; they simply do not inline.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -29,6 +30,7 @@ pub const ZContext = struct {
 var exited_defer_ran: u32 = 0;
 var live_defer_ran: u32 = 0;
 var errdefer_ran: bool = false;
+var alias_observed: u32 = 0;
 
 zfn leaf(v: u32) u32 {
     @yield();
@@ -44,6 +46,16 @@ zfn leaf_wrapper(v: u32) u32 {
 // about whether a given coercion is the identity, so a caller written this way keeps the call.
 zfn coerced_site(v: u32) u32 {
     return @as(u32, zcall leaf(v));
+}
+
+// Denied: the alias keeps `return r`'s operand equal to the site ref, but a caller-authored store
+// still stands between the site and the return. Inlining would delete the site's cancel guard and
+// let that store run on the cancel path (`zfn-inline-cancel` pins the canceled outcome); the
+// emitted-interval scan is what rejects the shape.
+zfn alias_tail_observed(v: u32) u32 {
+    const r = zcall leaf(v);
+    alias_observed = r;
+    return r;
 }
 
 // Denied: the site is followed by an arithmetic operation. The return's operand is the addition,
@@ -76,6 +88,14 @@ zfn mid(v: u32) u32 {
 
 zfn top(v: u32) u32 {
     return zcall mid(v + 1);
+}
+
+// Authorized: a `const` alias with nothing between the site and the return. The `const` emits only
+// `validate_const` and a debug record, so the site is still the body's only caller-authored
+// instruction after the synchronous prefix, and the emitted-interval scan accepts it.
+zfn alias_tail(v: u32) u32 {
+    const r = zcall leaf(v);
+    return r;
 }
 
 zfn exited_defer(v: u32) u32 {
@@ -227,9 +247,11 @@ zfn run(v: u32) u32 {
     const q = zcall try_site(v) catch 0;
     const r = zcall catch_site(v);
     const s = zcall orelse_site(v);
+    const t = zcall alias_tail(v);
+    const u = zcall alias_tail_observed(v);
     zcall void_wrapper(v);
     return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
-        o + p + q + r + s;
+        o + p + q + r + s + t + u;
 }
 
 pub fn main() !void {
@@ -241,10 +263,11 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 253) return error.Want253,
+        .done => |value| if (value != 275) return error.Want275,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
     if (live_defer_ran != 1) return error.LiveDeferMustRun;
     if (errdefer_ran) return error.ErrdeferMustNotRun;
+    if (alias_observed != 11) return error.AliasObserved;
 }

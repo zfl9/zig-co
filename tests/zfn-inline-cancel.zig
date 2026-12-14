@@ -6,9 +6,12 @@
 //   * a compositor callee with two sites, where the first site's guard must cut the whole inlined
 //     tail (the side effect between the sites must not run);
 //   * a site with a live `errdefer`, which is denied the inline: its guard is what keeps the errdefer
-//     from running on the cancel path, and the error the canceled leaf returns must stay dead.
+//     from running on the cancel path, and the error the canceled leaf returns must stay dead;
+//   * a `const` alias whose tail still runs caller code, which is denied the inline: its site's
+//     guard is what cuts that store on the cancel path, and the emitted-interval scan is what
+//     keeps the site a call.
 // The `zfn-inline` gate reads the pre-optimization IR: the first two wrappers must not call
-// their callees, and the denied site must.
+// their callees, and the denied sites must.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -79,6 +82,21 @@ zfn errdefer_root(v: u32) u32 {
     return r;
 }
 
+var alias_store_ran: u32 = 0;
+
+// Denied the inline: the `const` alias keeps `return r`'s operand equal to the site ref, but the
+// store stands between the site and the return. Inlining would delete this site's cancel guard and
+// run the store on the cancel path, so the shape must stay a call.
+zfn alias_store(v: u32) u32 {
+    const r = zcall cancel_leaf(v);
+    alias_store_ran += 1;
+    return r;
+}
+
+zfn alias_store_root(v: u32) u32 {
+    return zcall alias_store(v);
+}
+
 fn driveToDone(task: *@Task()) !u32 {
     while (task.state == .yielded) @resume(task, {});
     return switch (task.state) {
@@ -141,5 +159,22 @@ pub fn main() !void {
         @cancel(task, {});
         try driveCanceled(task);
         if (errdefer_ran) return error.ErrdeferCancelMustNotRun;
+    }
+
+    alias_store_ran = 0;
+    {
+        const task = try @spawn(alloc, alias_store_root, .{10});
+        defer task.free(alloc);
+        if (try driveToDone(task) != 11) return error.AliasStoreWant11;
+        if (alias_store_ran != 1) return error.AliasStoreNormalMustRun;
+    }
+    alias_store_ran = 0;
+    {
+        const task = try @spawn(alloc, alias_store_root, .{10});
+        defer task.free(alloc);
+        if (task.state != .yielded) return error.WantParked;
+        @cancel(task, {});
+        try driveCanceled(task);
+        if (alias_store_ran != 0) return error.AliasStoreTailMustBeCut;
     }
 }
