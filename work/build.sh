@@ -125,7 +125,10 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
 # recompile the whole compiler. Nothing here computes that value -- `build.zig` derives it from the
 # tree on every build, so the cmake target, `cmake --install` and the incremental path below all
 # get the same metadata without being told. The successful build's own `zig version` fills the
-# staleness stamp below, which keeps the recorded value and the binary's identity identical.
+# staleness stamp below, which keeps the recorded value and the binary's identity identical; the
+# value is then checked against this tree's own fingerprint, because a pinned `-Dversion-string`
+# carrying metadata makes the binary's tail something other than the fingerprint, and a stamp
+# run.sh could never match is worse than no stamp at all.
 
 # Parallelism for the make/gcc half only, i.e. the bootstrap that compiles 11 C/C++
 # translation units, two of them ~230-250MB of generated C. Unbounded would risk
@@ -192,10 +195,33 @@ on_exit() {
         # which correctly keeps describing the binary still on disk. The value is read back from
         # the binary (`0.15.2+co.<fingerprint>`) rather than assumed, so the stamp states what the
         # compiler is, and a change to how the fingerprint is computed cannot desync the two.
+        #
+        # Read back, then verified: a pinned `-Dversion-string` that carries its own metadata spells
+        # `<pinned>.<fingerprint>`, so the binary's tail is not the fingerprint and every matrix run
+        # would refuse a stamp it can never match. Saying so and recording nothing is the honest
+        # outcome; `BUILD OK` is withheld because an unidentifiable compiler is not a finished
+        # build, and that line is the only verdict this script gives.
+        stamp_state="ok"
         if [ -x "$STAGE3_ZIG" ]; then
-            "$STAGE3_ZIG" version | sed 's/^.*+co\.//' > "$SOURCE_STAMP"
+            built_version="$("$STAGE3_ZIG" version 2>/dev/null)" || built_version=""
+            current_fp="$(zig_co_source_fingerprint "$ZIG_SRC" "$STAGE3_ZIG")"
+            if [ -n "$current_fp" ] && [ "${built_version#*+co.}" = "$current_fp" ]; then
+                printf '%s\n' "$current_fp" > "$SOURCE_STAMP"
+            else
+                stamp_state="mismatch"
+            fi
         fi
-        echo "==== BUILD OK - log: $LOG_FILE ===="
+        if [ "$stamp_state" = "ok" ]; then
+            echo "==== BUILD OK - log: $LOG_FILE ===="
+        else
+            echo ""
+            echo "==== STAMP MISMATCH - compiled, not recorded as this tree's compiler ===="
+            echo "  the binary reports '${built_version:-no version}', this tree's fingerprint is"
+            echo "  '${current_fp:-none}'. A pinned -Dversion-string / -Dversion-metadata puts other"
+            echo "  metadata after '+co.', and run.sh compares the stamp against the fingerprint."
+            echo "  drop the pin and rebuild, or run matrices with ZIG_CO_ALLOW_STALE=1."
+            echo "  log: $LOG_FILE"
+        fi
     else
         echo ""
         echo "==== BUILD FAILED rc=$rc - error summary ===="
