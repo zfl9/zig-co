@@ -413,10 +413,11 @@ return r;` 的 `return` 是 `load` + `ret`，不是这条形状，guard 保留�
 - **多站点 caller**：判据要求站点数为 1；否则内联体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
 - **多级内联的限制**：链式纯尾体会自然内联到不动点（§6），不做深度上限；若哪天需要，它是一条**新的资源边界**
   （编译期展开量），不属于本条判据。
-- **no-crossing 参数改走机器实参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义之间
-  没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数按机器实参传，不占槽、
-  不落盘；改的是机器签名与 `z-spec.md` §3.1／§4／§5.1／§5.2 的条文，登在 `open-issues.md`。与本档的内联叠加
-  时收益不重叠：内联消掉一层的传参路径，本条消掉剩下各层里那些参数。
+- **no-crossing 参数经 `params` 指针走机器实参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义
+  之间没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数打包进统一 ABI 的第四参
+  `params`（`?*const Tuple`，空 tuple 传 null），不再占 `frame.params` 槽；改的是机器签名与
+  `z-spec.md` §3.1／§4／§5.1／§5.2 的条文，登在 `open-issues.md`。与本档的内联叠加时收益不重叠：
+  内联消掉一层的传参路径，本条消掉剩下各层里那些参数的持久帧槽与 resume 形参开销。
 - **声明处标记**：见 `closed-issues.md`。`tests-reject/rej-zfn-inline.zig` 继续有效——`inline zfn`
   仍然非法（`cc = .inline` 会拿走 runtime body，而内联恰恰要保留它）。
 
