@@ -117,11 +117,14 @@ param slot，`_slot` 继续只表示版式单元）；`no_route` 是单值参数
   tuple（按声明顺序），把 tuple 指针作为 `params` 传入。tuple 的存储分两条路径，都是 per-drive 栈局部、
   不进帧：
   - **zcall：** 必然在 zfn body 内，所以在 zfn 的 entry-zone 放**一个**共享 MachineParams 存储槽
-    （per-drive alloca）；大小取所有 `zcall` 站点非空 tuple 的最大 `abiSize`，对齐取最大 `abiAlignment`
-    ——与 `SlotLayout.ChildSlot` 从 call-site 汇总“最大的 child frame + 最严对齐”同形，只是搬到了
-    栈上。每个站点 setup 把槽地址 bitcast 成自己的 `?*const Tuple` 并写字段；空 tuple 站点直接传
-    `null`，不碰这个槽。同一次 drive 内各站点顺序执行，一个站点的 tuple 只活到其 callee entry 段读完
-    （callee 首个挂起点之前），生命期不重叠；递归调用是新栈帧自己的 alloca，不共享调用者的槽。
+    （per-drive alloca）；**size 与 align 分别取最大值**：`abiSize` 取所有 `zcall` 站点非空 tuple 的
+    最大者，`abiAlignment` 也独立取最大者——最大的 size 不一定带最大的 align，两者可以来自不同的
+    站点 tuple。这正是 `SlotLayout.ChildSlot.init` 的做法（`widerChildFrameType` 单独选最大 size，
+    `alignment` 再对所有候选取 max，槽的落位由 `requireSlotAlign` 保证该对齐 floor），只是搬到了栈上。
+    因此栈 alloca 的指针类型必须显式带上这个最大对齐，不能只沿用“最大 size 那个 tuple”的自然对齐。
+    每个站点 setup 把槽地址 bitcast 成自己的 `?*const Tuple` 并写字段；空 tuple 站点直接传 `null`，
+    不碰这个槽。同一次 drive 内各站点顺序执行，一个站点的 tuple 只活到其 callee entry 段读完（callee
+    首个挂起点之前），生命期不重叠；递归调用是新栈帧自己的 alloca，不共享调用者的槽。
   - **`@spawn`：** 展开是就地插入的一段 drive 序列，可以出现在普通函数或 zfn，既不能依赖也不能干涉
     宿主函数的帧／栈布局；因此每个 spawn 站点自持一个普通栈 `.alloc`（per-drive 栈局部）装自己的
     tuple，不同 spawn 站点不复用。落实现有 emitter 的一处接线：zfn 的 emitter 只把 `layout.alloc_stack`
