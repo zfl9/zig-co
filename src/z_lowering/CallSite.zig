@@ -249,7 +249,10 @@ pub fn appendStackParamStores(
     const gpa = pt.zcu.gpa;
     var field_pos: usize = 0;
     for (user_args) |arg| {
-        if (arg.passing_mode != .stack) continue;
+        switch (arg.passing_mode) {
+            .stack => {},
+            .none, .frame => continue,
+        }
         const field_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
             tuple_ptr_ref,
