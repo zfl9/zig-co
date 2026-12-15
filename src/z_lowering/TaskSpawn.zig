@@ -6,6 +6,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const ZFnParamFact = Zcu.ZFnParamFact;
 const AirChecks = @import("./AirChecks.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
@@ -185,11 +186,9 @@ const SpawnSite = struct {
     spawn_inst_loc: InstLoc,
     task_init_pos: usize,
     first_call_pos: usize,
-    /// The callee's published per-parameter passing modes, copied at decode time so the site does
-    /// not depend on the Zcu table's later lifetime. One entry per declared runtime user parameter.
-    passing: []Zcu.ParamPassing = &.{},
-    /// The callee's `StackParams` tuple type, or `.none` when it has no `stack` parameter.
-    stack_params_ty: InternPool.Index = .none,
+    /// The callee's published parameter facts, copied at decode time so the site does not depend
+    /// on the Zcu table's later lifetime.
+    param_fact: ZFnParamFact = .{},
     /// Owned copies of the init arguments and of the user arguments, each paired with the callee's
     /// declared parameter type and passing mode (see `CallArg`).
     init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
@@ -198,7 +197,7 @@ const SpawnSite = struct {
     fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
         self.init_args.deinit(gpa);
         self.user_args.deinit(gpa);
-        gpa.free(self.passing);
+        self.param_fact.deinit(gpa);
     }
 
     /// Decode one `z_spawn` z instruction at the location the search handed over. A refusal means
@@ -263,8 +262,8 @@ const SpawnSite = struct {
         if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
         if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
         var registration = try resolveRootRegistration(pt, callee_value.toIntern(), sink);
-        errdefer zcu.gpa.free(registration.passing);
-        if (registration.passing.len != user_arg_len) return spawnRefusal(sink, "callee-param-passing-count", null);
+        errdefer registration.param_fact.deinit(zcu.gpa);
+        if (registration.param_fact.passing_modes.len != user_arg_len) return spawnRefusal(sink, "callee-param-passing-count", null);
         const frame_ty = registration.frame_ty;
         // The callee analysis above is the last re-entry into Sema; both argument tables are read
         // word by word below, each window re-deriving its base, so no slice outlives the calls in
@@ -375,8 +374,7 @@ const SpawnSite = struct {
             .error_union_ty = z_inst_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
-            .passing = registration.passing,
-            .stack_params_ty = registration.stack_params_ty,
+            .param_fact = registration.param_fact,
             .callee_result_ty = callee_result_ty,
             .state_union_ty = head.state_union_ty,
             .state_tag_ty = head.state_tag_ty,
@@ -393,7 +391,7 @@ const SpawnSite = struct {
             .task_init_pos = task_init_pos,
             .first_call_pos = first_call_pos,
         };
-        registration.passing = &.{};
+        registration.param_fact = .{};
         errdefer site.deinit(zcu.gpa);
         try site.init_args.appendSlice(zcu.gpa, spawn.init_args.get());
         try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_len));
@@ -410,7 +408,7 @@ const SpawnSite = struct {
             site.user_args.appendAssumeCapacity(.{
                 .ref = user_arg,
                 .param_ty = Type.fromInterned(param_ty),
-                .passing = site.passing[arg_idx],
+                .passing_mode = site.param_fact.passing_modes[arg_idx],
             });
         }
         return site;
@@ -441,9 +439,8 @@ const SpawnSite = struct {
 /// unlock/lock while the `defer` covers the function's own reads on every exit path.
 const CalleeRegistration = struct {
     frame_ty: Type,
-    /// Owned copy of the callee's passing decisions; the caller releases it with `deinit`.
-    passing: []Zcu.ParamPassing,
-    stack_params_ty: InternPool.Index,
+    /// Owned copy of the callee's parameter facts; the caller releases it via `param_fact.deinit`.
+    param_fact: ZFnParamFact,
 };
 
 fn resolveRootRegistration(pt: Zcu.PerThread, callee: InternPool.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!CalleeRegistration {
@@ -459,21 +456,16 @@ fn resolveRootRegistration(pt: Zcu.PerThread, callee: InternPool.Index, sink: *F
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
     if (callee_key != .func) return spawnRefusal(sink, "callee-not-a-function", null);
+    // The wait returns with the mutex free on every return path, so re-lock before inspecting the
+    // result or returning: the `defer` above has to find the mutex held on every exit.
     zcu.comp.mutex.unlock();
-    pt.ensureFuncBodyUpToDate(callee) catch |err| {
-        // The wait returns with the mutex free on every return path, so this function's `defer`
-        // release still has to find it held. Re-lock before choosing an exit; OOM is transport, but
-        // it leaves through the same re-locked state as the refusal below.
-        zcu.comp.mutex.lock();
-        switch (err) {
-            // A callee that failed already left its diagnostic; that is a refusal of this read.
-            error.AnalysisFail => return spawnRefusal(sink, "callee-body-unavailable", null),
-            error.OutOfMemory => return error.OutOfMemory,
-        }
-    };
-    // The wait returns with the mutex free (its own contract), so the tables are read again under the
-    // lock.
+    const ensure_result = pt.ensureFuncBodyUpToDate(callee);
     zcu.comp.mutex.lock();
+    ensure_result catch |err| switch (err) {
+        // A callee that failed already left its diagnostic; that is a refusal of this read.
+        error.AnalysisFail => return spawnRefusal(sink, "callee-body-unavailable", null),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
     if (zcu.zfn_frame_types.get(callee)) |frame_ty| {
         return copyRegistration(zcu, callee, Type.fromInterned(frame_ty), sink);
     }
@@ -486,13 +478,11 @@ fn copyRegistration(
     frame_ty: Type,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!CalleeRegistration {
-    const published = zcu.zfn_param_passing.get(callee) orelse
+    const param_fact = zcu.zfn_param_facts.get(callee) orelse
         return spawnRefusal(sink, "root-param-passing-not-registered", null);
-    const passing = try zcu.gpa.dupe(Zcu.ParamPassing, published.passing);
     return .{
         .frame_ty = frame_ty,
-        .passing = passing,
-        .stack_params_ty = published.stack_params_ty,
+        .param_fact = try param_fact.dupe(zcu.gpa),
     };
 }
 
@@ -893,9 +883,8 @@ fn emitSpawnParams(
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     expansion_out: ?*Expansion,
 ) Zcu.SemaError!Air.Inst.Ref {
-    if (site.stack_params_ty == .none) return TaskHead.nullParamsRef(pt);
+    const tuple_ty = site.param_fact.stackParamsType() orelse return TaskHead.nullParamsRef(pt);
     const gpa = pt.zcu.gpa;
-    const tuple_ty = Type.fromInterned(site.stack_params_ty);
     const tuple_ptr_ty = try TypeFacts.naturalPtrType(pt, tuple_ty);
     const alloc_inst = try writer.appendAlloc(tuple_ptr_ty);
     try out.append(gpa, alloc_inst);

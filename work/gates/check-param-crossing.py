@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the parameter passing decision against the suspension crossing that implies it.
+"""Check the parameter passing facts against the suspension crossing that implies them.
 
-Every multi-valued user parameter of a zfn is classified by `ParamPassing.decide`: a parameter with
+Every multi-valued user parameter of a zfn is classified by `ParamFact.init`: a parameter with
 no suspension between its `.arg` and any emitted reader is `stack` (packed into the callee's
 `StackParams` tuple), and a parameter read across a suspension is `frame` (kept in `frame.params`).
 The decision line is the only evidence outside the pass log, and the two classes must both stay
@@ -57,24 +57,24 @@ def main() -> int:
             if match is None:
                 faults.append(f"{case}: malformed param-crossing line: {line.strip()}")
                 continue
-            crossing, passing = match.group(3), match.group(4)
+            crossing, passing_mode = match.group(3), match.group(4)
             if crossing not in ("none", "crossed"):
                 faults.append(f"{case}: unknown crossing value {crossing!r}: {line.strip()}")
                 continue
-            if passing not in ("stack", "frame"):
-                faults.append(f"{case}: unknown passing value {passing!r}: {line.strip()}")
+            if passing_mode not in ("stack", "frame"):
+                faults.append(f"{case}: unknown passing value {passing_mode!r}: {line.strip()}")
                 continue
             want = "stack" if crossing == "none" else "frame"
-            if passing != want:
+            if passing_mode != want:
                 faults.append(
-                    f"{case}: crossing={crossing} requires passing={want}, found {passing}: {line.strip()}"
+                    f"{case}: crossing={crossing} requires passing={want}, found {passing_mode}: {line.strip()}"
                 )
-            totals[passing] += 1
+            totals[passing_mode] += 1
         print(f"{case}: events={len(lines)}")
     print(f"param-crossing: stack={totals['stack']} frame={totals['frame']}")
-    for passing, count in totals.items():
+    for passing_mode, count in totals.items():
         if count == 0:
-            faults.append(f"no parameter resolved to passing={passing} across the pins")
+            faults.append(f"no parameter resolved to passing={passing_mode} across the pins")
     if faults:
         sys.exit("param-crossing decision broken: " + "; ".join(faults))
     return 0

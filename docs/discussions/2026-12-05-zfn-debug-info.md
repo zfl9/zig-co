@@ -14,7 +14,7 @@
 ## 1. 问题与目标
 
 zfn 的源码参数与局部在 lowering 后被扁平化：用户参数没有 LLVM 形参，多值参数按
-`ParamPassing` 分 `frame`（帧槽）与 `stack`（首驱 `StackParams` tuple，经 `params` 指针传入）
+`ZFnParamFact.PassingMode` 分 `frame`（帧槽）与 `stack`（首驱 `StackParams` tuple，经 `params` 指针传入）
 两档，hidden `(task, frame, result, params)` 是四个擦除类型的 ABI 参数。上游按普通函数生成的
 参数记录因此覆盖不到这些值；zfn 需要在**不改变运行时语义和代码布局**的前提下，把源码名和
 home 补成 DWARF。

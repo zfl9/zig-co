@@ -906,6 +906,37 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 是否会让这个所有者显式重新决策”，不是把所有 `if` 都换成 `switch`；两个分支的互斥判断本身
 不是比较链。
 
+### 7.4 重入调用与互斥锁
+
+**背景**：`Zcu.comp.mutex` 保护 Zcu 的跨函数表，而 `pt.ensureFuncBodyUpToDate` 会重入 Sema。
+调用方必须在不持锁的状态下进入它，它返回时也不持锁。持锁的调用方若还要调用它，必须在调用前
+解锁，并在调用后立即无条件重新加锁，再检查结果。
+
+**写法**：
+
+```zig
+zcu.comp.mutex.lock();
+defer zcu.comp.mutex.unlock();
+// 持锁读取第一张表 ...
+zcu.comp.mutex.unlock();
+const ensure_result = pt.ensureFuncBodyUpToDate(callee);
+zcu.comp.mutex.lock();
+ensure_result catch |err| switch (err) {
+    error.AnalysisFail => return err,
+    error.OutOfMemory => return error.OutOfMemory,
+};
+// 继续在锁下读取或发布表
+```
+
+- 先把调用结果存进局部变量，再重新加锁，最后统一 `catch`／检查；不得把重新加锁只放进 `catch`
+  或某条成功路径，也不得让 `try` 在未重新加锁时提前返回。`defer unlock` 覆盖所有出口，所以每条
+  出口都必须处于持锁状态。
+- 只需要在重入调用之后读表的调用方不要提前持锁（如 `CallSite.decode`）：直接调用，再在读取表的
+  短临界区内 `lock`/`defer unlock`。先持锁读取、再解锁调用只用于首次查找确实需要锁的路径
+  （如 `TaskSpawn.resolveRootRegistration`）。
+- 重入调用前取得的表切片或 `AirView` 不得跨过调用继续使用，与 §7.1 的借用纪律同源；重新加锁后
+  必须重新查表取切片。
+
 ## 8. 命名规范（术语 · 表示法 · 失败通道）
 
 **判据**：名字是读者唯一的接口说明——只读名字就要能选对类型、选对分支、知道失败走哪条路。

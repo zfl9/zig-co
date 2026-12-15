@@ -19,7 +19,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const LoweredTry = @import("./LoweredTry.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const OriginMarks = @import("./OriginMarks.zig");
-const ParamPassing = @import("./ParamPassing.zig");
+const ParamFact = @import("./ParamFact.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -30,7 +30,7 @@ const TaskHead = @import("./TaskHead.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const BaseRefs = TaskHead.BaseRefs;
-const ZFnParams = TaskHead.ZFnParams;
+const ParamInsts = TaskHead.ParamInsts;
 const FrameSignature = @import("./FrameSignature.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
@@ -44,7 +44,8 @@ const log = FailureChannel.log;
 /// in place, where the pass names them and fails the compilation. It is the institutional backstop
 /// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
 /// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
-/// are attempt-locals too; frame keys are dropped explicitly by `dropFrameKeys`.
+/// are attempt-locals too; published frame and parameter facts are dropped explicitly by
+/// `dropPublication`.
 ///
 /// `extra` is copied fully, including hidden-operand backfills and other in-place overwrite entries,
 /// with the `main_block` entry restored together. A rewritten cancel cleanup rides on the same copy:
@@ -83,11 +84,11 @@ const AirSnapshot = struct {
     }
 };
 
-/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
-/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
-/// failure first and both readers refuse on it, so the removal is a second line of defence rather
-/// than the answer a reader relies on.
-fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+/// Rollback hygiene: drop this function's published frame type and parameter facts, so a later
+/// call site that asks for a failed callee finds no layout or stale facts instead of an abandoned
+/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers refuse on it, so the
+/// removal is a second line of defence rather than the answer a reader relies on.
+fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     // The table's readers and writers all take the compiler mutex: that is the protocol every z
     // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
@@ -95,21 +96,19 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
-    if (zcu.zfn_param_passing.fetchSwapRemove(func_index)) |entry| {
-        zcu.gpa.free(entry.value.passing);
-    }
+    if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// four hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
 /// The count refusal goes to the body boundary's sink; the caller does not add a reason.
-fn splitBodyParams(
+fn splitBodyParamInsts(
     sema: *const Sema,
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
     sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!ZFnParams {
+) FailureChannel.Error!ParamInsts {
     var arg_count: u32 = 0;
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
@@ -120,77 +119,30 @@ fn splitBodyParams(
     const user_param_count = arg_count - TaskHead.z_hidden_param_count;
     // The walk below assigns the four hidden indices; `deinit` releases only the user list, so
     // registering the release before they are set cannot read the undefined fields.
-    var params: ZFnParams = .{ .task = undefined, .frame = undefined, .result = undefined, .params = undefined };
-    errdefer params.deinit(gpa);
+    var param_insts: ParamInsts = .{
+        .task = undefined,
+        .frame = undefined,
+        .result = undefined,
+        .params = undefined,
+    };
+    errdefer param_insts.deinit(gpa);
     var seen: u32 = 0;
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) != .arg) continue;
         seen += 1;
         if (seen <= user_param_count) {
-            try params.user_param_insts.append(gpa, inst);
+            try param_insts.user_param_insts.append(gpa, inst);
         } else if (seen == user_param_count + 1) {
-            params.task = inst;
+            param_insts.task = inst;
         } else if (seen == user_param_count + 2) {
-            params.frame = inst;
+            param_insts.frame = inst;
         } else if (seen == user_param_count + 3) {
-            params.result = inst;
+            param_insts.result = inst;
         } else if (seen == user_param_count + 4) {
-            params.params = inst;
+            param_insts.params = inst;
         }
     }
-    return params;
-}
-
-/// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
-/// parameters removed, in declaration order and with their types. `SlotLayout` builds the frame's
-/// parameter section from the `.arg` sequence, every site addresses it by slot position, and the
-/// sites decide which arguments get a slot with `paramNeedsSlot` -- so the sequence and the
-/// declaration have to agree. When they do not, the sites and the callee are counting different
-/// parameters, and the mismatch surfaces as a wrong slot, a store past the frame, or a garbage
-/// parameter -- silently, because each individual write is well-typed. An internal invariant, hence
-/// panic instead of refusing: no user shape makes it false.
-///
-/// A zfn's function type spells the user parameters out and then the hidden quadruple the ABI appends
-/// (task, frame, result, params); only the prefix is the frame's parameter list, and the `.arg`
-/// instructions for the quadruple are the last four of the body's own sequence.
-fn assertParamSlotSequence(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    func_index: InternPool.Index,
-    arg_insts: []const Air.Inst.Index,
-) Zcu.SemaError!void {
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
-    const fn_info = zcu.typeToFunc(fn_ty) orelse
-        abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
-    if (fn_info.param_types.len < TaskHead.z_hidden_param_count) {
-        abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI tail", .{
-            @intFromEnum(func_index),
-        });
-    }
-    const user_param_types = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - TaskHead.z_hidden_param_count];
-    var slot_pos: usize = 0;
-    for (user_param_types) |param_ty| {
-        if (!try TypeFacts.paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
-        if (slot_pos >= arg_insts.len) {
-            abortCompilation("zfn body {d} has no slot for declared parameter {d}", .{
-                @intFromEnum(func_index), slot_pos,
-            });
-        }
-        const arg_ty = InstView.dataAs(sema, arg_insts[slot_pos], .arg).ty.toType();
-        if (arg_ty.toIntern() != param_ty) {
-            abortCompilation("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
-                @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
-            });
-        }
-        slot_pos += 1;
-    }
-    if (slot_pos != arg_insts.len) {
-        abortCompilation("zfn body {d} has {d} parameter slots, declared {d}", .{
-            @intFromEnum(func_index), arg_insts.len, slot_pos,
-        });
-    }
+    return param_insts;
 }
 
 /// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
@@ -214,8 +166,8 @@ fn lowerZTaskInst(
 
 /// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it. The snapshot opens before the drive expansion, so a drive refusal restores the rewrite; the
-/// frame, plan and emission that follow are covered by the same snapshot. The frame keys are
-/// dropped too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild
+/// frame, plan and emission that follow are covered by the same snapshot. The publication is
+/// dropped too, because it happens mid-plan -- before a spawn expansion and a plan rebuild
 /// that can still fail -- so a failed path may have registered one. The entry's rule is "failure
 /// means nothing registered", and this line is what makes it true wherever the path ends.
 pub fn lowerZFnBody(
@@ -240,11 +192,11 @@ pub fn lowerZFnBody(
     if (drive_count > 0) {
         TaskDrive.expand(pt, sema, sink) catch |err| {
             // Same shape as the inner catch below: a refusal is already in the sink, so restore
-            // the snapshot and drop the frame keys before returning the tag. A transport error
+            // the snapshot and drop the publication before returning the tag. A transport error
             // keeps travelling and does not restore, exactly as the `try` this replaced did.
             try sink.absorb(err);
             snapshot.restore(sema);
-            dropFrameKeys(pt, func_index);
+            dropPublication(pt, func_index);
             return error.ZLoweringFail;
         };
     }
@@ -253,13 +205,13 @@ pub fn lowerZFnBody(
         // travelling, exactly as the `try` this replaced did: an OOM return does not restore.
         try sink.absorb(err);
         snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
+        dropPublication(pt, func_index);
         return error.ZLoweringFail;
     };
     if (try AirChecks.checkLowered(sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
+        dropPublication(pt, func_index);
         return sink.refuse(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
 }
@@ -349,18 +301,18 @@ fn lowerZFnBodyInner(
     if (main.len == 0) {
         return sink.refuse(FailureChannel.decodeAirFailure("empty-main"));
     }
-    var params = try splitBodyParams(sema, main, gpa, sink);
-    defer params.deinit(gpa);
+    var param_insts = try splitBodyParamInsts(sema, main, gpa, sink);
+    defer param_insts.deinit(gpa);
     // The frame's parameter section is built from this `.arg` sequence and every site addresses it by
     // slot position, so the sequence has to be the declared runtime parameter list with the
     // single-valued parameters removed -- the rule `paramNeedsSlot` states. Read-only, and before the
     // first growth below, so a drift fails before anything is appended or published.
-    try assertParamSlotSequence(pt, sema, func_index, params.user_param_insts.items);
+    try ParamFact.assertArgSequence(pt, sema, func_index, param_insts.user_param_insts.items);
     // `@task()` reads the body's own task pointer, which the zfn ABI already passes as a hidden
     // parameter: rewrite the z instruction into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
     // rather than a z instruction.
-    try lowerZTaskInst(sema, &session.body_tree, params.task, gpa);
+    try lowerZTaskInst(sema, &session.body_tree, param_insts.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
     var tables = try PlanTables.build(&session);
@@ -388,30 +340,17 @@ fn lowerZFnBodyInner(
     }
     try LoweredTry.lower(&session, &tables);
     try PlanSession.buildEmissionAnalysis(&session);
-    // The passing decision reads the finished emission order and suspension graph, and it must
-    // exist before the frame layout sizes `frame.params` from the `frame` parameters alone.
-    const user_param_types = blk: {
-        const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
-        const fn_info = zcu.typeToFunc(fn_ty) orelse
-            abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
-        const all_params = fn_info.param_types.get(&zcu.intern_pool);
-        if (all_params.len < TaskHead.z_hidden_param_count) {
-            abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI tail", .{
-                @intFromEnum(func_index),
-            });
-        }
-        break :blk all_params[0 .. all_params.len - TaskHead.z_hidden_param_count];
-    };
-    var param_facts = try ParamPassing.decide(
+    // The parameter facts are classified from the finished emission order and suspension graph,
+    // and must exist before the frame layout sizes `frame.params` from the `frame` parameters alone.
+    var param_fact = try ParamFact.init(
         pt,
         sema,
         func_index,
-        user_param_types,
-        params.user_param_insts.items,
+        param_insts.user_param_insts.items,
         &session.emission_order,
         &session.graph,
     );
-    defer param_facts.deinit(gpa);
+    defer param_fact.deinit(gpa);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
@@ -436,8 +375,8 @@ fn lowerZFnBodyInner(
         .session = &session,
         .tables = &tables,
         .main = main,
-        .params = &params,
-        .param_facts = &param_facts,
+        .param_insts = &param_insts,
+        .param_fact = &param_fact,
         .drive_status_ty = drive_status_ty,
         .result_ty = result_ty,
         .result_has_bits = result_has_bits,
@@ -462,8 +401,8 @@ const BodyEmissionInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    params: *const ZFnParams,
-    param_facts: *ParamPassing.Facts,
+    param_insts: *const ParamInsts,
+    param_fact: *ParamFact,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
@@ -472,7 +411,7 @@ const BodyEmissionInputs = struct {
 /// The material the emission half of one zfn body owns: the frame layout, the body list the walk
 /// fills, the writer that appends to `air_extra`, and the prologue/emitter state built over them.
 /// The plan outputs stay in `lowerZFnBodyInner` and are borrowed here, so this object never owns
-/// the session, the tables, the parameter list, or the result type.
+/// the session, the tables, the parameter `.arg` indices, or the result type.
 const BodyEmission = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -484,8 +423,8 @@ const BodyEmission = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    params: *const ZFnParams,
-    param_facts: *ParamPassing.Facts,
+    param_insts: *const ParamInsts,
+    param_fact: *ParamFact,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
@@ -516,8 +455,8 @@ const BodyEmission = struct {
             .session = inputs.session,
             .tables = inputs.tables,
             .main = inputs.main,
-            .params = inputs.params,
-            .param_facts = inputs.param_facts,
+            .param_insts = inputs.param_insts,
+            .param_fact = inputs.param_fact,
             .drive_status_ty = inputs.drive_status_ty,
             .result_ty = inputs.result_ty,
             .result_has_bits = inputs.result_has_bits,
@@ -553,7 +492,7 @@ const BodyEmission = struct {
         self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{
             .session = self.session,
             .tables = self.tables,
-            .param_facts = self.param_facts,
+            .param_fact = self.param_fact,
             .loop_switch_insts = loop_switch_insts,
             .child = child,
             .writer = &self.writer,
@@ -577,7 +516,7 @@ const BodyEmission = struct {
     /// from the target frame and types its prologue from it, so a worker spawning its own type reads
     /// the frame of the body it is inside, and a mutual pair reads the partner's layout, which that
     /// partner published before it expanded anything. A body that fails after this point drops the
-    /// entry again (`dropFrameKeys`).
+    /// publication again (`dropPublication`).
     ///
     /// One key, one layout: the instance. A generic template's instances size their frames from their
     /// own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
@@ -590,8 +529,7 @@ const BodyEmission = struct {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         try zcu.zfn_frame_types.put(self.gpa, self.func_index, self.slot_layout.frame_ty.toIntern());
-        try zcu.zfn_param_passing.put(self.gpa, self.func_index, self.param_facts.publication());
-        self.param_facts.markPublished();
+        try self.param_fact.publishLocked(zcu, self.func_index);
     }
 
     /// Expand every spawn site after the frame is published and before the walk lays the body
@@ -647,7 +585,7 @@ const BodyEmission = struct {
         const frame_access = try FrameLayout.emitFrameAccess(
             &self.writer,
             frame_ptr_ty_ref,
-            self.params.frame.toRef(),
+            self.param_insts.frame.toRef(),
             self.base_refs.pc_ptr_ty_ref,
         );
         const frame_ptr_inst = frame_access.frame_ptr_inst;
@@ -658,7 +596,7 @@ const BodyEmission = struct {
             pt,
             &self.writer,
             self.base_refs.anyopaque_ptr_ty_ref,
-            self.params.result.toRef(),
+            self.param_insts.result.toRef(),
             self.result_ty,
         );
         if (result_ptr) |ptr| try self.emitted_body.appendSlice(gpa, &ptr.insts);
@@ -676,8 +614,8 @@ const BodyEmission = struct {
             .spill = &self.session.spill,
             .emission_order = &self.session.emission_order,
             .graph = &self.session.graph,
-            .params = self.params.*,
-            .param_facts = self.param_facts,
+            .param_insts = self.param_insts.*,
+            .param_fact = self.param_fact,
             .frame_ptr_inst = frame_ptr_inst,
             .result_ptr = result_ptr,
             .loads_before = &self.loads_before,
@@ -688,7 +626,7 @@ const BodyEmission = struct {
         try body_prologue.emitSpills();
         try body_prologue.serveValueContainerReads();
         try body_prologue.serveCallResultReads();
-        try body_prologue.serveYieldReads(self.params.task);
+        try body_prologue.serveYieldReads(self.param_insts.task);
         try body_prologue.serveZeroWidthReads();
         // Debug metadata is the last read of the finished storage decisions. A stripped module
         // emits none of it, and the prologue adds no runtime material (see `emitDebugInfo`).
@@ -759,7 +697,7 @@ const BodyEmission = struct {
             .frame_access = self.frame_access,
             .result_ptr = self.result_ptr,
             .child_slot_ty = self.child_ty,
-            .task_arg_ref = self.params.task.toRef(),
+            .task_arg_ref = self.param_insts.task.toRef(),
             .child_slot = child_slot,
             .done_label = self.session.plan.label_count,
             .yield_label = self.session.plan.label_count + 1,

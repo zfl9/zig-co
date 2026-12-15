@@ -9,7 +9,7 @@
 
 - lowered zfn 的机器签名恒为四参 `(task, frame, result, params)`；`params` 是
   `?*const anyopaque`，指向 caller 本次首驱的 `StackParams` tuple，或为 typed null。
-- 每个多值用户参数在 `Zcu.zfn_param_passing` 发布一档 `ParamPassing`：
+- 每个多值用户参数在 `Zcu.zfn_param_facts` 发布一档 `ZFnParamFact.PassingMode`：
   `stack`（所有 reader 都在首驱第一个挂起点前；打包进 callee 的 `StackParams` tuple，经 `params`
   传入，不占 `frame.params` 槽）或 `frame`（存在跨挂起 reader；占 `frame.params` 一个槽）。
   单值参数为 `none`，没有 `.arg`，不占任何路径。
@@ -32,15 +32,15 @@
 
 ### 2.2 分类决策与发布
 
-- `ParamPassing.decide` 在 callee 的 `BodyPipeline` 中用 `EmissionOrder.users` 取 emitted
+- `ParamFact.init` 在 callee 的 `BodyPipeline` 中用 `EmissionOrder.users` 取 emitted
   reader 集，再用 `SuspensionGraph.crossesSuspend` 判每个 reader 与 `.arg` 之间是否跨挂起。
   `unknown` 计入 crossing（fail-closed 进 `frame`）：静态不可判定时保住持久帧槽，不冒险生成
   一个 resume 后可能解引用 null 的 tuple 读。
-- `ParamPassing.Facts`（`passing` 切片、`entries`、`stack_params_ty`）与 `zfn_frame_types` 在同一
-  锁下同批发布到 `Zcu.zfn_param_passing`；切片所有权经 `markPublished` 移交 Zcu。失败路径
-  `dropFrameKeys` 用 `fetchSwapRemove` 移除两张表的键并释放对应条目，`Zcu.deinit` 释放剩余条目。
-- `CallSite` 在锁内复制 callee 的 `passing` 切片与 `stack_params_ty`；表缺失时 `decode` 拒绝，
-  不在发射期静默降级为 frame。逐实例发布使泛型不同实例的读集差异自然反映为不同的 passing 表。
+- `ParamFact`（`passing_modes` 切片、`entries`、`stack_params_ty`）与 `zfn_frame_types` 在同一
+  锁下同批发布到 `Zcu.zfn_param_facts`；`ParamFact.publishLocked` 在表项插入成功后移交切片所有权。失败路径
+  `dropPublication` 用 `fetchSwapRemove` 移除两张表的键并释放对应条目，`Zcu.deinit` 释放剩余条目。
+- `CallSite` 在锁内复制 callee 的 `passing_modes` 切片与 `stack_params_ty`；表缺失时 `decode` 拒绝，
+  不在发射期静默降级为 frame。逐实例发布使泛型不同实例的读集差异自然反映为不同的 `passing_modes`。
 
 ### 2.3 `zcall` 的共享存储与单 `.call` 形状
 
@@ -96,7 +96,7 @@
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
 - `Delivery`／`PlanTables` 只把 `frame` 参数作为 `.param` 投递根与 store 目的地；`stack` 参数被
   拒绝（没有持久 home，且防御性地避免 `.arg` 误落到 `.constant_or_abi_arg`）。地址逃逸 `&a`
-  仍由 `AllocStorage` 独立决定是否提升 alloc，与 `ParamPassing` 是两条判据。
+  仍由 `AllocStorage` 独立决定是否提升 alloc，与 `ParamFact` 是两条判据。
 
 ### 2.6 调试信息：首驱值记录与源码序 `arg_no`
 

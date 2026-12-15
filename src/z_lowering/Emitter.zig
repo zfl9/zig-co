@@ -616,7 +616,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
     );
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
-    const has_stack_params = site.stack_params_ty != .none;
+    const stack_params_ty = site.param_fact.stackParamsType();
+    const has_stack_params = stack_params_ty != null;
     const zcall_stack: ?SlotLayout.ZcallStackParams = if (has_stack_params) blk: {
         break :blk self.layout.zcall_stack_params orelse
             return self.failures.refuse(FailureChannel.decodeAirFailure("call-stack-params-layout"));
@@ -640,7 +641,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         if (zcall_stack) |stack_slots| {
-            const tuple_ty = Type.fromInterned(site.stack_params_ty);
+            const tuple_ty = stack_params_ty orelse
+                abortCompilation("a stack tuple setup has no StackParams type", .{});
             const tuple_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, tuple_ty)).toIntern());
             const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_slots.storage_alloc.toRef());
             try self.emitted_body.append(self.gpa, setup_tuple_ptr);

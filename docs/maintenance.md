@@ -28,7 +28,7 @@
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
-`ParamPassing.zig`（每参数三档传递判决与 `StackParams` tuple 类型）、
+`ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`Delivery.zig`（投递 place 代数）、`PlanTables.zig`（计划表与 store 投递准入）、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
@@ -423,8 +423,8 @@ anchor。
   cleanup reader 在站点前的写点不再有单独的“写点支配站点”证明，跨站点由 graph 判 crossing。
   `check-param-load.py` 的 cleanup 形状按普通 `plain`／`entry-reuse` 更新；`tests/zfn-param-cleanup-*`
   的注释同步。
-- **stack 参数分支**：`ParamPassing.decide` 把每个多值参数判为 `frame` 或 `stack` 并发布在
-  `Zcu.zfn_param_passing`。`stack` 参数不占 `frame.params` 槽，读它的 reader 由
+- **stack 参数分支**：`ParamFact.init` 把每个多值参数判为 `frame` 或 `stack` 并发布在
+  `Zcu.zfn_param_facts`。`stack` 参数不占 `frame.params` 槽，读它的 reader 由
   `BodyPrologue.rewriteStackParamReaders` 走 `SlotLoads.groupReaders`（**不做** entry 回退）；
   每个非 absorbed 组在它的 anchor 处登记有序前置片段
   `[optional_payload, bitcast, struct_field_ptr, load]`（`LoadsBefore` 的列表按注册序铺下），

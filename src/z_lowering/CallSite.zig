@@ -2,10 +2,10 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const ZFnParamFact = Zcu.ZFnParamFact;
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -25,11 +25,9 @@ const CallSite = @This();
 callee_ref: Air.Inst.Ref,
 user_args: std.ArrayListUnmanaged(CallArg),
 frame_ty: Type,
-/// The callee's published per-parameter passing modes, copied at decode time so the site does not
-/// depend on the Zcu table's later lifetime. One entry per declared runtime user parameter.
-passing: []Zcu.ParamPassing = &.{},
-/// The callee's `StackParams` tuple type, or `.none` when it has no `stack` parameter.
-stack_params_ty: InternPool.Index = .none,
+/// The callee's published parameter facts, copied at decode time so the site does not depend on
+/// the Zcu table's later lifetime.
+param_fact: ZFnParamFact = .{},
 /// The callee's user return type (`UserRet`; void = void callee). Result placement is settled
 /// later by `PlanTables`/`Delivery`; this field only carries the type identity the site was built
 /// against.
@@ -43,12 +41,12 @@ callee_result_ty: Type,
 pub const CallArg = struct {
     ref: Air.Inst.Ref,
     param_ty: Type,
-    passing: Zcu.ParamPassing,
+    passing_mode: ZFnParamFact.PassingMode,
 };
 
 pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
     self.user_args.deinit(gpa);
-    gpa.free(self.passing);
+    self.param_fact.deinit(gpa);
 }
 
 /// Decode one call site's z instruction into a `CallSite` record, applying the callee,
@@ -158,19 +156,18 @@ pub fn decode(
         const frame_ty = zcu.zfn_frame_types.get(interned_index) orelse {
             // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above
             // has already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or
-            // a failed one (whose key the pipeline's `dropFrameKeys` removed). Both leave the
+            // a failed one (whose entries the pipeline's `dropPublication` removed). Both leave the
             // compilation failing before this refusal can reach a user, and the instance key is the
             // only one a frame is published under, so no second lookup could answer for another
             // body.
             return sink.refuse(FailureChannel.decodeAirFailure("decode"));
         };
         site.frame_ty = Type.fromInterned(frame_ty);
-        const published = zcu.zfn_param_passing.get(interned_index) orelse
+        const param_fact = zcu.zfn_param_facts.get(interned_index) orelse
             return sink.refuse(FailureChannel.decodeAirFailure("decode"));
-        site.passing = try gpa.dupe(Zcu.ParamPassing, published.passing);
-        site.stack_params_ty = published.stack_params_ty;
+        site.param_fact = try param_fact.dupe(gpa);
     }
-    if (site.passing.len != user_arg_len) {
+    if (site.param_fact.passing_modes.len != user_arg_len) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     // The argument list is filled last because nothing before this point reads it; if a refusal or
@@ -186,7 +183,7 @@ pub fn decode(
         site.user_args.appendAssumeCapacity(.{
             .ref = arg_ref,
             .param_ty = Type.fromInterned(param_ty),
-            .passing = site.passing[arg_idx],
+            .passing_mode = site.param_fact.passing_modes[arg_idx],
         });
     }
     return site;
@@ -219,7 +216,7 @@ pub fn appendUserParamStores(
     const gpa = pt.zcu.gpa;
     var slot_pos: usize = 0;
     for (user_args) |arg| {
-        switch (arg.passing) {
+        switch (arg.passing_mode) {
             .none, .stack => continue,
             .frame => {},
         }
@@ -252,7 +249,7 @@ pub fn appendStackParamStores(
     const gpa = pt.zcu.gpa;
     var field_pos: usize = 0;
     for (user_args) |arg| {
-        if (arg.passing != .stack) continue;
+        if (arg.passing_mode != .stack) continue;
         const field_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
             tuple_ptr_ref,

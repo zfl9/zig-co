@@ -38,20 +38,20 @@ entry_ty: Type,
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// A zfn body's parameters in the order the ABI lays them down: the user's own first, then the
-/// four hidden ones -- task (the allocation base, shared by every frame in the call chain), frame,
-/// result, and params (the optional stack-passed tuple pointer). The record belongs with the ABI it
-/// describes: `BodyPipeline` builds and validates the split, and the prologue consumes it.
-/// `deinit` releases `user_param_insts`: the hidden indices carry no allocation, so a caller may
-/// register the release before the split assigns them.
-pub const ZFnParams = struct {
+/// A zfn body's parameter `.arg` instruction indices in the order the ABI lays them down: the
+/// user's own first, then the four hidden ones -- `task` (the allocation base, shared by every
+/// frame in the call chain), `frame`, `result`, and `params` (the optional stack-passed tuple
+/// pointer). The record belongs with the ABI it describes: `BodyPipeline` builds and validates the
+/// split, and the prologue consumes it. `deinit` releases `user_param_insts`: the hidden indices
+/// carry no allocation, so a caller may register the release before the split assigns them.
+pub const ParamInsts = struct {
     user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     task: Air.Inst.Index,
     frame: Air.Inst.Index,
     result: Air.Inst.Index,
     params: Air.Inst.Index,
 
-    pub fn deinit(self: *ZFnParams, gpa: std.mem.Allocator) void {
+    pub fn deinit(self: *ParamInsts, gpa: std.mem.Allocator) void {
         self.user_param_insts.deinit(gpa);
     }
 };

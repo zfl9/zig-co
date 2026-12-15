@@ -498,8 +498,8 @@ def main(argv: list[str]) -> int:
             )
         tracked = crossings[:params]
         logical_key_of_def = {def_idx: PARAM_FIELD_BASE + rank for rank, (def_idx, _) in enumerate(tracked)}
-        frame_defs = [def_idx for def_idx, passing in crossings if passing == "frame"]
-        stack_defs = [def_idx for def_idx, passing in crossings if passing == "stack"]
+        frame_defs = [def_idx for def_idx, passing_mode in crossings if passing_mode == "frame"]
+        stack_defs = [def_idx for def_idx, passing_mode in crossings if passing_mode == "stack"]
         if len(frame_defs) + len(stack_defs) != len(crossings):
             sys.exit(f"{case}: unknown parameter passing mode in {crossings}")
         frame_slot_of_def = {def_idx: slot for slot, def_idx in enumerate(frame_defs)}

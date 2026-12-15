@@ -11,9 +11,7 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
-const ParamPassing = @import("./ParamPassing.zig");
-const FailureChannel = @import("./FailureChannel.zig");
-const abortCompilation = FailureChannel.abortCompilation;
+const ParamFact = @import("./ParamFact.zig");
 
 /// A delivery destination compiled into the steps the emitter replays. The admission builds it from
 /// the AIR as it stands *before* the prologue rewrites the source's operands, and that is the point
@@ -104,7 +102,7 @@ pub fn compileDeliveryPlace(
     sema: *const Sema,
     steps: *std.ArrayListUnmanaged(DeliveryStep),
     alloc_frame: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
-    param_facts: *const ParamPassing.Facts,
+    param_fact: *const ParamFact,
     ref: Air.Inst.Ref,
 ) Zcu.SemaError!?DeliveryRoot {
     const dest_inst = ref.toIndexAllowNone() orelse {
@@ -115,7 +113,7 @@ pub fn compileDeliveryPlace(
         return DeliveryRoot{ .constant_or_abi_arg = ref };
     };
     if (InstView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
-        const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, field_ptr.base) orelse return null;
+        const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_fact, field_ptr.base) orelse return null;
         try steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,
             .field = field_ptr.field_idx,
@@ -128,7 +126,7 @@ pub fn compileDeliveryPlace(
         .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
         .bitcast => blk: {
             const bitcast = InstView.dataAs(sema, dest_inst, .ty_op);
-            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, bitcast.operand) orelse
+            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_fact, bitcast.operand) orelse
                 return null;
             try steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
             break :blk base;
@@ -142,7 +140,7 @@ pub fn compileDeliveryPlace(
         .slice_elem_ptr => blk: {
             const elem = InstView.payloadAs(sema, dest_inst, .ty_pl_bin);
             if (elem.rhs.toInternedAllowNone() == null) return null;
-            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_facts, elem.lhs) orelse return null;
+            const base = try compileDeliveryPlace(sema, steps, alloc_frame, param_fact, elem.lhs) orelse return null;
             try steps.append(sema.gpa, .{ .slice_elem_ptr = .{
                 .ptr_ty = elem.ty,
                 .index = elem.rhs,
@@ -156,21 +154,14 @@ pub fn compileDeliveryPlace(
         // A user parameter's leaf follows its published passing mode: a `frame` parameter has a
         // persistent frame slot, a `stack` parameter lives only in the first drive's tuple and is
         // refused as a place root, and an `.arg` outside the user entries is one of the hidden ABI
-        // arguments. Which of the three it is decides how the step is replayed, not whether the
-        // instruction has a leaf.
+        // arguments. The entry decides how the step is replayed, not whether the instruction has a
+        // leaf.
         .arg => blk: {
-            const passing = param_facts.passingOf(dest_inst) orelse
+            const entry = param_fact.entryOf(dest_inst) orelse
                 break :blk DeliveryRoot{ .constant_or_abi_arg = ref };
-            switch (passing) {
-                .frame => {
-                    const field = param_facts.frameFieldOf(dest_inst) orelse
-                        abortCompilation("a frame parameter without a frame field: inst={d}", .{@intFromEnum(dest_inst)});
-                    break :blk DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } };
-                },
+            switch (entry.passing_mode) {
+                .frame => break :blk DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = entry.frameField() } },
                 .stack => break :blk null,
-                .none => abortCompilation("a single-valued parameter reached the delivery entries: inst={d}", .{
-                    @intFromEnum(dest_inst),
-                }),
             }
         },
         else => null,

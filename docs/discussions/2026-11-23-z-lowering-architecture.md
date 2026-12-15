@@ -105,7 +105,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 相位（代码里的名字） | 调用 | 为什么必须在这一步 | 移动它会发生什么 |
 |---|---|---|---|
 | 1. plan layer（只读） | `PlanSession.init` / `PlanSession.build` | 体树与标签表描述 append 之前的体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 append） | 结果类型解析、`splitBodyParams`、`assertParamSlotSequence`、`lowerZTaskInst`、`PlanTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
+| 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`、`PlanTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
 | 4. emission order | `PlanSession.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
 | 5. delivery policy | `PlanTables.collectCallResults` | 投递策略要问"谁读这个结果" | 读到空 users 索引，答案恒 `null`（方向安全，但丢掉优化） |
@@ -252,13 +252,13 @@ promotion / spill / placement"五行就是这张表。
 `BodyEmission` 的 doc 与 `SpliceTables` 的模块 doc 里：`BodyEmissionInputs` 的 `defer` 必须比
 `BodyEmission.deinit` 活得久，两张表由 prologue 写、emitter 读，所以类型归叶模块、实例归本半段。
 
-`zfn_frame_types` 是唯一跨函数存活的 map，**按实例键**（不是模板键）。回滚时 `dropFrameKeys` 负责删，
+`zfn_frame_types` 与 `zfn_param_facts` 是 BodyPipeline 跨函数存活的发布表，**按实例键**（不是模板键）。回滚时 `dropPublication` 负责删它们的键，
 理由是"失败意味着什么都没登记"。阅读一个新增的 map 时先问：它随什么失效？谁在回滚时删它？
 
 ### 4.3 snapshot 的边界
 
 `AirSnapshot.capture` 拷完整的 `instructions` tag/data 两列与整个 `air_extra`（包括 `main_block` 头和已被原位回填的载荷）。
-它不碰 `zfn_frame_types`（由 `dropFrameKeys` 删）、不碰 `zcu.failed_analysis`。
+它不碰 `zfn_frame_types`／`zfn_param_facts`（由 `dropPublication` 删）、不碰 `zcu.failed_analysis`。
 所以"restore 之后一切复原"这句话**只对 AIR 表成立**。
 
 ---
@@ -600,7 +600,7 @@ promotion / spill / placement"五行就是这张表。
 #### `BodyPipeline.zig`（800 行，1 pub）
 - **职责**：`lowerZFnBody`（snapshot 事务边界）与 `lowerZFnBodyInner`（九相位的顺序声明）＋
   `BodyEmission`（layout/publish/expand/auditPlacement/prologue/emit/verify 七个方法）＋ `LoweredTry.lower`＋
-  `splitBodyParams`/`assertParamSlotSequence`/`lowerZTaskInst`。
+  `splitBodyParamInsts`/`ParamFact.assertArgSequence`/`lowerZTaskInst`。
 - **不做**：具体的版面与发射（都在被调方）。
 - **第一处**：`lowerZFnBodyInner` 的相位注释表——它是本文件的全部内容。
 
@@ -749,7 +749,7 @@ promotion / spill / placement"五行就是这张表。
 - 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` /
   `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskHead.resolve` / `expandSpawnOne` /
   `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」「`locateNextExpansionRec` /
-  `locateInstRec` / `splitBodyParams` 嵌得太深」——已退役：判词、读数与重开判据在
+  `locateInstRec` / `splitBodyParamInsts` 嵌得太深」——已退役：判词、读数与重开判据在
   `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”条目。
 - 「这里没有单测」——先确认它不是运行期语义（§6.1）。
 - 「`Delivery` 与 `PlanTables` 互相 import 是环」——已被裁定为同一张记录的两半（§1）。

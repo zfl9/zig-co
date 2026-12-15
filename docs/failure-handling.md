@@ -83,7 +83,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.refuse(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`PlanSession.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`PlanSession.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop publication，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
 ### 判定流程
@@ -174,7 +174,7 @@ walk 与自己刚读的体对不上”，没有任何程序能触发，报文说
 ### 回滚边界
 
 zfn 的体由 `lowerZFnBody` 在 drive 展开之前取 snapshot：drive／spawn／lower／verify 任一拒绝都 restore AIR、
-drop frame keys，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
+drop publication，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
 z instruction；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
 普通函数留下的未降指令就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
@@ -380,7 +380,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `param-crossing: func=... def=... crossing=... passing=...` —— 每个多值 `.arg` 一行（单值参数没有
   `.arg`，也没有这一行）。`crossing` 取 `none`／`crossed`（任一 emitted reader 与 `.arg` 之间有挂起点
   跨越，`unknown` 计入 `crossed`）；`passing` 取 `stack`／`frame`，与 `crossing` 一一对应
-  （`none ⇔ stack`、`crossed ⇔ frame`）。它记录 `ParamPassing.decide` 的判据，是 `frame.params` 槽数
+  （`none ⇔ stack`、`crossed ⇔ frame`）。它记录 `ParamFact.init` 的判据，是 `frame.params` 槽数
   下降的分子与 `param-load` 两档的区分来源；`check-param-crossing.py` 门钉住关系与两类都出现。
 - `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   —— 每个有 reader 的形参一行：`body_id` 是形参自己的 body（0），`anchor`

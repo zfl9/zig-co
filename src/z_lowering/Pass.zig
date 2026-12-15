@@ -165,7 +165,7 @@ pub fn lowerFnBody(
     if (is_zfn) {
         // The wrapper owns the body's snapshot: it opens before drive expansion and closes after
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
-        // and drops the frame keys. The Pass only records whether this zfn body was laid down;
+        // and drops the publication. The Pass only records whether this zfn body was laid down;
         // it never rolls a zfn back here.
         if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &failures)) |_| {
             record.is_zfn_lowered = true;

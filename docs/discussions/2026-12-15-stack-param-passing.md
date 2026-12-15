@@ -14,12 +14,12 @@
 
 | 词 | 取值／含义 |
 |---|---|
-| `ParamPassing` | 三态 enum `{ none, stack, frame }`。`none` 是单值参数（`typeHasOnePossibleValue` 非 null，等同今天的 `paramNeedsSlot == false`）；`stack` 是 no-crossing 的多值参数，打包进 callee 发布的 `StackParams` tuple，经统一 ABI 第四参 `params` 传入；`frame` 是多值且存在跨挂起读者的参数，占 `frame.params` 的一个槽 |
-| `StackParams` | 一个 callee 实例的 stack 参数 tuple 类型：只包含 `passing == stack` 的声明运行期用户参数，字段按声明顺序排列，字段类型就是各参数的声明类型 |
+| `ZFnParamFact.PassingMode` | 三态 enum `{ none, stack, frame }`。`none` 是单值参数（`typeHasOnePossibleValue` 非 null，等同今天的 `paramNeedsSlot == false`）；`stack` 是 no-crossing 的多值参数，打包进 callee 发布的 `StackParams` tuple，经统一 ABI 第四参 `params` 传入；`frame` 是多值且存在跨挂起读者的参数，占 `frame.params` 的一个槽 |
+| `StackParams` | 一个 callee 实例的 stack 参数 tuple 类型：只包含 `passing_mode == stack` 的声明运行期用户参数，字段按声明顺序排列，字段类型就是各参数的声明类型 |
 | `params` | 统一四参机器签名的第四个隐藏参数，形参名 `params`；类型为 `?*const anyopaque`，与 `task`／`frame`／`result` 同为擦除指针风格 |
 | `stack_param` | callee 侧单个 `stack` 参数的称呼；callee 从 `params` 指向的 tuple 字段读出它的值 |
 | no-crossing | 以参数 `.arg` 为定义源，每一个 emitted reader 与它之间都没有挂起点跨越（`SuspendCrossing.none`）；读在源码里写得多早不重要，回边把读带到挂起点之后也算 crossing |
-| `frame.params` | 帧的 `params` 组；本设计后只装 `passing == frame` 的参数槽，槽位游标跳过 `stack` 与 `none` |
+| `frame.params` | 帧的 `params` 组；本设计后只装 `passing_mode == frame` 的参数槽，槽位游标跳过 `stack` 与 `none` |
 | 隐藏区间 | 隐藏参数指向的三个持久内存区间：task head、frame、result；`params` 不指向任务内存中的一个区间，它指向调用者本次 drive 的栈上 tuple |
 
 ## 1. 结论
@@ -28,7 +28,7 @@
    `TaskHead.entry` 的源码类型同步改为
    `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`。
    `params` 是 `?*const anyopaque`；第一至第三参的类型与语义保持不变。
-2. **用户参数按 `ParamPassing.decide` 分三档**：
+2. **用户参数按 `ParamFact.init` 分三档**：
    - `none`：单值参数，不占任何传递路径；callee 仍直接绑定该类型的唯一值；
    - `stack`：`SuspendCrossing.none` 的多值参数，不占帧槽；first drive 打包进 tuple 经 `params` 传入；
    - `frame`：存在跨挂起读者的多值参数，仍写进 `frame.params` 槽，跨 resume 从帧读回。
@@ -59,7 +59,7 @@
 本设计只处理“用户参数走哪条传递路径”，不改以下内容：
 
 - **不改变参数源码语义**：参数仍然不可变、按值传递、按声明类型检查；单值参数仍不占槽。
-- **不引入过程间分析**：`ParamPassing` 按 callee 实例的 body 算，caller 只读 callee 发布的事实；
+- **不引入过程间分析**：`ZFnParamFact.PassingMode` 按 callee 实例的 body 算，caller 只读 callee 发布的事实；
   泛型不同实例可以不同（实例的 `.arg`／reader 集不同）。
 - **不合并 `zcall` 层数**：站点内联仍是单独优化；本设计不把 callee body 搬进 caller。
 - **不改变 `frame.params` 的持久性契约**：`frame` 参数仍首写后不再重写，跨 resume 从帧读回；
@@ -71,45 +71,45 @@
 
 ## 3. 数据事实与发布
 
-### 3.1 `ParamPassing` 与决策事实
+### 3.1 `ZFnParamFact.PassingMode` 与参数事实
 
 发布类型定义在 `src/Zcu.zig`（表的拥有者），避免 `Zcu` 反向 import lowering 内部文件；决策逻辑放在
-新的内部模块 `src/z_lowering/ParamPassing.zig`，入口可写成 `ParamPassing.decide(...)`，返回值使用
-`Zcu.ParamPassing`。`Zcu` 新增：
+新的内部模块 `src/z_lowering/ParamFact.zig`，入口可写成 `ParamFact.init(...)`，返回值使用
+`Zcu.ZFnParamFact.PassingMode`。`Zcu` 新增：
 
 ```zig
-pub const ParamPassing = enum { none, stack, frame };
+pub const ZFnParamFact = struct {
+    pub const PassingMode = enum { none, stack, frame };
 
-pub const ZFnParamPassing = struct {
     /// 按声明顺序，每个声明运行期用户参数一项（含 none）。
-    passing: []const ParamPassing,
+    passing_modes: []const PassingMode,
     /// stack 参数的 tuple 类型；没有 stack 参数时为 .none。
     stack_params_ty: InternPool.Index,
 };
 
-zfn_param_passing: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamPassing) = .empty,
+zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) = .empty,
 ```
 
 字段表由 tuple 类型本身承担：字段序即 `stack` 参数在声明序中的出现序，字段类型即各参数的声明
-类型；调用方按 `passing` 扫描时同步推进 `stack_field` 游标即可，不需要第二份容易漂移的映射表。
-`deinit` 逐项释放 `passing` 切片；`dropFrameKeys` 在回滚时同时删除 `zfn_frame_types` 与
-`zfn_param_passing` 并释放切片；写入与读取都在 `comp.mutex` 下，与 `zfn_frame_types` 同批发布、
-同一时刻可读。`CallSite`／`SpawnSite` 解码时把 `passing` 复制进自己的站点记录，避免依赖 Zcu
+类型；调用方按 `passing_modes` 扫描时同步推进 `stack_field` 游标即可，不需要第二份容易漂移的映射表。
+`deinit` 逐项释放 `passing_modes` 切片；`dropPublication` 在回滚时同时删除 `zfn_frame_types` 与
+`zfn_param_facts` 并释放切片；写入与读取都在 `comp.mutex` 下，与 `zfn_frame_types` 同批发布、
+同一时刻可读。`CallSite`／`SpawnSite` 解码时把 `passing_modes` 复制进自己的站点记录，避免依赖 Zcu
 表项在后续 lowering／重分析中的生命周期。
 
 ### 3.2 决策函数
 
-`ParamPassing.decide` 与 `AllocStorage.decidePlacement` 同形，输入是当前 body 的
+`ParamFact.init` 与 `AllocStorage.decidePlacement` 同形，输入是当前 body 的
 `EmissionOrder`、`SuspensionGraph`、声明运行期用户参数类型和 `.arg` 序列，输出：
 
-- 按声明序的 `passing`（含 `none`）；
-- 并行于 `.arg` 序列的条目表：`arg_inst`、`passing`、`stack_field`、`frame_slot`；
+- 按声明序的 `passing_modes`（含 `none`）；
+- 并行于 `.arg` 序列的条目表：`arg_inst`、`passing_mode`、`stack_field`、`frame_slot`；
 - `stack_params_ty: ?Type`（无可变 stack 参数时为 null）。
 
 每个多值参数的判据：
 
 ```text
-passing = if 存在任一 emitted reader r of .arg:
+passing_mode = if 存在任一 emitted reader r of .arg:
               graph.crossesSuspend(pos_of, .arg, r)  // 即 SuspendCrossing != none
           then frame
           else stack
@@ -124,8 +124,8 @@ passing = if 存在任一 emitted reader r of .arg:
 - 单值参数直接判 `none`，不产生 `.arg`，也不打 `param-crossing` 行。
 
 决策阶段在每个 body 的 `buildEmissionAnalysis` 之后、`SlotLayout.init` 之前运行：此时 graph 完整、
-spill 已算完，而帧版式尚未确定。`Facts` 由 `BodyEmission` 持有并在 `publish` 时登记进
-`zfn_param_passing`；发布、展开、发射任一步失败时由现有事务回滚与 `dropFrameKeys` 清理。
+spill 已算完，而帧版式尚未确定。`ParamFact` 由 `BodyEmission` 持有并在 `publish` 时登记进
+`zfn_param_facts`；发布、展开、发射任一步失败时由现有事务回滚与 `dropPublication` 清理。
 
 ### 3.3 观测事件与计数门
 
@@ -163,12 +163,12 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 - 反射面：`@TypeOf(f)`／`@typeInfo(@TypeOf(f)).@"fn".params` 是“用户参数 + 四个无名隐藏参数”，
   第四参类型 `?*const anyopaque`；普通调用／函数指针 coercion 对 zfn 的拒绝规则不变。
 
-### 4.2 `ZFnParams`、调用点与 codegen
+### 4.2 `ParamInsts`、调用点与 codegen
 
-- `TaskHead.ZFnParams` 增加 `params: Air.Inst.Index`；`splitBodyParams` 按四个隐藏 `.arg` 填
+- `TaskHead.ParamInsts` 增加 `params: Air.Inst.Index`；`splitBodyParamInsts` 按四个隐藏 `.arg` 填
   `task`／`frame`／`result`／`params`。body 的 `.arg` 前缀仍是全部多值用户参数（`stack` 与 `frame`
-  都在，`none` 不在）；`assertParamSlotSequence` 继续证明 `.arg` 序列就是声明运行期参数去掉单值
-  参数后的序列，并核对 `ParamPassing.Facts` 的条目与 `.arg` 一一对应。
+  都在，`none` 不在）；`ParamFact.assertArgSequence` 继续证明 `.arg` 序列就是声明运行期参数去掉单值
+  参数后的序列，并核对 `ParamFact` 的条目与 `.arg` 一一对应。
 - `iterateParamTypes` 对 zfn 从 `zAbiHiddenStart` 起步，保留四个隐藏参数为真实机器形参；
   `FuncGen.airArg` 对前导用户 `.arg` 仍返回 `undef`，四个隐藏 `.arg` 依次取真实 LLVM 实参；
   `z_hidden_llvm_args` 数组长度 4，`assert(z_hidden_arg_count == 4)`。
@@ -184,11 +184,11 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 
 ### 5.1 caller 写帧与写 tuple 的分工
 
-`CallSite.appendUserParamStores` 从“每个多值参数都写帧槽”改为只写 `passing == frame` 的参数：
+`CallSite.appendUserParamStores` 从“每个多值参数都写帧槽”改为只写 `passing_mode == frame` 的参数：
 按声明序检查每个 `CallArg`，`none` 跳过，`stack` 跳过并留给 tuple 打包，`frame` 写进
 `FrameLayout.paramSlotFieldAt(frame_slot)`，`frame_slot` 游标只在 `frame` 成员上递增。
 
-新增 `appendStackParamStores`：按声明序把 `passing == stack` 的实参 store 进
+新增 `appendStackParamStores`：按声明序把 `passing_mode == stack` 的实参 store 进
 `StackParams` tuple 的 `stack_field` 字段（字段指针类型为字段声明类型的自然指针），
 `stack_field` 游标只在 `stack` 成员上递增；返回写入的字段数。两处 caller 都调用它并断言：
 
@@ -256,16 +256,16 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 `SlotLayout` 负责在 entry zone 创建这两个 alloca（追加到 `emitted_body`，与 loop-switch／call-result
 的 entry-zone alloca 同相位）并记录到 `SlotLayout` 的字段；`Emitter.emitChildCall` 读取布局，
-从站点记录取得 `StackParams` 类型与 passing 表，完成 setup/merge 的发射。caller 侧站点记录里的
-`passing` 与 `stack_params_ty` 来自 callee 发布事实，解码时复制，和 `frame_ty` 一样随 `CallSite`
+从站点记录取得 `StackParams` 类型与 `passing_modes` 表，完成 setup/merge 的发射。caller 侧站点记录里的
+`passing_modes` 与 `stack_params_ty` 来自 callee 发布事实，解码时复制，和 `frame_ty` 一样随 `CallSite`
 生命周期存活。
 
 ### 5.3 `@spawn`：每站点自持的栈 tuple
 
-`SpawnSite.decode` 在读取 callee 发布帧类型的同时读取 `ZFnParamPassing`（复制 passing 切片、
+`SpawnSite.decode` 在读取 callee 发布帧类型的同时读取 `ZFnParamFact`（复制 `passing_modes` 切片、
 取得 `stack_params_ty`），并随站点释放。展开时：
 
-- `emitSpawnFrame` 只写 `frame` 参数的槽（`appendUserParamStores` 带 passing），`param_slot_count`
+- `emitSpawnFrame` 只写 `frame` 参数的槽（`appendUserParamStores` 按 `passing_mode` 过滤），`param_slot_count`
   只数 frame 槽；
 - callee 有 stack 参数时，为**这个 spawn 站点**新建一个普通栈 `.alloc`（`*StackParams` 类型，
   自然对齐来自 tuple 类型），在 task prologue 指令段内写 stack 字段；用 tuple 指针 bitcast 到
@@ -295,7 +295,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ### 6.1 `frame` 参数
 
-`frame` 参数继续走 `BodyPrologue.rewriteParamReaders`：帧参数槽索引取 `Facts` 条目的
+`frame` 参数继续走 `BodyPrologue.rewriteParamReaders`：帧参数槽索引取 `ParamFact` 条目的
 `frame_slot`，`emitParamFieldPtr` 派生字段指针，`insertSlotLoads`（`availability = at_entry`）
 按 reader 位置放置 load、允许 entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。行为与今天相同，
 只是槽序号只数 `frame` 成员。
@@ -330,7 +330,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ### 6.3 为什么 anchor 不在 resume 路径上
 
-对一个 `stack` 参数，`ParamPassing.decide` 已证明每个 reader 与 `.arg` 之间 `SuspendCrossing.none`。
+对一个 `stack` 参数，`ParamFact.init` 已证明每个 reader 与 `.arg` 之间 `SuspendCrossing.none`。
 任一 load 组的 anchor 必须支配该组 reader（`groupByBody` 的 `<body>` 支配证明），且
 `anchorReachesInSegment(anchor, reader)` 为真。如果某个 resume 续点能到达 anchor，则从 `.arg`
 沿 entry→挂起点→续点→anchor→reader 存在一条穿过挂起点的路径，reader 就会被判 crossing 而进
@@ -340,23 +340,23 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `SlotLayout.appendPreambleSlots` 只扫描 `Facts` 中 `frame` 条目，按声明序追加
+- `SlotLayout.appendPreambleSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
   `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
   字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
-- `assertParamSlotSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `Facts` 的
+- `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
-- `Delivery`／`PlanTables` 的参数根从“按 `.arg` 序号映射槽”改为查询 `ParamPassing.Facts`：
+- `Delivery`／`PlanTables` 的参数根从“按 `.arg` 序号映射槽”改为查询 `ParamFact`：
   - `.frame` 参数返回 `paramSlotFieldAt(frame_slot)`，可作 `.param` 投递根；
   - `.stack` 参数拒绝作 place 根（它的值在 tuple 里且只在首驱有效；实际上任何在 continuation
     之后使用的参数都已判 `frame`，这里是防御性拒绝，不能让 `.arg` 误落到 `.constant_or_abi_arg`）；
   - 隐藏 `.arg`（不属于用户 `.arg` 序列）仍按 `constant_or_abi_arg` 处理；`compileStoreDestination`
     仍拒绝隐藏 `.arg` 作为 store 目的地。
-  `StoreDeliveryAdmission`／`compileDeliveryPlace` 改为接收 `Facts`（或等价的 frame 映射与用户
+  `StoreDeliveryAdmission`／`compileDeliveryPlace` 改为接收 `ParamFact`（或等价的 frame 映射与用户
   `.arg` 集合），不再假设 `user_param_insts` 下标就是帧槽号。
 - `Emitter.emitDeliveryRoot` 的 `.param` 根只服务 `frame` 参数；`param_entry_load` 只对 `frame`
   参数记录，`param_field_ptr` 只给 `frame` 参数与 debug 复用。
-- `dropFrameKeys` 同时移除 `zfn_frame_types` 与 `zfn_param_passing`；本地 `Facts.entries` 由
+- `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由
   `BodyPipeline` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对
   `spawn_stack_allocs` 的 stack `.alloc` 仍做跨挂起使用检查，不把它们算作帧输入。
 
@@ -409,15 +409,15 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 按可独立验证的最小步落地，每步提交并在提交信息写明已跑的验证面；不要等全部完成再跑套件。
 
-1. **只读发布 `ParamPassing` + `StackParams` 类型 + `param-crossing` 日志与门**：
-   - 在 `Zcu` 加枚举、发布记录、表、释放与回滚删除；在 lowering 新增决策模块与 `Facts`。
-   - 用 `SuspendCrossing` 算每个 `.arg` 的读集，填 `passing`／`stack_params_ty` 并发布；打
+1. **只读发布 `ZFnParamFact.PassingMode` + `StackParams` 类型 + `param-crossing` 日志与门**：
+   - 在 `Zcu` 加枚举、发布记录、表、释放与回滚删除；在 lowering 新增参数事实模块与 `ParamFact`。
+   - 用 `SuspendCrossing` 算每个 `.arg` 的读集，填 `passing_modes`／`stack_params_ty` 并发布；打
      `param-crossing` 行；加计数器门与日志 schema/文档表。
    - **此时所有参数仍按 `frame` 发射**，功能零变化；`frame.params` 与现有 `param-load` 读数不变。
      这是普查读数与回退点；跑 Debug 全量或受影响关键词，确认零行为变化。
 2. **统一四参 ABI 管道（`params` 恒传 null）**：
    - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskHead.resolve`
-     四参校验、`ZFnParams.params`、`splitBodyParams`、Sema arity／undef／spread 检查。
+     四参校验、`ParamInsts.params`、`splitBodyParamInsts`、Sema arity／undef／spread 检查。
    - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（三区间属性留在前三个）／
      `TaskSpawn` 首驱／`TaskDrive` resume/cancel／`Emitter.emitChildCall` 全部传第四参 null；
      `lowerDebugType` 与 `airDbgParamPtr` 隐藏边界跟改；更新反射/ABI 门与 `task-entry-read` 等。
@@ -452,19 +452,19 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `lib/std/co.zig` | `Task.entry` 源码类型四参（含 `?*const anyopaque`） |
 | `src/Type.zig` | `zAbiHiddenStart` 注释与消费者核对（减法自动用新 count） |
 | `src/Sema.zig` | zcall／spawn／zfor 的隐藏尾与 undef/spread 随 count 调整；检查硬编码尾部位置；注释按隐藏四参描述 |
-| `src/Zcu.zig` | `ParamPassing`、`ZFnParamPassing`、`zfn_param_passing`、访问器、deinit 释放 |
-| `src/z_lowering/ParamPassing.zig`（新增） | `ParamPassing.decide`／`Facts`／`param-crossing` 日志；门面 `test` 块登记与 import-boundaries 可达 |
-| `src/z_lowering/TaskHead.zig` | `ZFnParams.params`；`TaskHead.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
-| `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropFrameKeys` 双表清理、`ZFnParams` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
+| `src/Zcu.zig` | `ZFnParamFact`（含 `PassingMode`）、`zfn_param_facts`、访问器、deinit 释放 |
+| `src/z_lowering/ParamFact.zig`（新增） | `ParamFact.init`／`ParamFact`／`param-crossing` 日志；门面 `test` 块登记与 import-boundaries 可达 |
+| `src/z_lowering/TaskHead.zig` | `ParamInsts.params`；`TaskHead.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
+| `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
 | `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；`spawn_stack_allocs` 集合 |
-| `src/z_lowering/CallSite.zig` | 站点记录 callee passing／tuple（锁内复制）；`appendUserParamStores` 只写 frame；`appendStackParamStores`；缺表即 decode 拒绝 |
-| `src/z_lowering/TaskSpawn.zig` | 解码 callee passing；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
+| `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 只写 frame；`appendStackParamStores`；缺表即 decode 拒绝 |
+| `src/z_lowering/TaskSpawn.zig` | 解码 callee `passing_modes`；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
 | `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume/merge 单 call/空 tuple 捷径；params 指针槽 load/store；铺下 `spawn_stack_allocs`；debug 记录保留臂 |
 | `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
 | `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
 | `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
-| `src/z_lowering/Delivery.zig`／`PlanTables.zig` | 参数根查 `Facts`：frame 映射、stack 拒绝、隐藏 `.arg` 语义保持；store 目的地准入 |
+| `src/z_lowering/Delivery.zig`／`PlanTables.zig` | 参数根查 `ParamFact`：frame 映射、stack 拒绝、隐藏 `.arg` 语义保持；store 目的地准入 |
 | `src/z_lowering/EmittedBody.zig` | `assertHiddenRegionsStayTyped` 仅前三区间；新增 stack splice 的可见性/支配与放置审计配合 |
 | `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
 | `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |
@@ -488,7 +488,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `stack` 字段 load 放置：读者在 `if` 臂里只在臂内 load；循环内读者按 preheader 可行性放在
   preheader 或读者锚点；同段多读共享一条；gate 断言 stack load 没有 `.entry` 锚点，字段指针不在
   entry dispatch 之前的序言，resume 路径不会执行对 null 的字段偏移／load。
-- `&a` 负向对照：地址逃逸进跨挂起使用仍按 `AllocStorage` 原规则提升 `a`，与 `ParamPassing` 是
+- `&a` 负向对照：地址逃逸进跨挂起使用仍按 `AllocStorage` 原规则提升 `a`，与 `ZFnParamFact.PassingMode` 是
   两条独立判据；单值参数仍走 `none`、不占任何传递路径、不占槽。
 - root 的 no-crossing 参数经 `@spawn` 首驱传入；`TaskHead.entry` 四参校验与 `TaskSpawn`／
   `TaskDrive` 的 resume/cancel null 路径各有正反钉子（含 `task-entry-read` 类型更新、四参入口
@@ -534,7 +534,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `docs/maintenance.md`：形参 load 插入条目的 stack 分支（无 entry、锚点前置片段、param-crossing
   观测）与调试记录条目（stack formal 位置与 arg_no 规则）。
 - `docs/failure-handling.md`：`param-load` 口径与新增 `param-crossing` 事件／字段。
-- `docs/glossary.md`：`ParamPassing`／`StackParams`／`params`／zfn ABI 隐藏参数尾／隐藏区间与
+- `docs/glossary.md`：`ZFnParamFact.PassingMode`／`StackParams`／`params`／zfn ABI 隐藏参数尾／隐藏区间与
   `params` 的区别。
 - `docs/z-guide.md`、`docs/port-checklist.md`、`docs/fork-divergence.md`：隐藏四参的反射／
   ABI 描述与文件差异读数；`docs/discussions/2026-10-28-zfn-user-params-and-abi.md` 与
@@ -553,7 +553,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | 首次驱动与 resume 的 call | 每站点一条 `.call`：setup 写 `params` 指针槽，resume 写 null 后汇合，merge load 一次 | 否决“setup 与 resume 各发一条 call”：重复 DriveStatus 检查与两个 LLVM 内联点；Debug 的槽 store/load 在优化面由 mem2reg 折成 phi／select |
 | 空 tuple | 不建 tuple、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
 | callee 读 tuple 字段 | 复用 `SlotLoads.groupReaders` 的分组／preheader／分支合并，按 reader 位置 load，每组的字段指针在锚点派生 | 否决“序言一次性展开所有参数 load”：失去按 reader 分组共享与条件臂内放置；字段指针不能在序言派生，否则 resume 的 null 上会做字段偏移／load。preheader 被拒时保留 reader 锚点，不退回 entry load |
-| 参数读集判据 | `ParamPassing.decide` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
+| 参数读集判据 | `ParamFact.init` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
 | 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 用首个字段 load 锚点的 `arg = 0` `dbg_var_val` 值记录，随首驱段可用，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |
 | `none` 与未使用参数 | 单值参数仍 `none`；无 reader 的多值参数判 `stack` 并保留 tuple 字段 | 保持 `typeHasOnePossibleValue` 单一路口；未使用参数仍按声明打包，caller 与 callee 的 tuple 版式不依赖使用信息 |
 | 与站点内联的关系 | 独立判据，内联路径不混进 stack 传参改动 | 内联消除整层；若把两者混在一次改动，无法区分帧字节下降来自哪条规则，也难回滚 |
@@ -575,7 +575,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 4. **`SpliceTables` 前置片段表的范围**：实测“锚点前置片段可含字段指针派生与 debug 值记录”
    沿用现有 `LoadsBefore` 通道即可满足 `Emitter.assertSplicesLaid`、`EmittedBody` 的支配与
    origin-mark 检查，未新增第二张表或第二套 emitter 模式。
-5. **既有 `param-load` 语料的分档重钉**：逐例确认哪些旧 `zfn-param-*` 参数在 `ParamPassing` 下
+5. **既有 `param-load` 语料的分档重钉**：逐例确认哪些旧 `zfn-param-*` 参数在 `ZFnParamFact.PassingMode` 下
    自然转为 `stack`、哪些仍是 `frame`；新增/调整语料时遵守“tests are specification”的纪律：
    为每档保留真实 reader 形状的钉子，不把旧 frame 放置钉子简单删成 stack 断言，也不为了维持旧 IR
    给测试加无意义的 post-yield 读来伪装 crossing。

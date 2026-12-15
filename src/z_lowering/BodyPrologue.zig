@@ -15,7 +15,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
-const ParamPassing = @import("./ParamPassing.zig");
+const ParamFact = @import("./ParamFact.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SlotLoads = @import("./SlotLoads.zig");
@@ -30,7 +30,7 @@ const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
-const ZFnParams = TaskHead.ZFnParams;
+const ParamInsts = TaskHead.ParamInsts;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -84,8 +84,8 @@ layout: *const SlotLayout,
 spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
-params: ZFnParams,
-param_facts: *const ParamPassing.Facts,
+param_insts: ParamInsts,
+param_fact: *const ParamFact,
 frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
 loads_before: *LoadsBefore,
@@ -216,16 +216,14 @@ fn rewriteStackParamReaders(
     defer readers.deinit(self.gpa);
     try engine.collectEmittedReaders(arg_inst, &readers);
     if (readers.items.len == 0) return;
-    if (self.param_facts.stack_params_ty == .none) {
+    const tuple_ty = self.param_fact.stackParamsType() orelse
         abortCompilation("a stack parameter without a published StackParams tuple: inst={d}", .{@intFromEnum(arg_inst)});
-    }
-    const tuple_ty = Type.fromInterned(self.param_facts.stack_params_ty);
     var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const outcome = try engine.installStackParamLoads(
         arg_inst,
         InstView.dataAs(self.sema, arg_inst, .arg).ty.toType(),
-        self.params.params.toRef(),
+        self.param_insts.params.toRef(),
         tuple_ty,
         stack_field,
         &groups,
@@ -260,11 +258,8 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
-    for (self.param_facts.entries) |entry| {
-        switch (entry.passing) {
-            .none => abortCompilation("a single-valued parameter reached the prologue entries: inst={d}", .{
-                @intFromEnum(entry.arg_inst),
-            }),
+    for (self.param_fact.entries) |entry| {
+        switch (entry.passing_mode) {
             .frame => try self.rewriteParamReaders(
                 entry.arg_inst,
                 requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(entry.arg_inst)}),
@@ -1233,12 +1228,9 @@ fn buildParamValueRecord(
 }
 
 fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
-    for (self.param_facts.entries) |entry| {
+    for (self.param_fact.entries) |entry| {
         const arg_inst = entry.arg_inst;
-        switch (entry.passing) {
-            .none => abortCompilation("a single-valued parameter reached the debug entries: inst={d}", .{
-                @intFromEnum(arg_inst),
-            }),
+        switch (entry.passing_mode) {
             .frame => {
                 const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
@@ -1276,7 +1268,7 @@ fn emitHiddenDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
     // The three names are one group: whichever suffix makes all emitted members unique is used by
     // every member, so `info locals` never shows a half-suffixed triplet.
     const suffix = try self.hiddenDebugSuffix();
-    try self.appendHiddenDebugRecord("z_task", suffix, self.params.task.toRef());
+    try self.appendHiddenDebugRecord("z_task", suffix, self.param_insts.task.toRef());
     try self.appendHiddenDebugRecord("z_frame", suffix, self.frame_ptr_inst.toRef());
     if (self.result_ptr) |result_ptr| {
         try self.appendHiddenDebugRecord("z_result", suffix, result_ptr.ref);
@@ -1342,11 +1334,10 @@ fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
     }
     // A stack parameter's formal record is registered in a splice list rather than appended to
     // `emitted_body`, but it still owns its source name for the hidden-group collision rule.
-    for (self.param_facts.entries) |entry| {
-        const has_home = switch (entry.passing) {
+    for (self.param_fact.entries) |entry| {
+        const has_home = switch (entry.passing_mode) {
             .frame => self.tables.param_field_ptr.contains(entry.arg_inst),
             .stack => self.tables.param_stack_load.contains(entry.arg_inst),
-            .none => false,
         };
         if (!has_home) continue;
         const source_name = self.paramSourceName(entry.arg_inst) orelse continue;
@@ -1493,7 +1484,7 @@ fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
 }
 
 fn isHiddenParam(self: *BodyPrologue, inst: Air.Inst.Index) bool {
-    return inst == self.params.task or inst == self.params.frame or inst == self.params.result or inst == self.params.params;
+    return inst == self.param_insts.task or inst == self.param_insts.frame or inst == self.param_insts.result or inst == self.param_insts.params;
 }
 
 fn debugRecordName(self: *BodyPrologue, inst: Air.Inst.Index) []const u8 {

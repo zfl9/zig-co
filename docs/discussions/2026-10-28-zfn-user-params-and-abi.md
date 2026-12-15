@@ -1,6 +1,6 @@
 # zfn 用户参数与 ABI
 
-> 用户参数不进机器签名；多值参数按 `ParamPassing` 分两档：`frame` 参数经 `frame.params` 传递，
+> 用户参数不进机器签名；多值参数按 `ZFnParamFact.PassingMode` 分两档：`frame` 参数经 `frame.params` 传递，
 > `stack` 参数打包进 callee 的 `StackParams` tuple 经第四隐藏参数 `params` 传入；单值参数不占槽。
 > codegen 的 `undef` 只是 callee 侧的兜底。
 >
@@ -17,10 +17,10 @@
 - **用户参数**：实例 `FuncType.param_types` 去掉末尾四个隐藏参数后的运行期参数表。
   `comptime` 形参由 `comptime_args` 承担，不在实例表里。
 - **多值参数**：`paramNeedsSlot` 为 true 的用户参数，即 `typeHasOnePossibleValue` 为 null；
-  再按 `ParamPassing.decide` 分为 `frame`（存在跨挂起 reader）与 `stack`（所有 reader 都在首驱
+  再按 `ParamFact.init` 分为 `frame`（存在跨挂起 reader）与 `stack`（所有 reader 都在首驱
   第一个挂起点前）。
 - **单值参数**：`void`、`struct {}`、`[0]T`、单变体 enum/union 等只有一个可能值的类型；
-  它们不是 comptime-only 类型，只是没有可区分的值；`ParamPassing` 为 `none`，没有 `.arg`。
+  它们不是 comptime-only 类型，只是没有可区分的值；`ZFnParamFact.PassingMode` 为 `none`，没有 `.arg`。
 
 ## 1. 结论
 
@@ -31,19 +31,19 @@
 2. **边界只有一处定义**：`Type.zAbiHiddenStart` 从某个参数列表的末尾减去
    `AstGen.z_hidden_param_count`（恒 4）。但两个列表对单值参数的处理不同，所以
    “声明参数个数”和“AIR `.arg` 条数”不能互相替代（见 §2）。
-3. **值走内存，两档落地**：`ParamPassing.decide` 用 `SuspensionGraph.crossesSuspend` 把每个多值
+3. **值走内存，两档落地**：`ParamFact.init` 用 `SuspensionGraph.crossesSuspend` 把每个多值
    参数判为 `frame` 或 `stack`（`unknown` 计入 crossing，fail-closed 进 `frame`）。`frame` 参数由
    站点 `store` 进子帧/新任务的 `frame.params[i]`，callee 从帧槽 `load`；`stack` 参数由站点按
    callee 的 `StackParams` tuple 打包进共享存储（`@spawn` 为 per-site 栈 `.alloc`），callee 从
    `params` 指向的 tuple 字段 `load`。两者都由 reader 锚点决定 load 位置。
-4. **单值参数不占槽**：`ParamPassing` 为 `none`；callee 的 body 直接把参数名绑定到该类型的唯一值；
+4. **单值参数不占槽**：`ZFnParamFact.PassingMode` 为 `none`；callee 的 body 直接把参数名绑定到该类型的唯一值；
    站点和 callee 用同一个判据 `paramNeedsSlot`，所以两档的字段／槽号一致。
 5. **`undef` 只出现在 codegen 的 callee 侧兜底**（`airArg`）：它是 LLVM IR 常量，不产指令、
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 4 规则检查；类型、实参 coercion、body 分析
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 四个无名隐藏参数”的
    源码签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
-7. **成本靠 `ParamPassing` 分流**：只有 `frame` 参数占 `frame.params` 槽、站点一条 `store`；
+7. **成本靠 `ZFnParamFact.PassingMode` 分流**：只有 `frame` 参数占 `frame.params` 槽、站点一条 `store`；
    `stack` 参数不占帧槽，站点写 tuple 字段进共享入口区存储（zcall）或 per-site 栈槽（spawn），
    其 load 只在首驱 reader 锚点出现。`frame` 参数 load 仍按 reader 分档（无环 reader 在 reader 前
    各一条；有环 reader 在容器 preheader 或序言一条）；无 reader 不发。两类参数都不跨挂起 spill。
@@ -129,7 +129,7 @@ slot_pos += 1
 `stack` 档实参不写 `frame.params`：`emitSpawnParams` 为每个非空站点建一个普通栈 `.alloc`
 装 callee 的 `StackParams` tuple，把字段写完后的指针作为第四实参传给首驱；该站点登记在
 `SlotLayout.spawn_stack_allocs`，由 `FrameSignature` 检查同段。
-`CallArg` 把实参 ref、callee 的**声明参数类型**与 `passing` 放在一起；`paramNeedsSlot` 问的是
+`CallArg` 把实参 ref、callee 的**声明参数类型**与 `passing_mode` 放在一起；`paramNeedsSlot` 问的是
 声明类型（与 callee body 的 `.arg` 同源），不是实参表达式自身的类型。
 返回的 `param_slot_count` 交给 `assertPrologueSlotsWritten` 逐槽检查：
 `pc` 必须写过，每个 `frame` 参数槽必须写过，且写入值的类型必须等于帧字段声明的类型。
@@ -151,9 +151,9 @@ child frame 指针重新 load。
 
 ### 4.2 callee：入口读槽与改指
 
-`SlotLayout.init` 先 `appendPcSlot` 建 `pc`，再对 `ParamPassing` 标为 `frame` 的 `.arg`
+`SlotLayout.init` 先 `appendPcSlot` 建 `pc`，再对 `ZFnParamFact.PassingMode` 标为 `frame` 的 `.arg`
 逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZcallStackParams` 另建共享存储与指针槽。
-在这之前，`assertParamSlotSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
+在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把
 “站点按 `slot_pos` ／ tuple 字段写”和“callee 按 `.arg` 序号读”绑在一起；破坏它只会表现为
 静默的错槽，所以它是内部不变量（违反即编译期 abort）。
@@ -199,7 +199,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
    两条路都不会把它原样发射。
 2. **pass 的站点记录**：`decode` / `SpawnSite.decode` 只从 inner call 的前缀读用户实参，
    配对 callee 的 `param_types[0 .. len - 4]`；末尾四个占位直接忽略。`CallSite` 另从
-   `Zcu.zfn_param_passing` 复制 `passing` 与 `stack_params_ty`。
+   `Zcu.zfn_param_facts` 复制 `passing_modes` 与 `stack_params_ty`。
 
 真正发射的 call 由 `AirWriter.appendCall` / `emitDriveCall` 生成，`args_len = 4`，
 内容就是 `(task, frame, result, params)`。`ParamTypeIterator.nextCall` 看到的 callee 也已经是
@@ -242,9 +242,9 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | result | 有位结果一个指针（caller 槽或 `state.done`）；零位结果 typed null，callee 不 store |
 | 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；形参 `load` 的放置（无环 reader 就近、单根环 reader 容器 preheader、多根/cleanup 回退序言）与 LLVM 能否代提，见 §9 |
 
-`frame` 槽的存在只由**类型与 crossing**决定，不由使用决定：callee 的 `ParamPassing.decide`
+`frame` 槽的存在只由**类型与 crossing**决定，不由使用决定：callee 的 `ParamFact.init`
 在编译期分析本函数 reader 并发布给所有调用点，站点和 callee 必须对字段／槽号达成一致；
-`paramNeedsSlot` 与 `.arg` 判据同源，`assertParamSlotSequence` 把这条契约变成可检查的不变量。
+`paramNeedsSlot` 与 `.arg` 判据同源，`ParamFact.assertArgSequence` 把这条契约变成可检查的不变量。
 未使用的 `frame` 参数仍有槽、站点仍发 `store`（callee 侧无 emitted reader 不发 load）；
 `stack` 参数不占帧槽，只在首驱 reader 锚点读 tuple 字段。`docs/maintenance.md` 的形参 load
 条目记的是 load 放置这一半。
@@ -260,7 +260,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 |---|---|
 | 边界定义 | `Type.zAbiHiddenStart`；`std.zig.AstGen.z_hidden_param_count` |
 | 隐藏参数的类型 | `AstGen` 的 `is_zfn` 追加段（`*anyopaque` / `?*anyopaque` / `?*const anyopaque`） |
-| 传递分类与 tuple 类型 | `ParamPassing.decide`；`Zcu.zfn_param_passing`；`Zcu.ZFnParamPassing` |
+| 传递分类与 tuple 类型 | `ParamFact.init`；`Zcu.zfn_param_facts`；`Zcu.ZFnParamFact` |
 | 前端 arity | `Sema.checkZCallArity` |
 | `.arg` 的产生 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner`（`typeHasOnePossibleValue`） |
 | 原型 / 调试类型 | `iterateParamTypes`；`lowerDebugType` 的 `.@"fn"`（跳过 comptime） |
@@ -268,7 +268,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendStackParamStores`、`placeZcallStackParams` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
-| 版式 / 序列断言 | `splitBodyParams`、`assertParamSlotSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
+| 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskHead.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs`（只对前三区间） |
 

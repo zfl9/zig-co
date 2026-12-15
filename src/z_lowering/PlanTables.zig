@@ -15,7 +15,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
-const ParamPassing = @import("./ParamPassing.zig");
+const ParamFact = @import("./ParamFact.zig");
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
@@ -692,9 +692,9 @@ const StoreDeliveryAdmission = struct {
     /// The placements the alloc loop produced. Passed in so the phase check can tell a finished loop
     /// from an empty table instead of trusting the caller's order.
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// The body's published passing decisions; a destination leaf names a `frame` parameter slot,
+    /// The body's parameter facts; a destination leaf names a `frame` parameter slot,
     /// while a `stack` parameter and the hidden tail are refused as store destinations.
-    param_facts: *const ParamPassing.Facts,
+    param_fact: *const ParamFact,
 
     /// Admit or drop every store-shaped target. An admitted site keeps its entry, records the
     /// destination's origin -- compiling the place into steps when the delivery derives it again --
@@ -713,7 +713,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const origin = try compileStoreDestination(self.sema, tables, self.param_facts, store_inst);
+            const origin = try compileStoreDestination(self.sema, tables, self.param_fact, store_inst);
             const destination_origin = origin orelse {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
@@ -750,13 +750,13 @@ pub fn settleStoreDeliveries(
     sema: *const Sema,
     tables: *PlanTables,
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    param_facts: *const ParamPassing.Facts,
+    param_fact: *const ParamFact,
 ) Zcu.SemaError!void {
     const admission: StoreDeliveryAdmission = .{
         .tables = tables,
         .sema = sema,
         .alloc_stack = alloc_stack,
-        .param_facts = param_facts,
+        .param_fact = param_fact,
     };
     admission.assertAllocPlaced();
     try admission.settle();
@@ -787,7 +787,7 @@ pub fn settleStoreDeliveries(
 fn compileStoreDestination(
     sema: *const Sema,
     tables: *PlanTables,
-    param_facts: *const ParamPassing.Facts,
+    param_fact: *const ParamFact,
     store_inst: Air.Inst.Index,
 ) Zcu.SemaError!?StoreDestinationOrigin {
     const dest_ref = InstView.dataAs(sema, store_inst, .bin_op).lhs;
@@ -802,12 +802,12 @@ fn compileStoreDestination(
             // A hidden `.arg` names the drive's raw frame, task, result or params pointer, which no
             // source shape stores through; a `stack` parameter has no persistent home after the
             // first drive. Only a `frame` parameter is a leaf the step compiler may derive.
-            .arg => switch (param_facts.passingOf(dest_inst) orelse return null) {
-                .frame => {},
-                .stack => return null,
-                .none => abortCompilation("a single-valued parameter reached the store destination: inst={d}", .{
-                    @intFromEnum(dest_inst),
-                }),
+            .arg => {
+                const passing_mode: ParamFact.Entry.Mode = param_fact.passingModeOf(dest_inst) orelse return null;
+                switch (passing_mode) {
+                    .frame => {},
+                    .stack => return null,
+                }
             },
             else => {},
         }
@@ -821,7 +821,7 @@ fn compileStoreDestination(
         sema,
         &tables.delivery_steps,
         &tables.alloc_frame,
-        param_facts,
+        param_fact,
         dest_ref,
     );
     const root = compiled orelse {

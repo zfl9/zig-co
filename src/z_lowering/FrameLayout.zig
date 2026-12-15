@@ -578,7 +578,7 @@ pub fn assertPrologueSlotsWritten(
 /// checked this way and fails like a missing write does, because nothing else ties it to the slot.
 /// Every slot in a frame has runtime bits: a parameter enters the slot list only through the
 /// callee's `.arg` sequence, which omits the single-valued ones (`paramNeedsSlot` is that same
-/// question, and `BodyPipeline.assertParamSlotSequence` proves the two answers agree), so a
+/// question, and `ParamFact.assertArgSequence` proves the two answers agree), so a
 /// zero-width parameter never reaches this check.
 fn assertWrittenFieldType(
     sema: *const Sema,

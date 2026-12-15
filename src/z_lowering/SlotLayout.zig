@@ -15,7 +15,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const AllocStorage = @import("./AllocStorage.zig");
 const Operands = @import("./Operands.zig");
-const ParamPassing = @import("./ParamPassing.zig");
+const ParamFact = @import("./ParamFact.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -144,8 +144,8 @@ pub const ChildSlot = struct {
 const SlotLayoutInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
-    /// The published per-parameter passing decisions of this body.
-    param_facts: *const ParamPassing.Facts,
+    /// The body's parameter facts.
+    param_fact: *const ParamFact,
     /// The loop switches whose operands take an entry-zone alloca (see `init`), in plan order.
     loop_switch_insts: []const Air.Inst.Index,
     child: ChildSlot,
@@ -169,14 +169,13 @@ const LayoutBuild = struct {
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
     /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
     /// neither takes a `frame.params` slot.
-    fn appendPreambleSlots(self: *LayoutBuild, entries: []const ParamPassing.Entry) Zcu.SemaError!void {
+    fn appendPreambleSlots(self: *LayoutBuild, entries: []const ParamFact.Entry) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         // `FlatPlan.pc_ty` is a `Type`; the layout's append family takes interned types, because a
         // layout slot is storage and never a query.
         try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
         var frame_slot: u32 = 0;
-        for (entries) |entry| switch (entry.passing) {
-            .none => abortCompilation("a single-valued parameter reached the frame layout entries", .{}),
+        for (entries) |entry| switch (entry.passing_mode) {
             .stack => {},
             .frame => {
                 const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
@@ -203,9 +202,8 @@ const LayoutBuild = struct {
         var found = false;
         var site_it = self.tables.call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            if (site.stack_params_ty == .none) continue;
+            const tuple_ty = site.param_fact.stackParamsType() orelse continue;
             found = true;
-            const tuple_ty = Type.fromInterned(site.stack_params_ty);
             max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
             max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));
         }
@@ -332,8 +330,8 @@ const LayoutBuild = struct {
 
     /// Settle store deliveries before asking for cancel tails. `PlanTables` owns the phase check that
     /// makes the first call safe; the second reads the `store_filled` marks that call just wrote.
-    fn settleDeliveryPolicy(self: *LayoutBuild, param_facts: *const ParamPassing.Facts) Zcu.SemaError!void {
-        try PlanTables.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, param_facts);
+    fn settleDeliveryPolicy(self: *LayoutBuild, param_fact: *const ParamFact) Zcu.SemaError!void {
+        try PlanTables.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, param_fact);
         try self.tables.collectCallTails(self.sema, &self.session.body_tree);
     }
 
@@ -459,12 +457,12 @@ pub fn init(
         .emitted_body = inputs.emitted_body,
         .layout = &layout,
     };
-    try build.appendPreambleSlots(inputs.param_facts.entries);
+    try build.appendPreambleSlots(inputs.param_fact.entries);
     try build.placeLoopSwitchOperands(inputs.loop_switch_insts);
     try build.placeZcallStackParams();
     try build.placeValueContainers();
     try build.promoteLocals();
-    try build.settleDeliveryPolicy(inputs.param_facts);
+    try build.settleDeliveryPolicy(inputs.param_fact);
     try build.placeCallResults();
     try build.placeResumeValues();
     try build.placeSpilledValues();

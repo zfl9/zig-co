@@ -327,9 +327,9 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
 `pc` 位宽自适应（按最大地址、即挂起点数，取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
-**参数的传递档位（`ParamPassing`）**：声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾四个隐藏
-参数（`comptime` 形参在实例化时已不在其中）。每个声明运行期参数按 `ParamPassing.decide` 分三档，
-表 `zcu.zfn_param_passing` 与 `zfn_frame_types` 同批发布，caller 与 callee 观察同一判决：
+**参数的传递档位（`ZFnParamFact.PassingMode`）**：声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾四个隐藏
+参数（`comptime` 形参在实例化时已不在其中）。每个声明运行期参数按 `ParamFact.init` 分三档，
+表 `zcu.zfn_param_facts` 与 `zfn_frame_types` 同批发布，caller 与 callee 观察同一份参数事实：
 
 - **`none`**：单值参数（`void`、`struct {}`、`[0]T`、单变体 `enum`／`union(enum)`，以及泛型实例或
   `anytype` 绑定到这些类型时）。它没有 `.arg`、不占任何传递路径、不 store、不 load，body 对它的引用
@@ -341,7 +341,7 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   读在源码里写得早但被回边带到挂起之后的仍算 crossing）。它不占 `frame.params` 槽，首次驱动时按
   声明序打包进 callee 发布的 `StackParams` tuple（只含 `stack` 参数，字段类型就是声明类型），经隐藏
   第四参 `params` 传入；没有 reader 的多值参数也属于这一档，仍保留 tuple 字段并由 caller 填值。
-  同一 zfn 实例的 `StackParams` 类型由 `zcu.zfn_param_passing` 的 `stack_params_ty` 发布，没有
+  同一 zfn 实例的 `StackParams` 类型由 `zcu.zfn_param_facts` 的 `stack_params_ty` 发布，没有
   `stack` 参数时为 `.none`。
 
 **loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初始 store、每个
