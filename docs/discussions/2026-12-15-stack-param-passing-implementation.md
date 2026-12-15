@@ -68,10 +68,12 @@
   站点不共享，也不复用宿主 zfn 的 zcall 共享槽：spawn 展开可以出现在普通函数或任意 zfn 位置，
   不应依赖或改变宿主栈布局。
 - `TaskSpawn.expand` 通过 `Expansion.stack_allocs` 把新 `.alloc` 交给宿主 `BodyPipeline`；
-  lowering 把它们并入 `SlotLayout.spawn_stack_allocs`，flat emitter 在发射 body 前铺下这些 `.alloc`。
-  它们**不**进入 `SlotLayout.alloc_stack`：后者是 `AllocStorage` 与 `assertAllocPlacements` 的源码
-  alloc 集合，混入展开生成的栈 tuple 会污染帧放置来源审计。
-- `TaskSpawn.isExpansionInst` 接受 `.alloc`，并在注释中限定只允许这些 per-drive stack tuple；
+  lowering 把它们并入 `SlotLayout.spawn_stack_allocs`，flat emitter 在 body 走查中按源码位置铺下
+  这些 `.alloc`；LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，所以展开式
+  在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `SlotLayout.alloc_stack`：后者是
+  `AllocStorage` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
+  放置来源审计。
+- `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `SlotLayout.spawn_stack_allocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
   `FrameSignature` 把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查其使用不跨挂起 segment。
 - 否决的替代方案：复用宿主 zfn 的 zcall 共享槽（普通函数没有该槽，且会与宿主其它站点的生命期
   假设耦合）；把 spawn tuple 放进 root task 帧（重新引入持久帧字节，且 root 的 stack 参数按定义
@@ -104,9 +106,10 @@
   `dbg.value(slot_ptr, DW_OP_deref)`，跨挂起有效。
 - `stack` 参数**不发** formal 记录。实测 LLVM 只收集入口块里的 formal `dbg.value`；stack 参数
   没有持久帧槽，记录锚在首驱 reader 锚点时不在入口块，formal 记录会被 LLVM 丢弃。若改发序言
-  指针位置，resume 时会解引用 null。最终在首个字段 load 锚点发一条 `arg = 0` 的合成
-  `dbg_var_val` 值记录（local），与字段指针／load 同在前置片段；不新增 AIR tag、slot、load 或
-  alloca。首驱挂起前可读，resume 后 location range 不覆盖，gdb 报 unavailable／optimized-out。
+  指针位置，resume 时会解引用 null。最终在每个非 absorbed 组的字段 load 锚点各发一条 `arg = 0`
+  的合成 `dbg_var_val` 值记录（local），与字段指针／load 同在前置片段；不新增 AIR tag、slot、load 或
+  alloca。每个首驱读取路径都有覆盖它的位置记录（互斥分支也不需要共享一个不支配另一侧的锚点），
+  resume 后 location range 不覆盖，gdb 报 unavailable／optimized-out。
 - `dbg_param_ptr` 的 `arg_no` 改为 `airDbgParamPtr` 调 `zUserParamArgNo` 计算：沿 AIR 主 body 的
   `.arg` 顺序，用 `zir_param_index` 对 ZIR `getParamName` 找到 1-based 源码运行期形参号。不能只走
   ZIR `param_body`：ZIR 下标包含零位参数而 AIR `.arg` 不含，两者不一一对应，纯 ZIR 走查会 ICE。
@@ -125,6 +128,8 @@
 - `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR 门钉住无共享存储、无指针槽、传 null。
 - `tests/zstack-param-opt.zig`：noinline 与 inline 叶子形状，优化面 IR 门钉住槽折叠、单 call、
   内联体只出现一次。
+- `tests/zstack-param-spawn-zfn.zig`：zfn 宿主在循环内 `@spawn` 一个带 stack 参数的 callee，
+  pre-opt IR 门钉住 per-site `StackParams` 栈 `.alloc`、逐字段写入与第四参传递。
 - `tests/zfn-param-branch-merge-stack.zig`、`tests/zfn-param-stack-arm-reader.zig`：stack 参数
   在条件分支臂与合并点的放置形状。
 - `tests/zfn-debug-vars.zig`：重塑为 `a`／`b` 为 stack、`c` 为 frame，增加跨挂起对照；探针
@@ -135,7 +140,8 @@
 - 新增 `work/gates/check-param-crossing.py`：钉 `none ⇔ stack`、`crossed ⇔ frame` 与两类都出现，
   并接入 `check-log-schema.py`、`docs/failure-handling.md`、`work/README.md`、`work/gates.sh`。
 - 新增 `work/gates/check-param-stack.py`：pre-opt 钉共享 `[24 x i8] align 16` 存储、1 个指针
-  slot、每站点 tuple 指针 store／null store／单 merged call、空 tuple 不分配；opt 钉
+  slot、每站点 tuple 指针 store／null store／单 merged call、空 tuple 不分配，以及 zfn 宿主
+  spawn 站点的 per-site tuple alloca 与逐字段写入；opt 钉
   `-OReleaseFast`／`-OReleaseSmall` 下指针 slot 折叠为 `phi ptr`＋null、单 call、inline 体只一份。
 - 重构 `check-param-load.py`、`check-zcall-frame-transfer.py`、`check-zcall-pc-store.py`、
   `check-zfn-abi-attrs.py`、`check-zfn-debug-info.py`、`check-zfn-debug-info-strip.py` 与
@@ -151,6 +157,10 @@
   `./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
 - 优化档定向：`-OReleaseFast` 与 `-OReleaseSmall` 下 `zstack-param-*`、`zfn-param-branch-merge-stack`、
   `zfn-param-stack-arm-reader`、`zfn-debug-vars`、`zfn-debug-shadow` 各 **7/7 PASS**。
+- 复核修订（新增 `tests/zstack-param-spawn-zfn.zig` 与表项替换单测后，当前树实测）：Debug 全量
+  tests **832/832 PASS**、unit **159/159 PASS**、reject **150/150 REJECT**、gates **64/64 绿**；
+  `-OReleaseFast` 下 `zstack-param-spawn-zfn` 单例 PASS。上面几行与 `open-issues.md` §2 的水线保留为
+  stack 参数落地那次测量，帧字节／普查水线待下一次全量刷新。
 - 普查（Debug 全量逐例 `--debug-log z_lowering`，799 例有帧 / 1,506 帧，均帧 14.9 B）：
   - `param-crossing`：`frame=637`、`stack=344`（共 981 个多值参数）。
   - `param-load`：`def_reader=783`、`body_first=121`、`entry=30`、`cycle_container=26`、

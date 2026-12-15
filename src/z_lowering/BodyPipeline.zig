@@ -528,8 +528,13 @@ const BodyEmission = struct {
         const zcu = self.pt.zcu;
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        try zcu.zfn_frame_types.put(self.gpa, self.func_index, self.slot_layout.frame_ty.toIntern());
+        // Reserve both maps before either write commits. The two tables are one publication: a
+        // failure after the frame key landed would leave a callee whose call sites see a frame but
+        // no parameter facts. After the reservations neither write can fail.
+        try zcu.zfn_frame_types.ensureUnusedCapacity(self.gpa, 1);
+        try zcu.zfn_param_facts.ensureUnusedCapacity(self.gpa, 1);
         try self.param_fact.publishLocked(zcu, self.func_index);
+        zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.slot_layout.frame_ty.toIntern());
     }
 
     /// Expand every spawn site after the frame is published and before the walk lays the body

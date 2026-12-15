@@ -23,12 +23,13 @@
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
 
-lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参**只有帧这一条传参路径**
-（`z-spec.md` §3.1「隐藏参数的存储契约」）。于是每一层 `zcall` 都发生一次单向拷贝：
-caller 把 callee 的每个占槽实参 store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来
-（`CallSite.appendUserParamStores`；`TypeFacts.paramNeedsSlot` 只放行有运行期位且多值的参数，
-`typeHasOnePossibleValue` 的参数不占槽）。这份副本是**跨 drive 恢复的持久状态**，首入后永不重写，
-lower 侧消不掉。
+lowered zfn 的机器签名固定为 `(task, frame, result, params)`，用户实参按 `ZFnParamFact.PassingMode`
+分两档传递（`z-spec.md` §3.1「参数的传递档位」与 §4.1）：`frame` 参数的每个占槽实参由 caller
+store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来（`CallSite.appendUserParamStores`）；
+`stack` 参数打包进 per-drive `StackParams` tuple，经第四参 `params` 传入。两档在 `zcall` 层都发生
+一次单向拷贝，`frame` 那份是**跨 drive 恢复的持久状态**，首入后永不重写，lower 侧消不掉。本节
+下面的读数是堆叠参数落地前的 measurement waterline，保留原数；`stack` 档的收益另见
+`2026-12-15-stack-param-passing.md` 与 `perf-baseline.md`。
 
 `tests/event-loop-task-contract.zig` 的分层读数（单位 B）：
 
@@ -413,11 +414,7 @@ return r;` 的 `return` 是 `load` + `ret`，不是这条形状，guard 保留�
 - **多站点 caller**：判据要求站点数为 1；否则内联体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
 - **多级内联的限制**：链式纯尾体会自然内联到不动点（§6），不做深度上限；若哪天需要，它是一条**新的资源边界**
   （编译期展开量），不属于本条判据。
-- **no-crossing 参数经 `params` 指针走 stack 传参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义
-  之间没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数打包进统一 ABI 的第四参
-  `params`（`?*const Tuple`，空 tuple 传 null），不再占 `frame.params` 槽；改的是机器签名与
-  `z-spec.md` §3.1／§4／§5.1／§5.2 的条文，登在 `open-issues.md`。与本档的内联叠加时收益不重叠：
-  内联消掉一层的传参路径，本条消掉剩下各层里那些参数的持久帧槽与 resume 形参开销。
+- **no-crossing 参数经 `params` 指针走 stack 传参**（已由 `2026-12-15-stack-param-passing.md` 落地）：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义之间没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数打包进统一 ABI 的第四参 `params`（`?*const anyopaque`，空 tuple 传 null），不再占 `frame.params` 槽。与本档的内联叠加时收益不重叠：内联消掉一层的传参路径，本条消掉剩下各层里那些参数的持久帧槽与 resume 形参开销。
 - **声明处标记**：见 `closed-issues.md`。`tests-reject/rej-zfn-inline.zig` 继续有效——`inline zfn`
   仍然非法（`cc = .inline` 会拿走 runtime body，而内联恰恰要保留它）。
 

@@ -1,6 +1,6 @@
 // A direct `zcall` transfers its user parameters through the child frame: the caller stores them
 // into the child frame's parameter section before the continuation label, and the callee's prologue reads
-// them back from there. The call itself carries only the ABI's hidden triple (task, frame, result),
+// them back from there. The call itself carries only the ABI's hidden quadruple (task, frame, result, params),
 // so the caller must not reload the stored values to fill argument positions after the label. The
 // `zcall-frame-transfer` gate asserts that shape on this case's pre-optimization IR, and the value
 // below proves the frame transfer survives the callee's suspension.

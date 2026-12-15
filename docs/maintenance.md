@@ -428,14 +428,16 @@ anchor。
   `BodyPrologue.rewriteStackParamReaders` 走 `SlotLoads.groupReaders`（**不做** entry 回退）；
   每个非 absorbed 组在它的 anchor 处登记有序前置片段
   `[optional_payload, bitcast, struct_field_ptr, load]`（`LoadsBefore` 的列表按注册序铺下），
-  debug 的首驱值记录随后也在同一锚点登记。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
+  debug 的首驱值记录随后也在每个组的同一锚点各登记一条（`param_stack_loads` 记录 anchor/load 对），
+  保证所有首驱读取路径都有位置记录。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
   字段指针和 load 不得落在 `Entry`（序言）里，resume 路径 `params` 为 null，不执行字段偏移。
   `CallSite.appendStackParamStores`／`TaskSpawn.emitSpawnParams` 在 caller 侧打包 tuple；
   `SlotLayout` 在 entry zone 为 zcall 建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
   各自取最大）与共享 `params` 指针槽，`Emitter.emitChildCall` 在 setup/resume 汇合后只发一条 call；
   `@spawn` 每个站点自持普通栈 `.alloc`，登记在 `SlotLayout.spawn_stack_allocs`（源 alloc 的
-  `alloc_stack` 仍只归 `AllocStorage` 与 `assertAllocPlacements` 管），并由
-  `FrameSignature` 的展开后证明检查同段。
+  `alloc_stack` 仍只归 `AllocStorage` 与 `assertAllocPlacements` 管），flat emitter 在 body 位置
+  铺下它，`FrameSignature` 的展开后证明只放行这些已登记的 `.alloc` 并检查其使用不跨挂起段；
+  LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，循环内 spawn 只占静态槽。
 
 #### 1.2.9 改帧槽 load 插入
 
@@ -752,9 +754,10 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
     （跳过 comptime 与无运行期位参数，与 `lowerDebugType` 同过滤）计算，不按记录发射顺序。
   - `stack` 参数：没有持久帧槽，**不能**在序言生成指向 tuple 字段的 `dbg_param_ptr`（resume 时
     `params` 为 null，位置表达式会解引用 null）。LLVM 只收集入口块里的 formal `dbg.value`，
-    非入口块的 formal 记录会被丢掉；因此 lowering 在首个字段 load 的锚点登记一条首驱值记录
-    （`dbg_var_val`，`arg` 为 0 的 local），与字段指针／load 同在一个前置片段里。首驱挂起前
-    可读，resume 续点不在该 location range 内，gdb 报 unavailable／optimized-out。
+    非入口块的 formal 记录会被丢掉；因此 lowering 在每个非 absorbed 组的字段 load 锚点各登记
+    一条首驱值记录（`dbg_var_val`，`arg` 为 0 的 local），与字段指针／load 同在一个前置片段里。
+    每条首驱读取路径都有记录覆盖，resume 续点不在任何这样的 location range 内，gdb 报
+    unavailable／optimized-out。
 - `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 四参不作为源码
   参数；否则 formal `arg` 与机器实参错位，LLVM 会丢掉用户参数。
 - hidden `z_task`／`z_frame`／`z_result` 是具名 local（`arg` 为 0），不是 formal parameter；
@@ -778,7 +781,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
 | `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
 | `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
-| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`param_stack_field_ptr`、`param_stack_anchor`、`param_stack_load`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
+| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`param_stack_loads`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
 | `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |

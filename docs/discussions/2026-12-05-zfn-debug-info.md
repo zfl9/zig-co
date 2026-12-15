@@ -44,7 +44,7 @@ Debug 下为值记录建 alloca）或改变机器码布局，就不做，丢弃�
 | `dbg_var_ptr` | 源码 `var` 的存储 | 栈 alloca，或提升后的帧槽指针 | 原位置或 prologue；`dbg.declare` 地址 |
 | `dbg_var_val` | 源码 `const` 的值 | 常量；值 load 的存储；spill slot；同段且已发射的 def | `dbg.value`，或改写为 `dbg_var_ptr` 后 `dbg.declare` |
 | `dbg_param_ptr` | lowering 为 `frame` 档用户参数合成 | 参数帧槽指针 | prologue；formal parameter＋`dbg.value`＋`DW_OP_deref` |
-| `dbg_var_val`（合成） | `stack` 档用户参数的首驱值记录 | 首个字段 load 的锚点里的已发射值 | 首驱 reader 锚点；`arg = 0` 的 local＋`dbg.value` |
+| `dbg_var_val`（合成） | `stack` 档用户参数的首驱值记录 | 每个非 absorbed 组的字段 load | 各组首驱 anchor；`arg = 0` 的 local＋`dbg.value` |
 | `dbg_arg_inline` | 内联函数参数 | 无（扁平发射器没有内联 scope） | 丢弃 |
 | `dbg_var_val`（合成） | hidden `z_task`／`z_frame`／`z_result` | hidden arg 或 entry 的 typed 值 | prologue；`dbg.value` |
 | `dbg_stmt`／`dbg_empty_stmt` | 行表 | 不适用 | 已发射 |
@@ -122,10 +122,11 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 - **`stack` 参数**没有持久帧槽，且 `params` 在 resume/cancel 路径为 null；若在序言生成指向 tuple
   字段的 `dbg_param_ptr`，位置表达式会在 resume 时解引用 null。LLVM 只收集入口块里的 formal
   `dbg.value`，非入口块的 formal 记录会被丢弃；因此 `BodyPrologue` 的 debug 记录阶段
-  （`emitParamDebugRecords`，复用 `rewriteStackParamReaders` 登记的锚点表）在首个字段 load 的
-  锚点登记一条首驱值记录（`dbg_var_val`，`arg = 0` 的 local），与字段指针／load
-  同在整个前置片段里，不新增 slot、load 或存储。首驱挂起前 gdb 可读；resume 续点不在该 location
-  range 内，gdb 报 unavailable／optimized-out。没有 reader 的参数同样没有记录。
+  （`emitParamDebugRecords`，复用 `rewriteStackParamReaders` 登记的 anchor/load 表）在每个
+  非 absorbed 组的字段 load 锚点各登记一条首驱值记录（`dbg_var_val`，`arg = 0` 的 local），与
+  字段指针／load 同在整个前置片段里，不新增 slot、load 或存储。每条首驱读取路径都有记录覆盖；
+  resume 续点不在这些 location range 内，gdb 报 unavailable／optimized-out。没有 reader 的参数
+  同样没有记录。
 - `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 四参只作为
   local；否则 formal 的 `arg` 编号与机器实参错位，LLVM 会丢掉用户参数。comptime 形参用掩码
   跳过，不能对超界下标调用 `paramIsComptime`（`u5` 断言会在 ReleaseFast 外破坏分配器）。
@@ -173,9 +174,9 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 | `src/z_lowering/InstSchema.zig` | `dbg_param_ptr` 的 `.pl_op` 行 |
 | `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
 | `src/z_lowering/Emitter.zig` | 保留 `dbg_var_ptr`／`dbg_var_val`／`dbg_param_ptr`；`dbg_arg_inline` 丢；被 `debug_dropped` 挡住的记录跳过 |
-| `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`：`frame` 参数记录、`const` home 选择、hidden 具名组 `z_task`／`z_frame`／`z_result`、组后缀、`debug-drop`；`emitParamDebugRecords`：`stack` 参数首驱 `dbg_var_val` 值记录（锚点来自 `rewriteStackParamReaders`） |
+| `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`：`frame` 参数记录、`const` home 选择、hidden 具名组 `z_task`／`z_frame`／`z_result`、组后缀、`debug-drop`；`emitParamDebugRecords`：`stack` 参数在每个非 absorbed 组的首驱 `dbg_var_val` 值记录（锚点/load 来自 `rewriteStackParamReaders`） |
 | `src/z_lowering/BodyPipeline.zig` | `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；`mod.strip` 时不调用 |
-| `src/z_lowering/PlanTables.zig` | `param_field_ptr`（只复用已有指针）、`param_stack_field_ptr`、`param_stack_anchor`、`param_stack_load`、`spill_slot_ptr`、`debug_dropped` |
+| `src/z_lowering/PlanTables.zig` | `param_field_ptr`（只复用已有指针）、`param_stack_loads`（每组 anchor/load 对）、`spill_slot_ptr`、`debug_dropped` |
 | `src/codegen/llvm.zig` | `airDbgParamPtr` 的源码序 `arg_no`；`airDbgVarVal` 的 zfn `dbg.value` 路径；源码 `DISubroutineType`（跳过 comptime）；按 ABI 位置识别 task 类型；`dbg_param_ptr` 分派 |
 | `work/gates/check-tag-placement.py` | debug 臂与镜像 |
 | `work/gates/check-zfn-debug-info.py` | 三种正例与两种 strip 负例；`frame` formal 的序言 home、`stack` 参数首驱值记录的位置、名字、组后缀、Task 类型 |

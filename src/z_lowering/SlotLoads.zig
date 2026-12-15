@@ -143,7 +143,7 @@ const LoadAnchor = union(enum) {
 /// What one preheader query answered. `admissible` names the chosen container; the other two
 /// name a proof `preheaderAdmissible` refused. The token is reported only when the group falls
 /// back to an entry load.
-const PreheaderVerdict = enum {
+pub const PreheaderVerdict = enum {
     admissible,
     root_not_before,
     anchor_crosses_suspend,
@@ -1126,15 +1126,6 @@ pub fn installGroupedLoads(
     };
 }
 
-/// One `stack` parameter's installed loads: the summary the `param-load` event reports and the
-/// first group's tuple field pointer, which the debug pass reuses for the formal parameter record
-/// at that anchor.
-const StackParamLoadSummary = struct {
-    load: LoadSummary,
-    first_field_ptr: Air.Inst.Index,
-    first_load: Air.Inst.Index,
-};
-
 /// Lay down a `stack` parameter's field reads. The value lives in the caller's per-drive
 /// `StackParams` tuple reached through the hidden `params` argument, so every non-absorbed group
 /// derives its own field pointer at the group's anchor and loads through it:
@@ -1142,7 +1133,8 @@ const StackParamLoadSummary = struct {
 /// `load`. The four instructions are registered in that order in front of the anchor and all
 /// readers in the group are redirected to the load. No entry fallback exists here: a resume path
 /// receives a null `params`, so a field pointer may only stand where the first-drive proof puts
-/// it. The earliest group's field pointer is returned for the debug record that shares its anchor.
+/// it. Each site is appended to `sites` so the debug pass can register a first-drive value record
+/// at every group anchor that reads the parameter.
 pub fn installStackParamLoads(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1151,7 +1143,8 @@ pub fn installStackParamLoads(
     tuple_ty: Type,
     stack_field: u32,
     groups: *const ReaderGroups,
-) FailureChannel.Error!StackParamLoadSummary {
+    sites: *std.ArrayListUnmanaged(PlanTables.StackParamLoadSite),
+) FailureChannel.Error!LoadSummary {
     const pt = self.sema.pt;
     const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
     const const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern());
@@ -1164,9 +1157,7 @@ pub fn installStackParamLoads(
         "a stack parameter load set has no anchor: inst={d}",
         .{@intFromEnum(def)},
     );
-    var first_field_ptr: ?Air.Inst.Index = null;
-    var first_load: ?Air.Inst.Index = null;
-    for (groups.groups.items, 0..) |group, index| {
+    for (groups.groups.items) |group| {
         if (group.absorbed) continue;
         const anchor = switch (group.anchor) {
             .inst => |inst| inst,
@@ -1180,10 +1171,7 @@ pub fn installStackParamLoads(
         try self.loads_before.add(self.gpa, anchor, tuple_ptr);
         try self.loads_before.add(self.gpa, anchor, field_ptr);
         try self.loads_before.add(self.gpa, anchor, load);
-        if (index == first_index) {
-            first_field_ptr = field_ptr;
-            first_load = load;
-        }
+        try sites.append(self.gpa, .{ .anchor = anchor, .load = load });
         for (group.members.items) |user| {
             try self.redirectRead(&walker, user, def, load.toRef());
         }
@@ -1194,20 +1182,10 @@ pub fn installStackParamLoads(
         .entry => abortCompilation("a stack parameter load group is anchored at entry: inst={d}", .{@intFromEnum(def)}),
     };
     return .{
-        .load = .{
-            .anchor = first_anchor,
-            .kind = first_group.kind,
-            .reader_count = groups.totalMembers(),
-            .load_count = groups.loadCount(),
-        },
-        .first_field_ptr = first_field_ptr orelse abortCompilation(
-            "a stack parameter load set produced no field pointer: inst={d}",
-            .{@intFromEnum(def)},
-        ),
-        .first_load = first_load orelse abortCompilation(
-            "a stack parameter load set produced no load: inst={d}",
-            .{@intFromEnum(def)},
-        ),
+        .anchor = first_anchor,
+        .kind = first_group.kind,
+        .reader_count = groups.totalMembers(),
+        .load_count = groups.loadCount(),
     };
 }
 
@@ -1416,9 +1394,5 @@ pub fn collectEmittedReaders(
 /// never fires. One predicate serves both so a new "not a reader" shape cannot be added to one
 /// placement path and forgotten in the other.
 pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index) bool {
-    const use_tag = AirView.tagOf(self.sema, user);
-    if (TagSets.isDebugRecord(use_tag)) return false;
-    if (self.tables.store_filled.contains(user)) return false;
-    if (use_tag == .br and InstView.dataAs(self.sema, user, .br).block_inst == def) return false;
-    return true;
+    return InstView.isEmittedRead(self.sema, def, user, &self.tables.store_filled);
 }

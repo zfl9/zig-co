@@ -162,7 +162,8 @@ const SpawnSite = struct {
     /// The allocator try-unwrap join's success value (`[]u8`). This is `Air.ZSpawn.allocation`
     /// decoded, and the `alloc_*` prefix is the task head's own word for the shape (`alloc_align` is
     /// a field name `TaskHead.resolve` proves), so the family stays spelled the way the ABI spells
-    /// it. It never means the `.alloc` instruction, which no spawn expansion appends.
+    /// it. It names the task's heap allocation, not the per-site `.alloc` instruction a spawn with
+    /// a non-empty stack tuple appends (registered separately in `Expansion.stack_allocs`).
     alloc_ref: Air.Inst.Ref,
     /// First argument word of the `.call` that produced the allocation: `std.co.spawn_alloc`'s
     /// three arguments are the allocator Sema resolved and the two placeholders (`size = 0`,
@@ -952,13 +953,14 @@ fn emitSpawnResultOperand(
 /// the terminal sequence uses).
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
-/// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
-/// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
-/// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
-/// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input,
-/// and it is a maintenance face rather than a closed list: when a new expansion starts appending a
-/// tag, add it here and let the frame-signature case go red first: no gate reads this table, so
-/// the red case is the check.
+/// sized a task from it), and each tag kept out -- a value-carrying `.block`/`.loop`/`.dbg_inline_block`
+/// (container slot), `.z_yield` (resume slot), `.loop_switch_br` (operand slot), `.ret_ptr` (result
+/// location), `.z_call` (call-site table) -- would ask for storage the frame does not have. The one
+/// `.alloc` a spawn may append is its per-site `StackParams` tuple, and `FrameSignature` admits that
+/// tag only when the instruction is registered in `SlotLayout.spawn_stack_allocs`. Adding a tag here
+/// is therefore a promise that it feeds no frame input, and it is a maintenance face rather than a
+/// closed list: when a new expansion starts appending a tag, add it here and let the frame-signature
+/// case go red first: no gate reads this table, so the red case is the check.
 /// Drive expansion runs before the snapshot, so the tags it alone appends (`load`, `intcast`, `add`,
 /// `sub`, `bit_or`, `unreach`, `get_union_tag`) cannot land in the scanned range and stay out.
 pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
@@ -975,9 +977,6 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
         .cond_br,
         .br,
         .dbg_empty_stmt,
-        // A spawn site's own stack tuple allocation. It carries no frame input: its lifetime is the
-        // first drive and the frame proof checks every use stays in that segment.
-        .alloc,
         => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.

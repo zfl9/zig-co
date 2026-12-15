@@ -40,30 +40,38 @@ const log = FailureChannel.log;
 /// from. Every step `init` calls appears here in the same order; the ones with a precondition state
 /// what would go wrong if they ran earlier:
 ///
-/// 1. `appendPreambleSlots`: the pc slot and one parameter slot per declared runtime parameter. Every
-///    later slot index is derived from this prefix, so nothing may precede it.
+/// 1. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
+///    later slot index is derived from this prefix, so nothing may precede it; `stack` and `none`
+///    parameters own no `frame.params` slot.
 /// 2. `placeLoopSwitchOperands`: an entry-zone alloca per non-zero-width loop-switch operand.
-/// 3. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
-/// 4. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame` -- nothing may compile
+/// 3. `placeZcallStackParams`: the two entry-zone zcall passing slots (shared `StackParams`
+///    storage and the `params` pointer slot) when any site has a non-empty stack tuple.
+/// 4. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
+/// 5. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame` -- nothing may compile
 ///    a delivery destination before this, because the `alloc` leaf of a place reads this table.
-/// 5. `settleDeliveryPolicy`: `PlanTables.settleStoreDeliveries`, the only reader of `alloc_frame`
+/// 6. `settleDeliveryPolicy`: `PlanTables.settleStoreDeliveries`, the only reader of `alloc_frame`
 ///    outside the prologue and the first writer of `store_filled` (ordinary store targets), whose
 ///    phase check lives beside the step table it fills, followed by `collectCallTails`, which reads
 ///    `store_filled` (an admitted store is a pure-return tail, a store that fell back to the slot is
 ///    not) and therefore has to follow it, not run beside the policy where the tables it reads are
 ///    still only candidates.
-/// 6. `placeCallResults`: the call-result delivery placement, which adds the second kind of
-///    `store_filled` entry for a dispatch-fed result after step 5 and decides which loop-switch
-///    entries survive. Step 5 deliberately does not see those entries: a dispatch-fed result is not
+/// 7. `placeCallResults`: the call-result delivery placement, which adds the second kind of
+///    `store_filled` entry for a dispatch-fed result after step 6 and decides which loop-switch
+///    entries survive. Step 6 deliberately does not see those entries: a dispatch-fed result is not
 ///    a `call_result_target` entry at all, so `callTailShape` answers null whether the dispatch
 ///    survives or not and the guard was never elided for it.
-/// 7. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
+/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
 ///    or a frame slot the resume value save fills (`yield_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
-/// 8. `placeSpilledValues`: one locals slot per spilled definition, numbered in the analysis' order.
+/// 9. `placeSpilledValues`: one locals slot per spilled definition, numbered in the analysis' order.
 ///    The slot numbers are what a rebuild preserves, so the iteration order is part of the rebuild
 ///    proof (`FrameSignature`).
-/// 9. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 10. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+///
+/// `spawn_stack_allocs` is filled by `BodyPipeline.expand` after `init`, when spawn sites add
+/// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
+/// positions. LLVM's `buildAllocaInner` lifts every AIR `alloc` to the function entry block, so a
+/// spawn inside a loop still owns one static stack slot, not one per iteration.
 ///
 /// `frame_ty` is then the tuple over the resulting slot list; it is the value published to call
 /// sites and the one `FrameSignature` proves a rebuild still asks for.
@@ -74,14 +82,12 @@ frame_ty: Type = undefined,
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
-/// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
-/// and strictest site tuple, and one `?*const anyopaque` pointer slot the sites store into. Both
-/// live in the entry zone and are reissued by every drive.
+/// The per-drive zcall argument-passing slots; see `ZcallStackParams`.
 zcall_stack_params: ?ZcallStackParams = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
-/// per-drive stack storage the flat emitter must lay down, distinct from source allocs in
-/// `alloc_stack` whose placement is partitioned by `AllocStorage`.
+/// per-drive stack storage the flat emitter lays at their body positions, distinct from source
+/// allocs in `alloc_stack` whose placement is partitioned by `AllocStorage`. LLVM emits every AIR
+/// `alloc` in the function entry block, so a spawn site inside a loop keeps one static slot.
 spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
 /// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
@@ -176,6 +182,7 @@ const LayoutBuild = struct {
         try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
         var frame_slot: u32 = 0;
         for (entries) |entry| switch (entry.passing_mode) {
+            .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
             .stack => {},
             .frame => {
                 const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{

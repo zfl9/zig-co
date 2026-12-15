@@ -15,13 +15,11 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirView = @import("./AirView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ZFnParamFact = Zcu.ZFnParamFact;
@@ -44,10 +42,8 @@ owns_passing_modes: bool = true,
 /// `StackParams` for a `stack` parameter and `frame_slot` is the slot index inside `frame.params`
 /// for a `frame` parameter. The other field is null.
 pub const Entry = struct {
-    pub const Mode = enum { stack, frame };
-
     arg_inst: Air.Inst.Index,
-    passing_mode: Mode,
+    passing_mode: ZFnParamFact.PassingMode,
     stack_field: ?u32 = null,
     frame_slot: ?u32 = null,
 
@@ -146,7 +142,7 @@ pub fn deinit(self: *ParamFact, gpa: std.mem.Allocator) void {
 /// the table. The caller holds `zcu.comp.mutex`; on allocation failure the record keeps
 /// ownership, so `deinit` still releases the slice.
 pub fn publishLocked(self: *ParamFact, zcu: *Zcu, func_index: InternPool.Index) std.mem.Allocator.Error!void {
-    try zcu.zfn_param_facts.put(zcu.gpa, func_index, .{
+    try zcu.putZFnParamFactLocked(func_index, .{
         .passing_modes = self.passing_modes,
         .stack_params_ty = self.stack_params_ty,
     });
@@ -170,7 +166,7 @@ pub fn entryOf(self: *const ParamFact, arg_inst: Air.Inst.Index) ?Entry {
 
 /// The passing mode of one multi-valued parameter's `.arg`, or null when the instruction is not
 /// one of the user's multi-valued parameters (the hidden ABI tail has no entry here).
-pub fn passingModeOf(self: *const ParamFact, arg_inst: Air.Inst.Index) ?Entry.Mode {
+pub fn passingModeOf(self: *const ParamFact, arg_inst: Air.Inst.Index) ?ZFnParamFact.PassingMode {
     return if (self.entryOf(arg_inst)) |entry| entry.passing_mode else null;
 }
 
@@ -227,10 +223,11 @@ fn declaredUserParamTypes(zcu: *Zcu, func_index: InternPool.Index) []const Inter
     return all_params[0 .. all_params.len - TaskHead.z_hidden_param_count];
 }
 
-/// Whether any emitted reader of `arg_inst` is separated from it by a suspension. The reader filter
-/// mirrors `SlotLoads.collectEmittedReaders` for `.arg`: debug records emit no instruction and are
-/// not readers; a parameter cannot be a store destination the callee filled or a branch target.
-/// `crossesSuspend` counts `unknown` as a crossing, so an unmodeled read lands in the frame.
+/// Whether any emitted reader of `arg_inst` is separated from it by a suspension. The reader
+/// predicate is `InstView.isEmittedRead`, the same one `SlotLoads.collectEmittedReaders` asks;
+/// `store_filled` is not settled yet at this phase, so passing null keeps every candidate read
+/// (the conservative answer). `crossesSuspend` counts `unknown` as a crossing, so an unmodeled
+/// read lands in the frame.
 fn argCrossesSuspend(
     sema: *const Sema,
     emission_order: *const EmissionOrder,
@@ -240,7 +237,7 @@ fn argCrossesSuspend(
     var users = emission_order.users.cursor(arg_inst);
     while (users.next()) |user| {
         if (user == arg_inst) continue;
-        if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
+        if (!InstView.isEmittedRead(sema, arg_inst, user, null)) continue;
         if (graph.crossesSuspend(&emission_order.pos_of, arg_inst, user)) return true;
     }
     return false;

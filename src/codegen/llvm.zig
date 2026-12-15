@@ -13387,8 +13387,9 @@ const ParamTypeIterator = struct {
 };
 
 fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key.FuncType) ParamTypeIterator {
-    // z-dialect: the zfn ABI drops leading user params (callee loads from frame);
-    // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
+    // z-dialect: the zfn ABI drops leading user params (callee loads from frame or its stack
+    // tuple); prototypes/args/calls uniformly lower only the trailing
+    // (task,frame,result,params) quadruple.
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
     const hidden_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);

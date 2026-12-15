@@ -6,7 +6,8 @@ argument. Nothing in a program's result distinguishes a shared storage alloca fr
 a single merged call from separate setup/resume calls, or a folded pointer slot from a spilled one;
 the module text is the evidence.
 
-Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack-param-opt`):
+Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack-param-opt`,
+`zstack-param-spawn-zfn`):
   * `caller` has two non-empty sites whose tuples differ in size and alignment: the shared storage
     alloca is the maximum size (24) with the independent maximum alignment (16), and the params
     pointer slot is one `alloca ptr`;
@@ -14,7 +15,9 @@ Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack
     resume path, then loads the slot once for its single call; the empty-tuple site passes the
     typed `null` directly and touches neither the slot nor the shared storage;
   * a function whose only sites are empty tuples has no `alloca ptr` and no byte-array storage
-    alloca at all.
+    alloca at all;
+  * a zfn host spawning a stack-parameter callee inside a loop owns one per-site tuple alloca,
+    writes its fields, and passes it as the fourth argument of the first drive.
 
 Optimized pins (`zstack-param-opt` under `-OReleaseFast` and `-OReleaseSmall`):
   * the pointer slot alloca is gone and its value is a `phi ptr` choosing the tuple address on the
@@ -38,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-param-stack"
-PRE_CASES = ("zstack-param-values", "zstack-param-only-empty", "zstack-param-opt")
+PRE_CASES = ("zstack-param-values", "zstack-param-only-empty", "zstack-param-opt", "zstack-param-spawn-zfn")
 OPT_CASE = "zstack-param-opt"
 VALUE = r"%[-A-Za-z$._0-9]+"
 ALLOCA_PTR = re.compile(r"^\s*(" + VALUE + r")\s*=\s*alloca ptr\b", re.M)
@@ -156,6 +159,39 @@ def pre_checks(pins) -> list[str]:
     if ALLOCA_BYTES.search(opt_worker) is None:
         faults.append("zstack-param-opt.worker: missing the shared StackParams storage alloca")
     faults += check_non_empty_sites(opt_worker, "zstack-param-opt", ("keep_leaf", "inline_leaf"), ())
+
+    spawn_ir = (pins.run_dir / "t_zstack-param-spawn-zfn.pre.ll").read_text(errors="replace")
+    spawn_parent = function_body(spawn_ir, "zstack-param-spawn-zfn.parent")
+    spawn_calls = call_arguments(spawn_parent, "zstack-param-spawn-zfn.child")
+    if len(spawn_calls) != 1:
+        faults.append(
+            f"zstack-param-spawn-zfn.parent: {len(spawn_calls)} calls to child, expected one first drive"
+        )
+    elif spawn_calls[0][-1] == "null":
+        faults.append("zstack-param-spawn-zfn.parent: first drive passes null instead of the StackParams tuple")
+    else:
+        tuple_arg = spawn_calls[0][-1]
+        if re.search(r"^\s*" + re.escape(tuple_arg) + r"\s*=\s*alloca\b", spawn_parent, re.M) is None:
+            faults.append(
+                f"zstack-param-spawn-zfn.parent: child fourth argument {tuple_arg} is not a per-site stack alloca"
+            )
+        else:
+            field_ptrs = set(
+                re.findall(
+                    r"^\s*(" + VALUE + r")\s*=\s*getelementptr inbounds \{[^}]*\}, ptr "
+                    + re.escape(tuple_arg)
+                    + r", i32 0, i32 \d+",
+                    spawn_parent,
+                    re.M,
+                )
+            )
+            stored_ptrs = set(
+                re.findall(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")\b", spawn_parent, re.M)
+            )
+            if len(field_ptrs & stored_ptrs) < 2:
+                faults.append(
+                    "zstack-param-spawn-zfn.parent: the per-site tuple alloca is not written field by field"
+                )
     return faults
 
 

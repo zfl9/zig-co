@@ -220,15 +220,17 @@ fn rewriteStackParamReaders(
         abortCompilation("a stack parameter without a published StackParams tuple: inst={d}", .{@intFromEnum(arg_inst)});
     var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    const outcome = try engine.installStackParamLoads(
+    var sites: std.ArrayListUnmanaged(PlanTables.StackParamLoadSite) = .empty;
+    defer sites.deinit(self.gpa);
+    const summary = try engine.installStackParamLoads(
         arg_inst,
         InstView.dataAs(self.sema, arg_inst, .arg).ty.toType(),
         self.param_insts.params.toRef(),
         tuple_ty,
         stack_field,
         &groups,
+        &sites,
     );
-    const summary = outcome.load;
     const body_id = self.emission_order.bodyOfInst(arg_inst);
     self.logParamLoad(
         arg_inst,
@@ -237,11 +239,10 @@ fn rewriteStackParamReaders(
         summary.kind.token(),
         summary.reader_count,
         summary.load_count,
-        if (summary.kind == .cycle_container) "admissible" else null,
+        if (summary.kind == .cycle_container) SlotLoads.PreheaderVerdict.admissible.token() else null,
     );
-    try self.tables.param_stack_field_ptr.put(self.gpa, arg_inst, outcome.first_field_ptr);
-    try self.tables.param_stack_anchor.put(self.gpa, arg_inst, summary.anchor);
-    try self.tables.param_stack_load.put(self.gpa, arg_inst, outcome.first_load);
+    try self.tables.param_stack_loads.put(self.gpa, arg_inst, sites);
+    sites = .empty;
     try self.auditUses(inst_count, arg_inst);
 }
 
@@ -260,6 +261,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.param_fact.entries) |entry| {
         switch (entry.passing_mode) {
+            .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
             .frame => try self.rewriteParamReaders(
                 entry.arg_inst,
                 requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(entry.arg_inst)}),
@@ -1209,28 +1211,11 @@ fn buildParamPtrRecord(
     } } });
 }
 
-fn buildParamValueRecord(
-    self: *BodyPrologue,
-    arg_inst: Air.Inst.Index,
-    value_inst: Air.Inst.Index,
-) FailureChannel.Error!?Air.Inst.Index {
-    const name = self.paramSourceName(arg_inst) orelse {
-        log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
-            @intFromEnum(self.func_index), @intFromEnum(arg_inst),
-        });
-        return null;
-    };
-    const name_nts = try self.sema.appendAirString(name);
-    return try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
-        .payload = @intFromEnum(name_nts),
-        .operand = value_inst.toRef(),
-    } } });
-}
-
 fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.param_fact.entries) |entry| {
         const arg_inst = entry.arg_inst;
         switch (entry.passing_mode) {
+            .none => abortCompilation("a single-valued parameter reached a debug record", .{}),
             .frame => {
                 const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
@@ -1243,22 +1228,39 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
                 try self.emitted_body.append(self.gpa, record);
             },
             .stack => {
-                const load_inst = self.tables.param_stack_load.get(arg_inst) orelse {
+                const sites = self.tables.param_stack_loads.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
                     });
                     continue;
                 };
-                const anchor = requirePresent(self.tables.param_stack_anchor.get(arg_inst), "a stack parameter load without an anchor: inst={d}", .{
-                    @intFromEnum(arg_inst),
-                });
+                if (sites.items.len == 0) {
+                    log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
+                        @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
+                        self.paramSourceName(arg_inst) orelse "<unnamed>",
+                    });
+                    continue;
+                }
+                const name = self.paramSourceName(arg_inst) orelse {
+                    log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
+                        @intFromEnum(self.func_index), @intFromEnum(arg_inst),
+                    });
+                    continue;
+                };
+                const name_nts = try self.sema.appendAirString(name);
                 // LLVM drops a formal parameter whose only `dbg.value` is outside the entry block,
-                // so a stack parameter uses a first-drive value record instead. The record rides
-                // the same anchor splice as the field load: it is visible before the first
-                // suspension and absent from the resume path, where the tuple pointer is null.
-                const record = try self.buildParamValueRecord(arg_inst, load_inst) orelse continue;
-                try self.loads_before.add(self.gpa, anchor, record);
+                // so a stack parameter uses first-drive value records instead. Each record rides
+                // its group's field load anchor splice: every first-drive path that reads the
+                // parameter carries a location, and no resume path reaches this anchor where the
+                // tuple pointer is null.
+                for (sites.items) |site| {
+                    const record = try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
+                        .payload = @intFromEnum(name_nts),
+                        .operand = site.load.toRef(),
+                    } } });
+                    try self.loads_before.add(self.gpa, site.anchor, record);
+                }
             },
         }
     }
@@ -1336,8 +1338,9 @@ fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
     // `emitted_body`, but it still owns its source name for the hidden-group collision rule.
     for (self.param_fact.entries) |entry| {
         const has_home = switch (entry.passing_mode) {
+            .none => false,
             .frame => self.tables.param_field_ptr.contains(entry.arg_inst),
-            .stack => self.tables.param_stack_load.contains(entry.arg_inst),
+            .stack => self.tables.param_stack_loads.contains(entry.arg_inst),
         };
         if (!has_home) continue;
         const source_name = self.paramSourceName(entry.arg_inst) orelse continue;

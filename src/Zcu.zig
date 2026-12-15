@@ -457,6 +457,16 @@ pub const ZFnParamFact = struct {
     }
 };
 
+/// Insert or replace one zfn parameter fact under `comp.mutex`. A replaced entry owns a
+/// `passing_modes` slice, so release it before overwriting; re-analysis of the same instance must
+/// not leak the old record. On allocation failure the map is unchanged and the caller keeps
+/// ownership of `fact`.
+pub fn putZFnParamFactLocked(self: *Zcu, func_index: InternPool.Index, fact: ZFnParamFact) Allocator.Error!void {
+    const gop = try self.zfn_param_facts.getOrPut(self.gpa, func_index);
+    if (gop.found_existing) gop.value_ptr.deinit(self.gpa);
+    gop.value_ptr.* = fact;
+}
+
 pub const IncrementalDebugState = struct {
     /// All container types in the ZCU, even dead ones.
     /// Value is the generation the type was created on.
@@ -5141,4 +5151,21 @@ pub fn trackUnitSema(zcu: *Zcu, name: []const u8, zir_inst: ?InternPool.TrackedI
         .old_analysis_timer = old_analysis_timer,
         .analysis_timer_decl = zir_inst,
     };
+}
+
+test "replacing a published parameter fact releases the previous slice" {
+    const gpa = std.testing.allocator;
+    var zcu: Zcu = undefined;
+    zcu.gpa = gpa;
+    zcu.zfn_param_facts = .empty;
+    defer {
+        for (zcu.zfn_param_facts.values()) |entry| entry.deinit(gpa);
+        zcu.zfn_param_facts.deinit(gpa);
+    }
+    const first = try gpa.dupe(ZFnParamFact.PassingMode, &.{ .stack, .frame });
+    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = first, .stack_params_ty = .none });
+    const second = try gpa.dupe(ZFnParamFact.PassingMode, &.{.frame});
+    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = second, .stack_params_ty = .none });
+    const stored = zcu.zfn_param_facts.get(.u32_type) orelse return error.MissingFact;
+    try std.testing.expectEqualSlices(ZFnParamFact.PassingMode, &.{.frame}, stored.passing_modes);
 }

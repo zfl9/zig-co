@@ -193,7 +193,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 用户实参在 pass 里还有两处记录，都不是最终 call 的实参数组：
 
 1. **Sema 的 inner `.call`**：`args_len = 用户实参 + z_hidden_param_count`
-   （`CallArgsInfo.trailing_undefs`），末尾三个 ref 是 typed
+   （`CallArgsInfo.trailing_undefs`），末尾四个 ref 是 typed
    `.undef` 占位，用户实参在前缀。`zcall` 的 inner call 被 Sema 从 block flow 剪掉；
    `@spawn` 的 carrier call 留在 block flow，但 spawn 展开会用 `erased_call_inst` 顶替它的位置。
    两条路都不会把它原样发射。

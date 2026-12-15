@@ -1006,8 +1006,9 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             .dbg_stmt, .dbg_empty_stmt => try self.emitted_body.append(self.gpa, inst),
             // Frame framing: the prologue redirected every use at a slot pointer (or the
             // caller's result location), so the originals carry no code of their own. A local
-            // the promotion decision left on the stack is the exception: nothing else defines
-            // its storage, so its `alloc` is laid down here, where its uses run.
+            // the promotion decision left on the stack is the exception, and so is a spawn site's
+            // per-site `StackParams` tuple: nothing else defines their storage, so the `alloc` is
+            // laid down here, where its uses run (LLVM lifts every AIR alloc into the entry block).
             .alloc => {
                 if (self.layout.alloc_stack.contains(inst) or self.layout.spawn_stack_allocs.contains(inst)) {
                     try self.emitted_body.append(self.gpa, inst);

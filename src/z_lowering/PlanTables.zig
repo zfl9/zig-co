@@ -105,14 +105,10 @@ param_entry_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .em
 /// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
 /// pointer just to name it, so its formal parameter record is skipped.
 param_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The first tuple field pointer `rewriteStackParamReaders` derived for a `stack` parameter and the
-/// reader anchor carrying it. The debug pass registers the parameter's formal record in the same
-/// anchor's splice list, so the record exists only on the first-drive segment.
-param_stack_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-param_stack_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The first stack tuple field load laid down for a `stack` parameter: the value the debug record
-/// names as its first-drive `dbg.value` home.
-param_stack_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Every non-absorbed reader group's first-drive field load for a `stack` parameter, in group
+/// order. The debug pass registers one value record per site so every first-drive path that loads
+/// the field can see the parameter; no anchor here is resume-reachable.
+param_stack_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(StackParamLoadSite)) = .empty,
 /// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
 /// whose definition is parked across a suspension names this pointer instead of the value.
 spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
@@ -144,8 +140,9 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 ///
 /// The `alloc_*` spelling in `TaskSpawn` is a different subject and is not this family: there it
 /// names the task's own heap allocation (`alloc_ref`, `alloc_align`, `alloc_size`), which the ABI
-/// spells that way; no spawn expansion appends an `.alloc` instruction at all
-/// (`TaskSpawn.isExpansionInst` refuses the tag).
+/// spells that way. A spawn with a non-empty stack tuple appends a per-site `.alloc` for that
+/// tuple, but it is registered in `SlotLayout.spawn_stack_allocs` rather than this list, so the
+/// source-alloc promotion and placement audit still partition exactly the source allocs.
 ///
 /// The promotion decision partitions exactly this list: `alloc_stack` keeps the ones that stay on
 /// the stack, `alloc_frame` the ones promoted into the frame. A `contains` answering false here
@@ -181,6 +178,13 @@ yield_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// translates a set flag to `.canceled`. See `collectCallTails`.
 cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
+/// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
+/// instruction itself.
+pub const StackParamLoadSite = struct {
+    anchor: Air.Inst.Index,
+    load: Air.Inst.Index,
+};
+
 pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
     while (site_it.next()) |site| {
@@ -197,9 +201,9 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.call_result_frame_requests.deinit(gpa);
     self.param_entry_load.deinit(gpa);
     self.param_field_ptr.deinit(gpa);
-    self.param_stack_field_ptr.deinit(gpa);
-    self.param_stack_anchor.deinit(gpa);
-    self.param_stack_load.deinit(gpa);
+    var stack_sites_it = self.param_stack_loads.valueIterator();
+    while (stack_sites_it.next()) |sites| sites.deinit(gpa);
+    self.param_stack_loads.deinit(gpa);
     self.spill_slot_ptr.deinit(gpa);
     self.debug_dropped.deinit(gpa);
     self.alloc_insts.deinit(gpa);
@@ -803,10 +807,11 @@ fn compileStoreDestination(
             // source shape stores through; a `stack` parameter has no persistent home after the
             // first drive. Only a `frame` parameter is a leaf the step compiler may derive.
             .arg => {
-                const passing_mode: ParamFact.Entry.Mode = param_fact.passingModeOf(dest_inst) orelse return null;
+                const passing_mode = param_fact.passingModeOf(dest_inst) orelse return null;
                 switch (passing_mode) {
                     .frame => {},
                     .stack => return null,
+                    .none => return null,
                 }
             },
             else => {},

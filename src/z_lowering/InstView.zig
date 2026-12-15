@@ -496,6 +496,26 @@ pub fn dataAs(
     return @field(decoded, @tagName(form));
 }
 
+/// Whether `user` reads `def` in the emitted body. Debug records emit no instruction and are not
+/// readers; a store the callee's write already filled reads nothing; a `br` whose target *is* the
+/// definition is that container's delivery rather than a read of its result. `store_filled` is
+/// null while a caller classifies reads before the delivery policy settles that table (parameter
+/// facts run before `SlotLayout`), where keeping every candidate read is the conservative answer.
+pub fn isEmittedRead(
+    sema: *const Sema,
+    def: Air.Inst.Index,
+    user: Air.Inst.Index,
+    store_filled: ?*const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+) bool {
+    const use_tag = AirView.tagOf(sema, user);
+    if (TagSets.isDebugRecord(use_tag)) return false;
+    if (store_filled) |filled| {
+        if (filled.contains(user)) return false;
+    }
+    if (use_tag == .br and dataAs(sema, user, .br).block_inst == def) return false;
+    return true;
+}
+
 /// Decode the merged payload of one instruction, asserted to be `form`'s variant. A consumer that
 /// already knows the tag's shape names the form instead of restating the `Data` member and the
 /// extra record: the payload form carries both, so the record and its windows cannot be decoded

@@ -277,7 +277,7 @@ pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
         abortCompilation("Task head field 'entry' does not point at a function", .{});
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
     const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
     const entry_params = entry_fn_ty.param_types.get(ip);
     if (entry_params.len != 4 or
@@ -320,16 +320,14 @@ pub const BaseRefs = struct {
     opt_anyopaque_ty: Type,
     opt_anyopaque_ty_ref: Air.Inst.Ref,
     null_opt_anyopaque_ref: Air.Inst.Ref,
-    const_anyopaque_ptr_ty: Type,
     const_anyopaque_ptr_ty_ref: Air.Inst.Ref,
-    opt_const_anyopaque_ty: Type,
     opt_const_anyopaque_ty_ref: Air.Inst.Ref,
     null_opt_const_anyopaque_ref: Air.Inst.Ref,
 
     pub fn derive(pt: Zcu.PerThread, drive_status_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-        const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+        const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
         const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
@@ -341,9 +339,7 @@ pub const BaseRefs = struct {
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
             .anyopaque_ptr_ty = anyopaque_ptr_ty,
             .opt_anyopaque_ty = opt_anyopaque_ty,
-            .const_anyopaque_ptr_ty = const_anyopaque_ptr_ty,
             .const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern()),
-            .opt_const_anyopaque_ty = opt_const_anyopaque_ty,
             .opt_const_anyopaque_ty_ref = Air.internedToRef(opt_const_anyopaque_ty.toIntern()),
             .null_opt_const_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern()),
         };
@@ -449,7 +445,7 @@ pub fn publishedTaskType(zcu: *Zcu) ?Type {
 /// stack-passed tuple. Kept here so spawn, drive and the lowering emitter share one spelling of
 /// the hidden `params` argument type; the value is an interned constant and needs no instruction.
 pub fn nullParamsRef(pt: Zcu.PerThread) Zcu.SemaError!Air.Inst.Ref {
-    const const_anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type, .flags = .{ .is_const = true } });
+    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
     const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
     return Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern());
 }

@@ -159,7 +159,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
-    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus, // 保留字段（§3）
+    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus, // 保留字段（§3）
     alloc_align: u16,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
                        // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生；
                        // A 是 2 的幂，最大可表示 32768；更大的 A 在 @spawn 点编译期拒绝）
@@ -185,7 +185,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
   |---|---|---|---|---|
   | 0 | `ctx` | `Context`（= `ZContext` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
-  | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus` | `@spawn` | drive load → 间接 call |
+  | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u16`（= `A`，字节） | `@spawn` | load → 零扩展到 `usize` → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
   | 4 | `state` | `union(enum) { spawning, resuming: ResumeArg, yielded, done: Result, canceled }` | spawn 头 / drive / lowered zfn（`done` payload 经 result 指针） | 门卫与终态判定 |
@@ -835,7 +835,7 @@ suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地
 
 ## 3. 任务入口
 
-`@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消门卫，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的窗口。
+`@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消门卫，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的窗口。
 
 ---
 

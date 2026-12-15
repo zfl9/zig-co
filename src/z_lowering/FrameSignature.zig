@@ -170,9 +170,14 @@ pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaE
         const inst: Air.Inst.Index = @enumFromInt(inst_idx);
         // The frame's remaining inputs were collected before the expansion and are never
         // re-collected, so this is what proves they cannot have changed: nothing able to feed one
-        // was appended. A value-carrying container or an `alloc` here would take a slot the
-        // published frame does not have.
-        if (!TaskSpawn.isExpansionInst(sema, inst)) {
+        // was appended. A value-carrying container or an unregistered `alloc` here would take a
+        // slot the published frame does not have; the only `.alloc` admitted is the per-site
+        // `StackParams` tuple the expansion registered in `spawn_stack_allocs`.
+        if (AirView.tagOf(sema, inst) == .alloc) {
+            if (!inputs.layout.spawn_stack_allocs.contains(inst)) {
+                abortCompilation("spawn expansion built an unregistered alloc, which the published frame was not sized for", .{});
+            }
+        } else if (!TaskSpawn.isExpansionInst(sema, inst)) {
             abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
                 @tagName(AirView.tagOf(sema, inst)),
             });

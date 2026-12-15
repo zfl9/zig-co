@@ -160,6 +160,7 @@ pub fn compileDeliveryPlace(
             const entry = param_fact.entryOf(dest_inst) orelse
                 break :blk DeliveryRoot{ .constant_or_abi_arg = ref };
             switch (entry.passing_mode) {
+                .none => break :blk null,
                 .frame => break :blk DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = entry.frameField() } },
                 .stack => break :blk null,
             }

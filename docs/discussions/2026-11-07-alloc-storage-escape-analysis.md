@@ -145,7 +145,7 @@ expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` �
 `useRole` 只能答 `escape`，比 borrow 加段判据更保守，不是更少特例。
 
 **为首驱新开一个 AIR tag，代价大于收益。** carrier `.call` 是故意写成普通调用的：Sema 的调用机
-（callee 解析、参数强制、arity 检查）照常工作，再由 expansion 把它擦成 `(task, frame, result)`；
+（callee 解析、参数强制、arity 检查）照常工作，再由 expansion 把它擦成 `(task, frame, result, params)`；
 `Air.ZSpawn.first_call` 的注释写的正是这个形状。专用 tag 是瞬态的（expansion 之后不许存在），
 于是每处“这是不是一次调用”的判断要么当 `.call` 处理，要么挂一个永不执行的臂，而这类判断还要
 进 `isZFrontendTag` 那一组闭集，维护成本按 tag 数计。`EmissionOrder.SpawnFirstCalls` 编码的是位置而不是拼写，

@@ -51,9 +51,9 @@
 
 ## 2. 为什么做、不做什么
 
-今天 lowered zfn 的机器签名是 `(task, frame, result)`，所有多值用户参数都只有 `frame.params`
+改造前 lowered zfn 的机器签名是 `(task, frame, result)`，所有多值用户参数都只有 `frame.params`
 一条传参路径：caller 在每个 `zcall`/`@spawn` 站点把实参 store 进子帧／root 帧，callee 序言再把
-有 reader 的槽 load 回来。对“只在首驱、第一个挂起点之前读一次”的参数，这份帧副本从不跨 resume
+有 reader 的槽 load 回来；统一四参与 `stack` 档的现行形状见下文。对“只在首驱、第一个挂起点之前读一次”的参数，这份帧副本从不跨 resume
 被读取，却永久占着帧槽并扩大每次任务的分配。
 
 本设计只处理“用户参数走哪条传递路径”，不改以下内容：
@@ -385,11 +385,11 @@ merge_label:                         // 非空时；空 tuple 不需要
   null，指针位置会解引用 null／失效内存。
 - 实测定案：**不为 stack 参数发 formal 记录**。LLVM 只收集入口块里的 formal `dbg.value`；
   stack 记录若锚在首驱 reader 锚点（不在入口块），formal `dbg.value` 会被丢弃。因此
-  `BodyPrologue.emitParamDebugRecords` 在首个字段 load 的锚点（由 `rewriteStackParamReaders` 登记）
-  发一条 `dbg_var_val` 值记录
+  `BodyPrologue.emitParamDebugRecords` 在每个非 absorbed 组的字段 load 锚点（由
+  `rewriteStackParamReaders` 登记）各发一条 `dbg_var_val` 值记录
   （`arg = 0` 的 local），与字段指针、load 一起注册在该锚点的前置片段；不新增 AIR tag、slot、
-  load 或 alloca。首驱挂起前 gdb 可读，resume 后不在 location range 内，显示 unavailable／
-  optimized-out。无 reader 的 stack 参数仍不发记录。
+  load 或 alloca。每条首驱读取路径都有记录覆盖（互斥分支的 reader 也不落到无记录的路径），
+  resume 后不在 location range 内，显示 unavailable／optimized-out。无 reader 的 stack 参数仍不发记录。
 - **formal 参数编号按源码参数顺序计算**：`dbg_param_ptr` 的 `arg_no` 改为 `airDbgParamPtr` 调
   `zUserParamArgNo`：沿 AIR 主 body 的 `.arg` 顺序（用 `zir_param_index` 对 ZIR `getParamName`）
   找到 1-based 序号。纯 ZIR 走查不能用：ZIR `param_body` 下标不包含零位参数，而 AIR `.arg`
@@ -554,7 +554,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | 空 tuple | 不建 tuple、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
 | callee 读 tuple 字段 | 复用 `SlotLoads.groupReaders` 的分组／preheader／分支合并，按 reader 位置 load，每组的字段指针在锚点派生 | 否决“序言一次性展开所有参数 load”：失去按 reader 分组共享与条件臂内放置；字段指针不能在序言派生，否则 resume 的 null 上会做字段偏移／load。preheader 被拒时保留 reader 锚点，不退回 entry load |
 | 参数读集判据 | `ParamFact.init` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
-| 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 用首个字段 load 锚点的 `arg = 0` `dbg_var_val` 值记录，随首驱段可用，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |
+| 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 在每个非 absorbed 组字段 load 锚点发 `arg = 0` `dbg_var_val` 值记录，覆盖所有首驱读取路径，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |
 | `none` 与未使用参数 | 单值参数仍 `none`；无 reader 的多值参数判 `stack` 并保留 tuple 字段 | 保持 `typeHasOnePossibleValue` 单一路口；未使用参数仍按声明打包，caller 与 callee 的 tuple 版式不依赖使用信息 |
 | 与站点内联的关系 | 独立判据，内联路径不混进 stack 传参改动 | 内联消除整层；若把两者混在一次改动，无法区分帧字节下降来自哪条规则，也难回滚 |
 
