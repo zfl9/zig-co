@@ -1236,7 +1236,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
                     continue;
                 };
                 if (sites.items.len == 0) {
-                    log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
+                    log.debug("debug-drop: func={d} inst={d} name={s} reason=no-home", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
                     });
