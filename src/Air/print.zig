@@ -813,9 +813,15 @@ const Writer = struct {
         if (extra.branch_hints.then_prong != .none) {
             try s.print(" ({s})", .{@tagName(extra.branch_hints.then_prong)});
         }
+        if (extra.branch_hints.then_cov != .none) {
+            try s.print(" {s}", .{@tagName(extra.branch_hints.then_cov)});
+        }
         try s.print(", else={d}", .{extra.else_label});
         if (extra.branch_hints.else_prong != .none) {
             try s.print(" ({s})", .{@tagName(extra.branch_hints.else_prong)});
+        }
+        if (extra.branch_hints.else_cov != .none) {
+            try s.print(" {s}", .{@tagName(extra.branch_hints.else_cov)});
         }
     }
 

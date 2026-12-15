@@ -7,18 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### zfn 扁平化丢失 `CondBr` 的 coverage point
-
-**优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
-
-**当前状态：** `Air.CondBr.BranchHints` 除 `.true`/`.false` 外还带 `then_cov`/`else_cov`，这两个 coverage point 也是 Sema 附着在源 `CondBr` 上的判决；`Emitter.emitCondBrArm` 只把两个 branch hint 写进 `Air.ZCondBr.BranchHints`，而 `ZCondBr` 没有 coverage 字段。普通 fn 的 `airCondBr` 在 `genBodyDebugScope(..., then_cov/else_cov)` 里发 counter 与 pc；zfn 没有对应发射点。无测试。
-
-**机理：** `CoveragePoint.poi` 的发射会在目标 block 入口读 fuzz counter，并为 sancov 取一个 pc（普通 `cond_br` 的 arm block 或 entry block 地址）。扁平化后目标变成 `z_label`，当前 `airZCondBr`/`airZLabel` 不记录也不发射 coverage point，所以 zfn 的 `if`/`cond_br` 在 `-ffuzz` 下丢失分支覆盖。`z_switch_br` 没有 coverage 字段；本条只针对 `CondBr`。
-
-**取舍：** 可以给 `ZCondBr` 增加 `then_cov`/`else_cov`，在 `airZCondBr` 把 coverage 记到目标 label，`airZLabel` 在块入口发射与 `genBody` 相同的 fuzz 片段；但 sancov 的 pc 会用 `blockaddress`，而 zfn 路径目前刻意避免 `blockaddress`/`indirectbr` 以保留内联（`check-dispatch-shape` 也检查这一点）。因此要么只在 `-ffuzz` 下接受该构造并调整门，要么明确记录 zfn 不支持 coverage。
-
-**验收：** 若补上，`-ffuzz` 下 zfn 的 `if` 应与普通对照产生同量的 counter/pc，且 `check-branch-hint`/`check-dispatch-shape` 的边界同步更新；若不支持，把边界写进 `z-spec.md` 并用门或测试固定，避免以后被误认为已保留。
-
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
 **优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确，但不排在 fork 自身回归之前。**
@@ -187,17 +175,14 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `2347d4e0f70aa91d824a86b91c21bd47b0aea5ecbd2e9c78b15b5a7cd7588db2`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-15 stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。`param-crossing` 记录分类判据，`param-load` 覆盖两档。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`）：
+指纹 `f581c312171548d02ac5fab362cd330b0b8aa98c3e5698a05623dc9f2c03db40`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
-- 输出一致性：同一批用例由 Debug 版与 ReleaseSafe 版编译器各编一次，`-fstrip` 下整份产物逐字节相同；带调试信息时 `.text` 与 pre-opt IR 逐字节相同（差异只有 DIFile 里编译器自身的 lib 路径与 `builtin.zig` 的缓存 hash 目录）。
-- Debug 全量：`./work/run-tests.sh` **831/831 PASS**（含新增 `zstack-param-only-empty`、`zstack-param-opt`、`zstack-param-values`、`zfn-param-branch-merge-stack`、`zfn-param-stack-arm-reader` 五例，以及重塑为 stack／frame 两档的 `zfn-debug-vars`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
-- 结构门：`./work/gates.sh` **pass=64 red=0 skip=0**（新增 `param-crossing` 与 `param-stack` 两门，合计 64 道）。
-- 形状编译：`./work/run-shape.sh` **156/156 PASS**；`shape-matrix.py metrics` 合计 **6654／10998／3584**（`frame_bytes`／`zfn_insts`／`zfn_blocks`，Debug）。形状语料帧字节较上一水线下降，静态指令与块数因 tuple 打包／字段 load 形状上升，二者按 `perf-baseline.md` §2.63 记账。
-- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ **22,442 B**（799 例语料／797 例有帧／1,506 帧；四组 17,629 ＋ padding 4,813；均帧 14.9 B）。`params` 组 **3,439 B**（2.3 B/帧，占四组 19.5%），`locals` 7,888 B（44.7%）、`child` 4,795 B（27.2%）、`pc` 1,507 B、padding 4,813 B。语料较上一水线多 5 个钉子、帧数 1,506 对 1,492，不能直接与旧水线相减。
-- 参数普查（同一 Debug 全量日志）：`param-crossing` **frame=637／stack=344**（共 981 个多值参数）；`param-load` **964 行**（`def_reader=783`／`body_first=121`／`entry=30`／`cycle_container=26`／`branch=4`），stack 参数没有 `entry` 锚点。
-- Release 全量：`-OReleaseFast` **828/828 PASS**、`-OReleaseSmall` **828/828 PASS**（三例 `mode-scope: safety-only` 被排除，total 变小不静默）。
-- 本指纹未重取的面：`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）；定向验证仅跑了 `work/probe-zfn-debug.sh` 与新参数／调试用例的 ReleaseFast／ReleaseSmall 形状。
+- Debug 全量：`./work/run-tests.sh` **833/833 PASS**（含新增 `zfn-coverage`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **159/159 PASS**。
+- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**（新增 `zfn-coverage` 门，合计 65 道）。
+- 形状编译：`./work/run-shape.sh` **156/156 PASS**（非 `-ffuzz` 产出与上一水线一致，未重取 `shape-matrix.py metrics` 合计）。
+- Release 定向：`zfn-coverage` 在 `-OReleaseFast` 与 `-OReleaseFast -ffuzz -lc` 下各 PASS；全量 Release 未在本指纹重跑。
+- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

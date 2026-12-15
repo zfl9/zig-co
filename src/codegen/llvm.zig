@@ -1640,6 +1640,14 @@ pub const Object = struct {
                 .{fg.cold_z_labels.count()},
             );
         }
+        // z-dialect inserted label: coverage markers follow the same record/consume contract, so
+        // every recorded source prong must have opened its target label in this body.
+        if (fg.coverage_z_labels.count() != 0) {
+            std.debug.panic(
+                "z lowering contract violation: {d} coverage z_label marker(s) recorded but never emitted",
+                .{fg.coverage_z_labels.count()},
+            );
+        }
 
         try fg.wip.finish();
     }
@@ -4927,6 +4935,14 @@ pub const FuncGen = struct {
     /// child bodies, so `airZLabel` can emit the marker once at the block entry.
     cold_z_labels: std.AutoHashMapUnmanaged(u32, void) = .{},
 
+    /// z-dialect inserted label: label id -> the label's entry block carries a fuzz coverage
+    /// point inherited from the flattened source branch or try arm. Recorded only while the
+    /// function has a fuzz table: the backend takes the label block's address for the PC table,
+    /// which is the same `blockaddress` the ordinary arm block gets, so a `-ffuzz` build refuses
+    /// to inline a covered zfn exactly as it does a covered ordinary function. Without fuzz
+    /// instrumentation the label is emitted with no counter and no block address.
+    coverage_z_labels: std.AutoHashMapUnmanaged(u32, void) = .{},
+
     err_ret_trace: Builder.Value = .none,
 
     /// This data structure is used to implement breaking to blocks.
@@ -5014,6 +5030,7 @@ pub const FuncGen = struct {
         self.switch_dispatch_info.deinit(gpa);
         self.z_label_blocks.deinit(gpa);
         self.cold_z_labels.deinit(gpa);
+        self.coverage_z_labels.deinit(gpa);
     }
 
     fn todo(self: *FuncGen, comptime format: []const u8, args: anytype) Error {
@@ -5093,11 +5110,13 @@ pub const FuncGen = struct {
         );
     }
 
-    fn genBody(self: *FuncGen, body: []const Air.Inst.Index, coverage_point: Air.CoveragePoint) Error!void {
+    /// Emit one fuzz coverage point at the current block entry: increment this point's counter
+    /// and append the block's address to the PC table. Only `-ffuzz` builds allocate a fuzz table;
+    /// every other build leaves the IR untouched. A non-entry PC is a `blockaddress`, which LLVM
+    /// refuses to inline, so a `-ffuzz` zfn with a flattened branch follows the same rule as an
+    /// ordinary function with a branch.
+    fn emitCoveragePoint(self: *FuncGen, coverage_point: Air.CoveragePoint) Error!void {
         const o = self.ng.object;
-        const zcu = self.ng.pt.zcu;
-        const ip = &zcu.intern_pool;
-        const air_tags = self.air.instructions.items(.tag);
         switch (coverage_point) {
             .none => {},
             .poi => if (self.fuzz) |*fuzz| {
@@ -5120,6 +5139,13 @@ pub const FuncGen = struct {
                 try fuzz.pcs.append(gpa, pc);
             },
         }
+    }
+
+    fn genBody(self: *FuncGen, body: []const Air.Inst.Index, coverage_point: Air.CoveragePoint) Error!void {
+        try self.emitCoveragePoint(coverage_point);
+        const zcu = self.ng.pt.zcu;
+        const ip = &zcu.intern_pool;
+        const air_tags = self.air.instructions.items(.tag);
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
@@ -6449,10 +6475,10 @@ pub const FuncGen = struct {
     /// into the label block; the following instructions land in the new block. On an
     /// already-terminated block, only move the cursor (the label marks the target the
     /// preceding static jump names, so no extra branch is emitted). No idempotence
-    /// special case: a re-emitted label simply becomes the cursor again. A cold marker is
-    /// the one per-label fact: `airZCondBr` recorded it for this id, so it is emitted here
-    /// and consumed, and the end-of-body check in `updateFunc` refuses any entry the
-    /// lowering never reached.
+    /// special case: a re-emitted label simply becomes the cursor again. The per-label
+    /// markers `airZCondBr` recorded -- the cold marker and, in `-ffuzz`, the coverage
+    /// point -- are emitted here and consumed, and the end-of-body checks in `updateFunc`
+    /// refuse any entry the lowering never reached.
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
@@ -6469,6 +6495,13 @@ pub const FuncGen = struct {
         if (self.cold_z_labels.fetchRemove(extra.id)) |_| {
             _ = try self.wip.callIntrinsicAssumeCold();
         }
+        // z-dialect: a flattened source arm's coverage point stands at the label's entry, after
+        // any cold marker, matching the ordinary `airCondBr` arm where the marker precedes the
+        // block's counter. The PC is this label block's address; without fuzz instrumentation no
+        // marker was recorded and no counter or block address is emitted.
+        if (self.coverage_z_labels.fetchRemove(extra.id)) |_| {
+            try self.emitCoveragePoint(.poi);
+        }
     }
 
     /// z-dialect: `z_br(id)` lowering = static direct jump (`br label[id]`; every
@@ -6483,12 +6516,14 @@ pub const FuncGen = struct {
     }
 
     /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
-    /// (`brCond(cond, label[then], label[else])`) carrying the prong hints of the branch the pass
-    /// flattened. `likely`/`unlikely` travel as `!prof` weights. A cold prong is a block marker:
-    /// the target label is recorded here and `airZLabel` emits the assume at that block's entry.
-    /// The emitter only attaches `.cold` to per-occurrence child bodies, so the entry block has
-    /// one incoming edge and the marker is as local as a fresh arm block; a shared label (the
-    /// no-cleanup cancel arm's `done_label`) keeps `.unlikely` and its weight.
+    /// (`brCond(cond, label[then], label[else])`) carrying the prong hints and coverage points of
+    /// the branch the pass flattened. `likely`/`unlikely` travel as `!prof` weights. A cold prong
+    /// is a block marker: the target label is recorded here and `airZLabel` emits the assume at
+    /// that block's entry. A `.poi` coverage point is recorded the same way while fuzz
+    /// instrumentation is active, and `airZLabel` emits its counter and PC at the target block's
+    /// entry. The emitter only attaches `.cold` and `.poi` to per-occurrence child bodies, so the
+    /// entry block has one incoming edge and each marker is as local as a fresh arm block; a
+    /// shared label (the no-cleanup cancel arm's `done_label`) keeps `.unlikely` and its weight.
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
@@ -6504,6 +6539,13 @@ pub const FuncGen = struct {
             .then_cold => try self.cold_z_labels.put(self.gpa, extra.then_label, {}),
             .else_cold => try self.cold_z_labels.put(self.gpa, extra.else_label, {}),
             else => {},
+        }
+        // z-dialect: transfer the source branch's coverage points to the target labels while fuzz
+        // instrumentation is active. The marker is consumed when the target label opens its block,
+        // so the counter and PC land there rather than at the jump.
+        if (self.fuzz != null) {
+            if (extra.branch_hints.then_cov != .none) try self.coverage_z_labels.put(self.gpa, extra.then_label, {});
+            if (extra.branch_hints.else_cov != .none) try self.coverage_z_labels.put(self.gpa, extra.else_label, {});
         }
         _ = try self.wip.brCond(cond, then_bb, else_bb, switch (hint) {
             .none, .then_cold, .else_cold => .none,

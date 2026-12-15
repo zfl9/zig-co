@@ -30,6 +30,12 @@ Blind spots, by construction:
   * it counts per body, so the two positive controls (zfns found, a switch present) are what keep a
     silently empty or skipped IR from reading as success.
 
+The no-blockaddress rule belongs to the non-fuzz module this gate reads. Under `-ffuzz` a
+source `cond_br` arm or `try` error body carries a coverage point whose PC is a
+`blockaddress(@zfn, %ZLabel)`, so LLVM refuses to inline that zfn exactly as it does an
+ordinary covered function; the dispatch shape itself still has no block address or indirect
+branch. `work/gates/check-zfn-coverage.py` pins the coverage side.
+
 Usage:
     python3 work/gates/check-dispatch-shape.py
 """
@@ -65,8 +71,8 @@ def zfn_bodies(ir: str) -> dict[str, str]:
 
 
 def main() -> int:
-    # The IR is written by a flag the engine passes through, so the run has to succeed before the
-    # file exists at all.
+    # The IR is written by a flag the engine passes through (without `-ffuzz`: this gate pins the
+    # unconditional dispatch shape), so the run has to succeed before the file exists at all.
     IR_PATH.parent.mkdir(parents=True, exist_ok=True)
     pins = run_pins(CASES, RUN_ROOT, extra_flags=f"--verbose-llvm-ir={IR_PATH}")
     pins.require_pass()

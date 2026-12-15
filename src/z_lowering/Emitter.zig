@@ -1147,7 +1147,9 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
 /// continuation -- the same one the member loop would have reached, so both arms are emitted
 /// with the caller's `join` rather than a join of their own. The likelihood hints move onto the
 /// jump as weights; a cold prong is recorded on the child body's label and marked at its entry, so
-/// the flattened form keeps the block-level marker.
+/// the flattened form keeps the block-level marker. The source branch's coverage points travel
+/// with the prong hints: each arm's label receives the same block-entry coverage point the
+/// ordinary backend emits at the start of its arm block.
 fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-then-body"));
@@ -1169,7 +1171,12 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
         cond,
         self.bodyLabel(then_id),
         self.bodyLabel(else_id),
-        .{ .then_prong = source_hints.true, .else_prong = source_hints.false },
+        .{
+            .then_prong = source_hints.true,
+            .else_prong = source_hints.false,
+            .then_cov = source_hints.then_cov,
+            .else_cov = source_hints.else_cov,
+        },
     );
     try self.emitted_body.append(self.gpa, branch);
     try self.emitBody(then_id, join);
@@ -1209,17 +1216,18 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     // error path; the weights are the source branch's with the condition inverted. A cold try
     // states the marker rather than the weight and lets the backend pick the edge form. The same
     // switch that classifies the tag also says whether the error body is a cold target, so the
-    // cold membership is written once.
+    // cold membership is written once. The error arm keeps the coverage point ordinary lowering
+    // places at the error body's entry, so its label carries `.poi` on the else prong.
     const arm: struct {
         hints: Air.ZCondBr.BranchHints,
         cold_error_body: bool,
     } = switch (tag) {
         .@"try", .try_ptr => .{
-            .hints = .{ .then_prong = .likely, .else_prong = .unlikely },
+            .hints = .{ .then_prong = .likely, .else_prong = .unlikely, .else_cov = .poi },
             .cold_error_body = false,
         },
         .try_cold, .try_ptr_cold => .{
-            .hints = .{ .then_prong = .likely, .else_prong = .cold },
+            .hints = .{ .then_prong = .likely, .else_prong = .cold, .else_cov = .poi },
             .cold_error_body = true,
         },
         else => abortCompilation("a non-try instruction reached the try arm: tag={s}", .{@tagName(tag)}),

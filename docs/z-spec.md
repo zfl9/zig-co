@@ -66,7 +66,10 @@ zfn name(params) T { body }
 > 操作数是 `zcall` 结果时，子调用的写就是这次 store（结果直接落在该槽），dispatch 只剩跳回；
 > 该放置只在该结果的读取都在同一次 drive 内
 > 时成立，跨一步挂起时结果改走 frame 槽、dispatch 恢复 store。case hints 与 else hint 都随
-> switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。user switch 与
+> switch payload 保留；dispatch 形状不引入 `blockaddress`/`indirectbr`，非 `-ffuzz` 构建的 lowered zfn
+> 仍可内联。`-ffuzz` 下源码 `cond_br` 臂与 `try` 错误臂的覆盖点和其他函数一样在 pc 表里取
+> `blockaddress`，所以带覆盖点的 zfn 与带覆盖点的普通函数同受 LLVM 的永不内联规则约束；无覆盖点的
+> zfn 仍可内联（`z_switch_br` 与上游 `switch_br` 一样不携带覆盖点）。user switch 与
 > loop switch 的 head 都走 `z_switch_br`，上游普通 fn 的同一指令仍由后端按原生 case block ＋
 > jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
 > `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联）。
@@ -376,9 +379,15 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   defined 值没有可观察差异；`undefined` 的 fill 归属钉在
   `tests/zfn-inline-ret-safe.zig`（caller safety-off + callee safety-on：内联后 slot 保持
   poison，而非内联的对照由 callee 的 `ret` 填 `0xaa`；该形状在 ReleaseFast/Small 同样成立）。
-- 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
-  `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
+- 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；
+  dispatch 本身不产生 `blockaddress` 与 `indirectbr`，非 `-ffuzz` 构建整个 lowered zfn 两者均为 0 ✓ ——
+  与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 0（entry label 的逻辑地址 ✓，caller 直接写），@yield/调用结果就绪后 = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）
+- 覆盖（仅 `-ffuzz`）：源码 `cond_br` 的两臂与 `try` 的错误臂各有一个 `CoveragePoint`；扁平化把覆盖点随
+  `z_cond_br` 带到目标 `z_label`，在该 label 块入口发与普通函数相同的 counter 与 pc（门
+  `work/gates/check-zfn-coverage.py`）。`z_switch_br` 与上游 `switch_br` 一样没有覆盖点。非 `-ffuzz`
+  构建不创建 fuzz table，不发 counter 或 pc；`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，使带覆盖点的
+  函数（普通函数与 zfn 同规则）不被 LLVM 内联。
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）；
@@ -811,7 +820,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
 > 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
 
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，LLVM 层不产生 `blockaddress`/`indirectbr`（见 §4）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
 **命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`publishedTaskType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
@@ -819,7 +828,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
 ## 2. 恢复点与值级数据流
 
-suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 pc 派发（`z_switch_br` → LLVM `switch(pc)`）与 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`，不新增跳转原语，也不使用 `blockaddress`／`indirectbr`。
+suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 pc 派发（`z_switch_br` → LLVM `switch(pc)`）与 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`，不新增跳转原语；dispatch 不使用 `blockaddress`／`indirectbr`（`-ffuzz` 覆盖点 pc 表的例外见 §4）。
 
 ### 2.1 值级 spill 判据
 

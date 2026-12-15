@@ -967,8 +967,9 @@ pub const Inst = struct {
         z_br,
         /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
         /// z lowering). Same as `.cond_br` minus the body version:
-        /// `brCond(cond, label[then], label[else])`, carrying the prong hints of the source branch
-        /// so a flattened body keeps the profile metadata an ordinary function gets. Uses the `pl_op`
+        /// `brCond(cond, label[then], label[else])`, carrying the prong hints and coverage points
+        /// of the source branch so a flattened body keeps the profile metadata and coverage
+        /// points an ordinary function gets. Uses the `pl_op`
         /// field (operand = cond) with the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
         /// `z_switch_br(cond, [items] => label, ..., else_label)`: static multi-way jump terminator
@@ -1418,20 +1419,25 @@ pub const ZLabel = struct {
 pub const ZBr = ZLabel;
 /// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand = cond).
 /// `then_label`/`else_label` are label numbers assigned by the pass, the same space `ZLabel.id`
-/// draws from. `branch_hints` keeps the prong hints of the `.cond_br` the jump replaces; a jump
-/// the pass synthesizes states its own hint: `emitCancelGuard` marks the cancel prong `.cold`
-/// when the arm owns a cleanup body and `.unlikely` otherwise, with the continuation `.likely`.
+/// draws from. `branch_hints` keeps the prong hints and coverage points of the `.cond_br` the jump
+/// replaces; a jump the pass synthesizes states its own hint: `emitCancelGuard` marks the cancel
+/// prong `.cold` when the arm owns a cleanup body and `.unlikely` otherwise, with the
+/// continuation `.likely`, and leaves the coverage points `.none`; a flattened `try` states the
+/// error body's `.poi` on its else prong.
 pub const ZCondBr = struct {
     then_label: u32,
     else_label: u32,
     branch_hints: BranchHints,
 
-    /// The two prong hints without `Air.CondBr`'s coverage points: a flattened arm has no probe
-    /// point for a coverage value to name.
+    /// Prong hints plus the source branch's coverage points, mirroring `Air.CondBr.BranchHints`.
+    /// The pass copies the points from the source `.cond_br`; the backend emits each one's counter
+    /// and PC at the target `z_label` entry only when fuzz instrumentation is enabled.
     pub const BranchHints = packed struct(u32) {
         then_prong: std.builtin.BranchHint = .none,
         else_prong: std.builtin.BranchHint = .none,
-        _: u26 = 0,
+        then_cov: CoveragePoint = .none,
+        else_cov: CoveragePoint = .none,
+        _: u24 = 0,
     };
 };
 /// z-dialect `z_switch_br` payload (stored in extra, passed via `pl_op.payload`; operand = cond).

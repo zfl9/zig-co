@@ -631,6 +631,12 @@ gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
 # its own compiles: the positive half needs the three modes that keep records, the strip half the
 # two that drop them, and one slot holding five suites in a row is the longest gate in the pool.
 gate branch-hints python3 "$G/check-branch-hint.py"
+# Flattened branch coverage: an ordinary `cond_br` arm and a `try` error body get a fuzz counter
+# and PC-table entry; the lowering pass flattens both into `z_cond_br` targets, so the source
+# coverage points must reach the target `z_label` entries or a `-ffuzz` zfn silently loses branch
+# coverage. The pre-optimization IR is the only evidence, and `-ffuzz` is the mode under test
+# (work/gates/check-zfn-coverage.py).
+gate zfn-coverage python3 "$G/check-zfn-coverage.py"
 gate zfn-debug-info python3 "$G/check-zfn-debug-info.py"
 gate zfn-debug-info-strip python3 "$G/check-zfn-debug-info-strip.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion

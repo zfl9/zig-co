@@ -2192,7 +2192,12 @@ test "payload decodes z label and jump records" {
     } } });
     try std.testing.expectEqual(@as(u32, 9), payloadAs(&sema, @enumFromInt(1), .ty_pl_z_br).id);
 
-    const hints: Air.ZCondBr.BranchHints = .{ .then_prong = .likely, .else_prong = .unlikely };
+    const hints: Air.ZCondBr.BranchHints = .{
+        .then_prong = .likely,
+        .else_prong = .unlikely,
+        .then_cov = .poi,
+        .else_cov = .none,
+    };
     try sema.air_extra.appendSlice(gpa, &.{ 3, 4, @as(u32, @bitCast(hints)) });
     try sema.air_instructions.append(gpa, .{ .tag = .z_cond_br, .data = .{ .pl_op = .{
         .operand = @enumFromInt(5),
@@ -2204,4 +2209,6 @@ test "payload decodes z label and jump records" {
     try std.testing.expectEqual(@as(u32, 4), cond.else_label);
     try std.testing.expectEqual(hints.then_prong, cond.branch_hints.then_prong);
     try std.testing.expectEqual(hints.else_prong, cond.branch_hints.else_prong);
+    try std.testing.expectEqual(hints.then_cov, cond.branch_hints.then_cov);
+    try std.testing.expectEqual(hints.else_cov, cond.branch_hints.else_cov);
 }

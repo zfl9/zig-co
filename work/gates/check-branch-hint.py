@@ -42,6 +42,10 @@ Every lowered switch pair also pins its instruction count: one entry dispatch pl
 source switch. A compare chain, a second dispatch per `continue`, or a lost entry switch changes
 the count even when the weights happen to match.
 
+This gate reads a non-fuzz module. Under `-ffuzz` the same flattened branches also carry the
+source coverage points as PC-table block addresses, and `z_switch_br` carries none just as
+upstream `switch_br` does; `work/gates/check-zfn-coverage.py` pins that side.
+
 A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
 (then = the error path), while the pass's lowered form tests `is_non_err` (then = the
 continuation), so the ordinary counterpart's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
