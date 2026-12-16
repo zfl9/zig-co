@@ -4325,25 +4325,41 @@ pub fn zFrameTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     return zcu.zfn_frame_types.get(func_index);
 }
 
-/// z-dialect: the three types a lowered zfn's hidden parameters address -- the task head, the frame,
-/// and the user result. They are the ABI's memory regions: the head and the frame are one
-/// allocation (the frame trailing the head, or inlined into a caller's frame child slot), and the
-/// result slot is either the head's `.done` payload or a slot in the caller's frame. The backend
-/// restates each region's alignment and extent on the erased parameters from these types, which is
-/// why a miss has to leave the parameters unannotated instead of guessing.
+/// z-dialect: the types a lowered zfn's hidden parameters carry. The first three are the ABI's
+/// task-memory regions: the task head, the frame (trailing the head, or inlined into a caller's
+/// frame child slot), and the user result (the head's `.done` payload or a caller slot). The
+/// backend restates each region's alignment and extent on the erased parameters from these types;
+/// the fourth, `stack_params_ty`, is the optional caller-side `StackParams` tuple type, `.none`
+/// when the zfn has no stack parameter, used for the nullable `params` pointer's align and
+/// `dereferenceable_or_null` attributes (never for a task-memory extent). A miss leaves the
+/// affected parameters unannotated instead of guessing.
 pub const ZHiddenAbiTypes = struct {
     task_ty: InternPool.Index,
     frame_ty: InternPool.Index,
     user_ret_ty: InternPool.Index,
+    stack_params_ty: InternPool.Index = .none,
 };
 
-/// z-dialect: all three hidden-parameter regions or nothing. Takes `comp.mutex` for each lookup
-/// through the accessors above.
+/// z-dialect: the `StackParams` tuple type an zfn's hidden `params` argument may carry, or `.none`
+/// when the function has no stack-passed parameter. Null means the parameter fact is missing (the
+/// caller decides whether to leave attributes unstated or refuse); `.none` is a published answer,
+/// so the two cases cannot collapse into one. Locks `comp.mutex`.
+pub fn zStackParamsTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    const param_fact = zcu.zfn_param_facts.get(func_index) orelse return null;
+    return param_fact.stack_params_ty;
+}
+
+/// z-dialect: all hidden-parameter types or nothing. Takes `comp.mutex` for each lookup through
+/// the accessors above; a missing fact leaves every hidden parameter unannotated rather than
+/// mistaking a missing `StackParams` tuple for an absent one.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
         .task_ty = zcu.zTaskType() orelse return null,
         .frame_ty = zcu.zFrameTypeOf(func_index) orelse return null,
         .user_ret_ty = zcu.zUserRetTypeOf(func_index) orelse return null,
+        .stack_params_ty = zcu.zStackParamsTypeOf(func_index) orelse return null,
     };
 }
 

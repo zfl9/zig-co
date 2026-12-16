@@ -76,7 +76,7 @@
 
 ② 发射相位／线性序 —— `expandSpawnOne`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录，22 arm）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（30 条拒绝，拆开要跳转）。
 
-deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`splitBodyParamInsts` 是 `else if` 链、`SuspensionGraph.build` 的边目录本身 5 层。阈值（code > 80 行、嵌套 ≥ 5 层）与读数由仪器给出。
+deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`SuspensionGraph.build` 的边目录本身 5 层。阈值（code > 80 行、嵌套 ≥ 5 层）与读数由仪器给出。
 
 各条的钉子随代码保留（`body-containers`、`suspension-graph-arms`、`tag-placement`、`walk`、`run-tests.sh spawn`／`zcall` 与 `zcall-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel`）。
 

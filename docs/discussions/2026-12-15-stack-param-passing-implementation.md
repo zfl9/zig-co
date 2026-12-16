@@ -23,10 +23,13 @@
 
 - `lib/std/zig/AstGen.zig` 追加第四个隐藏参数 `?*const anyopaque`；`lib/std/co.zig` 的
   `Task.entry` 源码类型同步为四参；`TaskHead.resolve` 硬校验精确四参类型。
-- `src/codegen/llvm.zig` 的 `addZfnHiddenParamAttrs` 只对前三个隐藏区间（task/frame/result）
-  重述 `align` 与 `dereferenceable`。第四参 `params` 不声明这些隐藏区间属性，也不声明
-  `noalias`：它不指向任务内存区间，且首驱之外为 null。门 `check-zfn-abi-attrs` 显式断言
-  `params` 的位置没有 extent 属性，并接受可选的 error tracing 前导 trace 指针。
+- `src/codegen/llvm.zig` 的 `addZfnHiddenParamAttrs` 由 `AstGen.ZHiddenParam` 角色表驱动：
+  前三个隐藏区间（task/frame/result）重述 `align` 与 `dereferenceable`；第四参 `params` 在 callee
+  有 `StackParams` tuple 时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明
+  `nonnull`、绝对 `dereferenceable` 或 `noalias`（它为 null 时在 resume/cancel 与空站点合法）；
+  callee 无 stack 参数时该指针恒为 null，保持 `align 1` 且不声明 extent。门 `check-zfn-abi-attrs`
+  同时钉住无 stack 参数（`align 1`、无 extent）和有 stack tuple（tuple align、`dereferenceable_or_null`）
+  两种形状，并接受可选的 error tracing 前导 trace 指针。
 - 没有为 `params` 生成 `z_params` 调试局部量：它在 resume 时为 null，没有跨挂起稳定的 home；
   hidden 具名组保持 `z_task`／`z_frame`／`z_result` 三名及其整组后缀规则。
 

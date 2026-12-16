@@ -33,7 +33,8 @@ fallback（§4.6），不是无条件最优。
   是否真的能在同一 drive 重复及其续点安全由 drive-root 与同段证明约束；合成锚点只在确实减少
   动态 load 时成立。
 - **后端不能代劳**。zfn ABI 的前三个隐藏指针（task／frame／result）指向同一块分配，第四参
-  `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，也不声明隐藏区间属性）；
+  `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，不声明任务区间属性；有 tuple
+  时只重述 tuple 自身的 `align` 与 `dereferenceable_or_null`）；
   前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel 门、`zspawn` 这类调用与
   store；LLVM 既不能证明同址也不能跨调用保活，所以共享必须由 pass 在发射前完成
   （`2026-11-28-frame-noalias.md`）。

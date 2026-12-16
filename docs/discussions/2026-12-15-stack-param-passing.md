@@ -66,8 +66,9 @@
   `stack` 参数不在帧里出现。
 - **不移除四参 ABI 里的前三个**：`task`／`frame`／`result` 仍是三个独立擦除指针；只有第四个
   `params` 是按需携带 stack tuple 的额外隐藏参数。
-- **不把 `params` 当成隐藏内存区间**：它不参与 `addZfnHiddenParamAttrs` 的三区间
-  alignment／`dereferenceable` 声明，也不声明 `noalias`。
+- **不把 `params` 当成隐藏内存区间**：它不参与三个任务区间的绝对 `dereferenceable` 声明，也不声明
+  `noalias`；有 `StackParams` tuple 时 `addZfnHiddenParamAttrs` 仅按 tuple 类型声明可选指针的
+  `align` 与 `dereferenceable_or_null`（null 合法，故不声明 `nonnull`/绝对 `dereferenceable`）。
 
 ## 3. 数据事实与发布
 
@@ -172,10 +173,12 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 - `iterateParamTypes` 对 zfn 从 `zAbiHiddenStart` 起步，保留四个隐藏参数为真实机器形参；
   `FuncGen.airArg` 对前导用户 `.arg` 仍返回 `undef`，四个隐藏 `.arg` 依次取真实 LLVM 实参；
   `z_hidden_llvm_args` 数组长度 4，`assert(z_hidden_arg_count == 4)`。
-- `addZfnHiddenParamAttrs` 只给前三个隐藏参数（task/frame/result）重声明对齐与长度；
-  `params` 不参与隐藏区间属性声明。`ZHiddenAbiTypes` 仍是三个区间类型，`zHiddenAbiTypesOf`
-  接口不变；`assertHiddenRegionsStayTyped` 仍只检查 head／state union／frame 的整块写入，
-  `params` 指向的是 caller 栈上 tuple，不在这三个区域里。
+- `addZfnHiddenParamAttrs` 按 `AstGen.ZHiddenParam` 角色遍历：前三区间（task/frame/result）重声明
+  `align` 与 `dereferenceable`；`params` 在 callee 有 `StackParams` tuple 时重声明 tuple 的 `align` 与
+  `dereferenceable_or_null(tuple_size)`，无 tuple 时保持 `align 1` 且不声明 extent。`ZHiddenAbiTypes`
+  增加 `stack_params_ty`（无 stack 参数为 `.none`）供 `zStackParamsTypeOf`／`zHiddenAbiTypesOf` 查询；
+  `assertHiddenRegionsStayTyped` 仍只检查 head／state union／frame 的整块写入，`params` 指向的是
+  caller 栈上 tuple，不在这三个区域里。
 - `TaskSpawn` 首驱与 `TaskDrive` 的 drive call 都改为四参调用；`Emitter.emitChildCall` 的擦除
   callee 调用也改为四参。`BaseRefs` 增加 `?*const anyopaque` 的类型与 typed null ref，或由
   `TaskHead` 提供共享的空参数 ref 构造器，避免在三处各自拼类型。
@@ -418,7 +421,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 2. **统一四参 ABI 管道（`params` 恒传 null）**：
    - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskHead.resolve`
      四参校验、`ParamInsts.params`、`splitBodyParamInsts`、Sema arity／undef／spread 检查。
-   - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（三区间属性留在前三个）／
+   - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（前三区间按 task/frame/result，`params` 按可选 `StackParams` tuple）／
      `TaskSpawn` 首驱／`TaskDrive` resume/cancel／`Emitter.emitChildCall` 全部传第四参 null；
      `lowerDebugType` 与 `airDbgParamPtr` 隐藏边界跟改；更新反射/ABI 门与 `task-entry-read` 等。
    - 仍然所有用户参数从 `frame.params` 读，只改变签名与调用实参数；确认四参入口、resume/cancel
@@ -469,7 +472,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
 | `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |
 | `src/z_lowering/PlacementAudit.zig` | `frame-bytes`/`frame-padding` 的 params 组随 frame 参数缩小；无需新增组 |
-| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[4]` 与 `assert(count==4)`；`addZfnHiddenParamAttrs` 仅前三区间；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |
+| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[z_hidden_param_count]` 与 `assert(z_hidden_arg_count == len)`；`addZfnHiddenParamAttrs` 按 `ZHiddenParam` 角色重述前三区间与可选 `StackParams` tuple；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |
 | `work/instruments/loop-census.py`／`slot-load-census.py` | 隐藏参数尾部识别从 (3,4) 改 (4,5)，位置改尾部四参 |
 
 ### 10.2 必须钉住的语料与门
@@ -511,7 +514,9 @@ merge_label:                         // 非空时；空 tuple 不需要
   语料中因判据自然转为 stack 的用例，并补足仍覆盖 frame 落点的跨挂起用例；不把旧门期望改成
   “匹配当前实现”，而是补充新规格对应的钉子。
 - `check-zfn-abi-attrs.py`：识别尾部四隐藏参数（可带前导 trace），检查 task/frame/result 三个
-  区间的 align/extent；`params` 不得被当成第四隐藏区间声明 extent。
+  区间的 align/extent；无 stack 参数的 callee 的 `params` 保持 `align 1` 且无 extent，有 stack tuple 的
+  callee 的 `params` 带 tuple align 与 `dereferenceable_or_null(tuple_size)`，且不得声明绝对
+  `dereferenceable` 或 `nonnull`。
 - `check-zcall-frame-transfer.py`／`check-zcall-pc-store.py`：四或五参数版本的 frame 参数位置从
   `[-2]` 改为 `[-3]`（result `[-2]`、params `[-1]`）；frame-transfer 的 callee 正控与 caller 不
   重载 child frame 断言保持。
@@ -547,7 +552,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | 问题 | 选择 | 理由／被否决方案 |
 |---|---|---|
 | 用户参数如何进 callee | 统一四参 `(task, frame, result, params)`，`params` 指向可选 tuple | 否决“每个 stack 参数一个 ABI 形参”：签名随参数数变化，resume 仍需传全部参数槽；否决“把 tuple 放进任务帧”：又回到永久帧副本 |
-| `params` 指针类型 | `?*const anyopaque`，callee 自己 bitcast 到 `?*const StackParams` | 与另外三参同为擦除指针风格，一个原型覆盖所有 zfn；不把 tuple 当隐藏内存区间声明对齐／extent |
+| `params` 指针类型 | `?*const anyopaque`，callee 自己 bitcast 到 `?*const StackParams` | 与另外三参同为擦除指针风格，一个原型覆盖所有 zfn；有 `StackParams` tuple 时按 tuple 类型重述 `align` 与可空 `dereferenceable_or_null`，不把它当任务隐藏区间声明绝对 extent |
 | zcall tuple 存储 | 每 zfn 一个共享 entry-zone `StackParams` alloca，size 与 align 独立取最大；每站点自己写字段 | 否决“每站点一个 alloca”：增加栈用量且站点数增长；共享槽生命期不重叠由 no-crossing 与同步 drive 保证。只取最大 size 那个 tuple 的 alignment 会在“最大 size 与最大 align 来自不同站点”时低估对齐，因此两个最大值必须独立计算 |
 | spawn tuple 存储 | 每个 spawn 站点自持普通栈 `.alloc` | 否决复用宿主 zfn 的 zcall 槽：spawn 展开可发生在普通函数或任意 zfn 位置，不能依赖或干涉宿主栈布局；站点间也不共享 |
 | 首次驱动与 resume 的 call | 每站点一条 `.call`：setup 写 `params` 指针槽，resume 写 null 后汇合，merge load 一次 | 否决“setup 与 resume 各发一条 call”：重复 DriveStatus 检查与两个 LLVM 内联点；Debug 的槽 store/load 在优化面由 mem2reg 折成 phi／select |
@@ -562,9 +567,10 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 这些不是重新开放设计方向，而是落地时应先看 IR／探针再定细节的实现验证点：
 
-1. **第四参的机器属性**：`params` 是 `?*const anyopaque`，`addByValParamAttrs` 在 LLVM 原型上给它
-   什么默认属性；确认 `addZfnHiddenParamAttrs` 只改前三个区间后，`check-zfn-abi-attrs` 对第四个
-   参数的负向断言不会把合法的擦除指针默认属性误判成“隐藏区间 extent”。
+1. **第四参的机器属性**：`params` 是 `?*const anyopaque`，`addByValParamAttrs` 默认给它 `align 1`
+   与 `readonly`；`addZfnHiddenParamAttrs` 在三区间之外按 callee 的 `StackParams` tuple 类型重述其
+   `align` 与 `dereferenceable_or_null`（null 合法），并由 `check-zfn-abi-attrs` 对无 tuple／有 tuple
+   两种 callee 正向钉住，不把擦除指针默认属性误判成“隐藏区间 extent”。
 2. **`dbg_param_ptr`／值记录的 gdb／LLVM 行为**：实测 LLVM 丢弃非入口块 formal `dbg.value`；
    因此 stack 参数改用首驱段 `dbg_var_val` 值记录（`arg = 0` local），gdb 在 yield 前可读、
    resume 后 unavailable，不出现 null 解引用；见 §8.3 与实现档。

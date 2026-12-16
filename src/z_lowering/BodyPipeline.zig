@@ -99,8 +99,8 @@ fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
-/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
-/// four hidden parameters cannot be lowered: the ABI always passes them, so the count is a
+/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
+/// the hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
 /// The count refusal goes to the body boundary's sink; the caller does not add a reason.
 fn splitBodyParamInsts(
@@ -117,8 +117,8 @@ fn splitBodyParamInsts(
         return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_param_count = arg_count - TaskHead.z_hidden_param_count;
-    // The walk below assigns the four hidden indices; `deinit` releases only the user list, so
-    // registering the release before they are set cannot read the undefined fields.
+    // The walk below assigns the hidden roles in `ZHiddenParam` order; `deinit` releases only the
+    // user list, so registering the release before they are set cannot read the undefined fields.
     var param_insts: ParamInsts = .{
         .task = undefined,
         .frame = undefined,
@@ -132,14 +132,15 @@ fn splitBodyParamInsts(
         seen += 1;
         if (seen <= user_param_count) {
             try param_insts.user_param_insts.append(gpa, inst);
-        } else if (seen == user_param_count + 1) {
-            param_insts.task = inst;
-        } else if (seen == user_param_count + 2) {
-            param_insts.frame = inst;
-        } else if (seen == user_param_count + 3) {
-            param_insts.result = inst;
-        } else if (seen == user_param_count + 4) {
-            param_insts.params = inst;
+            continue;
+        }
+        const hidden_index = seen - user_param_count - 1;
+        const role = std.enums.values(TaskHead.ZHiddenParam)[@intCast(hidden_index)];
+        switch (role) {
+            .task => param_insts.task = inst,
+            .frame => param_insts.frame = inst,
+            .result => param_insts.result = inst,
+            .params => param_insts.params = inst,
         }
     }
     return param_insts;

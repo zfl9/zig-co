@@ -422,7 +422,10 @@ body 上把这两条的 store 形状当内部不变量检查，违反即 `abortC
 **参数属性**：类型擦除给前三个参数留下 `align 1`，而后端把 pass 已经证明的事实重新声明上去——
 `task` 取 `@alignOf(@Task())`／`@sizeOf(@Task())`，`frame` 取帧自身的对齐／字节数，`result` 取
 `@alignOf(UserRet)`／`@sizeOf(UserRet)`（无运行期位的结果传 null：不声明 `dereferenceable`）。
-`params` 不是隐藏内存区间，不声明 `align`／`dereferenceable`，也不声明 `noalias`。
+`params` 不是隐藏内存区间，不声明 `noalias`；callee 有 `StackParams` tuple 时，非空值指向该 tuple、
+null 值在 resume/cancel 与空站点合法，因此声明 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`
+（不声明 `nonnull` 或绝对 `dereferenceable`）；没有 stack 参数时该指针恒为 typed null，保持 `align 1`
+且不声明 extent。
 依据就是上面的区间表与 §2 的帧对齐不变式（分配基址对齐 `A ≥ max(@alignOf(@Task()), frame_align)`、
 帧偏移是 `A` 的整数倍、`child` 槽的对齐取候选最大值）；钉子见 `work/gates/check-zfn-abi-attrs.py`。
 

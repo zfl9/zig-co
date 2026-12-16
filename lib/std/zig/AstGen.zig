@@ -132,11 +132,42 @@ const ZFnScope = struct {
     /// compiler bookkeeping (see `zTailIntervalIsBookkeeping`).
     final_ret_pos: ?usize = null,
 };
-/// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result/params).
-/// This is the single definition for the whole compiler: AstGen produces these parameters,
-/// so it owns the count, and Sema.zig / z_lowering.zig / codegen/llvm.zig read it from here.
-/// Untyped comptime_int so no site needs a cast.
-pub const z_hidden_param_count = 4;
+
+/// z-dialect: the hidden zfn parameters appended to a zfn in ABI order (task/frame/result/params).
+/// This enum is the single definition of their order and type shape: AstGen produces the
+/// parameters, and Sema.zig / z_lowering.zig / codegen/llvm.zig read the count and roles from here.
+pub const ZHiddenParam = enum(u2) {
+    task,
+    frame,
+    result,
+    params,
+
+    pub fn isOptional(self: ZHiddenParam) bool {
+        return switch (self) {
+            .task, .frame => false,
+            .result, .params => true,
+        };
+    }
+
+    pub fn isConst(self: ZHiddenParam) bool {
+        return switch (self) {
+            .task, .frame, .result => false,
+            .params => true,
+        };
+    }
+};
+
+/// The hidden zfn parameter count, derived from the role enum so adding or removing a hidden
+/// parameter cannot leave a stale numeric copy behind. Untyped comptime_int so no site needs a cast.
+pub const z_hidden_param_count: comptime_int = @typeInfo(ZHiddenParam).@"enum".fields.len;
+
+comptime {
+    for (@typeInfo(ZHiddenParam).@"enum".fields, 0..) |field, index| {
+        if (field.value != index) {
+            @compileError("ZHiddenParam enum values must be dense and ordered");
+        }
+    }
+}
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));
@@ -4504,11 +4535,11 @@ fn fnDeclInner(
     // tuple and is null when the callee has no stack-passed parameter.
     // Unnamed .empty (no scope registration, same as `_`: enters the ZIR stream but not param_insts).
     if (is_zfn) {
-        for (0..z_hidden_param_count) |i| {
+        for (std.enums.values(ZHiddenParam)) |role| {
             // Task and frame are mutable *anyopaque; result and params are optional, and params
             // is const because the callee only reads its tuple.
-            const is_optional = i >= 2;
-            const is_const = i == 3;
+            const is_optional = role.isOptional();
+            const is_const = role.isConst();
             var hidden_gz = decl_gz.makeSubBlock(scope);
             defer hidden_gz.unstack();
             const anyopaque_ref: Zir.Inst.Ref = .anyopaque_type;
