@@ -126,8 +126,8 @@ pub fn init(
     });
     alwaysAssert(
         stack_field == stack_types.items.len,
-        "zfn body {d} StackParams tuple disagrees with stack parameters: tuple={d} stack_fields={d}",
-        .{ @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty), stack_field },
+        "zfn body {d} StackParams tuple disagrees with stack parameters: tuple={d} stack_fields={d} stack_types={d}",
+        .{ @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty), stack_field, stack_types.items.len },
     );
     return fact;
 }
