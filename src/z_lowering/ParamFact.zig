@@ -124,10 +124,25 @@ pub fn init(
         .types = stack_types.items,
         .values = values,
     });
+    var declared_stack_count: u32 = 0;
+    for (fact.passing_modes) |mode| {
+        switch (mode) {
+            .stack => declared_stack_count += 1,
+            .none, .frame => {},
+        }
+    }
+    const tuple_field_count: u32 = switch (ip.indexToKey(fact.stack_params_ty)) {
+        .tuple_type => |tuple| tuple.types.len,
+        else => abortCompilation("zfn body {d} StackParams type is not a tuple: ty={d}", .{
+            @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty),
+        }),
+    };
     alwaysAssert(
-        stack_field == stack_types.items.len,
-        "zfn body {d} StackParams tuple disagrees with stack parameters: tuple={d} stack_fields={d} stack_types={d}",
-        .{ @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty), stack_field, stack_types.items.len },
+        tuple_field_count == stack_field and
+            stack_field == declared_stack_count and
+            (fact.stack_params_ty == .empty_tuple_type) == (stack_field == 0),
+        "zfn body {d} StackParams tuple disagrees with stack parameters: tuple={d} tuple_fields={d} stack_fields={d} declared_stack={d}",
+        .{ @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty), tuple_field_count, stack_field, declared_stack_count },
     );
     return fact;
 }

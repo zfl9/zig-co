@@ -355,9 +355,9 @@ pub fn instAt(self: *const EmissionOrder, node: u32) Air.Inst.Index {
 /// The outermost cycle container that encloses the reader and can carry its preheader load.
 /// A loop-switch head with no outer cycle is its own cycle container: the member hook emits the load
 /// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
-/// ask only about a reader the graph reports as repeating within one drive, so the answer is
-/// always an enclosing loop (or the reader itself); a broken owner chain is an internal invariant
-/// break.
+/// ask only about a reader the structural CFG cycle query (`SuspensionGraph.inCycle`) reports, so
+/// the answer is always an enclosing loop (or the reader itself); a broken owner chain is an
+/// internal invariant break.
 pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst.Index {
     const body_tree = self.body_tree;
     var current = self.bodyOfInst(user);
@@ -384,7 +384,7 @@ pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst
     }
     if (cycle_container) |found| return found;
     if (AirView.tagOf(self.sema, user) == .loop_switch_br) return user;
-    abortCompilation("a reader that repeats within a drive has no enclosing cycle container: inst={d}", .{
+    abortCompilation("a reader on a CFG cycle has no enclosing cycle container: inst={d}", .{
         @intFromEnum(user),
     });
 }

@@ -8084,8 +8084,8 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
 
 /// z-dialect: refuse a `zfn` where the task context requires a hook. A hook is called directly by
 /// the spawn site (`init`) or by the pass (`on_finish`), with the declared parameters and nothing
-/// else, while a `zfn`'s machine signature appends the four hidden zfn parameters and returns
-/// DriveStatus -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
+/// else, while a `zfn`'s machine signature appends the hidden zfn parameters
+/// (task/frame/result/params) and returns DriveStatus -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
 /// the mistake is the `zfn` keyword there, while the validation that finds it runs wherever a task
 /// is created.
 fn failZHookIsZFn(
@@ -9016,8 +9016,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(block, args_src, "@spawn args must be a tuple, found '{f}'", .{args_ty.fmt(pt)});
     }
     const args_len = args_ty.structFieldCount(zcu);
-    // z-dialect: spread tail-appends 4 hidden undef params (task/frame/result/params), the pass
-    // backfills.
+    // z-dialect: spread tail-appends the hidden undef params (task/frame/result/params, counted by
+    // `z_hidden_param_count`), the pass backfills.
     const spread = try sema.arena.alloc(Air.Inst.Ref, args_len + z_hidden_param_count);
     for (spread[0..args_len], 0..) |*elem, i| {
         elem.* = try sema.tupleFieldValByIndex(block, args_ref, @intCast(i), args_ty);
@@ -9425,9 +9425,9 @@ const CallArgsInfo = union(enum) {
         call_node_offset: std.zig.Ast.Node.Offset,
         /// The number of arguments to this call, not including `bound_arg`.
         num_args: u32,
-        /// z-dialect: trailing hidden zfn parameter count (task/frame/result/params), always 0 or 4.
-        /// Indices past `num_args` get typed undef filled by analyzeArg; the pass
-        /// backfills.
+        /// z-dialect: trailing hidden zfn parameter count from `std.zig.AstGen.z_hidden_param_count`
+        /// (task/frame/result/params): 0 for an ordinary call, the hidden tail size for a zfn call.
+        /// Indices past `num_args` get typed undef filled by analyzeArg; the pass backfills.
         trailing_undefs: u8 = 0,
         /// The ZIR corresponding to all function arguments (other than `bound_arg`, if it
         /// is not `none`). Format is precisely the same as trailing data of ZIR `call`.

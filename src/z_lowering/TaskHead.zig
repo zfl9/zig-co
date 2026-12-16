@@ -39,10 +39,10 @@ pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 pub const ZHiddenParam = std.zig.AstGen.ZHiddenParam;
 
 /// A zfn body's parameter `.arg` instruction indices in the order the ABI lays them down: the
-/// user's own first, then the four hidden ones -- `task` (the allocation base, shared by every
-/// frame in the call chain), `frame`, `result`, and `params` (the optional stack-passed tuple
-/// pointer). The record belongs with the ABI it describes: `BodyPipeline` builds and validates the
-/// split, and the prologue consumes it. `deinit` releases `user_param_insts`: the hidden indices
+/// user's own first, then the hidden tail in `ZHiddenParam` order -- `task` (the allocation base,
+/// shared by every frame in the call chain), `frame`, `result`, and `params` (the optional
+/// stack-passed tuple pointer). The record belongs with the ABI it describes: `BodyPipeline`
+/// builds and validates the split, and the prologue consumes it. `deinit` releases `user_param_insts`: the hidden indices
 /// carry no allocation, so a caller may register the release before the split assigns them.
 pub const ParamInsts = struct {
     user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -285,7 +285,7 @@ pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
             entry_params.len, z_hidden_param_count,
         });
     }
-    for (entry_params, std.enums.values(std.zig.AstGen.ZHiddenParam)) |actual, role| {
+    for (entry_params, std.enums.values(ZHiddenParam)) |actual, role| {
         const expected = switch (role) {
             .task, .frame => anyopaque_ptr_ty.toIntern(),
             .result => opt_anyopaque_ty.toIntern(),
@@ -448,8 +448,8 @@ pub fn publishedTaskType(zcu: *Zcu) ?Type {
     return Type.fromInterned(task_ty);
 }
 
-/// The typed null `?*const anyopaque` a four-parameter zfn call passes when the callee has no
-/// stack-passed tuple. Kept here so spawn, drive and the lowering emitter share one spelling of
+/// The typed null `?*const anyopaque` a zfn call passes when the callee has no stack-passed
+/// tuple. Kept here so spawn, drive and the lowering emitter share one spelling of
 /// the hidden `params` argument type; the value is an interned constant and needs no instruction.
 pub fn nullParamsRef(pt: Zcu.PerThread) Zcu.SemaError!Air.Inst.Ref {
     const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
