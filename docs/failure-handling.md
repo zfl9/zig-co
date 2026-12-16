@@ -403,7 +403,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
   `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
   服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`cycle_container`（环容器的 preheader
-  一条 load 服务整个 drive 内重复的组）、`branch`（条件分支：组员分处臂内与臂外、且某条路径读到两个组时，
+  一条 load 服务通过 drive-root 与同段证明的结构环组）、`branch`（条件分支：组员分处臂内与臂外、
+  且某条路径读到两个组时，
   一条 load 压在分支前；这个分支沿属主链穿过 `block`／`loop` body 找到，臂不需要直接持有锚点）。
   一个定义的 load 分处多个锚点时，这一行报最早的那一条，
   `loads` 仍然数全部。`check-register-value-load.py`（门 `register-value-load`）拿它和 pre-opt IR 里的静态 load 数对账。
@@ -413,7 +414,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。未共享的帧放置报
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
-  block/父体 reader）与 `cycle_container`（环 preheader，drive 内重复的组）也都在这个事件里。
+  block/父体 reader）与 `cycle_container`（环 preheader，通过 drive-root 与同段证明的结构环组）也都在
+  这个事件里。
   `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`）。`delivery`（恢复点）
   要成立得有一条路径读到两个组的读者：

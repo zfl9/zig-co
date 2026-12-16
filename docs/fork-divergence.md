@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **46 个上游文件，+7,016 / −458** |
+| **代码面** | **46 个上游文件，+7,275 / −462** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -56,18 +56,18 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,505 行） |
-| 上游侵入 | **+7,016 / −458** |
-| 新增总量 | 25,732 + 7,016 = **32,748 行** |
-| lowering 占比 | (60 + 25,505) / 32,748 = **78.2%** |
-| 改写强度 | 458 / (7,016 + 458) = **5.6%** |
+| 新增文件 | **44**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 61 行、`src/z_lowering/` 42 个文件 26,390 行） |
+| 上游侵入 | **+7,275 / −462** |
+| 新增总量 | 26,618 + 7,275 = **33,893 行** |
+| lowering 占比 | (61 + 26,390) / 33,893 = **78.0%** |
+| 改写强度 | 462 / (7,275 + 462) = **6.0%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
-有删除的文件 **32** 个，删除总计 412 行；其余 **14** 个文件是**纯加法**。
+有删除的文件 **32** 个，删除总计 462 行；其余 **14** 个文件是**纯加法**。
 
-读数时点：2026-12-14，上游 pin `e4cbd752`，源码 HEAD `8aa3391e`（本档提交前；`docs/` 不参与该 diff），树指纹 `04e66db1fe5e3c11c0c59802d2192d755f34db0808257f91b8ac760be8fdbf58`。
+读数时点：2026-12-16，上游 pin `e4cbd752`，源码 HEAD `3a3881e4`（本档提交前；`docs/` 不参与该 diff），树指纹 `762aba8878e8a5599a8f9a0becb6a632d225c5b846224adb825e463ec378dc55`。
 命令
 （`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
@@ -83,11 +83,11 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 2. 按角色分组
 
-**A. 词法 / 语法 / ZIR（11 个，+1,323 / −83）** —— 语言面的定义（z 方言；两处非 z 差异的逐文件面在 §2A／§2B）
+**A. 词法 / 语法 / ZIR（11 个，+1,369 / −83）** —— 语言面的定义（z 方言；两处非 z 差异的逐文件面在 §2A／§2B）
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +813/−65 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 call ref、实参前缀之后与 `ret` 的全局指令位点、站点 payload 的 `inline_candidate` 回填、`zTailIntervalIsBookkeeping` 的站点→`ret` 区间检查）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
+| `lib/std/zig/AstGen.zig` | +859/−65 | zfn 作用域与 z 原语生成（`@spawn`/`@resume`/`@cancel`/`zcall`/`@yield`/`@task`）；`zcall` 站点内联的源码形状判据（`ZFnScope` 的站点/`ret` 跟踪、原始 call ref、实参前缀之后与 `ret` 的全局指令位点、站点 payload 的 `inline_candidate` 回填、`zTailIntervalIsBookkeeping` 的站点→`ret` 区间检查）；`for` 三 tag 与 `zfor` 分支；`type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） |
 | `lib/std/zig/Zir.zig` | +290/−6 | `Tag u8→u16`；z 指令载荷；`ZCall`/`ZFieldCall` 的 `inline_candidate` 字段（cleanup range 同载荷）；`for_state`/`for_cond`/`for_capture` 与 `type_query` 两个 `pl_node` 家族 |
 | `lib/std/zig/parser_test.zig` | +72/−0 | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 |
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与 z 原语注册 |
@@ -99,16 +99,16 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/std.zig` | +5/−0 | `pub const co` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+4,212 / −122）**
+**B. 语义 / IR（12 个，+4,327 / −122）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
 | `src/Sema.zig` | +2,846/−86 | zfn 的语义分析（最大的一块上游侵入）：zfn 契约（`getZContract`）与 UserRet、`zcall` 切块与 cleanup 范围、站点内联（站点 payload 的 `inline_candidate`、`z_inline_possible`/`z_inline`、`z_site_inlined`/`z_inline_user_ret`、`analyzeCall` 的 z inline 路径）、`@spawn`/`@resume`/`@cancel`/`@yield`/`@task`、任务头字段守卫、for 迭代器三 handler 与 `zfor`、类型查询值操作数；5 处 MOD 容纳 |
 | `src/InternPool.zig` | +306/−11 | 函数类型/声明 IES 的 `is_zfn` 位、`func_return_override` 与 error union 的解耦（机器返回走 canonical 函数类型）、tuple 布局、`getFuncDeclIesMachineReturn` |
-| `src/Zcu.zig` | +298/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges` |
-| `src/Air.zig` | +396/−13 | `z_` tag 族与四类谓词（`isZFrontendTag`/`isZFnOnlyTag`/`isZInsertedTag`/`hasZTag`）；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷（z switch 的 case 表复用 `SwitchBr` 的 items/ranges/hint 编码）；`dbg_param_ptr`（用户参数的调试记录，非 z tag）；`SwitchBr.hintBagCount` |
-| `src/Air/print.zig` | +116/−2 | `z_` 指令（含 `z_switch_br` 的 case/else label）与 `dbg_param_ptr` 的 AIR 打印 |
-| `src/Type.zig` | +56/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
+| `src/Zcu.zig` | +400/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges` |
+| `src/Air.zig` | +402/−13 | `z_` tag 族与四类谓词（`isZFrontendTag`/`isZFnOnlyTag`/`isZInsertedTag`/`hasZTag`）；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷（z switch 的 case 表复用 `SwitchBr` 的 items/ranges/hint 编码）；`dbg_param_ptr`（用户参数的调试记录，非 z tag）；`SwitchBr.hintBagCount` |
+| `src/Air/print.zig` | +122/−2 | `z_` 指令（含 `z_switch_br` 的 case/else label）与 `dbg_param_ptr` 的 AIR 打印 |
+| `src/Type.zig` | +57/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
 | `src/Air/types_resolved.zig` | +67/−0 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的类型解析 |
 | `src/Zcu/PerThread.zig` | +41/−2 | 体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` 迁入；legalize 是 pass 后唯一 AIR 重写的注释 |
 | `src/Compilation/Config.zig` | +39/−0 | 强制 LLVM / LLD；`-ofmt=c` 在 `resolve` 里以 `CBackendUnavailable` 拒绝（编译掉的后端不能靠 `dev.check` 收场） |
@@ -116,11 +116,11 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Air/Liveness.zig` | +16/−0 | `z_` tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +6/−0 | 同上 |
 
-**C. 后端（11 个，+879 / −129）**
+**C. 后端（11 个，+979 / −133）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +799/−92 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的平坦 CFG；`hasZLabelFollower` 以 `Air.getMainBody()` 的 body 身份为界，`Air.Legalize` 在 pass 之后追加的嵌套 source body 走上游 return；`legalizeFeatures` 的 `expand_*` 会注入这种嵌套 body）；`airZSwitchBr` 把 case/else 直接映射到 `z_label` 块并复用 `buildSwitchDispatch` 的 jump table/循环 switch/权重（派发后恢复 cursor，避免空 else 块上的自指 `br`）；`CondBrHint`/switch case 的冷落点走 `FuncGen.cold_z_labels` + `airZLabel`，条目由 `airZLabel` 的 `fetchRemove` 消费、`updateFunc` 在体末断言无残留；`-ffuzz` 下源 `cond_br`/`try` 的覆盖点走 `coverage_z_labels` + `airZLabel`（PC 表取目标 `z_label` 的 `blockaddress`，非 `-ffuzz` 不发）；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`：前三区间按 task/frame/result 类型，第四参有 `StackParams` tuple 时按 tuple 类型声明 `align` 与 `dereferenceable_or_null`）；zfn 的运行时调试记录（`airDbgParamPtr` 的源码序 `arg_no`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`、stack 参数首驱值记录）；`iterateParamTypes` 重构 |
+| `src/codegen/llvm.zig` | +899/−96 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的平坦 CFG；`hasZLabelFollower` 以 `Air.getMainBody()` 的 body 身份为界，`Air.Legalize` 在 pass 之后追加的嵌套 source body 走上游 return；`legalizeFeatures` 的 `expand_*` 会注入这种嵌套 body）；`airZSwitchBr` 把 case/else 直接映射到 `z_label` 块并复用 `buildSwitchDispatch` 的 jump table/循环 switch/权重（派发后恢复 cursor，避免空 else 块上的自指 `br`）；`CondBrHint`/switch case 的冷落点走 `FuncGen.cold_z_labels` + `airZLabel`，条目由 `airZLabel` 的 `fetchRemove` 消费、`updateFunc` 在体末断言无残留；`-ffuzz` 下源 `cond_br`/`try` 的覆盖点走 `coverage_z_labels` + `airZLabel`（PC 表取目标 `z_label` 的 `blockaddress`，非 `-ffuzz` 不发）；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`：前三区间按 task/frame/result 类型，第四参有 `StackParams` tuple 时按 tuple 类型声明 `align` 与 `dereferenceable_or_null`）；zfn 的运行时调试记录（`airDbgParamPtr` 的源码序 `arg_no`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`、stack 参数首驱值记录）；`iterateParamTypes` 重构 |
 | `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记从 `llvm.assume` 的 `"cold"` operand bundle 改为 callsite `cold` 属性（`fnAttrs` 建组；文本与 bitcode 两条写出路径同步）；`Instruction.Call.Info` 去掉 `has_op_bundle_cold`，`ir.zig` 的 `ColdOperandBundle` abbrev 保留但不再写 |
 | `src/codegen/aarch64/Select.zig` | +15/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |
@@ -134,12 +134,12 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 `dbg_param_ptr` 在后端只按既有调试记录同一路透传（非 LLVM 后端不必实现新语义），所以 C 组带 backstop 的各文件同时也带这一条；新增 tag 本身是 AIR 面差异，上游合并时按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
-**D. 驱动 / 构建 / 工具（7 个，+466 / −107）**
+**D. 驱动 / 构建 / 工具（7 个，+464 / −107）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
 | `CMakeLists.txt` | +130/−23 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` 两个 cache 变量 |
-| `build.zig` | +129/−58 | 版本推导换成 `sourceFingerprint`（`-Dprint-source-stamp` 对外暴露）、`dev` 默认、LLVM 默认 |
+| `build.zig` | +127/−58 | 版本推导换成 `sourceFingerprint`（`-Dprint-source-stamp` 对外暴露）、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
 | `src/print_zir.zig` | +97/−4 | ZIR 打印（z 指令、for 三 tag、`type_query`） |
 | `src/main.zig` | +28/−8 | `-fno-llvm` / `-fno-lld` 忽略；`CBackendUnavailable` 的文案；`-O1`/`-O2` 原样转发给 Clang；`log_level` 与分配器把 ReleaseSafe 划进开发档（stage3 就构建在这一档：`--debug-log` 的调用点不被 comptime 裁掉，且不用 `DebugAllocator`） |

@@ -127,8 +127,9 @@ task/result/未知 store 隔断的情况；而帧槽 load 的共享已经由 pas
   往返），重开判据加"帧地址不再跨内存往返"这一条。
 - `tests/zcall-noinline-frame-local.zig` 的头注释仍指向 `docs/closed-issues.md` 的
   "hidden parameters' `noalias`"条目，该条目已随 `docs(issues)` 清理删除；改指 §4.1 与本文。
-- 不新增门：现在的 `check-zfn-abi-attrs.py` 只检查 `align`/`dereferenceable`，而"不声明 `noalias`"
-  是缺省事实，加一条负向检查只会防住一次手滑，防不住"因为看起来成立而加"的推理；后者由本文挡。
+- 不新增门：`check-zfn-abi-attrs.py` 正向检查传入属性的形状（`align`／`dereferenceable`／
+  `dereferenceable_or_null`／`readonly`），而"不声明 `noalias`"是缺省事实，加一条负向检查只会防住一次
+  手滑，防不住"因为看起来成立而加"的推理；后者由本文挡。
 
 ## 8. 复现
 

@@ -181,7 +181,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.539fe897...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **834/834 PASS**（含新增 `zfn-param-yield-condition`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **159/159 PASS**。
 - 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
-- Release 定向：`./work/run-coroutine-cost.sh bench-resume` 本轮 ReleaseFast z **1,358 ps/resume**（native 1,708）、ReleaseSafe z **1,282 ps/resume**、Debug z 7,297 ps（上一指纹 d918e22a 为 1,393／1,337／7,590；本轮只改断言消息，worker 无 stack 参数，IR／布局不变，差异在会话噪声内）；`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS（上一指纹）；全量 Release 测试未在本指纹重跑。
+- Release 定向：`./work/run-coroutine-cost.sh bench-resume` 的 ReleaseFast z **1,358 ps/resume**（native 1,708）、ReleaseSafe z **1,282 ps/resume**、Debug z 7,297 ps；`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS；全量 Release 测试未在本指纹重跑。
 - 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

@@ -7,13 +7,14 @@ parameter still paid the load. The placement rule now has three outcomes, one pe
   * readers are grouped by the anchor that dominates them without a suspension: one shared field
     pointer in the prologue and one load at the earliest anchor that reaches its readers (the same
     body, a dominating block, or an ancestor body); a reader-free drive pays nothing. A group whose
-    anchor repeats in a drive is moved to its container's preheader when every drive root that
-    reaches the container stands at or before it and no suspend point stands between the container
-    and the reader. The head reader (`user == container`) is exempt from the root proof: its
-    parameter read is the initial store before the head label, and a dispatch jumps to that label
-    without re-running the store;
-  * a repeating group whose preheader proof fails falls back to one entry load, laid down before the
-    entry dispatch: it runs once per drive instead of once per iteration. The refused group records
+    anchor lies on a structural CFG cycle is offered to its container's preheader when every drive
+    root that reaches the container stands at or before it and no suspend point stands between the
+    container and the reader. The head reader (`user == container`) is exempt from the root proof:
+    its parameter read is the initial store before the head label, and a dispatch jumps to that
+    label without re-running the store;
+  * a structural-cycle group whose preheader proof fails falls back to one entry load when the
+    source is available at entry, laid down before the entry dispatch: it runs once per drive
+    instead of once per iteration. The refused group records
     the failed proof as the event's `reason` (`root-not-before` or `anchor-crosses-suspend`). Once
     that entry load exists it absorbs every group -- the load runs on every drive and the source
     proved the slot already holds this drive's value -- so a parameter with a refused preheader
@@ -35,11 +36,12 @@ set, and maps both to the same logical field order so the placement shapes apply
 parameter additionally must have no `entry` anchor, no field-pointer derivation or load in the
 `Entry` block, and its reader in a conditional arm must load inside that arm.
 
-This gate reads the pre-optimization IR of twenty-seven corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of twenty-eight corpus cases. The four original shapes pin one
 reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
 the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
 pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root
-preheader, a yield-tail loop, a loop that breaks, a loop with a zcall, and the ordinary cleanup
+preheader, a yield-tail loop, a yield-loop condition read, a loop that breaks, a loop with a zcall,
+and the ordinary cleanup
 shapes: `cleanup-loop`/`cleanup-multi-root` reuse an entry load, `cleanup-two-reads` shares a
 `body_first` load, `cleanup-outside`/`inner-loop` keep their per-reader counts, and
 `cleanup-two-params`/`cleanup-conditional` report one ordinary row per parameter. `plain` and
@@ -562,8 +564,8 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
             expect_event(0, kind="def_reader", readers=1, loads=1)
         elif shape == "entry-anchor":
-            # The entry fallback: a repeating group whose preheader proof failed. The load runs once
-            # per drive, and the event names which of the two proofs refused the container.
+            # The entry fallback: a structural-cycle group whose preheader proof failed. The load
+            # runs once per drive, and the event names which of the two proofs refused the container.
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one entry load in Entry, found {len(loads)} in {blocks}")
             event = expect_event(0, kind="entry", readers=1, loads=1)

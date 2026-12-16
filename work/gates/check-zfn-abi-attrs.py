@@ -33,7 +33,8 @@ This gate reads the pre-optimization IR of two cases:
   `dereferenceable_or_null(tuple_size)` on `params` (never `nonnull` or an absolute
   `dereferenceable`); a callee with the zero-field `.empty_tuple_type` keeps `align 1` and no
   extent. The strictest stack tuple in the case asks for align 16 while another asks for align 8,
-  so a hard-coded single tuple alignment cannot pass.
+  so a hard-coded single tuple alignment cannot pass. Every lowered zfn in the case must be listed
+  as a stack-param or no-stack-param callee; an unexpected symbol fails the gate.
 
 Blind spots, by construction:
   * it watches two cases, so a hidden-parameter shape only another program reaches is not covered;
@@ -196,8 +197,12 @@ def check_stack_case(faults: list[str]) -> None:
     zfns = lowered_zfns(STACK_IR.read_text(errors="replace"), STACK_CASE)
     expected_names = set(STACK_PARAMS_EXPECT) | set(STACK_CASE_NO_PARAMS)
     missing = sorted(expected_names - set(zfns))
-    if missing:
-        sys.exit(f"stack-param case is missing lowered zfns {missing}: found {sorted(zfns)}")
+    unexpected = sorted(set(zfns) - expected_names)
+    if missing or unexpected:
+        sys.exit(
+            f"stack-param case lowered zfns disagree with the expected shape: "
+            f"missing {missing}, unexpected {unexpected}: found {sorted(zfns)}"
+        )
 
     heads: dict[str, tuple[int, int]] = {}
     saw_occupying_result = [False]
