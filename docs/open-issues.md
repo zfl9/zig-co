@@ -7,6 +7,146 @@
 
 ## 1. 当前 open 条目
 
+### zcall direct delivery 在读者不于调用完成点执行时提前写目标
+
+**优先级：最高（miscompile：正常路径即可错值；已有 exhibit 复现）。**
+
+**当前状态：** 在 stage3 指纹 `30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上，
+`tests-bug/bug-zcall-store-delivery-conditional-store.zig` 的 `if (cond) p.* = r;` 在 `cond == false`
+时仍把 `p.*` 写成 42（期望 7）；`tests-bug/bug-zcall-store-delivery-ordered-store.zig` 的
+`p.* = 10; p.* = r;` 得到 10（期望 42）；`tests-bug/bug-zcall-result-conditional-return.zig` 的
+`.result` 条件返回使误走分支读到 99（期望 `done == 0`、`x == 0`）。三处站点在
+`call-result-placement` 里都是 `direct=1 stack=0 frame=0`，`./work/run-bug.sh bug-zcall` 报 RUNFAIL。
+
+**机理：** `PlanTables.collectCallResults` 只按 laid-down reader 数量（`delivery_reader_count == 1`、
+`all_reader_count == 1`）与目标形状/类型选择 direct target，没有证明该 reader 会在 zcall 的 done
+路径上执行，也没有证明它紧邻调用完成点。`Emitter.callResultLocation` 在调用点给出目标地址，callee
+在自己的 `ret` 写入该地址；如果 reader 位于条件子体、在调用之后还有 caller 指令、或属于 `.result`
+目标，实际写发生在原 reader 之前，条件跳过时甚至根本不应发生。`z-spec.md` §6.4 要求 direct 的写入与
+被省略 store 是**同一实例、同一时刻**，单读者计数并不蕴含“同一时刻”。`.value_container` 与
+loop-switch 的 `switch_dispatch` 共用同一条 direct 准入；私有槽可能掩盖部分形状，但 loop-switch 的
+head store 可以覆盖早写值，调用位于循环外时尤其明显，必须一起审计。
+
+**候选修法与验收：** 在 `collectCallResults` 的 direct 准入增加执行位置判据：目标 reader 必须是
+zcall 站点之后**同一 body 的下一条 laid-down 指令**（跳过不发射运行期指令的记录，使用与 emitter
+一致的非发射谓词，如 `.arg`、`.ret_ptr` 与 debug records；不要只按位置差 1 猜），否则退回
+`call_result_frame_requests` / caller-side slot。修后现有 direct 正例仍须保持 `direct=1`（尤其
+`zcall-store-delivery-*`、`zcall-result-placement`、`zfn-ret-safe-fill`）；这三份 exhibit 应转为
+正常 `tests/` 用例或保留在 `tests-bug/` 直到转正，并补 conditional-store、ordered-store、
+conditional-return 与“调用在循环外、dispatch 在循环内”的负向 placement pin（`direct=0`）。运行
+`run-bug.sh` 空池、`run-tests.sh`／`run-reject.sh`／`run-unit.sh`、`gates.sh` 与 placement-reach 门。
+
+**边界：** 紧邻 store/ret 的 direct 移植仍保留既有的取消语义（callee `ret` 即写入，cancel 收不回，
+见 §5.5）；取消门的纯尾判据 `callTailShape` 不需要随本条改动。
+
+### store delivery 未准入目标指针的 lowering 形状：packed/vector offset 与低于结果对齐
+
+**优先级：最高（miscompile / UB；packed 形状已有 exhibit，对齐形状有 IR 证据）。**
+
+**当前状态：** `tests-bug/bug-zcall-store-delivery-packed-field.zig` 的 `s.b = zcall idx(5)`（`Pair` 是
+`packed struct { a: u4, b: u4 }`，初值 `0x01`）得到 `0x05`（期望 `0x51`），站点
+`call-result-placement total=1 direct=1`，callee 的 `ret` 经 `*anyopaque` 把 `*u4` 当普通指针写低
+nibble。另一个形状 `zfn f(p: *align(1) u32)` 里的 `p.* = zcall idx(42)` 也是 `direct=1`；IR 中 callee
+的隐藏 result 参数带 `ptr align 4 dereferenceable(4)` 且 `ret` 是 `store i32 ..., align 4`，调用点却传
+`ptr align 1`；x86 上偶然能跑通，但 LLVM 的属性承诺被违反，严格对齐目标或优化器下是 UB。
+
+**机理：** `storeAcceptsCalleeResult` 只检查指针 tag、非 volatile、generic address space 与 child
+类型精确相等，没有检查指针的 `packed_offset`（`host_size`/`bit_offset`）、`flags.vector_index`，也
+没有要求目标指针对齐不低于 `callee_result_ty.abiAlignment`。隐藏 result ABI 是 `?*anyopaque` 加
+codegen 按结果类型写的 `align`/`dereferenceable` 属性，callee 把它 cast 成自然的 `*T` 后直接 store；
+`Delivery` 的 `bitcast` 到 `*anyopaque` 会丢掉 AIR 指针类型里的 packed/vector/alignment 语义。
+packed field 的普通 `.store` 需要 read-modify-write（`store` 的 `packed_offset` 路径），vector index
+需要 `insertElement`，低对齐指针需要低对齐 store；直接投递把三者都变成 natural `*T` 的普通 store。
+
+**候选修法与验收：** 在 `storeAcceptsCalleeResult` 拒绝 `flags.vector_index != .none`、
+`packed_offset.bit_offset != 0 or packed_offset.host_size != 0`，以及
+`dest_ty.ptrAlignment(zcu).compare(.lt, callee_result_ty.abiAlignment(zcu))`（并复核 `size`/地址空间
+是否还有需要保守拒绝的形状）。修后 packed exhibit 应 PASS 并转正到 `tests/`，新增低对齐指针用例的
+placement pin 为 `direct=0`（回退 caller-side slot，IR 里 caller 的 store 保留源对齐、callee 只写
+自然对齐的 slot）；既有正常对齐的 local/global/param/TLS direct 正例保持 `direct=1`。运行
+`run-tests.sh zcall`、`run-bug.sh`、`run-unit.sh`、`gates.sh` 与 placement-reach 门。
+
+### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
+
+**优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
+
+**当前状态：** `docs/z-spec.md` §6.4 的结果位置段落仍写“把源写下的纯投影、单写单元的 `load` 与
+`runtime_nav_ptr` 在续点之后重发”，并保留“到底部是 `load` 的 place 只在可证明不变时重发”的详细
+判据；但 `Delivery.compileDeliveryPlace` 现在拒绝所有以 `load` 为底的 place，
+`docs/maintenance.md` 的 place 代数与 `docs/glossary.md` 的“结果位置”行已经写成拒绝，
+`docs/perf-baseline.md` §2.35 也记录 `delivery_cell` 已退役。`docs/discussions/2026-11-23-z-lowering-architecture.md:293`
+仍把“底部是 load 的单写单元”列为现行分支。
+
+**机理：** `delivery_cell`/`singleWrittenCell`/`PromotionReason.delivery_cell`/`DeliveryStep.load` 的
+删除只同步了部分活文档；规范里保留的旧判据仍声称 `load` 可重放，而实际 lowering 会在
+`compileDeliveryPlace` 处 fail-closed 退回 caller-side slot。`docs/z-spec.md` 是本仓语义优先级最高的
+文档，规范与代码相反会让下一位实现者按规范恢复已退役的机制，或写出错误的 placement 预期。
+
+**候选修法与验收：** 将 `z-spec.md` §6.4 的第四种取得方式改为“只重放纯投影与 `runtime_nav_ptr`；`load`
+是值不是 place，底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律退回 caller-side
+slot”，同时更新讨论档中的现行分支列表；`perf-baseline.md` 的历史行按测量水线保留，不改写旧读数。
+改后跑 `spec-refs`／`source-doc-refs`（及 docs 相关门）并 grep 确认活文档不再有“单写单元”重放
+承诺；若决定恢复该机制，应另立条目并按新的单写证明与帧成本重新裁定，不在本条里默默恢复。
+
+### Delivery 的 place 步骤缺少 `ptr_elem_ptr` 等纯指针投影
+
+**优先级：低（只丢 direct 优化，回退 caller-side slot 语义正确）。**
+
+**当前状态：** 指针参数上的索引写 `p[1] = zcall idx(42)`（`p: [*]u32`）和 `q[2] = zcall idx(43)`
+（`q: *[4]u32`）在 stage3 指纹 `30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上给出
+`call-result-placement total=2 direct=0 stack=2`，尽管两个站点的目标都只是参数根上的 comptime 索引
+投影且写入与 callee 都在同一 segment。`DeliveryStep` 只有 `field_ptr`、`bitcast`、`slice_elem_ptr`；
+`slice_elem_ptr` 分支保留但当前前端的写目的地总先经 Sema 物化的 cell `load`，所以不可达，而实际
+指针索引走的是 `ptr_elem_ptr`（同为 `ty_pl_bin`，`lhs` 基址、`rhs` 索引），没有对应步骤。
+`optional_payload_ptr`、`unwrap_errunion_payload_ptr`、`ptr_slice_ptr_ptr`、`field_parent_ptr` 等
+纯指针投影也一律被拒绝；`optional_payload_ptr_set`/`errunion_payload_ptr_set` 还写 tag，不属于纯
+投影。
+
+**候选修法与验收：** 为 `DeliveryStep` 增加 `ptr_elem_ptr` 步骤（复用 `ElemProjection` 与 comptime
+索引规则；`AirWriter` 加对应 append，`Emitter.replayDeliveryPlace` 重放）；视语料再增补
+`optional_payload_ptr`/`unwrap_errunion_payload_ptr`/`ptr_slice_ptr_ptr`/`field_parent_ptr` 等纯投影，
+每个都保留“索引/偏移必须是 comptime 或当前 drive 可重算”的 fail-closed 规则。验收：上述两个形状翻为
+`direct=2 stack=0`，并加入 placement pin；现有 direct 测试与 `run-unit`/`gates` 绿。另一处低风险
+的指令量优化可在同批评估：`rewriteStorage` 已为每个 promoted local 在入口区派生 slot pointer，而
+`Emitter.emitDeliveryRoot` 的 `.local` 根仍在每个投放点重发一条 `struct_field_ptr`；把该指针记进
+`PlanTables` 后复用，`.param` 根在 `param_field_ptr` 已存在时同理。
+
+### 推断错误集 zcall 结果无法进入 direct target
+
+**优先级：低（纯优化；正确性由 caller-side slot 保证）。**
+
+**当前状态：** `zfn callee() !u32 { @yield(); return 7; }` 与
+`zfn caller() !u32 { return zcall callee(); }` 在 stage3 指纹
+`30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上得到
+`call-result-placement total=1 direct=0 stack=1`，尽管站点只有一个 `ret` reader。
+
+**机理：** `BodyPipeline` 把 caller 的 `result_ty` 经 `TypeFacts.resolveInferredErrorSetUnion` 解析成
+具体错误联合，而 `CallSite.decode` 有意保留 z 指令上的 pre-resolution `callee_result_ty`（只调用
+解析函数确认 memo 存在，不写回）；`PlanTables.targetAcceptsCalleeResult` 的 `.result` 与
+`.value_container` 分支按 interned type identity 做精确比较，因此推断错误集两侧永远不相等，站点落到
+caller-side slot；`.store` 的类型比较在源 AIR 类型一侧是否同样受影响要按具体表达式确认。
+
+**候选修法与验收：** 在 `CallSite` 保存 callee 的已解析结果类型（或让 direct 准入在比较前对两边做同一
+解析），只在解析后类型相等且布局一致时准入，并保持 slot 分配与 AIR 读者使用的原始类型身份不漂移；
+补 `!u32` 的 `return zcall` placement pin 翻 `direct=1`，加一个不同错误集的负例保持 fallback；
+`zfn-inferred-errset-*`、`spawn-result-errset-subset` 与全部矩阵/门绿。
+
+### Delivery 隐藏 `.arg` 根不区分 `params` 角色
+
+**优先级：低（当前源码形状不可达，属防御性硬化）。**
+
+**当前状态：** `Delivery.compileDeliveryPlace` 对不在 `ParamFact` entries 里的 `.arg` 直接返回
+`constant_or_abi_arg` 根；隐藏四参里 `task`/`frame`/`result` 是每次 drive 都有效的参数，而 `params`
+是首驱的 `StackParams` tuple 指针，resume 时调用点传 null。当前用户代码无法直接命名隐藏 `.arg`，
+`@task()` 只投影 `task` 根，`compileStoreDestination` 也拒绝裸隐藏 `.arg` 作为 store 目的地，因此
+当前没有可复现的用户形状；但任何未来前端/pass 生成的“投影自隐藏 `.arg` 的目标”会在后续 drive
+拿 null 作根。
+
+**候选修法与验收：** 把隐藏参数角色（`ZFnAbi.ParamInsts` 或等价标记）传给 Delivery 准入，对
+`params` 的 `.arg`（含其投影）返回拒绝或至少只在首驱的已知上下文放行；补一条单测/形状 pin 钉住
+“隐藏 `params` 不能作为 place 根”，并保持 `task`/`frame`/`result` 与用户 `frame` 参数的现有
+正例不变。此项可与前两条准入修法同批落地，但不阻塞正确性修复。
+
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
 **优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确。**

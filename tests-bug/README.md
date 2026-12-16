@@ -29,3 +29,16 @@ zero-bit switch operand stays runtime in an ordinary function and panics in `air
 
 An empty pool is not a green run: the engine reports `no cases matched in tests-bug/` with rc=2,
 which keeps a mistyped keyword from reading as a clean suite.
+
+`bug-zcall-store-delivery-conditional-store.zig`、`bug-zcall-store-delivery-ordered-store.zig`
+与 `bug-zcall-result-conditional-return.zig` 是同一条 direct delivery 准入缺口的三份 exhibit：
+`collectCallResults` 只数 laid-down reader，不要求该 reader 在调用完成点执行，于是 callee 在
+`ret` 写入目标，而原读者可能在条件子体里被跳过（conditional-store）、在调用之后才执行
+（ordered-store，先写的 `p.* = 10` 被提前写的 `42` 覆盖）、或来自 `.result` 目标的条件返回
+（conditional-return，`p` 是外层 store delivery 提供的 result pointer）。三者当前都报 RUNFAIL。
+
+`bug-zcall-store-delivery-packed-field.zig` 是目标指针 lowering 形状准入缺口的 exhibit：
+`storeAcceptsCalleeResult` 只看指针 child 类型、volatile 与地址空间，不看 `packed_offset`，
+于是 packed struct 字段的 `*u4` 指针经 `*anyopaque` 丢失 bit offset，callee 把低 nibble 当成
+普通 `*u4` 写入（期望 `0x51`，实测 `0x05`，RUNFAIL）。同一 guard 缺口也覆盖低于结果对齐的
+`*align(1)` 目标（见 `docs/open-issues.md` 的同条）。
