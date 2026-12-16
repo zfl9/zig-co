@@ -67,8 +67,10 @@ pub fn init(
     const gpa = pt.zcu.gpa;
     const ip = &pt.zcu.intern_pool;
     const user_param_types = declaredUserParamTypes(pt.zcu, func_index);
-    var fact: ParamFact = .{ .passing_modes = try gpa.alloc(ZFnParamFact.PassingMode, user_param_types.len) };
+    // Register the release before any fallible allocation; every field starts in its empty state.
+    var fact: ParamFact = .{};
     errdefer fact.deinit(gpa);
+    fact.passing_modes = try gpa.alloc(ZFnParamFact.PassingMode, user_param_types.len);
     fact.entries = try gpa.alloc(Entry, user_param_insts.len);
     var stack_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer stack_types.deinit(gpa);
@@ -88,14 +90,14 @@ pub fn init(
         );
         const arg_inst = user_param_insts[arg_cursor];
         const crossing = argCrossesSuspend(sema, emission_order, graph, arg_inst);
-        const passing_mode: ZFnParamFact.PassingMode = if (crossing) .frame else .stack;
-        fact.passing_modes[decl_idx] = passing_mode;
         log.debug("param-crossing: func={d} def={d} crossing={s} passing={s}", .{
             @intFromEnum(func_index),
             @intFromEnum(arg_inst),
             if (crossing) "crossed" else "none",
             if (crossing) "frame" else "stack",
         });
+        const passing_mode: ZFnParamFact.PassingMode = if (crossing) .frame else .stack;
+        fact.passing_modes[decl_idx] = passing_mode;
         fact.entries[arg_cursor] = switch (passing_mode) {
             .frame => blk: {
                 const slot = frame_slot;
