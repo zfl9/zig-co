@@ -1,8 +1,24 @@
 //! Delivery place algebra in the lowering pass.
 //!
-//! A delivery destination is compiled into a root plus replayable steps before the prologue
-//! rewrites operands, so emission derives the same address on the drive that performs the store.
-//! Admission of a store-shaped target belongs to `PlanTables`, which owns the step table.
+//! Call-result placement has several shapes: `Emitter.callResultLocation` resolves the callee's
+//! result pointer for `.result`, `.value_container`, the loop-switch slot, and the caller-side
+//! stack/frame slots. Root zfns driven by `@spawn`/`@resume`/`@cancel` receive theirs from
+//! `TaskSpawn`/`TaskDrive`: the address of `task.state.done`'s payload, or a typed null when the
+//! result has no runtime bits.
+//!
+//! This module owns the store-shaped target: when a `zcall` site's only laid-down reader is a store
+//! and the destination admits the callee's write, the store steps aside and the destination becomes
+//! the callee's result pointer. The `zcall` call sits after the site's continuation label, so every
+//! drive (one entry into the lowered zfn) that executes the site re-invokes the lowered callee and
+//! must derive that pointer in the current drive. `compileDeliveryPlace` compiles the destination into
+//! a `DeliveryRoot` plus replayable `DeliveryStep`s before the prologue rewrites source operands, so
+//! emission derives the same address on the drive that performs the store. Admission of a store-shaped
+//! target belongs to `PlanTables`, which owns the step table.
+//!
+//! The direct promoted-local destination is the one store shape that needs no replay: `rewriteStorage`
+//! re-points the store's operand at an entry-zone frame pointer, so `StoreDestinationOrigin.operand`
+//! carries it. Every other admitted place is compiled here as `.rederived` and replayed by
+//! `Emitter.replayDeliveryPlace`.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
