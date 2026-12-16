@@ -558,12 +558,11 @@ fn allocIntervalClean(
 /// before the body on every path into it. The frequency argument is positional: one load per loop
 /// entry instead of one per read per iteration.
 ///
-/// The loop has to repeat within one drive (`hasCycleWithinDrive`): a suspension inside the cycle
-/// makes a drive resume at a continuation inside the body without running the preheader, and the
-/// load's value would not be available there. Every load must share one container, every drive
+/// Every load must lie on an emission-CFG cycle (`inCycle`) and share one container, every drive
 /// root that reaches the container must stand at or before it (`driveRootsAtOrBefore`), the store
 /// must dominate the container and reach it in one segment, and the container must reach every
-/// load in one segment. The interval keeps the forwarding shape's write and call refusal: the load
+/// load in one segment. The last two checks reject a cycle whose back edge crosses a suspension: a
+/// drive resuming inside the body would skip the preheader and read a value this drive never loaded. The interval keeps the forwarding shape's write and call refusal: the load
 /// reads the slot once, so a write or an unmodelled access in that interval could change what a
 /// later in-loop read would have seen.
 fn allocPreheaderShape(
@@ -581,7 +580,7 @@ fn allocPreheaderShape(
         const node = pos_of.get(load) orelse return null;
         if (node <= store_node) return null;
         if (node > last_node) last_node = node;
-        if (!self.graph.hasCycleWithinDrive(node)) return null;
+        if (!self.graph.inCycle(node)) return null;
         const found = self.emission_order.cycleContainer(load);
         if (container) |known| {
             if (known != found) return null;

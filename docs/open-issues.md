@@ -7,76 +7,9 @@
 
 ## 1. 当前 open 条目
 
-### ReleaseFast `bench-resume` 单层 resume 退化（参数 load 下放到 reader 块使热路径多一条 `jmp`）
-
-**优先级：最高（当前已知的 ReleaseFast 性能回归，先于其余 open 项处理）。**
-
-**当前状态：** 同一台 i5-12400 Arch VMware 上，`bench-resume` ReleaseFast 同进程配对 z 由旧水线
-`1853d5ab` 的 **1.299 ns/resume**（同批复测 1.278，native 1.787）升到当前指纹 `d32025f6` 的
-**1.614–1.648 ns/resume**（native 1.695–1.708，约 +25%）；ReleaseSafe z 仍 **1.276–1.287 ns**
-（旧 1.293），Debug 由 7.44 降到 6.64–6.89 ns。父/子提交同机构建对照：`f03d70f8`（`ea9abd26`）
-为 **1.283 ns**，其子提交 `4af0ce24`（`56785bdc`，参数 load 按同 drive 环与容器 preheader 放置）
-变成 **1.903 ns**（约 +48%），后续提交拉回至约 1.61 ns 但未恢复旧水线。完整读数与 IR/汇编
-证据见 `docs/discussions/2026-12-16-coroutine-cost-remeasurement.md` §3.1.1。
-
-**原因与机理：** `4af0ce24` 用 `SuspensionGraph.cycleWithinDrive` 的同 drive CFG 环替代旧的词法
-`readerInLoop`；`@yield` 切断 drive 内出边，于是 `bench-resume` 的 `while` 条件所读形参 `rounds`
-不再被判为同 drive 重复 reader，其 load 从 worker `Entry` 下放到 reader 块（`ZLabel5`，位于
-`i`/`acc` store 之后）。在 `f03d70f8` 的优化后 IR 中，worker `Entry` 先 `load i64, ptr %3`
-（`rounds`）再按 `pc` 分支，ReleaseFast 汇编 resume 路径顺序落下、没有无条件跳转；`4af0ce24`
-型 IR 的 `Entry` 只算 `rounds` 的 GEP，load 下放到合并块后，LLVM 在 ReleaseFast 下不再把热
-resume 路径尾复制成落空块，汇编热路径多出一条无条件 `jmp` 跳过 first-drive 零初始化，`rounds`
-load 也推迟；worker 热路径约 19→21 条指令。驱动循环相对旧水线还因四隐藏参 ABI
-（`0c898528`／`351c4dc0`）多一条 `xor %ecx,%ecx`（第 4 参 `params`），12→13 条指令。
-ReleaseSafe 的 worker 同样移动了 load，但其分块布局没有产生这条 `jmp`，所以读数保持不变。
-该探针对机器码布局敏感：当前探针 `-fstrip` 后热循环与 worker 的机器码逐字节相同、仅地址
-不同，读数就从约 1.6 ns 变为约 1.9 ns；因此这是块布局触发加驱动循环多一条 `xor`，不是指令数
-线性增长。
-
-**优化盲区（lowering pass）：** 位置在 `src/z_lowering/BodyPrologue.zig` 的
-`rewriteParamReaders` 调用的 `src/z_lowering/SlotLoads.zig` 参数分组路径
-（`insertSlotLoads`／`runGroupPipeline`／`groupByBody`）。现在的代价模型只按“同一 drive 内
-reader 是否重复”分类：重复的 reader 走 `preheaderFor`（preheader 被拒时参数源才走 entry
-fallback），非重复 reader 一律把自己的首个 reader 当锚点、把 load 放在 reader 块，认为 prologue
-每 drive 一次与 reader 每 drive 一次等价甚至更省。它漏掉了两个判据：一是该 reader 是否每个
-drive 都必经（其块从每个 drive 入口到返回的每条路径都经过），若必经则 prologue load 的动态
-次数相同，下放没有收益；二是把 load 放进 `pc` 分发后的公共合并块会改变 LLVM 的基本块布局与
-尾复制，可能给热路径加一条无条件跳转。`4af0ce24` 把词法 `readerInLoop` 换成语义化的
-`cycleWithinDrive` 后，`@yield` 切断的循环条件 reader 恰好落入“非重复、每 drive 必经、公共
-合并块”这一格盲区。
-
-**真实应用程序是否会有：** 会，而且是常见模式。`while (i < n) { ... @yield() ... }` 里 `n` 来自
-形参或 `@task().ctx` 的固定次数、超时/重试/轮询循环，以及事件循环每个任务的驱动循环，都会在
-每次 resume 重入条件/头部读取这个边界值；仓库自身 `tests/alloc-br-block-result.zig` 的
-`loop_carried(rounds: u32)` 就是同一形状，`tests-probe/coroutine-cost/bench-resume.zig` 只是
-把该模式压成探针。反之，`tests/zfn-param-yield-tail.zig` 那类“循环体内的 reader”在最后一次
-drive 不进入循环体时可以确实省一次 load，修复不能把它也改回 prologue；盲区只在每个 drive 都
-必经的条件/合并块 reader。
-
-**边界：** 本条是 fork 自身引入的 ReleaseFast 性能回归（`4af0ce24` 为 fork 提交），不是上游既有
-问题；ReleaseSafe/Debug 与 native 对照共同排除了整机频率漂移。旧档的 1.299 ns 已核对来源：由
-`325b2d1f`（2026-11-05）写入，文档头部标注环境为 i5-12400 Arch VMware 2026-11-05；后续
-`50f1e401` 只补了 i7 复测说明并保留 §3–§5 旧水线。
-
-**最佳修法与验收：** 在 `SlotLoads` 的参数分组里补上“必经 reader 的 prologue 归并”：对非重复
-group，若 reader 锚点从每个 drive 入口到返回的每条路径都会执行（即它的基本块后支配 drive 分发
-后的所有出口），就把该 group 合入 entry／prologue load（`at_entry` 参数已有这条合法性证明），
-而不是锚到 reader；若某些 drive 会跳过（循环体 reader、条件分支后的 reader）仍保持 reader
-锚点。这样动态 load 次数不变、ReleaseFast 布局恢复入口先 load 且热路径无额外 `jmp`，同时保留
-`4af0ce24` 对有条件跳过 reader 的节省。不要用“把循环条件 reader 按词法全量回退 prologue”的粗
-修法：会把 `zfn-param-yield-tail` 这类确实省 load 的 body reader 一并退化，也违背已钉住的
-placement 语义；也不要为了压读数改探针或删 `bench-resume` 检查。修复后同步 `param-load` 门钉住
-的放置结果（先按 spec／门钉核对既有预期形状，不修改测试迎合实现），并在门里补上 yield 切断的
-循环条件形参这一 pin；同机 `./work/run-coroutine-cost.sh bench-resume` 的 ReleaseFast z 回到约
-1.3 ns 量级且 native 对照持平、ReleaseSafe 不退化；`./work/build.sh`、`./work/run-tests.sh` 全量、
-`./work/run-reject.sh`、`./work/run-unit.sh`、`./work/gates.sh` 全绿（至少含 `param-load`、
-`zfn-debug-info`、`zfn-debug-info-strip`、`log-schema`，以及受帧/参数形状影响的 Release 定向门）。
-最后在 `docs/discussions/2026-12-16-coroutine-cost-remeasurement.md` 或新的测量记录中更新水线
-与对照。
-
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
-**优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确，但不排在 fork 自身回归之前。**
+**优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确。**
 
 **当前状态：** 在指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上，
 `tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig`、`...-optional-layout-crash.zig`、
@@ -242,14 +175,13 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f581c312171548d02ac5fab362cd330b0b8aa98c3e5698a05623dc9f2c03db40`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
+指纹 `3710c61bf16fff5386a9dcfea495716119dc3ea47a1b3829f6d95f3e285da12b`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-16 参数 load 环判定：`SuspensionGraph.inCycle` 改为纯结构 CFG 环查询并移除 `@yield` 切边，`is_yield` 只保留给 `driveRootsAtOrBefore` 的硬 drive 边界；`SlotLoads.readerInCycle` 以结构环开 preheader 候选，参数源在 `preheaderFor` 被拒时走 entry fallback；`zfn-param-yield-tail`、`zfn-param-switch-dispatch-after-yield` 与新增 `zfn-param-yield-condition` 钉 `entry` 锚点。其上保留 2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
-- Debug 全量：`./work/run-tests.sh` **833/833 PASS**（含新增 `zfn-coverage`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **159/159 PASS**。
-- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**（新增 `zfn-coverage` 门，合计 65 道）。
-- 形状编译：`./work/run-shape.sh` **156/156 PASS**（非 `-ffuzz` 产出与上一水线一致，未重取 `shape-matrix.py metrics` 合计）。
-- Release 定向：`zfn-coverage` 在 `-OReleaseFast` 与 `-OReleaseFast -ffuzz -lc` 下各 PASS；全量 Release 未在本指纹重跑。
-- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.3710c61b...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- Debug 全量：`./work/run-tests.sh` **834/834 PASS**（含新增 `zfn-param-yield-condition`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **159/159 PASS**。
+- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
+- Release 定向：`./work/run-coroutine-cost.sh bench-resume` 三轮 ReleaseFast z **1,342–1,355 ps/resume**（native 1,699–1,712）、ReleaseSafe z **1,282–1,294 ps/resume**、Debug z 7,467–7,513 ps；`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS；全量 Release 测试未在本指纹重跑。
+- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

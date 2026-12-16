@@ -270,7 +270,7 @@ cleanup reader 已与普通 reader 同组：没有 entry load 时它们按普通
 
 ### 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后
 
-**判词与依据：** **不做：没有同时满足覆盖、频率与续点安全的落点。** entry 只服务 `readerRepeatsWithinDrive(anchor)` 的组，读者必在环体里。环外锚点被拒绝原因挡住：`anchor-crosses-suspend` 下同一个挂起也隔断 `anchorReachesInSegment`。
+**判词与依据：** **不做：没有同时满足覆盖、频率与续点安全的落点。** entry 由结构环组 `readerInCycle(anchor)` 被拒的 preheader 创建，该组锚点在环上。环外锚点被拒绝原因挡住：`anchor-crosses-suspend` 下同一个挂起也隔断 `anchorReachesInSegment`。
 
 `root-not-before` 下环内续点会跳过环前锚点，而 `driveRootsAtOrBefore` 从候选锚点反向走，看不到该续点（`SuspensionGraph.zig` 的 “a resume point inside the loop” 测试里 head 被拒、head 之前的节点会被误判为合格），合并函数也不问根，吸收会把读者接到该 drive 未执行过的 load 上。
 

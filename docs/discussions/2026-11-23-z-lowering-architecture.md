@@ -451,7 +451,7 @@ promotion / spill / placement"五行就是这张表。
 #### `SuspensionGraph.zig`（1412 行，10 pub，12 test）
 - **职责**：发射序 CFG（`offsets`/`succ`/`pred`）、挂起位集（`can_reach_suspend`/`cut_rows`）、
   `classifyCrossing`/`classifySuspendCrossing`（四态窄化）/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
-  `hasCycleWithinDrive`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
+  `inCycle`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
 - **不做**：值级判定。它回答关系，不回答放置。
 - **牵动**：`suspension-graph-arms`（12 个臂）、`SuspendCrossingFixture` 四条边界的单测、
   `live-across-suspend-reach`。

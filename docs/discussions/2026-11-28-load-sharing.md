@@ -29,8 +29,9 @@ fallback（§4.6），不是无条件最优。
   `alloc` 单 store 是独立的 store-load 转发，不是 load 共享。
 - **正确性不靠“单写点 + 多 readers”的口号**，而靠锚点可用性：锚点必须在每个到达 reader 的
   drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
-- **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；同一 drive 内重复的组才用 preheader，
-  合成锚点只在确实减少动态 load 时成立。
+- **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；结构环上的组才尝试 preheader，
+  是否真的能在同一 drive 重复及其续点安全由 drive-root 与同段证明约束；合成锚点只在确实减少
+  动态 load 时成立。
 - **后端不能代劳**。zfn ABI 的前三个隐藏指针（task／frame／result）指向同一块分配，第四参
   `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，也不声明隐藏区间属性）；
   前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel 门、`zspawn` 这类调用与
@@ -42,7 +43,7 @@ fallback（§4.6），不是无条件最优。
 | 单位 | 判据 | 回答 |
 |---|---|---|
 | segment | `SuspensionGraph.anchorReachesInSegment`（`classifyReadToRead`） | 锚点到 reader 之间有没有挂起点：决定这条 load 在恢复驱动的路径上是否已经执行 |
-| drive | `SuspensionGraph.hasCycleWithinDrive`／`driveRootsAtOrBefore` 与 `EmissionOrder.cycleContainer` | 同一 drive 内会不会重复执行；每个能到达容器的 drive 入口是否都在它之前 |
+| drive | `SuspensionGraph.inCycle`／`driveRootsAtOrBefore` 与 `EmissionOrder.cycleContainer` | 节点是否在结构 CFG 环上；每个能到达容器的 drive 入口是否都在它之前 |
 | 写点/可用性 | `anchorDominatesReader`、`writeReaches`、`valueContainerReaches`、`cleanupEntryAdmissible` | 锚点处槽里是否已经是该 reader 要读的值 |
 
 **唯一不变量**：
@@ -55,9 +56,10 @@ fallback（§4.6），不是无条件最优。
 
 - **segment 是单向的**。`isSameSegment` 是对称的“两条读能不能同段”，第二个方向对“load 压在
   锚点上”没有意义；选锚点时问的是 `anchorReachesInSegment(anchor, reader)`。
-- **续点是 drive 的重新进入点**。`@yield` 切回边，`zcall` 不切；一条 load 若挂在续点之前的
-  锚点上，从续点进入的 drive 没有执行它，reader 就会读到一条没铺下的指令。`x = g; @yield();
-  use(x)` 是错码形状，不是保守选择。因此“同 body”不够，锚点到每个成员都必须无挂起点。
+- **续点是 drive 的重新进入点**。`@yield` 必然结束 drive，`zcall` 可能同步返回也可能在续点
+  重启 drive；一条 load 若挂在续点之前的锚点上，从续点进入的 drive 没有执行它，reader 就会读到
+  一条没铺下的指令。`x = g; @yield(); use(x)` 是错码形状，不是保守选择。因此“同 body”不够，
+  锚点到每个成员都必须无挂起点，drive root 也都必须站在锚点之前。
 - **preheader 的根判据是 drive 入口判据**。`driveRootsAtOrBefore(entry_root, container)` 要求
   每个能到达容器的 drive 入口都站在它之前；多个根只要都符合即可，根数不限。头 reader
   （`user == container`）豁免：它的读是 head label 之前的初始 store，dispatch 跳到 head label 不
@@ -159,7 +161,8 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 
 ### 4.2 规则 B：cycle 容器 preheader（会改变频率）
 
-组的所有成员都在同一 drive 内重复（`hasCycleWithinDrive`），共享同一个 `cycleContainer`，并且：
+组的所有成员都在结构 CFG 环上（`inCycle`），共享同一个 `cycleContainer`，并且还要通过下面的
+drive-root 与同段证明（跨挂起的环由这些证明拒绝；参数源随后走 entry fallback）：
 
 - `driveRootsAtOrBefore(entry_root, container)`：每个能到达容器的 drive 入口都站在它之前；
 - `preheaderAdmissible` 的第二问：容器到每个成员都无挂起点；
@@ -276,7 +279,8 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   不是启发式。
 - **preheader**：`driveRootsAtOrBefore` 保证每个能到达容器的 drive 入口都在容器之前；容器到每个
   成员同段；写点在容器之前。三者合起来，任何到达成员的 drive 都在本 drive 里执行过 preheader
-  load。`hasCycleWithinDrive` 说明读者在同一个 drive 内会重复，preheader 才值得。
+  load。`inCycle` 说明读者在结构 CFG 环上，preheader 才作为候选；是否真的能在同 drive 重复由
+  上面的 drive-root 与同段证明约束。
 - **cleanup_entry**：cancel arm 每个 task 至多进入 body 一次，body 内没有挂起点；证明给出入口处
   槽里的值。reader 在 cleanup 自己的环里时，入口一条仍优于每轮一条。
 - **branch／delivery**：不是容器，锚点在一条路径上至多执行一次；`anchorCoversGroup` 给出覆盖，
@@ -419,7 +423,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | 同一 frame 槽跨 segment 的容器 load 共享 | 容器槽在不同 segment 可能是不同投递写的值；要共享必须先证明每个 reader 之前最近一次投递，这是段内到达定值。 | 跨段容器退回 per-reader；同 body 共同锚点仍共享。 |
 | alloc 多 store 的 load 共享 | 多个 store 之间没有可证明的单一值；合并只能读到其中某一版，需 reaching-def／别名分析。 | 只有单 store 的直接 load 转发；多 store 保持原样。 |
 | 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | 非头 reader 需要它：去掉后一个非头帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
-| 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在重复组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
+| 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
 | 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | 没有目标同时满足覆盖、频率与续点安全：环外锚点被 `anchor-crosses-suspend` 或 `root-not-before` 挡住（后者是反向 root 查询的盲区，合并函数不问根），环内锚点每轮执行。 | 需要新增“每个 drive root 正向到 reader 都过 target”的证明；即便有，`anchor-crosses-suspend` 仍无解。 |
 | 帧内槽位复用 | 当前每个 def 独立槽；复用会让“槽私有”的证明失效（两个 def 的字节重叠），必须重新审视 §5.1。 | 不启用；`FrameLayout.appendLocalSlot` 保持独占。 |
 | 在发射序阶段建指令级 dominator 树 | 合成锚点由属主链/恢复表**指名**，不需要在所有指令里搜索；建树只可能降低 live range，不影响动态次数。 | `branch`／`delivery` 按名字取；没有搜索消费者。 |

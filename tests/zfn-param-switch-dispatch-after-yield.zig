@@ -1,5 +1,5 @@
-// A parameter read in a loop-switch case whose dispatch runs after a yield: each drive executes the
-// reader at most once, so the load belongs at the reader rather than in the prologue.
+// A parameter read in a loop-switch case whose dispatch runs after a yield: the yield makes the
+// case part of a structural CFG cycle, so the parameter takes the entry fallback.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

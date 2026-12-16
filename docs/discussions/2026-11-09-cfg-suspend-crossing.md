@@ -161,12 +161,13 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 | cleanup body | 单独入口域，从拥有它的 zcall 站点进入，出口是 `ret` |
 
 挂起点集合是现成的：`EmissionOrder.suspend_points`。环判定**不能**复用上游设施：
-`Air.Liveness` 把每个 z tag 当 `unreachable`，而本 pass 在每个 `z_yield` 与 `z_call` 处**切开**
-控制流（resume 从 pc dispatch 重入），两者是相反建模；`src/codegen.zig` 的 `wantsLiveness`
-因此对带 z tag 的 body 直接跳过上游 liveness。本 pass 的 AIR 又没有 `label`/`br` 循环结构
-（全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的支配树，图与环判定都得自建。
-`BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随旧形参判据退役；
-现行环判定由 `SuspensionGraph.hasCycleWithinDrive` / `driveRootsAtOrBefore` 在发射图上回答。
+`Air.Liveness` 把每个 z tag 当 `unreachable`，而本 pass 自己建发射序图：segment 与 drive-root 查询
+把 `z_yield`／`z_call` 当挂起点，结构环查询 `inCycle` 则展开所有边（两种挂起点的 continuation
+都算边）；`src/codegen.zig` 的 `wantsLiveness` 因此对带 z tag 的 body 直接跳过上游 liveness。
+本 pass 的 AIR 又没有 `label`/`br` 循环结构（全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的
+支配树，图与环判定都得自建。`BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随
+旧形参判据退役；现行环判定由 `SuspensionGraph.inCycle`（结构 CFG 环）／`driveRootsAtOrBefore`
+（drive 入口）在发射图上回答。
 
 ### 3.4 落地后的五条修正（实现期量出来的，不是设计期的猜测）
 

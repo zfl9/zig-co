@@ -385,8 +385,10 @@ anchor。
 
 改这条规则时同步：
 
-- `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `SuspensionGraph.build` 按 tag 填；新增
-  caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
+- `SuspensionGraph.inCycle`：结构 CFG 环查询，展开所有边（`@yield` 与 `zcall` 的 continuation 都算）；
+  drive 频率与跨挂起安全由 `driveRootsAtOrBefore`／`anchorReachesInSegment` 另行证明。`is_yield` 由
+  `SuspensionGraph.build` 按 tag 填，只服务 drive-root 证明；新增 caller suspend point 时确认它是否是
+  硬 drive 边界（`@yield` 是、`zcall` 否）以及续点是否进 `resume_of`。
 - `SuspensionGraph.driveRootsAtOrBefore`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。它回答“每个能到达该节点的 drive
   入口都站在它之前吗”：多个根只要都符合即可，`zcall` 续点同时从发起它的 entry 可达，按根数判定会
@@ -399,7 +401,7 @@ anchor。
   1. 按发射序排序 reader（`UsersIndex` 给的是指令序，不是发射序），走 `groupByBody`
      （`anchorDominatesReader` + `anchorReachesInSegment`；同一 body 的最早 reader 是基本情形，
      ancestor body 的 anchor 覆盖子 body）；
-  2. 对每个 anchor 在环内的组调 `preheaderFor`：`chosen` 把锚点换成容器；`refused` 且
+  2. 对每个 anchor 在结构环上的组调 `preheaderFor`：`chosen` 把锚点换成容器；`refused` 且
      `availability.at_entry` 时把组员并入一条 **entry** load，并把其余所有组（包括已经取到
      容器 preheader 的）一并并入：entry load 在 entry dispatch 之前、每个 drive 都执行，
      `at_entry` 的证明就是“读到它的 reader 都已在槽里看到本 drive 的值”；`ineligible` 或来源
@@ -409,10 +411,10 @@ anchor。
      `groupsReadTwice`（互斥两臂、join 不读的形状保持各一条）；
   5. `installGroupedLoads` 每非 absorbed 组一条 load；entry 组 append 到 `emitted_body`，
      指令锚点走 `loads_before.add`。
-- `SlotLoads.readerRepeatsWithinDrive`：对组的 anchor 提问，不对每个 reader 提问。anchor 在环外的
-  组已经每 drive 至多执行一次，它覆盖的环内 reader 不需要 preheader；只有 anchor 在环内的组才有
-  频率可换。`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`；缺 body、属主链断/环都是内部
-  不变量（`abortCompilation`）。
+- `SlotLoads.readerInCycle`：对组的 anchor 提问，不对每个 reader 提问。anchor 不在结构环上的
+  组已经每 drive 至多执行一次，它覆盖的环内 reader 不需要 preheader；只有 anchor 在结构环上的组
+  才有频率可换，且仍须过 `preheaderFor` 的容器、写点、drive-root 与同段证明。`cycleContainer`
+  取最外层 `.loop`／`.loop_switch_br`；缺 body、属主链断/环都是内部不变量（`abortCompilation`）。
 - `SuspensionGraph` 的 `fillCutRows` 与 `closeResumeReachable` 都从挂起点的**全部 successor** 播种，
   不只 `resume_of`。这是 cleanup 普通化的关键：cancel arm 是远侧边，值在站点前定义、cleanup 内读取
   时必须判 crossing，否则 spill slot pointer 会在 resume 路径上不支配。`resume_of`、`is_continuation`
@@ -443,8 +445,9 @@ anchor。
 
 跨挂起值的帧槽 load 不归帧版式管，它按 **reader 的执行位置**分组：一个 anchor 覆盖它支配的 reader
 （同一 body 的最早 reader 是基本情形；`block`/`inline` body 的 reader 在块内没有先于它的、回到
-该容器的 branch 时也覆盖父 body；祖先 body 的 reader 覆盖其子 body 的 reader），drive 内重复且共享环容器的组改用容器
-preheader，证明不出来的组退回每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
+该容器的 branch 时也覆盖父 body；祖先 body 的 reader 覆盖其子 body 的 reader），结构环上且共享
+环容器并通过 drive-root／同段证明的组改用容器 preheader，证明不出来的组退回每 reader 一条
+（参数源在 preheader 被拒时走 entry fallback）。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
 `resume_value`（`BodyPrologue.serveGroupedYieldReads` 与 `serveDirectYieldReads`）与 `call_result`
 （`BodyPrologue.serveCallResultReads`）；`value_container` 走同一套分组，写模型是投递集合，
 `.stack` 与 `.frame` 两个挡位共用判据（见下）；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
@@ -505,7 +508,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   环体不执行时的取舍同类。**这不是指令级支配分析**：候选由 body tree／`resume_of` 指名，问题仍由
   现有的 body 级查询回答，`closed-issues.md` 拒绝的“为所有指令建 dominator 树”没有做，也不需要。
 - `SlotLoads.preheaderFor`：这几条证明同时在手才允许把组锚点换成容器——每个组员
-  `hasCycleWithinDrive`（cleanup 内的环同样是环）、所有组员
+  `inCycle`（结构环；cleanup 内的环同样是环，跨挂起的环由下面的 root／同段证明拒绝）、所有组员
   `cycleContainer` 相同（最外层环）、写点在容器指令之前（`SlotWrite.at` 的 node <
   `container_node`；`before_body` 直接通过；多投递容器的 `valueContainerReaches` 要求容器支配
   容器指令、投递都在它之前且锚点不在容器 body 内，容器体内的 def 因此被拒）、
@@ -533,7 +536,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   （`BodyPrologue.serveDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
   payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的
-  block/父体 reader 都算）、drive 内重复的组取环容器 preheader（`cycle_container`）、没有覆盖锚点时每
+  block/父体 reader 都算）、通过 preheader 证明的环组取环容器 preheader（`cycle_container`）、没有覆盖锚点时每
   reader 一条（`def_reader`）。
   `write = .at(inst)` 的位置是 `@yield`：yield 结束循环体时容器指令早于 yield，preheader 因此被拒
   （payload 每次 dispatch 重写，环外的 load 会读到上一次的值），这一形状的 per-reader 是强制的。单独的段入口
@@ -564,8 +567,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   容器自己的 body 里（在容器体内时容器已跑但还没有投递）。投递表是过近似（`br` 的操作数由 call／yield
   交付时，store 在 callee／driver 那边），所以位置测试只会多拒绝、不会读到旧值。
   因此 `serveSlotReads` 直接把 reader 交给共享的 `groupReaders`，锚点集合是：
-  同 body／跨单入口 body 的 `groupByBody` 锚点（`body_first`／`def_reader`）、drive 内重复组的环容器
-  preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`）。cleanup reader 也走这
+  同 body／跨单入口 body 的 `groupByBody` 锚点（`body_first`／`def_reader`）、通过 preheader 证明的
+  环组的环容器 preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`）。cleanup reader 也走这
   几条；站点之前的 anchor 由 `anchorReachesInSegment` 判 crossing，不进入同一组。分支锚点仍要求
   `groupsReadTwice`：互斥两臂、join 不读的形状保持两臂各一条。
   拒绝形状：容器定义在环体内（投递在 preheader 之后，`valueContainerReaches` 的位置测试失败，组留在
@@ -604,8 +607,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   pin 是 `.stack`；证据不足一律退回 per-load。
 - `alloc` 的 preheader 提升（`BodyPrologue.allocPreheaderShape`）：循环体不是单入口，
   `anchorDominatesReader` 无法让循环外的 store 支配循环内的首 load，因此这条形状先问 preheader。
-  准入要求所有 load 共享同一个 `cycleContainer`、每个 load `hasCycleWithinDrive`（环内有挂起点
-  时 drive 可从环内续点进入并跳过 preheader）、所有到达容器的 drive root 在容器处或更早
+  准入要求所有 load 共享同一个 `cycleContainer`、每个 load `inCycle`（结构环；跨挂起的环由下面的
+  root／同段证明拒绝）、所有到达容器的 drive root 在容器处或更早
   （`driveRootsAtOrBefore`）、store 支配容器且与容器同段、容器到每条 load 同段，并复用上面的
   区间写检查。通过后把**存活的首 load 本身**登记进 `LoadsBefore`（容器指令之前发射），再把它的
   节点加入 `alloc_forwarded_loads`（原地跳过）；后 load 的 use 改到首 load，同样记入

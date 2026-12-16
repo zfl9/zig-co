@@ -46,8 +46,8 @@ const log = FailureChannel.log;
 ///
 /// Entry points by domain:
 ///
-/// * node-domain queries (`u32` ids into `EmissionOrder.order`): `hasCycleWithinDrive`,
-///   `driveRootsAtOrBefore`, `resumeOf`, `isSuspendPoint`.
+/// * node-domain queries (`u32` ids into `EmissionOrder.order`): structural CFG membership
+///   `inCycle`, then the suspension-aware `driveRootsAtOrBefore`, `resumeOf`, `isSuspendPoint`.
 /// * inst-domain queries (`Air.Inst.Index` plus the `InstTable` that maps it to a node):
 ///   `crossesSuspend`, `isSameSegment`, `anchorReachesInSegment`,
 ///   `anchorReachesInSegmentDelivered`, `resumeSaveReachesReader`. The table is required because a
@@ -90,9 +90,11 @@ resume_of: []u32 = &.{},
 suspend_bit: []u32 = &.{},
 /// Suspend node per bit; the seed of `can_reach_suspend`, `resume_reachable` and `cut_rows`.
 suspend_nodes: []u32 = &.{},
-/// Whether a node is a `@yield`. Its out-edge goes to the continuation, which belongs to the next
-/// drive, so the same-drive cycle query does not expand it. A `zcall` out-edge stays: a child that
-/// finishes synchronously continues in the caller's drive.
+/// Whether a node is a `@yield`. A yield always ends its drive, so a resumed drive enters at the
+/// continuation and must not traverse the yield edge backwards in the drive-root proof. A `zcall`
+/// keeps its edge traversable there because a child that finishes synchronously continues in the
+/// caller's drive; its continuation is still a drive root for the yield case. Structural cycle
+/// membership expands both kinds.
 is_yield: []bool = &.{},
 /// Whether a node is the continuation of some suspend point. Drive-entry roots are the entry body's
 /// first node plus every continuation.
@@ -315,25 +317,18 @@ fn nextQueryStamp(self: *SuspensionGraph) u32 {
     return self.query_generation;
 }
 
-/// Whether one drive can execute `node` again without first suspending. A `@yield` cuts the
-/// search at its out-edge; a `zcall` does not, because a child that finishes synchronously
-/// continues in the caller's drive. The reader is the original instruction, not the load the
-/// redirect inserts: that load has no graph node and runs exactly when its reader does.
+/// Whether the emission control-flow graph has a cycle through `node`: a non-empty path from
+/// `node` back to it. This is a structural query over the emitted CFG; it deliberately expands
+/// every edge, including the continuation edge of `@yield` and `zcall`, so a loop whose back edge
+/// crosses a suspension still reports true. The reader is the original instruction, not the load
+/// the redirect inserts: that load has no graph node and runs exactly when its reader does.
 ///
-/// A node that *is* a `@yield` answers `false` without searching: the next execution of that node
-/// begins in the drive its own suspension created, so reaching it again costs a suspension by
-/// definition. Seeding the search there would walk forward from the continuation and report a cycle
-/// out of a loop that surrounds both -- a cycle no single drive can execute.
-///
-/// The `zcall` answer stays conservative on purpose: it keeps the edge even for a callee whose every
-/// path yields, because proving that needs a summary of the callee's body -- a cross-function
-/// analysis this pass does not do. Such a loop is reported as repeating within one drive, and a read
-/// behind the call then falls back to the entry load: the preheader proof refuses it, because a
-/// drive that resumes at the continuation enters inside the loop. A summary would cut the edge, make
-/// the read an ordinary one, and place a load at it; the difference is a load on the drives that
-/// never reach this loop, never correctness.
-pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
-    if (self.is_yield[node]) return false;
+/// Drive frequency is not decided here. A group whose anchor lies on a cycle is only a candidate
+/// for `preheaderFor`; that proof separately rejects a container whose preheader a resume drive
+/// skips (`driveRootsAtOrBefore`) or whose member path crosses a suspension
+/// (`anchorReachesInSegment`). The parameter source turns the refusal into its entry load, while
+/// other sources keep their reader anchors. A node outside every cycle answers false.
+pub fn inCycle(self: *SuspensionGraph, node: u32) bool {
     const stamp = self.nextQueryStamp();
     var len: usize = 0;
     for (self.successors(node)) |successor| {
@@ -346,7 +341,6 @@ pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
     while (len > 0) {
         len -= 1;
         const current = self.query_stack[len];
-        if (self.is_yield[current]) continue;
         for (self.successors(current)) |successor| {
             if (successor == node) return true;
             if (self.query_seen[successor] == stamp) continue;
@@ -364,7 +358,8 @@ pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
 /// cycle, whose drive enters after the load and would reach a reader without running it. A node no
 /// drive entry reaches answers `false`, and so does a `@yield`: a resumed drive enters at the
 /// yield's continuation, so no root before the yield would have run on a path that reaches it again.
-/// `hasCycleWithinDrive` refuses that node too, and the two questions must not disagree about it.
+/// `inCycle` answers structural cycle membership independently and still places a yield node on a
+/// loop's cycle; the two questions answer different properties.
 ///
 /// Several roots are fine as long as each one measures up. A `zcall` continuation is also reachable
 /// from the entry that dispatched the call, and refusing that pair would drop the preheader for
@@ -1896,7 +1891,7 @@ test "a loop keeps a suspend-point read out of its own segment" {
     ));
 }
 
-test "the same-drive cycle cuts at a yield and keeps a zcall" {
+test "structural cycle membership ignores suspend kind" {
     const gpa = std.testing.allocator;
     // 0 -> 1 -> 2 -> 0, with 3 outside the cycle.
     const edges = [_]u32{ 1, 2, 0 };
@@ -1904,30 +1899,30 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
     {
         var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{});
         defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(1));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(3));
+        try std.testing.expect(fixture.graph.inCycle(0));
+        try std.testing.expect(fixture.graph.inCycle(1));
+        try std.testing.expect(fixture.graph.inCycle(2));
+        try std.testing.expect(!fixture.graph.inCycle(3));
     }
-    // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
-    // reaches 0 again within one drive.
+    // A yield on the cycle keeps its continuation edge in the structural query: the node still
+    // lies on the cycle even though a resumed drive starts at its continuation.
     {
         var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2, .is_yield = true },
         });
         defer fixture.deinit(gpa);
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(2));
+        try std.testing.expect(fixture.graph.inCycle(0));
+        try std.testing.expect(fixture.graph.inCycle(1));
+        try std.testing.expect(fixture.graph.inCycle(2));
     }
-    // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
+    // A `zcall` at the same node answers the same structural question.
     {
         var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2 },
         });
         defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
+        try std.testing.expect(fixture.graph.inCycle(0));
+        try std.testing.expect(fixture.graph.inCycle(2));
     }
 }
 
@@ -2008,9 +2003,9 @@ test "a yield node has no drive root of its own" {
     try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 1));
     // The continuation is the root of everything after it, which is what the caller places against.
     try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 2));
-    // The same node answers "no same-drive cycle", which is what routes a yield reader to the
-    // prologue; the two queries agree instead of one of them claiming a root the other denies.
-    try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));
+    // The linear node is on no cycle either; its refusal as an anchor comes from the drive-root
+    // query, not from structural cycle membership.
+    try std.testing.expect(!fixture.graph.inCycle(1));
 }
 
 test "a suspend point without a continuation answers unknown for its own value" {

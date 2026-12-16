@@ -356,9 +356,9 @@ const ZeroWidthOrigin = enum {
 /// source's entry fallback, the reported reason, and the installation:
 ///
 ///   1. group the readers by the anchor that dominates them without a suspension;
-///   2. promote a group whose anchor repeats inside one drive to its container's preheader, or,
-///      when that proof fails and the source is available at entry, lay one entry load and move
-///      every group into it;
+///   2. promote a group whose anchor lies on an emission-CFG cycle to its container's preheader,
+///      or, when that proof fails and the source is available at entry, lay one entry load and
+///      move every group into it;
 ///   3. merge every group whose final anchor covers it into that anchor's group, which is how a
 ///      preheader the promotion chose serves a group behind it;
 ///   4. merge the groups a conditional branch or a delivery point covers into one load at that
@@ -412,9 +412,9 @@ fn runGroupPipeline(
     var entry_reason: ?PreheaderVerdict = null;
     for (groups.groups.items) |*group| {
         const anchor = group.anchor.instOrNull() orelse continue;
-        // The anchor is one of the members, so an anchor that does not repeat is already an
+        // The anchor is one of the members, so an anchor off every CFG cycle is already an
         // `ineligible` answer; the precheck keeps the common case off the per-member walk.
-        if (!self.readerRepeatsWithinDrive(anchor)) continue;
+        if (!self.readerInCycle(anchor)) continue;
         switch (try self.preheaderFor(group, write, entry_root)) {
             .chosen => |container| {
                 group.anchor = .{ .inst = container };
@@ -489,16 +489,17 @@ pub fn insertSlotLoads(
     return .{ .load = load, .reason = reason };
 }
 
-/// Whether one drive can execute this reader more than once. The graph answers the loop question
-/// on emission edges: a `@yield` cuts the back edge, a `zcall` does not, and a loop inside any child
-/// body is a cycle like any other. The reader came from `UsersIndex`, so its node exists; a miss is
-/// an internal invariant break.
-fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
+/// Whether the emission control-flow graph has a cycle through this reader: structural loop
+/// membership. Every continuation edge, `@yield` and `zcall` alike, remains in the structural
+/// graph; whether a drive can repeat the reader or a preheader can serve its group is proved
+/// separately by `preheaderFor`, `driveRootsAtOrBefore`, and `anchorReachesInSegment`. The reader
+/// came from `UsersIndex`, so its node exists; a miss is an internal invariant break.
+fn readerInCycle(self: SlotLoads, user: Air.Inst.Index) bool {
     const node = self.emission_order.pos_of.get(user) orelse
         abortCompilation("a reader is not in the emission order: inst={d}", .{
             @intFromEnum(user),
         });
-    return self.graph.hasCycleWithinDrive(node);
+    return self.graph.inCycle(node);
 }
 
 /// Split one definition's crossing readers into the groups their loads serve: one group per anchor
@@ -513,8 +514,9 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// resumes at a continuation enters after the earlier anchor, so the group's load would not have
 /// run on that reader's path. The details are `anchorDominatesReader` and `groupByBody`.
 ///
-/// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
-/// container they share, which is the only step that changes how often the load runs. The moved
+/// A group whose members all lie on a CFG cycle is then offered to the preheader of the cycle
+/// container they share; the suspension proofs still decide admissibility, and a refused parameter
+/// group falls back to the entry load. The moved
 /// anchor can cover another group the reader anchors could not -- two sequential loops are the
 /// shape -- so the last step merges what the final anchors cover (`mergeForwardGroups`). Two more
 /// merges follow it: a conditional branch that covers the groups its arms split apart
@@ -1020,14 +1022,14 @@ fn preheaderAdmissible(
 }
 
 /// The cycle container whose preheader can carry one group's load, or `ineligible` when the group
-/// cannot prove it. Every member has to repeat inside one drive and share one container, and the
+/// cannot prove it. Every member has to lie on a CFG cycle and share one container, and the
 /// container's preheader has to be behind the write point. The two positional proofs the members
 /// have to pass are `preheaderAdmissible`; what this function adds is the part that belongs to the
-/// group and to the write rather than to one reader: one container for every member, one
-/// repetition inside the drive, and a write point that runs before the preheader.
+/// group and to the write rather than to one reader: one container for every member, structural
+/// cycle membership, and a write point that runs before the preheader.
 ///
 /// `refused` names an admissibility proof that failed; it is the reason an entry fallback reports.
-/// `ineligible` covers the answers no fallback depends on: a member that does not repeat, two
+/// `ineligible` covers the answers no fallback depends on: a member off every CFG cycle, two
 /// containers, a write point at or after the container, or a delivery set whose container does not
 /// reach the preheader.
 ///
@@ -1040,7 +1042,7 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
     for (group.members.items) |member| {
         const node = pos_of.get(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
-        if (!self.graph.hasCycleWithinDrive(node)) return .ineligible;
+        if (!self.graph.inCycle(node)) return .ineligible;
         const found = self.emission_order.cycleContainer(member);
         if (cycle_container) |known| {
             if (known != found) return .ineligible;

@@ -9,6 +9,9 @@
 > HEAD 相对 `2026-12-15` 复测只多提交了文档，源码与其指纹 `d32025f6` 相同，因此语料级读数与该档一致；
 > 本文补的是**同一台 i5-12400 机器**上与 2026-11-05 水线（指纹 `1853d5ab`）的直接对比。
 >
+> **修复后补记**：`3710c61b` 修复了 §3.1.1 记录的 ReleaseFast 退化（`inCycle` 改为结构环查询），
+> 复测见 §3.1.2；§1–§5 其余读数仍属下面的 `d32025f6` 水线。
+>
 > **环境**：与 2026-12-15 档不同的这台 **i5-12400 ＋ Arch（VMware 虚拟机）**，Linux 7.1.5-arch1-2，
 > 12 逻辑 CPU，约 11 GiB 内存。2026-10-28 文档的墙钟与 RSS 读数就是在这台机器上 2026-11-05 测的，
 > 所以 §3–§5 的墙钟读数可以直接跨水线比较；2026-12-15 复测在 i7-12700H ＋ WSL2 上，墙钟不可跨机比较。
@@ -100,9 +103,10 @@ ReleaseSafe 与 Debug 的 z 都没有同等退化。旧档 ReleaseFast/ReleaseSa
 
 `f03d70f8` → `4af0ce24` 这一步把 ReleaseFast z 从 **1.283 升到 1.903 ns（约 +48%）**，同批 native
 对照反而 1.794→1.785 ns 不变；后续提交把读数拉回约 1.61 ns，但仍比旧水线高约 25%。这一步的
-代码改动是 `4af0ce24` 用同 drive 的 CFG 环（`SuspensionGraph.cycleWithinDrive`）替换旧的词法
-`readerInLoop`：`@yield` 切断了 drive 内出边（continuation 属于下一次 drive），于是 `bench-resume`
-`while` 条件里读的 `rounds` 不再被判为“同一 drive 内重复”，load 从 worker 入口迁到 reader 块。
+代码改动是 `4af0ce24` 用同 drive 的 CFG 环判定替换旧的词法 `readerInLoop`（该函数现名
+`SuspensionGraph.inCycle`，本次修复改为纯结构环）：当时的实现还在 DFS 里对 `@yield` 切断
+出边（continuation 属于下一次 drive），于是 `bench-resume` 的 `while` 条件里读的 `rounds` 不再
+被判为“同一 drive 内重复”，load 从 worker 入口迁到 reader 块。
 
 两条水线的优化后 IR 与机器码直接对上：
 
@@ -121,9 +125,33 @@ ReleaseSafe 与 Debug 的 z 都没有同等退化。旧档 ReleaseFast/ReleaseSa
 补充观察：用 `-fstrip` 编译当前探针时，热循环和 worker 的机器码与不剥离版本逐字节相同，只是
 代码地址不同，而读数从约 1.6 ns 变成约 1.9 ns；这说明该微基准对代码布局／分支预测别名高度敏感，
 +25% 不是单纯多两条指令的线性成本，而是 `4af0ce24` 的 load 位置改变触发了 LLVM 块落位（热路径
-不再尾复制落空）后表现出来的固定成本。后续修复方向是让“每个 drive 都必经的 reader”仍走 prologue
-load（或让合并块不在热路径前插入额外跳转），同时保留对有条件跳过 reader 的 drive 的节省；修复时需
-同步 `param-load` 门钉住的放置结果并重跑 `bench-resume` 与 `param-load` 门。
+不再尾复制落空）后表现出来的固定成本。
+
+#### 3.1.2 修复后复测（新水线 `3710c61b`）
+
+修复把 `SuspensionGraph.inCycle` 改为纯结构 CFG 环判定：移除 `@yield` 切边与 yield 节点的提前
+返回，`@yield` 与 `zcall` 的 continuation 边都参与环判定；是否
+同一 drive 能重复及能否挂 preheader 仍由 `driveRootsAtOrBefore` 与 `anchorReachesInSegment` 约束。
+结构环上的参数组进入 `preheaderFor` 后被挂起证明拒绝，`at_entry` 触发 entry fallback；`is_yield`
+仅保留给 `driveRootsAtOrBefore` 的硬 drive 边界。API 未迁往 `EmissionOrder`，因为发射序 CFG 边
+（`offsets`/`succ`/`pred`）仍由 `SuspensionGraph.build` 单独拥有。
+
+新水线 stage3 `0.15.2+co.3710c61bf16fff5386a9dcfea495716119dc3ea47a1b3829f6d95f3e285da12b` 上
+三轮 `./work/run-coroutine-cost.sh bench-resume`：
+
+| 构建 | 修复后 z（ps/resume） | native（ps/resume） | 修复前 d320 |
+|---|---:|---:|---:|
+| ReleaseFast | **1,342–1,355**（三轮 1,342 / 1,342 / 1,355） | 1,699–1,712 | 1,614–1,648 |
+| ReleaseSafe | **1,282–1,294** | 1,020–1,024 | 1,276–1,287 |
+| Debug | 7,467–7,513 | 2,362–2,555 | 6,637（旧水线 7,461） |
+
+ReleaseFast z 回到 1.3 ns 量级，相对修复前约 −17%，native 对照持平，较旧水线 1.299 仍高约 3%–4%
+（该微基准对布局敏感，旧同批为 1.278）；ReleaseSafe 维持约 1.28 ns 不退化；Debug 回到旧水线
+7.46 ns 附近，比 d320 读数高约 13%，是本次策略取舍的代价。新增
+`tests/zfn-param-yield-condition.zig` 后语料矩阵 **834/834 PASS**；`run-reject` **150/150 REJECT**、
+`run-unit` **159/159 PASS**、`gates.sh` **pass=65 red=0 skip=0** 全绿。`param-load` 门同步把
+`zfn-param-yield-tail` 与 `zfn-param-switch-dispatch-after-yield` 的 pin 从 reader 改为
+`entry-anchor`，并新增 yield 循环条件形参的 entry pin。
 
 ### 3.2 `bench-late-param`
 

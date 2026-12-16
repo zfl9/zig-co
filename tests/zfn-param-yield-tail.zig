@@ -1,5 +1,5 @@
-// A parameter read in a loop whose every iteration ends in a yield: the yield cuts the same-drive
-// cycle, so the reader executes once per drive and carries its own load.
+// A parameter read in a loop whose every iteration ends in a yield: the loop is a structural CFG
+// cycle, so the parameter takes the entry fallback after the preheader refuses the suspended path.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
