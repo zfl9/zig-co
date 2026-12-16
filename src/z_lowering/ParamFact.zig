@@ -81,11 +81,11 @@ pub fn init(
             fact.passing_modes[decl_idx] = .none;
             continue;
         }
-        if (arg_cursor >= user_param_insts.len) {
-            alwaysAssert(false, "zfn body {d} has fewer .arg instructions than multi-valued parameters", .{
-                @intFromEnum(func_index),
-            });
-        }
+        alwaysAssert(
+            arg_cursor < user_param_insts.len,
+            "zfn body {d} has fewer .arg instructions than multi-valued parameters: arg_cursor={d} args={d}",
+            .{ @intFromEnum(func_index), arg_cursor, user_param_insts.len },
+        );
         const arg_inst = user_param_insts[arg_cursor];
         const crossing = argCrossesSuspend(sema, emission_order, graph, arg_inst);
         const passing_mode: ZFnParamFact.PassingMode = if (crossing) .frame else .stack;
