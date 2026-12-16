@@ -108,7 +108,7 @@ zfn name(params) T { body }
 // 声明钩子：只认下面列出的固定名字（Result/ResumeArg/init/on_finish），
 // 可带任意运行时载荷字段；其余声明不是 z 方言钩子。
 // 结构体本体作为运行时载荷内联进 @Task()。
-// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`，现位于 `src/z_lowering/TaskHead.zig`）。
+// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskAbi.Head.resolve`，现位于 `src/z_lowering/TaskAbi.zig`）。
 pub const ZContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
@@ -182,7 +182,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   假设任何字段偏移；③ `state` 内变体索引是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
 - **变体按“执行态 → 稳定态”排列**：`*-ing`（`spawning`/`resuming`）是同步 drive 内的瞬态，
   `*-ed`（`yielded`/`done`/`canceled`）是驱动侧可观察的稳定态；声明顺序就是 tag 顺序，pass 的
-  `TaskStateIndex` 逐名校验它
+  `TaskAbi.StateIndex` 逐名校验它
 - **字段对照表**（索引/类型/写者；物理偏移见上条 ②）：
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
@@ -828,7 +828,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
 **分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`publishedTaskType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`TaskAbi.publishedType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
 ---
 

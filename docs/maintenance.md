@@ -31,7 +31,7 @@
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`Delivery.zig`（投递 place 代数）、`PlanTables.zig`（计划表与 store 投递准入）、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
-`OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
+`OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskAbi.zig`（task ABI 与尺寸测量）、`ZFnAbi.zig`（zfn ABI 常量与基类型派生）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。以 struct 为主角的文件把文件根当作该类型：
 顶层写 `const Foo = @This();`（不写 `pub`），字段与 decl 直接写在文件根，`InstView.zig`／`SlotLayout.zig` 即此形状。
@@ -50,6 +50,7 @@
 读侧是 `SuspensionGraph.zig`（`pos_of` 的节点位置）、`EmittedBody.zig`（提交门的定义可见性）、`Operands.zig`
 （`DefinitionVisibility`）与 `SlotLoads.zig`；读侧只查不建表，所以不因这一步获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
+`ZFnAbi.zig` 是叶（只向 `TypeFacts.zig` 与上游类型取值），`TaskAbi.zig` 依赖 `ZFnAbi.zig`（`entry` 字段签名校验与隐藏参数类型共用 `ZFnAbi` 的定义）：`PlanTables.zig`／`EmittedBody.zig` 只取 `TaskAbi`，`BodyPipeline.zig`／`CallSite.zig`／`ParamFact.zig` 只取 `ZFnAbi`；`BodyPrologue.zig`／`Emitter.zig`／`TaskDrive.zig`／`TaskSpawn.zig` 两者都取。
 
 读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
 归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`

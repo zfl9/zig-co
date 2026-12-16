@@ -254,7 +254,7 @@ label: zfor (operand) |capture| { ... }
 `@spawn`／`@resume`／`@cancel`／`zcall` 同形。
 
 **取消。** `next` 内部被取消时，callee 在 `canceling` 下清理并返回；`.z_call` 的 done 路先查
-`TaskHead.canceling`，命中就跳 cleanup／done，**不执行续点**。因此 `zfor` 站点不会把未投递的 `?T`
+`TaskAbi.Layout.canceling`，命中就跳 cleanup／done，**不执行续点**。因此 `zfor` 站点不会把未投递的 `?T`
 写进载荷槽、不进入循环体、不执行 `else`、不再调用 `next`；站点自己的取消清理（循环头处仍存活的
 plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与显式 `zcall` 一致。
 

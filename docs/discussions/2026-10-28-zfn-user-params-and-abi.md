@@ -224,7 +224,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
   `z-spec.md` §4.1）。
 - 三条调用路径同一形状：`@spawn` 首次驱动直调 `head.entry_val_inst`；`@resume` / `@cancel`
   经 `task.entry` 字段间接调用；`zcall` 子调用把 callee bitcast 到 entry 类型后直调。
-  `TaskHead.resolve` 按名解析 `entry` 字段，并证明其参数恰好是
+  `TaskAbi.Head.resolve` 按名解析 `entry` 字段，并证明其参数恰好是
   `(*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque)`；返回类型与已发布的 `DriveStatus` 比对。
   spawn 用 bitcast 写入该字段，所以“任意函数指针都能塞进去”不会破坏这个形状。
 - `Task.entry` 的源码类型恒为四参，反射面也只看见四参；开启 error tracing 时机器原型在最前面
@@ -271,7 +271,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
-| entry 类型 | `TaskHead.resolve` |
+| entry 类型 | `TaskAbi.Head.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs`（按 `ZHiddenParam` 角色：前三区间与总存在的 `StackParams` tuple，无 stack 参数时为空 tuple） |
 
 IR 形状核对（`-OReleaseFast` 默认没有 error trace；Debug 会多一个前导 trace 指针）：

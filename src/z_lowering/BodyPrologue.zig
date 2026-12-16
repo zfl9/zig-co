@@ -23,14 +23,14 @@ const SpliceTables = @import("./SpliceTables.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
-const ParamInsts = TaskHead.ParamInsts;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -84,7 +84,7 @@ layout: *const SlotLayout,
 spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
-param_insts: ParamInsts,
+param_insts: ZFnAbi.ParamInsts,
 param_fact: *const ParamFact,
 frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
@@ -982,7 +982,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             // The access pointer was issued only when some yield reads straight from the payload;
             // this branch is that set, so a null here is `payloadStatePointer` disagreeing with
             // `yield_direct` rather than a yield without a value.
-            const payload_ptr = try TaskHead.emitResumingPayloadPtr(
+            const payload_ptr = try TaskAbi.emitResumingPayloadPtr(
                 self.writer,
                 requirePresent(
                     direct_state_ptr,
@@ -1162,7 +1162,7 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
         "a yield payload read without a task type",
         .{},
     );
-    const access = try TaskHead.emitStateAccess(
+    const access = try TaskAbi.emitStateAccess(
         self.pt,
         self.writer,
         task_ty,

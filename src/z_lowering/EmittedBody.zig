@@ -18,12 +18,11 @@ const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const DefinitionVisibility = Operands.DefinitionVisibility;
 const Failure = FailureChannel.Failure;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
-const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -960,7 +959,7 @@ pub fn assertHiddenRegionsStayTyped(
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
     const view = AirView.of(sema);
-    const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskHeadLayout.state, zcu) else null;
+    const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskAbi.Layout.state, zcu) else null;
     for (body) |inst| {
         const tag = AirView.tagOf(sema, inst);
         const dest: Air.Inst.Ref = switch (tag) {

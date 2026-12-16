@@ -76,8 +76,8 @@ pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeAr
         /// the type `@yield()` returns.
         pub const ResumeArg = ResumeArgType;
 
-        // `TaskHead.resolve` in src/z_lowering/TaskHead.zig checks these reserved field
-        // names, order and types against `TaskHeadLayout` and the AIR the pass writes;
+        // `TaskAbi.Head.resolve` in src/z_lowering/TaskAbi.zig checks these reserved field
+        // names, order and types against `TaskAbi.Layout` and the AIR the pass writes;
         // renaming or reordering a field requires updating that table. Field placement is
         // Zig's: the pass derives the frame offset from `alloc_align` at each drive.
 

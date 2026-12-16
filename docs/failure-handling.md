@@ -318,7 +318,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   进 `shape.spawn`：`frame-too-large` 带分配/帧/上限三个字节数，`alignment-too-large` 带对齐与上限；
   其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
-  `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSite` 枚举给出。
+  `Failure`，所以不属于 `failure:` 家族；subject 由 `TaskAbi.SizeSite` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
   只有不变量真的破了才打。`violation` 是封闭 token：两条独立检查（`dangling-operand`、
   `replace-on-read-only-walker`），加上 `LoweredAirViolation` 的八个 token（七个 `lowered-*` 加

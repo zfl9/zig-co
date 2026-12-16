@@ -7589,10 +7589,10 @@ pub fn getZDriveStatusType(
     const drive_status_ref = (try sema.namespaceLookupVal(block, src, co_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
         return sema.fail(block, src, "std.co.DriveStatus not found", .{});
     const drive_status_ty = try sema.analyzeAsType(block, src, drive_status_ref);
-    // The pass addresses the two drive statuses by variant index (`DriveStatusIndex.yielded` = 0,
-    // `DriveStatusIndex.done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
+    // The pass addresses the two drive statuses by variant index (`ZFnAbi.DriveStatusIndex.yielded` = 0,
+    // `ZFnAbi.DriveStatusIndex.done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
     // where the type is resolved by name, keeps a reorder in std.co from silently swapping the
-    // two returns; the state union gets the same treatment in `TaskHead.resolve`.
+    // two returns; the state union gets the same treatment in `TaskAbi.Head.resolve`.
     if (drive_status_ty.zigTypeTag(zcu) != .@"enum")
         return sema.fail(block, src, "std.co.DriveStatus must be an enum declaring (yielded, done)", .{});
     const drive_status_enum = ip.loadEnumType(drive_status_ty.toIntern());
@@ -8319,7 +8319,7 @@ fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
 /// corrupts the allocation math a driver or a freer recomputes (`alloc_align`, `alloc_size` -- the
 /// frame offset is derived from the alignment and `free` takes the recorded length, so user code
 /// could not supply a valid value anyway). The lookup goes through the field name rather than a
-/// hard-coded index, mirroring how the pass proves the head layout by name (`TaskHead.resolve`),
+/// hard-coded index, mirroring how the pass proves the head layout by name (`TaskAbi.Head.resolve`),
 /// so a reorder in `std.co` cannot silently move the guard.
 fn zReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
     const reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };

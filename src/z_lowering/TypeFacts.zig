@@ -57,7 +57,7 @@ pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
 
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
-/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
+/// trusted from here -- `TaskAbi.Head.resolve` proves the state variants by name and `getZDriveStatusType`
 /// proves the two drive statuses -- so a reorder fails where each type is published, not here.
 pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) std.mem.Allocator.Error!Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());

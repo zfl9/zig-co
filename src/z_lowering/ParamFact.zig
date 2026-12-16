@@ -20,7 +20,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TaskHead = @import("./TaskHead.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ZFnParamFact = Zcu.ZFnParamFact;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -233,12 +233,12 @@ fn declaredUserParamTypes(zcu: *Zcu, func_index: InternPool.Index) []const Inter
     const fn_info = zcu.typeToFunc(fn_ty) orelse
         abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
     const all_params = fn_info.param_types.get(ip);
-    if (all_params.len < TaskHead.z_hidden_param_count) {
+    if (all_params.len < ZFnAbi.z_hidden_param_count) {
         abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI tail", .{
             @intFromEnum(func_index),
         });
     }
-    return all_params[0 .. all_params.len - TaskHead.z_hidden_param_count];
+    return all_params[0 .. all_params.len - ZFnAbi.z_hidden_param_count];
 }
 
 /// Whether any emitted reader of `arg_inst` is separated from it by a suspension. The reader

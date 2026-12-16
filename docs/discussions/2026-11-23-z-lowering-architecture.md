@@ -55,7 +55,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 记录 | `SuspensionGraph` | 记录 | 发射序 CFG ＋ 挂起位集 ＋ 四态分类 |
 | 记录 | `SpillAnalysis` | 记录 ＋ `SpillRecord` | 跨挂起寄存器值集合 |
 | 布局 | `FrameLayout` | 叶子 | 帧版式数据结构与序言发射原语 |
-| 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`TaskHead`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
+| 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`ZFnAbi`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
 | 布局 | `PlanTables` | 记录 ＋ `CallSite`/`Delivery` | 站点、投递策略、投递步骤 |
 | 布局 | `Delivery` | 布局（与 `PlanTables` 双向） | 投递准入（place 编译成步骤） |
 | 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费 |
@@ -69,7 +69,8 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 装配 | `BodyPipeline` | 发射 | 一条 zfn 体的驱动：snapshot ＋ 九相位 |
 | 装配 | `TaskDrive` | 读取 | 两种体共用：`@resume`/`@cancel` 就地展开 |
 | 装配 | `TaskSpawn` | 记录 | 两种体：`@spawn` 展开 |
-| 装配 | `TaskHead` | 叶子 | task ABI 解析与发射原语 |
+| 装配 | `TaskAbi` | `ZFnAbi` | task ABI：head 解析、状态/取消字段原语与终态序列 |
+| 装配 | `ZFnAbi` | 叶子 | zfn ABI：隐藏参数角色/类型、DriveStatus 与擦除类型基 ref 派生 |
 | 装配 | `InstLoc` | 读取 | 指令定位与原位改写 |
 | 装配 | `AirChecks` | 读取 | snapshot ＋ 自检 |
 | 装配 | `Diagnostics` | 读取 | 诊断成文 |
@@ -86,7 +87,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | `AirView` | 24 | 唯一 AIR 读入口。跨 append 的读纪律在这里成文 |
 | `BodyTree` | 11 | 体结构的唯一权威 |
 | `AirWriter`, `TypeFacts` | 10 | append 工厂 / 类型派生 |
-| `EmissionOrder`, `FrameLayout`, `Operands`, `TagSets`, `TaskHead` | 8 | 各自一个概念域 |
+| `EmissionOrder`, `FrameLayout`, `Operands`, `TagSets`, `TaskAbi`／`ZFnAbi`（2026-11-23 读数按拆分前单模块计） | 8 | 各自一个概念域 |
 | `SlotLayout`, `SpillRecord`, `InstTable` | 5 | 布局结果 / spill 记录 / 稠密表 |
 | `Pass`（最外层） | 0 被依赖 | 只有 `PerThread.zig` 一个外部消费者 |
 
@@ -618,13 +619,15 @@ promotion / spill / placement"五行就是这张表。
 - **牵动**：`run-tests.sh spawn`、`perf-baseline.md` §2.13、`FrameSignature` 的重建证明。
 - **第一处**：`expandSpawnOne` 的相位注释——它是 spawn 的全部顺序。
 
-#### `TaskHead.zig`（657 行，16 pub）
-- **职责**：task ABI：`TaskHeadLayout` 常量、`resolve`（解析字段后按**字段名**解析、证明 state 变体序并封闭字段/变体集合）、
-  `abiSizeOrFail`、`BaseRefs`、`emitStateAccess`/`emitResumingPayloadPtr`、
+#### `TaskAbi.zig` / `ZFnAbi.zig`（拆分前单模块于 2026-11-23 水线为 657 行、16 pub）
+- **职责**：`TaskAbi` 拥有 task head ABI：`Head`（解析结果）与 `Head.resolve`（解析字段后按**字段名**解析、证明 state 变体序并封闭字段/变体集合）、
+  `Layout` 常量、`StateIndex`、`SizeSite`／`abiSizeOrFail`、`emitStateAccess`/`emitResumingPayloadPtr`、
   `emitCancelPtr`/`emitCancelAccess`（`Task.canceling` 的指针与 load 的唯一派生处，spawn/drive/zcall guard/终态四处共用）、
-  `emitTerminalSequence`（读 Sema 与 `z_ctx_ty` 一同发布的已验证 `on_finish` nav/指针类型）、`publishedDriveStatusType`。
-- **不做**：spawn 与 drive 的相位；不再自己查 `on_finish` 声明。
-- **第一处**：`resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
+  `emitTerminalSequence`（读 Sema 与 `z_ctx_ty` 一同发布的已验证 `on_finish` nav/指针类型）、`publishedType`。
+  `ZFnAbi` 拥有 zfn ABI：`z_hidden_param_count`／`ZHiddenParam`、`ParamInsts`、`hiddenParamType`、
+  `DriveStatusIndex`／`publishedDriveStatusType`、`BaseRefs`、`nullParamsRef`。
+- **不做**：spawn 与 drive 的相位；不再自己查 `on_finish` 声明；task head 与 zfn ABI 互不越界（`TaskAbi` 只向 `ZFnAbi` 取隐藏参数签名校验）。
+- **第一处**：`TaskAbi.Head.resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
 
 #### `InstLoc.zig`（717 行，9 pub，3 test）
 - **职责**：任意 AIR 指令的定位与写回：`locateBody`/`bodyContaining`/`writeBodyAt`/`spliceAtLoc`、
@@ -705,7 +708,8 @@ promotion / spill / placement"五行就是这张表。
 | `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 七方法 ＋ `AirSnapshot` 事务边界 | 以为 `LoweredTry.lower` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
 | `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
-| `TaskHead.zig` | `resolve`（按字段名、不信声明位置）＋终态钩子的已验证 tuple | 以为它可以读 `@Task()` 的字段索引，或自己再查一次 `on_finish` |
+| `TaskAbi.zig` | `TaskAbi.Head.resolve`（按字段名、不信声明位置）＋终态钩子的已验证 tuple | 以为它可以读 `@Task()` 的字段索引，或自己再查一次 `on_finish` |
+| `ZFnAbi.zig` | `hiddenParamType` 与 `DriveStatus` 端点派生 | 以为隐藏参数类型在各站点各自拼装 |
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
@@ -747,7 +751,7 @@ promotion / spill / placement"五行就是这张表。
   `placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
   四组决策彼此独立，不合并。
 - 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` /
-  `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskHead.resolve` / `expandSpawnOne` /
+  `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskAbi.Head.resolve` / `expandSpawnOne` /
   `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」「`locateNextExpansionRec` /
   `locateInstRec` / `splitBodyParamInsts` 嵌得太深」——已退役：判词、读数与重开判据在
   `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”条目。

@@ -17,7 +17,7 @@
 | `z dialect` | 本 fork 在官方 Zig 之上增加的语言扩展：新关键字、builtin 与配套类型／求值规则（`zfn`／`@spawn`／`@resume`／`@cancel`／`@yield`／`zcall`／`zfor`／`@task`／`@Task` 等）。它描述语言面，不指 lowering pass 或用户态驱动 | `docs/z-spec.md` §1；`src/AstGen.zig` 的 z token 分派 |
 | `z coroutine` | 可自由挂起/恢复的执行模型（挂起点为 `zcall`／`@yield`）：由用户代码驱动、无自有栈的协程。编译器把 `zfn` lowering 为单个机器函数，状态放在显式帧中，恢复点由 pc／`switch` 分派；drive 在驱动者的普通栈上执行，挂起时不保存栈。源形态是 `zfn`，一次 `@spawn` 得到一个 task | `docs/z-spec.md` §1／§4；本表 `lowered zfn`／`frame`／`dispatch`／`z coroutine runtime` 行 |
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。`drive primitive` 是其中 `z_spawn`／`z_resume`／`z_cancel` 的语义子集，按 drive/segment 语义另立词条 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
-| `z coroutine ABI` | 围绕 z coroutine 的完整 ABI 契约：任务头布局与保留字段、`zfn ABI` 的隐藏参数与 `DriveStatus` 返回、`Result`／`ResumeArg` 载荷与终态，以及 root `ZContext` 的按名发现、校验与发布。`std.co` 只承载其中标准库侧的一部分 | `docs/z-spec.md` §1／§5；`Sema.getZTypes`；`TaskHead.resolve`；`lib/std/co.zig` |
+| `z coroutine ABI` | 围绕 z coroutine 的完整 ABI 契约：任务头布局与保留字段、`zfn ABI` 的隐藏参数与 `DriveStatus` 返回、`Result`／`ResumeArg` 载荷与终态，以及 root `ZContext` 的按名发现、校验与发布。`std.co` 只承载其中标准库侧的一部分 | `docs/z-spec.md` §1／§5；`Sema.getZTypes`；`TaskAbi.Head.resolve`；`lib/std/co.zig` |
 | `std.co` | 标准库侧的 ABI 命名空间，承载 z coroutine ABI 的部分实现锚点：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。Sema 从中按名取这些声明，lowering 按 `Task` 的字段名解析任务头并校验布局常量；用户面只经 z primitive 与 `@Task()` 方法访问 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()` 句柄、在 `.done`／`.canceled` 后释放 task。编译器与 std 只提供 ABI 类型、lowered zfn 状态机和 `Task.free`；不创建线程、不调度、不自动释放 | `docs/z-spec.md` §5；`docs/z-guide.md` §6；`Task.free` |
 | `z task handle` | `@Task()` 给出任务头**类型**，`@task()` 只在 zfn 内给出 `*@Task()`。root frame 是 pass 生成的匿名 tuple，源码无法命名完整的 head+frame 类型，因此用户句柄只有这个指向分配基址的指针：`@Task()` 类型每次编译稳定，frame 布局与对齐逐 zfn 变化，释放整块分配所需的长度与对齐存在 head 里。没有值形式或变体，`free`／`from_ctx` 挂在该类型上 | `docs/z-spec.md` §3；`docs/z-guide.md` §3；`tests/task-pointer.zig` |
@@ -44,7 +44,7 @@
 | zfn | 源级函数（关键字）；它是 `z coroutine` 的源形态 | `zirZTask` |
 | lowered zfn | 一个 zfn 经 z lowering 后得到的单一机器函数；使用 zfn ABI 并返回 `DriveStatus` | `lowerFnBody` |
 | lowered body | lowered zfn 的函数体；普通函数被原地展开的 body 不叫此名。代码里分两段称呼：发射器正在拼的平坦序列叫 `emitted_body`，它提交后作为 AIR 表被 pass 自审时叫 `lowered_air` | `lowerFnBody` / `lowered_air` |
-| task | 一次 `@spawn` 的整块分配：task head（`@Task()` 类型）+ 尾随的 root frame；zcall callee 的 child frame 内联在 caller 帧的 `child` 槽，仍是同一个 task。task 之间没有父子关系；`state` 是 root 聚合状态，不是 per-call 状态 | `Task` / `TaskHead.resolve` |
+| task | 一次 `@spawn` 的整块分配：task head（`@Task()` 类型）+ 尾随的 root frame；zcall callee 的 child frame 内联在 caller 帧的 `child` 槽，仍是同一个 task。task 之间没有父子关系；`state` 是 root 聚合状态，不是 per-call 状态 | `Task` / `TaskAbi.Head.resolve` |
 | DriveStatus | 一次 drive 的返回状态（`yielded`/`done`）；zcall 链上每个 callee 各返回自己的值 | `DriveStatus` |
 | UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zfn_user_ret_types_by_nav` / `zUserRetTypeOf` |
 | zfn ABI | lowered zfn 的机器调用约定：隐藏参数尾（task/frame/result/params）与 `DriveStatus` 返回约定；它是 `z coroutine ABI` 中机器调用约定那一面。task 参数是 allocation base/head 指针，整条 zcall 链共用同一个；第四参 `params` 是 `?*const anyopaque`，指向 caller 本次首驱的 `StackParams` tuple（无 stack 参数及 resume/cancel 时为 null） | `z_hidden_param_count` |
@@ -86,7 +86,7 @@
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `EmittedBody.check` |
 | ZContext | 源语声明钩子（root 里声明）：`Result`/`ResumeArg` 类型 + 运行时载荷字段 + 可选 `init`/`on_finish` 钩子；结构体本体内联进 `Task.ctx`，按名发现的完整名单与签名见 `z-spec.md` §1.3.1 | `Sema.getZContract` |
-| 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `TaskHeadLayout.*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
+| 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `TaskAbi.Layout.*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskAbi.Head.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/co.zig` `Task` |
 
 ## 帧 / 值流

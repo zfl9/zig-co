@@ -25,7 +25,7 @@
 ## 1. 结论
 
 1. **所有 zfn 的 lowered 机器签名恒为四参**：`(task, frame, result, params)`。root 与非 root 同形，
-   `TaskHead.entry` 的源码类型同步改为
+   `Task.entry` 的源码类型同步改为
    `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`。
    `params` 是 `?*const anyopaque`；第一至第三参的类型与语义保持不变。
 2. **用户参数按 `ParamFact.init` 分三档**：
@@ -157,7 +157,7 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
   算术改查 `z_hidden_param_count`／`zAbiHiddenStart`，不复制字面量。
 - `lib/std/co.zig` 的 `Task.entry` 类型改为四参：
   `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`。
-- `TaskHead.resolve` 按四参硬校验 `entry` 的参数个数与类型（`*anyopaque`, `*anyopaque`,
+- `TaskAbi.Head.resolve` 按四参硬校验 `entry` 的参数个数与类型（`*anyopaque`, `*anyopaque`,
   `?*anyopaque`, `?*const anyopaque`），失败走 `abortCompilation`；`@Task()` 仍是编译期唯一任务头。
 - `Sema` 的 `zcall`／`@spawn`／`zfor` 逻辑主要消费 `z_hidden_param_count` 与 `zAbiHiddenStart`：
   arity 检查、尾随 undef 填充、`@spawn` spread、`zfor next_args` 自动跟随四参；逐处检查注释与
@@ -167,7 +167,7 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 
 ### 4.2 `ParamInsts`、调用点与 codegen
 
-- `TaskHead.ParamInsts` 增加 `params: Air.Inst.Index`；`splitBodyParamInsts` 按四个隐藏 `.arg` 填
+- `ZFnAbi.ParamInsts` 增加 `params: Air.Inst.Index`；`splitBodyParamInsts` 按四个隐藏 `.arg` 填
   `task`／`frame`／`result`／`params`。body 的 `.arg` 前缀仍是全部多值用户参数（`stack` 与 `frame`
   都在，`none` 不在）；`ParamFact.assertArgSequence` 继续证明 `.arg` 序列就是声明运行期参数去掉单值
   参数后的序列，并核对 `ParamFact` 的条目与 `.arg` 一一对应。
@@ -183,7 +183,7 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
   caller 栈上 tuple，不在这三个区域里。
 - `TaskSpawn` 首驱与 `TaskDrive` 的 drive call 都改为四参调用；`Emitter.emitChildCall` 的擦除
   callee 调用也改为四参。`BaseRefs` 增加 `?*const anyopaque` 的类型与 typed null ref，或由
-  `TaskHead` 提供共享的空参数 ref 构造器，避免在三处各自拼类型。
+  `ZFnAbi` 提供共享的空参数 ref 构造器，避免在三处各自拼类型。
 
 ## 5. 调用侧传参
 
@@ -279,7 +279,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   也不与宿主 zfn 的 zcall 共享槽复用。
 - 无 stack 参数时 `params_arg` 是无条件的 typed null 常量，不建 tuple alloca。
 - 首驱 call 为四参 `(task, root_frame, result, params_arg)`；root frame 与 stack tuple 都在首驱
-  之前写完，四条参数与 `TaskHead.entry` 的类型一致。
+  之前写完，四条参数与 `Task.entry` 的类型一致。
 - `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
   宿主 `BodyPipeline` 把它们并入 `slot_layout.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
   继续只由 `SlotLayout` 的 `appendPreambleSlots` 产生、只归 `AllocStorage` 与 `assertAllocPlacements`
@@ -421,7 +421,7 @@ merge_label:                         // 非空时；空 tuple 不需要
    - **此时所有参数仍按 `frame` 发射**，功能零变化；`frame.params` 与现有 `param-load` 读数不变。
      这是普查读数与回退点；跑 Debug 全量或受影响关键词，确认零行为变化。
 2. **统一四参 ABI 管道（`params` 恒传 null）**：
-   - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskHead.resolve`
+   - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskAbi.Head.resolve`
      四参校验、`ParamInsts.params`、`splitBodyParamInsts`、Sema arity／undef／spread 检查。
    - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（前三区间按 task/frame/result，`params` 按 `StackParams` tuple；无 stack 参数时发布空 tuple）／
      `TaskSpawn` 首驱／`TaskDrive` resume/cancel／`Emitter.emitChildCall` 全部传第四参 null；
@@ -459,7 +459,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/Sema.zig` | zcall／spawn／zfor 的隐藏尾与 undef/spread 随 count 调整；检查硬编码尾部位置；注释按隐藏四参描述 |
 | `src/Zcu.zig` | `ZFnParamFact`（含 `PassingMode`）、`zfn_param_facts`、访问器、deinit 释放 |
 | `src/z_lowering/ParamFact.zig`（新增） | `ParamFact.init`／`ParamFact`／`param-crossing` 日志；门面 `test` 块登记与 import-boundaries 可达 |
-| `src/z_lowering/TaskHead.zig` | `ParamInsts.params`；`TaskHead.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
+| `src/z_lowering/ZFnAbi.zig` | `ParamInsts.params`；debug hidden 名与注释复核 |
+| `src/z_lowering/TaskAbi.zig` | `TaskAbi.Head.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
 | `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
 | `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；`spawn_stack_allocs` 集合 |
 | `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 只写 frame；`appendStackParamStores`；缺表即 decode 拒绝 |
@@ -495,7 +496,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   entry dispatch 之前的序言，resume 路径不会执行对 null 的字段偏移／load。
 - `&a` 负向对照：地址逃逸进跨挂起使用仍按 `AllocStorage` 原规则提升 `a`，与 `ZFnParamFact.PassingMode` 是
   两条独立判据；单值参数仍走 `none`、不占任何传递路径、不占槽。
-- root 的 no-crossing 参数经 `@spawn` 首驱传入；`TaskHead.entry` 四参校验与 `TaskSpawn`／
+- root 的 no-crossing 参数经 `@spawn` 首驱传入；`Task.entry` 四参校验与 `TaskSpawn`／
   `TaskDrive` 的 resume/cancel null 路径各有正反钉子（含 `task-entry-read` 类型更新、四参入口
   来源检查）。
 - 单 `.call` 形状门：每个 zcall 站点只有一条 `.call`／一次 DriveStatus 检查，setup 真值实参与

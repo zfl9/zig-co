@@ -18,7 +18,7 @@ const requirePresent = FailureChannel.requirePresent;
 const ParamFact = @import("./ParamFact.zig");
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const DeliveryStep = Delivery.DeliveryStep;
 
 /// Tables the layout and the emitter read back while a zfn body is lowered: decoded call sites,
@@ -306,7 +306,7 @@ fn collectSites(
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
     // layout: without the published head there is no field to read, and an unguarded call site
     // would run the caller's effectful tail after a cancel request.
-    self.task_ty = TaskHead.publishedTaskType(zcu);
+    self.task_ty = TaskAbi.publishedType(zcu);
     // The lowered bodies below read the task head directly (cancel flag, state union, frame
     // offset). A root zfn reaches no spawn site that would have proved the head against the
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
@@ -314,7 +314,7 @@ fn collectSites(
     if (self.task_ty) |task_ty| {
         // A root zfn never passes a spawn site, so this is the body's one head proof.
         // `resolve` resolves the declaration itself before reading field names and types.
-        _ = try TaskHead.resolve(pt, task_ty);
+        _ = try TaskAbi.Head.resolve(pt, task_ty);
     }
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
         return sink.refuse(FailureChannel.decodeAirFailure("task-ty"));

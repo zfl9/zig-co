@@ -12,7 +12,7 @@
 
 - **`task`/`result` 不能标**，用户的判断成立：root 的 `result` 指向 `state.done` 载荷
   （`TaskSpawn.emitSpawnResultOperand` 取 `state.done` 字段指针），而 `task` 侧经
-  `TaskHead.emitResumingPayloadPtr` 读同一个 union 的 `.resuming` 载荷——一次调用里两边落在同一段
+  `TaskAbi.emitResumingPayloadPtr` 读同一个 union 的 `.resuming` 载荷——一次调用里两边落在同一段
   字节上。
 - **`frame` 也不能单独标**，但理由不是"三块相交"。`frame` 与头、与 root 的 `result`、与 `zcall`
   的 caller 结果位置确实字节两两不相交；问题是 `noalias` 的承诺面比"三个区间不相交"大：

@@ -22,7 +22,7 @@
 ### 2.1 四参 ABI 与 `params` 属性
 
 - `lib/std/zig/AstGen.zig` 追加第四个隐藏参数 `?*const anyopaque`；`lib/std/co.zig` 的
-  `Task.entry` 源码类型同步为四参；`TaskHead.resolve` 硬校验精确四参类型。
+  `Task.entry` 源码类型同步为四参；`TaskAbi.Head.resolve` 硬校验精确四参类型。
 - `src/codegen/llvm.zig` 的 `addZfnHiddenParamAttrs` 由 `AstGen.ZHiddenParam` 角色表驱动：
   前三个隐藏区间（task/frame/result）重述 `align` 与 `dereferenceable`；第四参 `params` 在 callee 的
   `StackParams` tuple 非空时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明

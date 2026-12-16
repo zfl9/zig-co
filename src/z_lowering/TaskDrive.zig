@@ -16,11 +16,9 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstLoc = @import("./InstLoc.zig");
 const InstView = @import("./InstView.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const DriveStatusIndex = TaskHead.DriveStatusIndex;
-const TaskHeadLayout = TaskHead.TaskHeadLayout;
-const TaskStateIndex = TaskHead.TaskStateIndex;
+const ZFnAbi = @import("./ZFnAbi.zig");
 const log = FailureChannel.log;
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
@@ -122,14 +120,14 @@ fn decodeInputs(
         }));
     }
     const task_ty = task_ptr_ty.childType(zcu);
-    // Measure Task: `TaskHead.resolve` resolves the declaration and proves the head fields by
+    // Measure Task: `TaskAbi.Head.resolve` resolves the declaration and proves the head fields by
     // name against the layout constants the emitter encodes (state union variant order included),
     // so the indices read below are known to name the fields they claim.
     // The type's layout still has to be resolved here even though the frame offset comes from
     // the head: the cancel path takes a natural-alignment pointer to the state union, whose
     // alignment is the union's ABI alignment, and resolving the layout is what supplies it.
     try task_ty.resolveLayout(pt);
-    const head = try TaskHead.resolve(pt, task_ty);
+    const head = try TaskAbi.Head.resolve(pt, task_ty);
     const state_union_ty = head.state_union_ty;
     const state_tag_ty = head.state_tag_ty;
     const result_ty = head.result_ty;
@@ -141,7 +139,7 @@ fn decodeInputs(
         .state_tag_ty = state_tag_ty,
         .result_ty = result_ty,
         .entry_ty = entry_ty,
-        .ctx_ty = task_ty.fieldType(TaskHeadLayout.ctx, zcu),
+        .ctx_ty = task_ty.fieldType(TaskAbi.Layout.ctx, zcu),
     };
 }
 
@@ -169,7 +167,7 @@ fn emitSequence(
     // caller can leave the z instruction unexpanded and keep the baseline body. The value is read
     // once and carried: the slot is per compilation and another function's lowering may set it, so a
     // second read late in the build could name a different zfn.
-    const drive_status_ty = TaskHead.publishedDriveStatusType(pt.zcu) orelse
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
         // the flow type first, so a miss would mean the front end changed that order.
         return sink.refuse(FailureChannel.decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_inputs.task_ref)}));
@@ -185,7 +183,7 @@ fn emitSequence(
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_inputs, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, ZFnAbi.DriveStatusIndex.yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
     const terminal_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -193,7 +191,7 @@ fn emitSequence(
         .payload = 0,
     } } });
     try sequence.append(gpa, terminal_block_inst);
-    try TaskHead.emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
+    try TaskAbi.emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
         .outer_block_inst = terminal_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = state_ptr_inst,
@@ -271,7 +269,7 @@ fn emitDriveGuard(
     const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
-        TaskHeadLayout.state,
+        TaskAbi.Layout.state,
     );
     try out.append(gpa, state_ptr_inst);
     const guard_state_value = try writer.appendLoad(
@@ -284,7 +282,7 @@ fn emitDriveGuard(
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_inst);
-    const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
+    const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -357,18 +355,18 @@ fn emitDriveResumeStore(
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const arg_size_site: TaskHead.AbiSizeSite = .drive_arg;
-    const need_arg_payload = (try TaskHead.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
+    const arg_size_site: TaskAbi.SizeSite = .drive_arg;
+    const need_arg_payload = (try TaskAbi.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
-        try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
+        try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.resuming),
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
     const payload_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern()),
         state_ptr_inst.toRef(),
-        TaskStateIndex.resuming,
+        TaskAbi.StateIndex.resuming,
     );
     const arg_store_inst = try writer.appendStore(payload_ptr_inst.toRef(), drive_inputs.arg_ref);
     try out.appendSlice(gpa, &.{ payload_ptr_inst, arg_store_inst });
@@ -415,7 +413,7 @@ fn emitDriveCalleeOperands(
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern()),
         drive_inputs.task_ref,
-        TaskHeadLayout.alloc_align,
+        TaskAbi.Layout.alloc_align,
     );
     try out.append(gpa, alloc_align_ptr_inst);
     // The head keeps the alignment in 16 bits; the byte arithmetic below is pointer-sized, so it is
@@ -434,7 +432,7 @@ fn emitDriveCalleeOperands(
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
     const task_ty = AirView.of(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
-    const head_size = try TaskHead.abiSizeOrFail(pt, .drive_head, task_ty);
+    const head_size = try TaskAbi.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -469,7 +467,7 @@ fn emitDriveCalleeOperands(
         const result_ptr_inst = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.result_ty)).toIntern()),
             state_ptr_inst.toRef(),
-            TaskStateIndex.done,
+            TaskAbi.StateIndex.done,
         );
         try out.append(gpa, result_ptr_inst);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_inst.toRef());
@@ -503,7 +501,7 @@ fn emitDriveCall(
     const entry_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.entry_ty)).toIntern()),
         drive_inputs.task_ref,
-        TaskHeadLayout.entry,
+        TaskAbi.Layout.entry,
     );
     try out.append(gpa, entry_ptr_inst);
     const entry_val_inst = try writer.appendLoad(
@@ -515,7 +513,7 @@ fn emitDriveCall(
         drive_inputs.task_ref,
         operands.frame,
         operands.result,
-        try TaskHead.nullParamsRef(pt),
+        try ZFnAbi.nullParamsRef(pt),
     });
     try out.append(gpa, drive_call_inst);
     return drive_call_inst;
@@ -555,7 +553,7 @@ fn expandCancelOne(
     const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
     // cancel flag bit (Task.canceling: bool).
     var writer: AirWriter = .{ .sema = sema };
-    const cancel = try TaskHead.emitCancelAccess(pt, &writer, drive_inputs.task_ref);
+    const cancel = try TaskAbi.emitCancelAccess(pt, &writer, drive_inputs.task_ref);
     const cancel_ptr_inst = cancel.ptr_inst;
     const is_canceling_inst = cancel.load_inst;
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
@@ -579,7 +577,7 @@ fn expandCancelOne(
     const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
-        TaskHeadLayout.state,
+        TaskAbi.Layout.state,
     );
     const state_value_inst = try writer.appendLoad(
         Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
@@ -589,8 +587,8 @@ fn expandCancelOne(
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,

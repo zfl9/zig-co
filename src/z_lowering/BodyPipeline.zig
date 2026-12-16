@@ -26,11 +26,9 @@ const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const TaskDrive = @import("./TaskDrive.zig");
-const TaskHead = @import("./TaskHead.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const BaseRefs = TaskHead.BaseRefs;
-const ParamInsts = TaskHead.ParamInsts;
 const FrameSignature = @import("./FrameSignature.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
@@ -108,18 +106,18 @@ fn splitBodyParamInsts(
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
     sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!ParamInsts {
+) FailureChannel.Error!ZFnAbi.ParamInsts {
     var arg_count: u32 = 0;
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
     }
-    if (arg_count < TaskHead.z_hidden_param_count) {
+    if (arg_count < ZFnAbi.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
-    const user_param_count = arg_count - TaskHead.z_hidden_param_count;
-    // The walk below assigns the hidden roles in `ZHiddenParam` order; `deinit` releases only the
+    const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
+    // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
     // user list, so registering the release before they are set cannot read the undefined fields.
-    var param_insts: ParamInsts = .{
+    var param_insts: ZFnAbi.ParamInsts = .{
         .task = undefined,
         .frame = undefined,
         .result = undefined,
@@ -135,7 +133,7 @@ fn splitBodyParamInsts(
             continue;
         }
         const hidden_index = seen - user_param_count - 1;
-        const role = std.enums.values(TaskHead.ZHiddenParam)[@intCast(hidden_index)];
+        const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
         switch (role) {
             .task => param_insts.task = inst,
             .frame => param_insts.frame = inst,
@@ -276,7 +274,7 @@ fn lowerZFnBodyInner(
     try PlanSession.build(&session);
 
     // ---- Scope gate (no appends before this point) ----
-    const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
         return sink.refuse(FailureChannel.decodeAirFailure("plan-drive-status-missing"));
     const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
@@ -402,7 +400,7 @@ const BodyEmissionInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    param_insts: *const ParamInsts,
+    param_insts: *const ZFnAbi.ParamInsts,
     param_fact: *ParamFact,
     drive_status_ty: Type,
     result_ty: Type,
@@ -424,14 +422,14 @@ const BodyEmission = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    param_insts: *const ParamInsts,
+    param_insts: *const ZFnAbi.ParamInsts,
     param_fact: *ParamFact,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
 
     // Material the emission creates and owns.
-    base_refs: BaseRefs,
+    base_refs: ZFnAbi.BaseRefs,
     writer: AirWriter,
     emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// The emitter's claim about which instruction each run of `emitted_body` implements. The edge
@@ -487,7 +485,7 @@ const BodyEmission = struct {
     /// allocas `SlotLayout.init` issues are the first instructions the emission appends, and every
     /// read after them goes by index.
     fn layout(self: *BodyEmission, loop_switch_insts: []const Air.Inst.Index) FailureChannel.Error!void {
-        self.base_refs = try BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
+        self.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
         const child: SlotLayout.ChildSlot = SlotLayout.ChildSlot.init(self.pt, &self.tables.call_site_of);
         self.child_ty = child.ty;
         self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{

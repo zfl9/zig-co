@@ -121,7 +121,7 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 
 ### 3.3 引擎外的 load
 
-- `TaskDrive`／`TaskHead` 的 state／entry／alloc_align／cancel load 是可变外部字段，每 drive
+- `TaskDrive`／`TaskAbi` 的 state／entry／alloc_align／cancel load 是可变外部字段，每 drive
   或每检查一次，不进这个引擎。
 - delivery 目的地的 param 重读属于 param 源，只有 entry/prologue load 能可靠复用；body／preheader
   load 在 resume 驱动上可能没执行。

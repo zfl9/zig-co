@@ -16,13 +16,11 @@ const FrameLayout = @import("./FrameLayout.zig");
 const InstLoc = @import("./InstLoc.zig");
 const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const CallArg = CallSite.CallArg;
-const DriveStatusIndex = TaskHead.DriveStatusIndex;
 const Failure = FailureChannel.Failure;
-const TaskHeadLayout = TaskHead.TaskHeadLayout;
-const TaskStateIndex = TaskHead.TaskStateIndex;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -153,7 +151,7 @@ const SpawnSite = struct {
     frame_ty: Type,
     /// The spawn target's result type (the callee's UserRet).
     callee_result_ty: Type,
-    /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
+    /// The task's state union and its tag type, as measured by `TaskAbi.Head.resolve`.
     state_union_ty: Type,
     state_tag_ty: Type,
     /// The compilation's DriveStatus enum, read during decode so the yielded comparison cannot
@@ -161,7 +159,7 @@ const SpawnSite = struct {
     drive_status_ty: Type,
     /// The allocator try-unwrap join's success value (`[]u8`). This is `Air.ZSpawn.allocation`
     /// decoded, and the `alloc_*` prefix is the task head's own word for the shape (`alloc_align` is
-    /// a field name `TaskHead.resolve` proves), so the family stays spelled the way the ABI spells
+    /// a field name `TaskAbi.Head.resolve` proves), so the family stays spelled the way the ABI spells
     /// it. It names the task's heap allocation, not the per-site `.alloc` instruction a spawn with
     /// a non-empty stack tuple appends (registered separately in `Expansion.stack_allocs`).
     alloc_ref: Air.Inst.Ref,
@@ -236,8 +234,8 @@ const SpawnSite = struct {
         if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal(sink, "first-call-not-a-call", null);
         const inner_call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
         const arg_count: usize = inner_call.args.len;
-        if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
-        const user_arg_len = arg_count - TaskHead.z_hidden_param_count;
+        if (arg_count < ZFnAbi.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
+        const user_arg_len = arg_count - ZFnAbi.z_hidden_param_count;
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
         // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
         // this pass runs on the runtime body, and every way into a z body refuses a comptime block
@@ -260,8 +258,8 @@ const SpawnSite = struct {
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
             return spawnRefusal(sink, "callee-func-type-unavailable", null)).param_types.len;
-        if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
-        if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
+        if (declared_param_count < ZFnAbi.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
+        if (declared_param_count - ZFnAbi.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
         var registration = try resolveRootRegistration(pt, callee_value.toIntern(), sink);
         errdefer registration.param_fact.deinit(zcu.gpa);
         if (registration.param_fact.passing_modes.len != user_arg_len) return spawnRefusal(sink, "callee-param-passing-count", null);
@@ -278,10 +276,10 @@ const SpawnSite = struct {
                 return spawnRefusal(sink, "callee-user-ret-unresolved", null);
             break :blk Type.fromInterned(user_ret);
         };
-        // Measure the task head (Task + state union). `TaskHead.resolve` owns field resolution
+        // Measure the task head (Task + state union). `TaskAbi.Head.resolve` owns field resolution
         // and the head proof below; a broken declaration is a systemic error reported loudly.
-        const head_size = try TaskHead.abiSizeOrFail(pt, .spawn_head, task_ty);
-        const frame_size = try TaskHead.abiSizeOrFail(pt, .spawn_frame, frame_ty);
+        const head_size = try TaskAbi.abiSizeOrFail(pt, .spawn_head, task_ty);
+        const frame_size = try TaskAbi.abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -294,10 +292,10 @@ const SpawnSite = struct {
         // representable value. Refuse above it here, before the frame offset is derived and before
         // the head store would need an @intCast. A larger alignment is a property of the user's
         // frame, not a malformed part, so it is a shape refusal like a too-large allocation.
-        if (alloc_align > TaskHeadLayout.max_alloc_align) {
+        if (alloc_align > TaskAbi.Layout.max_alloc_align) {
             return spawnRefusal(sink, "alignment-too-large", .{ .alignment_too_large = .{
                 .alignment = alloc_align,
-                .max_alignment = TaskHeadLayout.max_alloc_align,
+                .max_alignment = TaskAbi.Layout.max_alloc_align,
             } });
         }
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
@@ -316,12 +314,12 @@ const SpawnSite = struct {
                 .max_size = @as(u64, std.math.maxInt(u32)),
             } });
         }
-        const head = try TaskHead.resolve(pt, task_ty);
+        const head = try TaskAbi.Head.resolve(pt, task_ty);
         // The first drive's yielded comparison needs the compilation's DriveStatus enum. Read it
         // here with the other decoded types: a miss is a refusal before the first append, so an
         // ordinary body never keeps a prologue whose state branch was never built. A second read in
         // the emit half could also name a type another function published in between.
-        const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
+        const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
             return spawnRefusal(sink, "drive-status-type-missing", null);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
@@ -539,9 +537,9 @@ fn expandSpawnOne(
         // call ever moves out of the prologue, or becomes conditional, this line silently starts
         // claiming a field nobody wrote, so that is the function to revisit alongside this one.
         if (ctx_size > 0 and site.init_fn_ref == .none) {
-            assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &.{TaskHeadLayout.ctx});
+            assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &.{TaskAbi.Layout.ctx});
         }
-        assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &TaskHeadLayout.required_fields);
+        assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &TaskAbi.Layout.required_fields);
         FrameLayout.assertPrologueSlotsWritten(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
@@ -571,7 +569,7 @@ fn expandSpawnOne(
     // body position is reused below, so the call still runs after every argument store and before
     // the state branch; the entry bitcast comes from the head, which keeps the call direct. The
     // argument list is the ABI's quadruple (task, root frame, result, params); this site has no
-    // stack tuple yet, so `params` is the typed null. `TaskHead.resolve` proves the cardinality
+    // stack tuple yet, so `params` is the typed null. `TaskAbi.Head.resolve` proves the cardinality
     // against the entry signature.
     const erased_call_inst = try writer.appendCall(head.entry_val_inst.toRef(), &.{
         head.task_inst.toRef(),
@@ -583,7 +581,7 @@ fn expandSpawnOne(
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying the block
     // result; writing the task value through `ret` is the counterexample).
-    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, site.drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, site.drive_status_ty, ZFnAbi.DriveStatusIndex.yielded);
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
@@ -592,12 +590,12 @@ fn expandSpawnOne(
         .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_inst);
-    try TaskHead.emitTerminalSequence(sema, pt, &writer, site.state_tag_ty, .{
+    try TaskAbi.emitTerminalSequence(sema, pt, &writer, site.state_tag_ty, .{
         .outer_block_inst = outer_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = head.state_ptr_inst,
         .task_ref = head.task_inst.toRef(),
-        .ctx_ty = site.task_ty.fieldType(TaskHeadLayout.ctx, zcu),
+        .ctx_ty = site.task_ty.fieldType(TaskAbi.Layout.ctx, zcu),
         .checks_canceling = false,
     });
     // splice + z instruction eliminated in place (the carrier call is replaced by the erased first
@@ -687,7 +685,7 @@ fn emitSpawnHead(
     const u32_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u32_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
+    const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskAbi.StateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_inst = try writer.appendSliceElemPtr(
@@ -698,10 +696,10 @@ fn emitSpawnHead(
     try out.append(gpa, base_inst);
     const task_inst = try writer.appendBitcast(task_ptr_ty_ref, base_inst.toRef());
     try out.append(gpa, task_inst);
-    const cancel_ptr_inst = try TaskHead.emitCancelPtr(pt, writer, task_inst.toRef());
+    const cancel_ptr_inst = try TaskAbi.emitCancelPtr(pt, writer, task_inst.toRef());
     const cancel_store_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_false);
     try out.appendSlice(gpa, &.{ cancel_ptr_inst, cancel_store_inst });
-    const state_ptr_inst = try writer.appendStructFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.state);
+    const state_ptr_inst = try writer.appendStructFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskAbi.Layout.state);
     const spawning_state_inst = try writer.appendSetUnionTag(state_ptr_inst.toRef(), spawning_tag);
     try out.appendSlice(gpa, &.{ state_ptr_inst, spawning_state_inst });
     // Drive entry: erase the lowered zfn address into the task head. The drive build (`@resume` and
@@ -709,11 +707,11 @@ fn emitSpawnHead(
     // data pointer does not name its zfn, and the same `@Task()` type is shared by every zfn of
     // the same signature). Type and field offset come from the task type itself, so the layout stays
     // defined in one place.
-    const entry_ty = site.task_ty.fieldType(TaskHeadLayout.entry, zcu);
+    const entry_ty = site.task_ty.fieldType(TaskAbi.Layout.entry, zcu);
     const entry_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, entry_ty)).toIntern()),
         task_inst.toRef(),
-        TaskHeadLayout.entry,
+        TaskAbi.Layout.entry,
     );
     const entry_val_inst = try writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
@@ -732,14 +730,14 @@ fn emitSpawnHead(
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         u16_ptr_ty_ref,
         task_inst.toRef(),
-        TaskHeadLayout.alloc_align,
+        TaskAbi.Layout.alloc_align,
     );
     const alloc_align_store_inst = try writer.appendStore(alloc_align_ptr_inst.toRef(), alloc_align_u16_ref);
     try out.appendSlice(gpa, &.{ alloc_align_ptr_inst, alloc_align_store_inst });
     const alloc_size_ptr_inst = try writer.appendStructFieldPtr(
         u32_ptr_ty_ref,
         task_inst.toRef(),
-        TaskHeadLayout.alloc_size,
+        TaskAbi.Layout.alloc_size,
     );
     const alloc_size_store_inst = try writer.appendStore(alloc_size_ptr_inst.toRef(), alloc_size_u32_ref);
     try out.appendSlice(gpa, &.{ alloc_size_ptr_inst, alloc_size_store_inst });
@@ -765,18 +763,18 @@ fn emitSpawnCtx(
 ) Zcu.SemaError!u64 {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const ctx_ty = site.task_ty.fieldType(TaskHeadLayout.ctx, zcu);
+    const ctx_ty = site.task_ty.fieldType(TaskAbi.Layout.ctx, zcu);
     // The head's ctx field is filled from this type, either with Sema's default value or by calling
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead
     // of trusting it, so a second context appearing in a compilation cannot be used silently.
     if (zcu.z_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = try TaskHead.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
+    const ctx_size = try TaskAbi.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
     const ctx_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
-        TaskHeadLayout.ctx,
+        TaskAbi.Layout.ctx,
     );
     try out.append(gpa, ctx_ptr_inst);
     if (site.init_fn_ref == .none) {
@@ -884,7 +882,7 @@ fn emitSpawnParams(
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     expansion_out: ?*Expansion,
 ) Zcu.SemaError!Air.Inst.Ref {
-    if (!site.param_fact.hasStackParams()) return TaskHead.nullParamsRef(pt);
+    if (!site.param_fact.hasStackParams()) return ZFnAbi.nullParamsRef(pt);
     const tuple_ty = site.param_fact.stackParamsType();
     const gpa = pt.zcu.gpa;
     const tuple_ptr_ty = try TypeFacts.naturalPtrType(pt, tuple_ty);
@@ -938,7 +936,7 @@ fn emitSpawnResultOperand(
     const result_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern()),
         state_ptr_inst.toRef(),
-        TaskStateIndex.done,
+        TaskAbi.StateIndex.done,
     );
     try out.append(gpa, result_ptr_inst);
     const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_inst.toRef());
@@ -950,7 +948,7 @@ fn emitSpawnResultOperand(
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
 /// and the state branch that reads its outcome, all built by `expandSpawnOne` and
-/// `TaskHead.emitTerminalSequence` (including the void blocks and the empty-statement placeholder
+/// `TaskAbi.emitTerminalSequence` (including the void blocks and the empty-statement placeholder
 /// the terminal sequence uses).
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already

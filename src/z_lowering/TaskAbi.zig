@@ -10,6 +10,7 @@ const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -24,41 +25,129 @@ const log = FailureChannel.log;
 /// user program can move a field, change its type or reorder a variant: a disagreement here means
 /// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
 /// refusing would report "not supported yet" against code that is not the one at fault.
-const TaskHead = @This();
+pub const Head = struct {
+    state_union_ty: Type,
+    state_tag_ty: Type,
+    /// The `.done` payload type: the zfn's user return type (UserRet).
+    result_ty: Type,
+    entry_ty: Type,
 
-state_union_ty: Type,
-state_tag_ty: Type,
-/// The `.done` payload type: the zfn's user return type (UserRet).
-result_ty: Type,
-entry_ty: Type,
-
-/// z-dialect hidden parameter count and roles, read from the producer's definition in AstGen so
-/// the compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and usize contexts,
-/// avoiding @as/@intCast.
-pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
-pub const ZHiddenParam = std.zig.AstGen.ZHiddenParam;
-
-/// A zfn body's parameter `.arg` instruction indices in the order the ABI lays them down: the
-/// user's own first, then the hidden tail in `ZHiddenParam` order -- `task` (the allocation base,
-/// shared by every frame in the call chain), `frame`, `result`, and `params` (the optional
-/// stack-passed tuple pointer). The record belongs with the ABI it describes: `BodyPipeline`
-/// builds and validates the split, and the prologue consumes it. `deinit` releases `user_param_insts`: the hidden indices
-/// carry no allocation, so a caller may register the release before the split assigns them.
-pub const ParamInsts = struct {
-    user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    task: Air.Inst.Index,
-    frame: Air.Inst.Index,
-    result: Air.Inst.Index,
-    params: Air.Inst.Index,
-
-    pub fn deinit(self: *ParamInsts, gpa: std.mem.Allocator) void {
-        self.user_param_insts.deinit(gpa);
+    pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!Head {
+        const zcu = pt.zcu;
+        const ip = &zcu.intern_pool;
+        // The field tables below are only meaningful once the declaration is resolved. Owning this
+        // step here makes `resolve` the one gate a new caller can use without first knowing the
+        // producer's analysis order; the call is idempotent for callers that already resolved it.
+        try task_ty.resolveFields(pt);
+        const struct_type = zcu.typeToStruct(task_ty) orelse abortCompilation("Task head is not a struct", .{});
+        if (struct_type.field_types.len != Layout.required_fields.len + 1) {
+            abortCompilation("Task head has {d} fields, the layout constant covers {d}", .{
+                struct_type.field_types.len, Layout.required_fields.len + 1,
+            });
+        }
+        // The ctx index is asserted but not carried: `Head` has no ctx field, so this proves the
+        // constant matches the declaration, and every reader then uses the constant itself (the ctx
+        // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
+        // constant, so dropping the assertion would leave those readers with a number nobody proved.
+        _ = fieldIndex(struct_type, ip, "ctx", Layout.ctx);
+        const entry = fieldIndex(struct_type, ip, "entry", Layout.entry);
+        const alloc_align = fieldIndex(struct_type, ip, "alloc_align", Layout.alloc_align);
+        const alloc_size = fieldIndex(struct_type, ip, "alloc_size", Layout.alloc_size);
+        const state = fieldIndex(struct_type, ip, "state", Layout.state);
+        const canceling = fieldIndex(struct_type, ip, "canceling", Layout.canceling);
+        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u16_type) {
+            abortCompilation("Task head field 'alloc_align' is not u16", .{});
+        }
+        if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) {
+            abortCompilation("Task head field 'alloc_size' is not u32", .{});
+        }
+        if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) {
+            abortCompilation("Task head field 'canceling' is not bool", .{});
+        }
+        const state_union_ty = task_ty.fieldType(state, zcu);
+        if (state_union_ty.zigTypeTag(zcu) != .@"union") {
+            abortCompilation("Task head field 'state' is not a tagged union", .{});
+        }
+        // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
+        // the field types are resolved. Resolving the task struct does not resolve the field types
+        // of a union it contains, and the only other reader of this union - the guard build -
+        // runs in safety builds alone, so a body the pass meets in a ReleaseFast or ReleaseSmall
+        // module can arrive with the union still open. Resolving here, at the one entrance every
+        // lowered body passes, keeps the pass independent of who else looked at the type first.
+        try state_union_ty.resolveFields(pt);
+        // Ask for the tag type before decoding the union: an untagged union has no variant order
+        // to check, so it must stop here rather than reach the tag decoder.
+        const state_tag_ty = state_union_ty.unionTagType(zcu) orelse abortCompilation("Task state union is untagged", .{});
+        const union_type = zcu.typeToUnion(state_union_ty) orelse
+            abortCompilation("Task state union does not decode", .{});
+        const tag_type = union_type.loadTagType(ip);
+        const state_variants = [_]struct { name: []const u8, index: u32 }{
+            .{ .name = "spawning", .index = StateIndex.spawning },
+            .{ .name = "resuming", .index = StateIndex.resuming },
+            .{ .name = "yielded", .index = StateIndex.yielded },
+            .{ .name = "done", .index = StateIndex.done },
+            .{ .name = "canceled", .index = StateIndex.canceled },
+        };
+        if (tag_type.names.len != state_variants.len) {
+            abortCompilation("Task state union has {d} variants, the layout constant names {d}", .{
+                tag_type.names.len, state_variants.len,
+            });
+        }
+        for (state_variants) |variant| {
+            const found = variantIndexByName(tag_type, ip, variant.name) orelse
+                abortCompilation("Task state union has no '{s}' variant", .{variant.name});
+            if (found != variant.index) {
+                abortCompilation("Task state variant '{s}' sits at tag {d}, the layout constant is {d}", .{
+                    variant.name, found, variant.index,
+                });
+            }
+        }
+        const entry_ty = task_ty.fieldType(entry, zcu);
+        if (entry_ty.zigTypeTag(zcu) != .pointer) {
+            abortCompilation("Task head field 'entry' is not a pointer", .{});
+        }
+        // The entry signature is the zfn ABI: the drive calls through it with the hidden arguments
+        // in `ZHiddenParam` order, and the spawn writes the field with a bitcast, which accepts any
+        // function pointer type. So the parameters are proved here or nowhere. This is the source
+        // signature; a build with error tracing prepends a trace pointer at the calling convention, so
+        // the machine form can have one more argument. The field stays at source arity because one
+        // type has to cover both build configurations.
+        const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
+            abortCompilation("Task head field 'entry' does not point at a function", .{});
+        const entry_params = entry_fn_ty.param_types.get(ip);
+        if (entry_params.len != ZFnAbi.z_hidden_param_count) {
+            abortCompilation("Task head field 'entry' has {d} parameters, expected {d}", .{
+                entry_params.len, ZFnAbi.z_hidden_param_count,
+            });
+        }
+        for (entry_params, std.enums.values(ZFnAbi.ZHiddenParam)) |actual, role| {
+            const expected = try ZFnAbi.hiddenParamType(pt, role);
+            if (actual != expected.toIntern()) {
+                abortCompilation("Task head field 'entry' hidden parameter '{s}' has the wrong type", .{@tagName(role)});
+            }
+        }
+        // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
+        // before any zfn declaration rewrote its return type, and the drive refuses that case by
+        // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
+        // yielded/done comparison is built from, so a different return here would type that
+        // comparison against the wrong enum.
+        if (ZFnAbi.publishedDriveStatusType(zcu)) |expected_drive_status_ty| {
+            if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
+                abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
+            }
+        }
+        return .{
+            .state_union_ty = state_union_ty,
+            .state_tag_ty = state_tag_ty,
+            .result_ty = state_union_ty.unionFieldTypeByIndex(StateIndex.done, zcu),
+            .entry_ty = entry_ty,
+        };
     }
 };
 
 /// z-dialect layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at
 /// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
-/// canceling }. The field indices are declaration indices, and `TaskHead.resolve` below proves that
+/// canceling }. The field indices are declaration indices, and `Head.resolve` below proves that
 /// each one still names its field and carries the type the emitted AIR assumes, so reordering or
 /// renaming the declaration in co.zig panics at the first lowered body instead of addressing the
 /// wrong field. tests/task-head-layout pins the head budget.
@@ -68,11 +157,11 @@ pub const ParamInsts = struct {
 /// narrower (its extra array holds u32 words, and instruction indices and refs are u32), so the one
 /// cast happens where that word is written (`appendStructFieldPtr`).
 ///
-/// This is a namespace rather than constants on `TaskHead` itself: `TaskHead.resolve` and the
-/// spawn expansion keep locals named `entry`, `state`, `alloc_align`, `alloc_size` and `canceling`,
-/// and a container-level constant with one of those names is a compile error (Zig forbids a local
+/// This is a namespace rather than constants on `Head` itself: `resolve` and the spawn expansion
+/// keep locals named `entry`, `state`, `alloc_align`, `alloc_size` and `canceling`, and a
+/// container-level constant with one of those names is a compile error (Zig forbids a local
 /// shadowing a container declaration).
-pub const TaskHeadLayout = struct {
+pub const Layout = struct {
     pub const ctx: usize = 0;
     pub const entry: usize = 1;
     pub const alloc_align: usize = 2;
@@ -82,7 +171,7 @@ pub const TaskHeadLayout = struct {
 
     /// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
     /// payload has an address but no bytes, so the coverage assertion takes it separately. Together
-    /// with ctx this is the whole head; `TaskHead.resolve` pins the count so an appended field
+    /// with ctx this is the whole head; `Head.resolve` pins the count so an appended field
     /// cannot leave a reserved slot uninitialized.
     pub const required_fields = [_]usize{
         entry,
@@ -98,17 +187,28 @@ pub const TaskHeadLayout = struct {
     pub const max_alloc_align: u64 = 1 << 15;
 };
 
+/// Declaration-order indices of the Task state union's variants. `Head.resolve` proves the five
+/// by name against their declaration, so a reorder fails at the head rather than resuming in the
+/// wrong state.
+pub const StateIndex = struct {
+    pub const spawning: u32 = 0;
+    pub const resuming: u32 = 1;
+    pub const yielded: u32 = 2;
+    pub const done: u32 = 3;
+    pub const canceled: u32 = 4;
+};
+
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
 /// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
-pub const AbiSizeSite = enum {
+pub const SizeSite = enum {
     drive_arg,
     drive_head,
     spawn_head,
     spawn_frame,
     spawn_ctx,
 
-    pub fn token(self: AbiSizeSite) []const u8 {
+    pub fn token(self: SizeSite) []const u8 {
         return switch (self) {
             .drive_arg => "drive-arg-size",
             .drive_head => "drive-head-size",
@@ -125,31 +225,12 @@ pub const AbiSizeSite = enum {
 /// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
 /// swallowing it would let the body's analysis finish on top of a failed dependency. The site
 /// names what was being measured; nothing else differs between callers.
-pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.SemaError!u64 {
+pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: SizeSite, ty: Type) Zcu.SemaError!u64 {
     return ty.abiSizeSema(pt) catch |err| {
         log.debug("abi-size-fail: {s} err={s}", .{ size_site.token(), @errorName(err) });
         return err;
     };
 }
-
-/// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
-/// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
-/// from std.co, so a reorder fails compilation instead of silently swapping the returns.
-pub const DriveStatusIndex = struct {
-    pub const yielded: u32 = 0;
-    const done: u32 = 1;
-};
-
-/// Declaration-order indices of the Task state union's variants. `TaskHead.resolve` proves the five
-/// by name against their declaration, so a reorder fails at the head rather than resuming in the
-/// wrong state.
-pub const TaskStateIndex = struct {
-    pub const spawning: u32 = 0;
-    pub const resuming: u32 = 1;
-    pub const yielded: u32 = 2;
-    pub const done: u32 = 3;
-    pub const canceled: u32 = 4;
-};
 
 /// Declaration index of a named struct field, found by scanning the declaration: the field name
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
@@ -193,166 +274,6 @@ fn fieldIndex(
     return idx;
 }
 
-pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    // The field tables below are only meaningful once the declaration is resolved. Owning this
-    // step here makes `resolve` the one gate a new caller can use without first knowing the
-    // producer's analysis order; the call is idempotent for callers that already resolved it.
-    try task_ty.resolveFields(pt);
-    const struct_type = zcu.typeToStruct(task_ty) orelse abortCompilation("Task head is not a struct", .{});
-    if (struct_type.field_types.len != TaskHeadLayout.required_fields.len + 1) {
-        abortCompilation("Task head has {d} fields, the layout constant covers {d}", .{
-            struct_type.field_types.len, TaskHeadLayout.required_fields.len + 1,
-        });
-    }
-    // The ctx index is asserted but not carried: `TaskHead` has no ctx field, so this proves the
-    // constant matches the declaration, and every reader then uses the constant itself (the ctx
-    // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
-    // constant, so dropping the assertion would leave those readers with a number nobody proved.
-    _ = fieldIndex(struct_type, ip, "ctx", TaskHeadLayout.ctx);
-    const entry = fieldIndex(struct_type, ip, "entry", TaskHeadLayout.entry);
-    const alloc_align = fieldIndex(struct_type, ip, "alloc_align", TaskHeadLayout.alloc_align);
-    const alloc_size = fieldIndex(struct_type, ip, "alloc_size", TaskHeadLayout.alloc_size);
-    const state = fieldIndex(struct_type, ip, "state", TaskHeadLayout.state);
-    const canceling = fieldIndex(struct_type, ip, "canceling", TaskHeadLayout.canceling);
-    if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u16_type) {
-        abortCompilation("Task head field 'alloc_align' is not u16", .{});
-    }
-    if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) {
-        abortCompilation("Task head field 'alloc_size' is not u32", .{});
-    }
-    if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) {
-        abortCompilation("Task head field 'canceling' is not bool", .{});
-    }
-    const state_union_ty = task_ty.fieldType(state, zcu);
-    if (state_union_ty.zigTypeTag(zcu) != .@"union") {
-        abortCompilation("Task head field 'state' is not a tagged union", .{});
-    }
-    // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
-    // the field types are resolved. Resolving the task struct does not resolve the field types
-    // of a union it contains, and the only other reader of this union - the guard build -
-    // runs in safety builds alone, so a body the pass meets in a ReleaseFast or ReleaseSmall
-    // module can arrive with the union still open. Resolving here, at the one entrance every
-    // lowered body passes, keeps the pass independent of who else looked at the type first.
-    try state_union_ty.resolveFields(pt);
-    // Ask for the tag type before decoding the union: an untagged union has no variant order
-    // to check, so it must stop here rather than reach the tag decoder.
-    const state_tag_ty = state_union_ty.unionTagType(zcu) orelse abortCompilation("Task state union is untagged", .{});
-    const union_type = zcu.typeToUnion(state_union_ty) orelse
-        abortCompilation("Task state union does not decode", .{});
-    const tag_type = union_type.loadTagType(ip);
-    const state_variants = [_]struct { name: []const u8, index: u32 }{
-        .{ .name = "spawning", .index = TaskStateIndex.spawning },
-        .{ .name = "resuming", .index = TaskStateIndex.resuming },
-        .{ .name = "yielded", .index = TaskStateIndex.yielded },
-        .{ .name = "done", .index = TaskStateIndex.done },
-        .{ .name = "canceled", .index = TaskStateIndex.canceled },
-    };
-    if (tag_type.names.len != state_variants.len) {
-        abortCompilation("Task state union has {d} variants, the layout constant names {d}", .{
-            tag_type.names.len, state_variants.len,
-        });
-    }
-    for (state_variants) |variant| {
-        const found = variantIndexByName(tag_type, ip, variant.name) orelse
-            abortCompilation("Task state union has no '{s}' variant", .{variant.name});
-        if (found != variant.index) {
-            abortCompilation("Task state variant '{s}' sits at tag {d}, the layout constant is {d}", .{
-                variant.name, found, variant.index,
-            });
-        }
-    }
-    const entry_ty = task_ty.fieldType(entry, zcu);
-    if (entry_ty.zigTypeTag(zcu) != .pointer) {
-        abortCompilation("Task head field 'entry' is not a pointer", .{});
-    }
-    // The entry signature is the zfn ABI: the drive calls through it with the hidden arguments
-    // in `ZHiddenParam` order, and the spawn writes the field with a bitcast, which accepts any
-    // function pointer type. So the parameters are proved here or nowhere. This is the source
-    // signature; a build with error tracing prepends a trace pointer at the calling convention, so
-    // the machine form can have one more argument. The field stays at source arity because one
-    // type has to cover both build configurations.
-    const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
-        abortCompilation("Task head field 'entry' does not point at a function", .{});
-    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
-    const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
-    const entry_params = entry_fn_ty.param_types.get(ip);
-    if (entry_params.len != z_hidden_param_count) {
-        abortCompilation("Task head field 'entry' has {d} parameters, expected {d}", .{
-            entry_params.len, z_hidden_param_count,
-        });
-    }
-    for (entry_params, std.enums.values(ZHiddenParam)) |actual, role| {
-        const expected = switch (role) {
-            .task, .frame => anyopaque_ptr_ty.toIntern(),
-            .result => opt_anyopaque_ty.toIntern(),
-            .params => opt_const_anyopaque_ty.toIntern(),
-        };
-        if (actual != expected) {
-            abortCompilation("Task head field 'entry' hidden parameter '{s}' has the wrong type", .{@tagName(role)});
-        }
-    }
-    // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
-    // before any zfn declaration rewrote its return type, and the drive refuses that case by
-    // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
-    // yielded/done comparison is built from, so a different return here would type that
-    // comparison against the wrong enum.
-    if (publishedDriveStatusType(zcu)) |expected_drive_status_ty| {
-        if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
-            abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
-        }
-    }
-    return .{
-        .state_union_ty = state_union_ty,
-        .state_tag_ty = state_tag_ty,
-        .result_ty = state_union_ty.unionFieldTypeByIndex(TaskStateIndex.done, zcu),
-        .entry_ty = entry_ty,
-    };
-}
-
-/// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
-/// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
-/// only the members used here. The mutex for the DriveStatus type lives in publishedDriveStatusType
-/// (call it first - it doubles as the gate).
-pub const BaseRefs = struct {
-    pc_ty: Type,
-    pc_ptr_ty_ref: Air.Inst.Ref,
-    yielded_ref: Air.Inst.Ref,
-    done_ref: Air.Inst.Ref,
-    anyopaque_ptr_ty: Type,
-    anyopaque_ptr_ty_ref: Air.Inst.Ref,
-    opt_anyopaque_ty: Type,
-    opt_anyopaque_ty_ref: Air.Inst.Ref,
-    null_opt_anyopaque_ref: Air.Inst.Ref,
-    const_anyopaque_ptr_ty_ref: Air.Inst.Ref,
-    opt_const_anyopaque_ty_ref: Air.Inst.Ref,
-    null_opt_const_anyopaque_ref: Air.Inst.Ref,
-
-    pub fn derive(pt: Zcu.PerThread, drive_status_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
-        const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-        const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-        const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
-        const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
-        return .{
-            .pc_ty = pc_ty,
-            .pc_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
-            .done_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
-            .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
-            .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
-            .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
-            .anyopaque_ptr_ty = anyopaque_ptr_ty,
-            .opt_anyopaque_ty = opt_anyopaque_ty,
-            .const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern()),
-            .opt_const_anyopaque_ty_ref = Air.internedToRef(opt_const_anyopaque_ty.toIntern()),
-            .null_opt_const_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern()),
-        };
-    }
-};
-
 /// The two instructions that turn the erased task argument into the state pointer. Both the
 /// prologue's direct resume reads and the emitter's resume-value save need them, so the head owns
 /// the derivation: the cast target and the field index are ABI facts `resolve` proves.
@@ -376,11 +297,11 @@ pub fn emitStateAccess(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, task_ty)).toIntern()),
         task_arg_ref,
     );
-    const state_ty = task_ty.fieldType(TaskHeadLayout.state, pt.zcu);
+    const state_ty = task_ty.fieldType(Layout.state, pt.zcu);
     const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, state_ty)).toIntern()),
         task_ptr_inst.toRef(),
-        TaskHeadLayout.state,
+        Layout.state,
     );
     return .{ .task_ptr_inst = task_ptr_inst, .state_ptr_inst = state_ptr_inst };
 }
@@ -392,7 +313,7 @@ pub fn emitResumingPayloadPtr(
     state_ptr_inst: Air.Inst.Index,
     value_ptr_ty_ref: Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
-    return writer.appendStructFieldPtr(value_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
+    return writer.appendStructFieldPtr(value_ptr_ty_ref, state_ptr_inst.toRef(), StateIndex.resuming);
 }
 
 const CancelAccess = struct {
@@ -411,7 +332,7 @@ pub fn emitCancelPtr(
     return writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, Type.fromInterned(.bool_type))).toIntern()),
         task_ref,
-        TaskHeadLayout.canceling,
+        Layout.canceling,
     );
 }
 
@@ -429,32 +350,14 @@ pub fn emitCancelAccess(
     };
 }
 
-/// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
-/// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
-pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    if (zcu.z_drive_status_ty == .none) return null;
-    return .fromInterned(zcu.z_drive_status_ty);
-}
-
-/// The real `@Task()` type behind a zfn's erased task parameter: the hidden parameter erases to
-/// `*anyopaque`, so its layout is unusable and the compilation-wide head has to supply the real
+/// The real `@Task()` head type behind a zfn's erased task parameter: the hidden parameter erases
+/// to `*anyopaque`, so its layout is unusable and the compilation-wide head has to supply the real
 /// one (`Zcu.zTaskType` reads it under `comp.mutex`). One context type stands behind every
 /// zfn's erased parameter; a miss means the head was never published, and a caller that needs the
 /// layout has to refuse rather than guess.
-pub fn publishedTaskType(zcu: *Zcu) ?Type {
+pub fn publishedType(zcu: *Zcu) ?Type {
     const task_ty = zcu.zTaskType() orelse return null;
     return Type.fromInterned(task_ty);
-}
-
-/// The typed null `?*const anyopaque` a zfn call passes when the callee has no stack-passed
-/// tuple. Kept here so spawn, drive and the lowering emitter share one spelling of
-/// the hidden `params` argument type; the value is an interned constant and needs no instruction.
-pub fn nullParamsRef(pt: Zcu.PerThread) Zcu.SemaError!Air.Inst.Ref {
-    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
-    const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
-    return Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern());
 }
 
 /// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
@@ -540,7 +443,7 @@ fn appendTerminalHook(
         const ctx_ptr_inst = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
-            TaskHeadLayout.ctx,
+            Layout.ctx,
         );
         const hook_call_inst = try writer.appendCall(callee, &.{ ctx_ptr_inst.toRef(), task_ref });
         out_insts.* = .{ ctx_ptr_inst, hook_call_inst };
@@ -614,7 +517,7 @@ pub fn emitTerminalSequence(
 ) Zcu.SemaError!void {
     const yielded_state_inst = try writer.appendSetUnionTag(
         sequence.state_ptr_inst.toRef(),
-        try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
+        try TypeFacts.enumFieldRef(pt, state_tag_ty, StateIndex.yielded),
     );
     const yield_br_inst = try writer.appendBr(sequence.outer_block_inst, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -637,11 +540,11 @@ pub fn emitTerminalSequence(
         const is_canceling_inst = cancel.load_inst;
         const canceled_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, StateIndex.canceled),
         );
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, StateIndex.done),
         );
         // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -662,9 +565,9 @@ pub fn emitTerminalSequence(
     } else {
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, StateIndex.done),
         );
-        try outer_else.append(sema.gpa, done_state_inst);
+        try outer_else.appendSlice(sema.gpa, &.{done_state_inst});
     }
     // The arm is built in the order it executes: the canceling check above, the terminal hook, and
     // the join branch. Appending at each emission point keeps that order the emission's own, so no

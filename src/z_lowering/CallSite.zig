@@ -11,7 +11,7 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
-const TaskHead = @import("./TaskHead.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const StoreContext = AirWriter.StoreContext;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -78,13 +78,13 @@ pub fn decode(
     // The window decode proves the argument table fits, so only its count needs a rule here.
     const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
     const extra_idx: usize = call.args.len;
-    if (extra_idx < TaskHead.z_hidden_param_count) {
+    if (extra_idx < ZFnAbi.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     // The argument table is read after the callee is brought up to date below, not here: that call
     // re-enters Sema (`ensureFuncBodyUpToDate`), and a slice of `air_extra` held across it would be
     // valid only because the callee owns its own tables -- a premise this file does not establish.
-    const user_arg_len = extra_idx - TaskHead.z_hidden_param_count;
+    const user_arg_len = extra_idx - ZFnAbi.z_hidden_param_count;
     const callee_ref = call.operand;
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
     // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
@@ -109,10 +109,10 @@ pub fn decode(
     if (callee_info.comptime_bits != 0) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    if (callee_info.param_types.len < TaskHead.z_hidden_param_count) {
+    if (callee_info.param_types.len < ZFnAbi.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    if (user_arg_len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
+    if (user_arg_len != callee_info.param_types.len - ZFnAbi.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     var site: CallSite = .{
@@ -177,7 +177,7 @@ pub fn decode(
     // the call site, so pairing each argument with its callee parameter type here makes the record
     // exact.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_len));
-    const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count];
+    const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - ZFnAbi.z_hidden_param_count];
     for (user_param_types, 0..) |param_ty, arg_idx| {
         const arg_ref = InstView.windowAt(Air.Inst.Ref, call.args, @intCast(arg_idx));
         site.user_args.appendAssumeCapacity(.{

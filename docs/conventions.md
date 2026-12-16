@@ -982,7 +982,7 @@ x.right = try gpa.alloc(...);
 
 1. **名要副实**：名字说它是什么，它就得是什么（类型、角色、失败通道）。
 2. **一个概念一个词**：同一个词不指两个概念，同一个概念不换三个拼法。
-3. **限定词只为消除歧义**：结构名已经限定角色时不重复（`TaskHead.result_ty`，不是 `task_result_ty`）；
+3. **限定词只为消除歧义**：结构名已经限定角色时不重复（`TaskAbi.Head.result_ty`，不是 `task_result_ty`）；
    同一作用域里真有两个角色时才加（`callee_result_ty`、`resolved`）。
 
 ### 8.1 一个概念一个词
@@ -1199,7 +1199,7 @@ x.right = try gpa.alloc(...);
 命名审查的失败模式不只有“词不统一”，还有“为了统一把有用的词改掉”。以下边界必须保留：
 
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment`（以及已退役的 `segment number`）、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
-- **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
+- **上下文已限定角色时不加限定词**：`TaskAbi.Head.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendLocalSlot` / `appendChildSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **公开/上游名字不内改**：公开 z 语法、`std.co` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **名字分工以 README 为准**：`README.md` §命名契约按职责列出 `zig-co` / `std.co` / `+co` / `task` / `z` 前缀 / `async` / `ztask` / `zio`，这里适用其中的公开名字不内改规则。
@@ -1221,7 +1221,7 @@ x.right = try gpa.alloc(...);
 ### 8.11 z 方言专名
 
 - **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZContract`、`recordZUserRetType`、
-  `recordZCallEdge`、`noteZYield`、`expandZCall`、`publishedTaskType`、`is_zfn`、lowering pass。
+  `recordZCallEdge`、`noteZYield`、`expandZCall`、`TaskAbi.publishedType`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记

@@ -20,9 +20,9 @@ const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const TagSets = @import("./TagSets.zig");
-const TaskHead = @import("./TaskHead.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const BaseRefs = TaskHead.BaseRefs;
+const ZFnAbi = @import("./ZFnAbi.zig");
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
 const DeliveryPlace = Delivery.DeliveryPlace;
@@ -32,7 +32,6 @@ const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const ZSwitchCasePlan = AirWriter.ZSwitchCasePlan;
-const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -63,7 +62,7 @@ failures: *FailureChannel.FailureSink,
 writer: AirWriter,
 body_tree: *const BodyTree,
 plan: *const FlatPlan,
-base_refs: BaseRefs,
+base_refs: ZFnAbi.BaseRefs,
 frame_access: FrameAccess,
 /// Null for a void body: there is no result location to hand a child.
 result_ptr: ?ResultPointer,
@@ -494,7 +493,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
     const task_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, task_ty)).toIntern());
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
-    const cancel = try TaskHead.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
+    const cancel = try TaskAbi.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
     try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel.ptr_inst, cancel.load_inst });
     const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
     const cancel_label = if (cleanup_body) |body_id|
@@ -531,9 +530,9 @@ fn emitYieldResumeSave(
     slot: u32,
 ) FailureChannel.Error!void {
     const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
-    const access = try TaskHead.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
+    const access = try TaskAbi.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
     const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-    const payload_ptr = try TaskHead.emitResumingPayloadPtr(&self.writer, access.state_ptr_inst, yield_ptr_ty_ref);
+    const payload_ptr = try TaskAbi.emitResumingPayloadPtr(&self.writer, access.state_ptr_inst, yield_ptr_ty_ref);
     const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
     const slot_ptr = try self.writer.appendStructFieldPtr(
         yield_ptr_ty_ref,
@@ -700,7 +699,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // after the label: the resume edge enters there, so a value defined on the first-drive path
     // does not dominate it, while the callee reference is an interned constant. With opaque
     // pointers the cast folds away, so the LLVM call is unchanged.
-    const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
+    const entry_ty = task_ty.fieldType(TaskAbi.Layout.entry, self.pt.zcu);
     const erased_callee = try self.writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
         site.callee_ref,

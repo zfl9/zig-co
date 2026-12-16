@@ -43,7 +43,8 @@ test {
     _ = @import("z_lowering/SpillRecord.zig");
     _ = @import("z_lowering/SuspensionGraph.zig");
     _ = @import("z_lowering/TagSets.zig");
-    _ = @import("z_lowering/TaskHead.zig");
+    _ = @import("z_lowering/TaskAbi.zig");
+    _ = @import("z_lowering/ZFnAbi.zig");
     _ = @import("z_lowering/AirChecks.zig");
     _ = @import("z_lowering/AirView.zig");
     _ = @import("z_lowering/Delivery.zig");
