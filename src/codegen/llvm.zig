@@ -4548,13 +4548,13 @@ pub const Object = struct {
     /// result's. `addByValParamAttrs` has claimed `align 1` for the erased type already, so the claim
     /// is replaced instead of being added to (two `align` entries on one parameter are invalid IR).
     ///
-    /// The fourth hidden parameter (`params`) is the optional caller-side `StackParams` tuple
-    /// pointer. When the callee has a stack tuple, its non-null values point at that tuple and its
-    /// null values (resume/cancel and empty sites) satisfy any power-of-two alignment, so the
-    /// parameter gets the tuple's `align` and `dereferenceable_or_null(tuple_size)`; it cannot get
-    /// `dereferenceable` or `nonnull`, which are false on null. When the callee has no stack
-    /// parameter the pointer is always typed null, so its default erased `align 1` stays and no
-    /// extent is stated.
+    /// The fourth hidden parameter (`params`) points at the caller-side `StackParams` tuple. Every
+    /// callee publishes a tuple type: the canonical empty tuple when it has no stack parameter,
+    /// whose `align 1` matches the erased claim and whose zero size states no extent. When the
+    /// tuple has fields, its non-null values point at the tuple and its null values
+    /// (resume/cancel and empty sites) satisfy any power-of-two alignment, so the parameter gets
+    /// the tuple's `align` and `dereferenceable_or_null(tuple_size)`; it cannot get
+    /// `dereferenceable` or `nonnull`, which are false on null.
     ///
     /// None of this is `noalias`: the ranges are disjoint as *accesses*, not as objects. The caller
     /// reads a result back through the head (`.done`) and through its own frame (a `zcall` result
@@ -4573,40 +4573,38 @@ pub const Object = struct {
         const abi = zcu.zHiddenAbiTypesOf(func_index) orelse return;
         comptime std.debug.assert(@typeInfo(std.zig.AstGen.ZHiddenParam).@"enum".fields.len == std.zig.AstGen.z_hidden_param_count);
         inline for (comptime std.enums.values(std.zig.AstGen.ZHiddenParam)) |role| {
-            const ty: ?Type = switch (role) {
+            const param_ty: Type = switch (role) {
                 .task => Type.fromInterned(abi.task_ty),
                 .frame => Type.fromInterned(abi.frame_ty),
                 .result => Type.fromInterned(abi.user_ret_ty),
-                .params => if (abi.stack_params_ty == .none) null else Type.fromInterned(abi.stack_params_ty),
+                .params => Type.fromInterned(abi.stack_params_ty),
             };
-            if (ty) |param_ty| {
-                const llvm_arg = llvm_args[@intFromEnum(role)];
-                _ = try attributes.removeParamAttr(llvm_arg, .@"align");
-                const alignment = param_ty.abiAlignment(zcu).toLlvm();
-                try attributes.addParamAttr(llvm_arg, .{ .@"align" = alignment }, &o.builder);
-                // The extent is a promise about the caller's allocation; the head carries a `u32` size
-                // and a frame past 4 GiB is already refused at spawn, so a value that cannot be stated
-                // here is left unstated rather than truncated.
-                if (std.math.cast(u32, param_ty.abiSize(zcu))) |extent| {
-                    switch (role) {
-                        .task, .frame => try attributes.addParamAttr(llvm_arg, .{ .dereferenceable = extent }, &o.builder),
-                        .result => {
-                            // A result with no runtime bits is delivered as a null pointer: the
-                            // callee never writes through it, so there is no extent to claim (its
-                            // alignment is the truth `void` gives, `align 1`). `dereferenceable`
-                            // would be false on a null, so only an occupying result gets one.
-                            if (param_ty.hasRuntimeBitsIgnoreComptime(zcu)) {
-                                try attributes.addParamAttr(llvm_arg, .{ .dereferenceable = extent }, &o.builder);
-                            }
-                        },
-                        .params => {
-                            // Null is allowed on every non-first drive; it is aligned to every power
-                            // of two and is exempt from `dereferenceable_or_null`.
-                            if (extent != 0) {
-                                try attributes.addParamAttr(llvm_arg, .{ .dereferenceable_or_null = extent }, &o.builder);
-                            }
-                        },
-                    }
+            const llvm_arg = llvm_args[@intFromEnum(role)];
+            _ = try attributes.removeParamAttr(llvm_arg, .@"align");
+            const alignment = param_ty.abiAlignment(zcu).toLlvm();
+            try attributes.addParamAttr(llvm_arg, .{ .@"align" = alignment }, &o.builder);
+            // The extent is a promise about the caller's allocation; the head carries a `u32` size
+            // and a frame past 4 GiB is already refused at spawn, so a value that cannot be stated
+            // here is left unstated rather than truncated.
+            if (std.math.cast(u32, param_ty.abiSize(zcu))) |extent| {
+                switch (role) {
+                    .task, .frame => try attributes.addParamAttr(llvm_arg, .{ .dereferenceable = extent }, &o.builder),
+                    .result => {
+                        // A result with no runtime bits is delivered as a null pointer: the
+                        // callee never writes through it, so there is no extent to claim (its
+                        // alignment is the truth `void` gives, `align 1`). `dereferenceable`
+                        // would be false on a null, so only an occupying result gets one.
+                        if (param_ty.hasRuntimeBitsIgnoreComptime(zcu)) {
+                            try attributes.addParamAttr(llvm_arg, .{ .dereferenceable = extent }, &o.builder);
+                        }
+                    },
+                    .params => {
+                        // Null is allowed on every non-first drive, and the zero-field tuple has
+                        // size 0, so only a non-empty tuple states an extent.
+                        if (extent != 0) {
+                            try attributes.addParamAttr(llvm_arg, .{ .dereferenceable_or_null = extent }, &o.builder);
+                        }
+                    },
                 }
             }
         }

@@ -213,13 +213,13 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 - `result` 指针：有位结果指向 `state.done` 的载荷或 caller 的结果槽；**没有运行期位的结果
   传 typed null**（`emitSpawnResultOperand`、`emitDriveCalleeOperands`、`callResultLocation` 使用同一个
   `hasRuntimeBits` 判据），callee 的 `ResultPointer` 为 null，`ret` 不 store。
-- `params` 指针：指向本次首驱的 `StackParams` tuple（非空时）或 typed null。它不指向任务内存，
+- `params` 指针：指向本次首驱的 `StackParams` tuple（`hasStackParams()` 为非空时）或 typed null。它不指向任务内存，
   不属于三区间；resume/cancel 路径恒传 null，因为 tuple 不跨挂起存活。
 - 四个参数都是普通指针（无 sentinel/addrspace），隐藏参数没有 `byval` 属性，返回也没有 `sret`；
   不会拆成 slice 双寄存器或 i128 对。类型擦除留下的 `align 1` 由后端用 `addZfnHiddenParamAttrs`
   按 `ZHiddenParam` 角色重新声明：前三区间用已登记的头/帧/结果类型给出 `align` 与
-  `dereferenceable`；`params` 在 callee 有 `StackParams` tuple 时给出 tuple 的 `align` 与
-  `dereferenceable_or_null`（无 tuple 时保持 `align 1` 不声明 extent），不声明 `nonnull`／
+  `dereferenceable`；`params` 在 callee 的 `StackParams` tuple 非空时给出 tuple 的 `align` 与
+  `dereferenceable_or_null`，零字段 tuple（无 stack 参数时为 `.empty_tuple_type`）保持 `align 1` 不声明 extent，不声明 `nonnull`／
   绝对 `dereferenceable`／`noalias`。不声明 `noalias` 的原因仍是三个区间只是访问级不相交（契约见
   `z-spec.md` §4.1）。
 - 三条调用路径同一形状：`@spawn` 首次驱动直调 `head.entry_val_inst`；`@resume` / `@cancel`
@@ -272,7 +272,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskHead.resolve` |
-| 隐藏参数属性 | `addZfnHiddenParamAttrs`（按 `ZHiddenParam` 角色：前三区间与可选 `StackParams` tuple） |
+| 隐藏参数属性 | `addZfnHiddenParamAttrs`（按 `ZHiddenParam` 角色：前三区间与总存在的 `StackParams` tuple，无 stack 参数时为空 tuple） |
 
 IR 形状核对（`-OReleaseFast` 默认没有 error trace；Debug 会多一个前导 trace 指针）：
 
@@ -296,8 +296,8 @@ grep -n 'store i32\|load i32' work/tmp/zcall-param.ir
 - `zcall-frame-transfer`：callee 必须从自己的帧 load 参数（正控），caller 不得通过交给 call 的
   child frame 指针重新 load 用户实参。
 - `zfn-abi-attrs`：前三个隐藏区间各自带 `align`；头、帧和有位结果另带 `dereferenceable`，
-  零位结果不声明 extent；第四参 `params` 有 stack tuple 时带 tuple `align` 与
-  `dereferenceable_or_null`，无 tuple 时保持 `align 1` 且不声明 extent；允许 error tracing 前导 trace 指针。
+  零位结果不声明 extent；第四参 `params` 在 `StackParams` tuple 非空时带 tuple `align` 与
+  `dereferenceable_or_null`，零字段 tuple 时保持 `align 1` 且不声明 extent；允许 error tracing 前导 trace 指针。
 
 帧字节的仪表：`--debug-log z_lowering` 打印 `frame-bytes:` 与 `frame-padding:` 两行
 （按 `pc` / `params` / `locals` / `spills` / `child` 分组，padding 另含 `tail`）。

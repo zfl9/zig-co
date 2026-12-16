@@ -34,7 +34,7 @@ const ParamFact = @This();
 
 passing_modes: []ZFnParamFact.PassingMode = &.{},
 entries: []Entry = &.{},
-stack_params_ty: InternPool.Index = .none,
+stack_params_ty: InternPool.Index = .empty_tuple_type,
 owns_passing_modes: bool = true,
 
 /// One multi-valued parameter's entry, parallel to the callee's `.arg` sequence. `passing_mode`
@@ -115,17 +115,17 @@ pub fn init(
     alwaysAssert(arg_cursor == user_param_insts.len, "zfn body {d} has extra .arg instructions beyond its declared parameters", .{
         @intFromEnum(func_index),
     });
-    if (stack_types.items.len != 0) {
-        const values = try gpa.alloc(InternPool.Index, stack_types.items.len);
-        defer gpa.free(values);
-        @memset(values, .none);
-        fact.stack_params_ty = try ip.getTupleType(gpa, pt.tid, .{
-            .types = stack_types.items,
-            .values = values,
-        });
-    }
+    // An empty type/value pair interns as the canonical `.empty_tuple_type`, so every published
+    // record names a tuple whether or not the zfn has stack parameters.
+    const values = try gpa.alloc(InternPool.Index, stack_types.items.len);
+    defer gpa.free(values);
+    @memset(values, .none);
+    fact.stack_params_ty = try ip.getTupleType(gpa, pt.tid, .{
+        .types = stack_types.items,
+        .values = values,
+    });
     alwaysAssert(
-        (fact.stack_params_ty != .none) == (stack_field != 0) and stack_field == stack_types.items.len,
+        stack_field == stack_types.items.len,
         "zfn body {d} StackParams tuple disagrees with stack parameters: tuple={d} stack_fields={d}",
         .{ @intFromEnum(func_index), @intFromEnum(fact.stack_params_ty), stack_field },
     );
@@ -150,9 +150,10 @@ pub fn publishLocked(self: *ParamFact, zcu: *Zcu, func_index: InternPool.Index) 
     self.passing_modes = &.{};
 }
 
-/// The `StackParams` tuple type for this record, or null when it has no `stack` parameter.
-pub fn stackParamsType(self: *const ParamFact) ?Type {
-    return if (self.stack_params_ty == .none) null else Type.fromInterned(self.stack_params_ty);
+/// The `StackParams` tuple type for this record; the canonical empty tuple when it has no
+/// `stack` parameter.
+pub fn stackParamsType(self: *const ParamFact) Type {
+    return Type.fromInterned(self.stack_params_ty);
 }
 
 /// The entry for one multi-valued parameter's `.arg`, or null when the instruction is not one of

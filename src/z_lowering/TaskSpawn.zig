@@ -884,7 +884,8 @@ fn emitSpawnParams(
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     expansion_out: ?*Expansion,
 ) Zcu.SemaError!Air.Inst.Ref {
-    const tuple_ty = site.param_fact.stackParamsType() orelse return TaskHead.nullParamsRef(pt);
+    if (!site.param_fact.hasStackParams()) return TaskHead.nullParamsRef(pt);
+    const tuple_ty = site.param_fact.stackParamsType();
     const gpa = pt.zcu.gpa;
     const tuple_ptr_ty = try TypeFacts.naturalPtrType(pt, tuple_ty);
     const alloc_inst = try writer.appendAlloc(tuple_ptr_ty);

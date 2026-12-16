@@ -434,8 +434,9 @@ pub const ZFnParamFact = struct {
 
     /// One entry per declared runtime user parameter, in declaration order (including `none`).
     passing_modes: []const PassingMode = &.{},
-    /// The `StackParams` tuple type for the `stack` parameters; `.none` when no parameter is `stack`.
-    stack_params_ty: InternPool.Index = .none,
+    /// The `StackParams` tuple type for the `stack` parameters; the canonical empty tuple when no
+    /// parameter is `stack`.
+    stack_params_ty: InternPool.Index = .empty_tuple_type,
 
     /// Release the owned `passing_modes` slice held by this record.
     pub fn deinit(self: ZFnParamFact, gpa: Allocator) void {
@@ -451,9 +452,15 @@ pub const ZFnParamFact = struct {
         };
     }
 
-    /// The `StackParams` tuple type for this record, or null when it has no `stack` parameter.
-    pub fn stackParamsType(self: ZFnParamFact) ?Type {
-        return if (self.stack_params_ty == .none) null else Type.fromInterned(self.stack_params_ty);
+    /// The `StackParams` tuple type for this record; the canonical empty tuple when it has no
+    /// `stack` parameter.
+    pub fn stackParamsType(self: ZFnParamFact) Type {
+        return Type.fromInterned(self.stack_params_ty);
+    }
+
+    /// Whether any declared runtime user parameter travels through the `StackParams` tuple.
+    pub fn hasStackParams(self: ZFnParamFact) bool {
+        return self.stack_params_ty != .empty_tuple_type;
     }
 };
 
@@ -4329,21 +4336,21 @@ pub fn zFrameTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
 /// task-memory regions: the task head, the frame (trailing the head, or inlined into a caller's
 /// frame child slot), and the user result (the head's `.done` payload or a caller slot). The
 /// backend restates each region's alignment and extent on the erased parameters from these types;
-/// the fourth, `stack_params_ty`, is the optional caller-side `StackParams` tuple type, `.none`
-/// when the zfn has no stack parameter, used for the nullable `params` pointer's align and
+/// the fourth, `stack_params_ty`, is the caller-side `StackParams` tuple type, the canonical empty
+/// tuple when the zfn has no stack parameter, used for the nullable `params` pointer's align and
 /// `dereferenceable_or_null` attributes (never for a task-memory extent). A miss leaves the
 /// affected parameters unannotated instead of guessing.
 pub const ZHiddenAbiTypes = struct {
     task_ty: InternPool.Index,
     frame_ty: InternPool.Index,
     user_ret_ty: InternPool.Index,
-    stack_params_ty: InternPool.Index = .none,
+    stack_params_ty: InternPool.Index,
 };
 
-/// z-dialect: the `StackParams` tuple type an zfn's hidden `params` argument may carry, or `.none`
-/// when the function has no stack-passed parameter. Null means the parameter fact is missing (the
-/// caller decides whether to leave attributes unstated or refuse); `.none` is a published answer,
-/// so the two cases cannot collapse into one. Locks `comp.mutex`.
+/// z-dialect: the `StackParams` tuple type an zfn's hidden `params` argument may carry. Every
+/// published fact names a tuple, with `.empty_tuple_type` when the function has no stack-passed
+/// parameter; null means the parameter fact is missing (the caller decides whether to leave
+/// attributes unstated or refuse). Locks `comp.mutex`.
 pub fn zStackParamsTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -4352,8 +4359,7 @@ pub fn zStackParamsTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.I
 }
 
 /// z-dialect: all hidden-parameter types or nothing. Takes `comp.mutex` for each lookup through
-/// the accessors above; a missing fact leaves every hidden parameter unannotated rather than
-/// mistaking a missing `StackParams` tuple for an absent one.
+/// the accessors above; a missing fact leaves every hidden parameter unannotated.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
         .task_ty = zcu.zTaskType() orelse return null,
@@ -5179,9 +5185,9 @@ test "replacing a published parameter fact releases the previous slice" {
         zcu.zfn_param_facts.deinit(gpa);
     }
     const first = try gpa.dupe(ZFnParamFact.PassingMode, &.{ .stack, .frame });
-    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = first, .stack_params_ty = .none });
+    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = first, .stack_params_ty = .empty_tuple_type });
     const second = try gpa.dupe(ZFnParamFact.PassingMode, &.{.frame});
-    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = second, .stack_params_ty = .none });
+    try zcu.putZFnParamFactLocked(.u32_type, .{ .passing_modes = second, .stack_params_ty = .empty_tuple_type });
     const stored = zcu.zfn_param_facts.get(.u32_type) orelse return error.MissingFact;
     try std.testing.expectEqualSlices(ZFnParamFact.PassingMode, &.{.frame}, stored.passing_modes);
 }

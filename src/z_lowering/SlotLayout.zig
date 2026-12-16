@@ -209,7 +209,8 @@ const LayoutBuild = struct {
         var found = false;
         var site_it = self.tables.call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            const tuple_ty = site.param_fact.stackParamsType() orelse continue;
+            if (!site.param_fact.hasStackParams()) continue;
+            const tuple_ty = site.param_fact.stackParamsType();
             found = true;
             max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
             max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));

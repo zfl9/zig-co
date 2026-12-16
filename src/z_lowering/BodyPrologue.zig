@@ -216,8 +216,7 @@ fn rewriteStackParamReaders(
     defer readers.deinit(self.gpa);
     try engine.collectEmittedReaders(arg_inst, &readers);
     if (readers.items.len == 0) return;
-    const tuple_ty = self.param_fact.stackParamsType() orelse
-        abortCompilation("a stack parameter without a published StackParams tuple: inst={d}", .{@intFromEnum(arg_inst)});
+    const tuple_ty = self.param_fact.stackParamsType();
     var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     var sites: std.ArrayListUnmanaged(PlanTables.StackParamLoadSite) = .empty;

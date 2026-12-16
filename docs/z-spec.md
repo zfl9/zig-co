@@ -344,8 +344,10 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   读在源码里写得早但被回边带到挂起之后的仍算 crossing）。它不占 `frame.params` 槽，首次驱动时按
   声明序打包进 callee 发布的 `StackParams` tuple（只含 `stack` 参数，字段类型就是声明类型），经隐藏
   第四参 `params` 传入；没有 reader 的多值参数也属于这一档，仍保留 tuple 字段并由 caller 填值。
-  同一 zfn 实例的 `StackParams` 类型由 `zcu.zfn_param_facts` 的 `stack_params_ty` 发布，没有
-  `stack` 参数时为 `.none`。
+  同一 zfn 实例的 `StackParams` 类型由 `zcu.zfn_param_facts` 的 `stack_params_ty` 发布；每个实例
+  都发布一个 interned tuple，没有 `stack` 参数时是规范空元组 `.empty_tuple_type`（`abiSize = 0`、
+  `abiAlignment = 1`）。运行期是否需要存储与传递槽由 `ZFnParamFact.hasStackParams()` 判断
+  （`stack_params_ty != .empty_tuple_type`）。
 
 **loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初始 store、每个
 `switch_dispatch` 的 store 与随后的 head load 都在同一个 drive 内（resume 的 entry dispatch 只进
@@ -422,10 +424,11 @@ body 上把这两条的 store 形状当内部不变量检查，违反即 `abortC
 **参数属性**：类型擦除给前三个参数留下 `align 1`，而后端把 pass 已经证明的事实重新声明上去——
 `task` 取 `@alignOf(@Task())`／`@sizeOf(@Task())`，`frame` 取帧自身的对齐／字节数，`result` 取
 `@alignOf(UserRet)`／`@sizeOf(UserRet)`（无运行期位的结果传 null：不声明 `dereferenceable`）。
-`params` 不是隐藏内存区间，不声明 `noalias`；callee 有 `StackParams` tuple 时，非空值指向该 tuple、
-null 值在 resume/cancel 与空站点合法，因此声明 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`
-（不声明 `nonnull` 或绝对 `dereferenceable`）；没有 stack 参数时该指针恒为 typed null，保持 `align 1`
-且不声明 extent。
+`params` 不是隐藏内存区间，不声明 `noalias`；callee 总是发布一个 `StackParams` tuple 类型
+（无 `stack` 参数时为 `.empty_tuple_type`）。有 stack 字段时，非空值指向该 tuple、null 值在
+resume/cancel 与空站点合法，因此声明 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`
+（不声明 `nonnull` 或绝对 `dereferenceable`）；零字段 tuple 的 `abiSize = 0`、`abiAlignment = 1`，
+该指针恒为 typed null，保持 `align 1` 且不声明 extent。
 依据就是上面的区间表与 §2 的帧对齐不变式（分配基址对齐 `A ≥ max(@alignOf(@Task()), frame_align)`、
 帧偏移是 `A` 的整数倍、`child` 槽的对齐取候选最大值）；钉子见 `work/gates/check-zfn-abi-attrs.py`。
 
@@ -468,7 +471,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 4. **传递用户参数**（一次性，判据见 §3.1）：`frame` 参数 store 进 `frame.params` 槽；`stack` 参数
    打包进该 spawn 站点自持的栈上 `StackParams` tuple（普通栈 `.alloc`，不复用宿主的 zcall 槽），
    把 tuple 指针擦成 `?*const anyopaque` 作为第四实参；没有 `stack` 参数时第四实参是 typed null。
-   无 `stack` 参数时不建 tuple、不建任何槽。
+   无 `stack` 参数时发布空 tuple 元数据，运行期不建存储槽或指针槽。
 5. **立即 call root zfn 的 lowered zfn**（四参 `(task, root_frame, result, params)`，无 arg，不需要 .resuming）
 6. lowered zfn 返回：
    - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）

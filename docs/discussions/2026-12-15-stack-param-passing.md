@@ -38,8 +38,8 @@
      resume 续体写 `null`，merge 处只 load 一次、只发一条 `.call`。
    - `@spawn`：每个 spawn 站点自持一个普通栈 `.alloc` 装自己的 tuple；不跨站点复用，也不与宿主
      zfn 的 `zcall` 槽复用。
-   - 空 tuple（该 callee 没有 `stack` 参数）不建 tuple、不碰指针槽，`params` 两条路径都直接传
-     `null` 常量。
+   - 零字段 tuple（该 callee 没有 `stack` 参数，类型为 `.empty_tuple_type`）不建存储槽、不碰指针槽，
+     `params` 两条路径都直接传 `null` 常量。
 4. **resume／cancel 的 `params` 恒为 `null`**。`stack` 参数的读者全部在首驱的第一个挂起点之前，
    tuple 与字段指针都不需要跨挂起存活；callee 的 `stack` 字段 load 不走 entry load 回退，也不在
    resume 可达的序言里派生字段指针。
@@ -84,7 +84,7 @@ pub const ZFnParamFact = struct {
 
     /// 按声明顺序，每个声明运行期用户参数一项（含 none）。
     passing_modes: []const PassingMode,
-    /// stack 参数的 tuple 类型；没有 stack 参数时为 .none。
+    /// stack 参数的 tuple 类型；没有 stack 参数时为规范空元组 .empty_tuple_type。
     stack_params_ty: InternPool.Index,
 };
 
@@ -105,7 +105,8 @@ zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) =
 
 - 按声明序的 `passing_modes`（含 `none`）；
 - 并行于 `.arg` 序列的条目表：`arg_inst`、`passing_mode`、`stack_field`、`frame_slot`；
-- `stack_params_ty: ?Type`（无可变 stack 参数时为 null）。
+- `stack_params_ty: Type`（无 stack 参数时为规范空 tuple `.empty_tuple_type`）；
+  `hasStackParams()` 判断 tuple 是否非空。
 
 每个多值参数的判据：
 
@@ -174,9 +175,10 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
   `FuncGen.airArg` 对前导用户 `.arg` 仍返回 `undef`，四个隐藏 `.arg` 依次取真实 LLVM 实参；
   `z_hidden_llvm_args` 数组长度 4，`assert(z_hidden_arg_count == 4)`。
 - `addZfnHiddenParamAttrs` 按 `AstGen.ZHiddenParam` 角色遍历：前三区间（task/frame/result）重声明
-  `align` 与 `dereferenceable`；`params` 在 callee 有 `StackParams` tuple 时重声明 tuple 的 `align` 与
-  `dereferenceable_or_null(tuple_size)`，无 tuple 时保持 `align 1` 且不声明 extent。`ZHiddenAbiTypes`
-  增加 `stack_params_ty`（无 stack 参数为 `.none`）供 `zStackParamsTypeOf`／`zHiddenAbiTypesOf` 查询；
+  `align` 与 `dereferenceable`；`params` 在 callee 的 `StackParams` tuple 非空时重声明 tuple 的 `align` 与
+  `dereferenceable_or_null(tuple_size)`，零字段 tuple 时为 `align 1` 且不声明 extent。`ZHiddenAbiTypes`
+  增加 `stack_params_ty`（无 stack 参数时为空 tuple `.empty_tuple_type`），
+  `zStackParamsTypeOf` 的 `null` 只表示 fact 缺失，供 `zHiddenAbiTypesOf` 查询；
   `assertHiddenRegionsStayTyped` 仍只检查 head／state union／frame 的整块写入，`params` 指向的是
   caller 栈上 tuple，不在这三个区域里。
 - `TaskSpawn` 首驱与 `TaskDrive` 的 drive call 都改为四参调用；`Emitter.emitChildCall` 的擦除
@@ -421,7 +423,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 2. **统一四参 ABI 管道（`params` 恒传 null）**：
    - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskHead.resolve`
      四参校验、`ParamInsts.params`、`splitBodyParamInsts`、Sema arity／undef／spread 检查。
-   - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（前三区间按 task/frame/result，`params` 按可选 `StackParams` tuple）／
+   - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（前三区间按 task/frame/result，`params` 按 `StackParams` tuple；无 stack 参数时发布空 tuple）／
      `TaskSpawn` 首驱／`TaskDrive` resume/cancel／`Emitter.emitChildCall` 全部传第四参 null；
      `lowerDebugType` 与 `airDbgParamPtr` 隐藏边界跟改；更新反射/ABI 门与 `task-entry-read` 等。
    - 仍然所有用户参数从 `frame.params` 读，只改变签名与调用实参数；确认四参入口、resume/cancel
@@ -472,7 +474,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
 | `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |
 | `src/z_lowering/PlacementAudit.zig` | `frame-bytes`/`frame-padding` 的 params 组随 frame 参数缩小；无需新增组 |
-| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[z_hidden_param_count]` 与 `assert(z_hidden_arg_count == len)`；`addZfnHiddenParamAttrs` 按 `ZHiddenParam` 角色重述前三区间与可选 `StackParams` tuple；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |
+| `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[z_hidden_param_count]` 与 `assert(z_hidden_arg_count == len)`；`addZfnHiddenParamAttrs` 按 `ZHiddenParam` 角色重述前三区间与 `StackParams` tuple（无 stack 参数时为空 tuple）；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |
 | `work/instruments/loop-census.py`／`slot-load-census.py` | 隐藏参数尾部识别从 (3,4) 改 (4,5)，位置改尾部四参 |
 
 ### 10.2 必须钉住的语料与门
@@ -551,12 +553,12 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 | 问题 | 选择 | 理由／被否决方案 |
 |---|---|---|
-| 用户参数如何进 callee | 统一四参 `(task, frame, result, params)`，`params` 指向可选 tuple | 否决“每个 stack 参数一个 ABI 形参”：签名随参数数变化，resume 仍需传全部参数槽；否决“把 tuple 放进任务帧”：又回到永久帧副本 |
-| `params` 指针类型 | `?*const anyopaque`，callee 自己 bitcast 到 `?*const StackParams` | 与另外三参同为擦除指针风格，一个原型覆盖所有 zfn；有 `StackParams` tuple 时按 tuple 类型重述 `align` 与可空 `dereferenceable_or_null`，不把它当任务隐藏区间声明绝对 extent |
+| 用户参数如何进 callee | 统一四参 `(task, frame, result, params)`，`params` 指向 `StackParams` tuple | 否决“每个 stack 参数一个 ABI 形参”：签名随参数数变化，resume 仍需传全部参数槽；否决“把 tuple 放进任务帧”：又回到永久帧副本 |
+| `params` 指针类型 | `?*const anyopaque`，callee 自己 bitcast 到 `?*const StackParams` | 与另外三参同为擦除指针风格，一个原型覆盖所有 zfn；`StackParams` tuple 非空时按 tuple 类型重述 `align` 与可空 `dereferenceable_or_null`，不把它当任务隐藏区间声明绝对 extent |
 | zcall tuple 存储 | 每 zfn 一个共享 entry-zone `StackParams` alloca，size 与 align 独立取最大；每站点自己写字段 | 否决“每站点一个 alloca”：增加栈用量且站点数增长；共享槽生命期不重叠由 no-crossing 与同步 drive 保证。只取最大 size 那个 tuple 的 alignment 会在“最大 size 与最大 align 来自不同站点”时低估对齐，因此两个最大值必须独立计算 |
 | spawn tuple 存储 | 每个 spawn 站点自持普通栈 `.alloc` | 否决复用宿主 zfn 的 zcall 槽：spawn 展开可发生在普通函数或任意 zfn 位置，不能依赖或干涉宿主栈布局；站点间也不共享 |
 | 首次驱动与 resume 的 call | 每站点一条 `.call`：setup 写 `params` 指针槽，resume 写 null 后汇合，merge load 一次 | 否决“setup 与 resume 各发一条 call”：重复 DriveStatus 检查与两个 LLVM 内联点；Debug 的槽 store/load 在优化面由 mem2reg 折成 phi／select |
-| 空 tuple | 不建 tuple、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
+| 空 tuple | 零字段 tuple（`.empty_tuple_type`）不建存储槽、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
 | callee 读 tuple 字段 | 复用 `SlotLoads.groupReaders` 的分组／preheader／分支合并，按 reader 位置 load，每组的字段指针在锚点派生 | 否决“序言一次性展开所有参数 load”：失去按 reader 分组共享与条件臂内放置；字段指针不能在序言派生，否则 resume 的 null 上会做字段偏移／load。preheader 被拒时保留 reader 锚点，不退回 entry load |
 | 参数读集判据 | `ParamFact.init` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
 | 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 在每个非 absorbed 组字段 load 锚点发 `arg = 0` `dbg_var_val` 值记录，覆盖所有首驱读取路径，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |
@@ -569,7 +571,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 1. **第四参的机器属性**：`params` 是 `?*const anyopaque`，`addByValParamAttrs` 默认给它 `align 1`
    与 `readonly`；`addZfnHiddenParamAttrs` 在三区间之外按 callee 的 `StackParams` tuple 类型重述其
-   `align` 与 `dereferenceable_or_null`（null 合法），并由 `check-zfn-abi-attrs` 对无 tuple／有 tuple
+   `align` 与 `dereferenceable_or_null`（null 合法），并由 `check-zfn-abi-attrs` 对零字段 tuple／非空 tuple
    两种 callee 正向钉住，不把擦除指针默认属性误判成“隐藏区间 extent”。
 2. **`dbg_param_ptr`／值记录的 gdb／LLVM 行为**：实测 LLVM 丢弃非入口块 formal `dbg.value`；
    因此 stack 参数改用首驱段 `dbg_var_val` 值记录（`arg = 0` local），gdb 在 yield 前可读、

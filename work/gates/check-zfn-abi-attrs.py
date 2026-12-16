@@ -3,14 +3,15 @@
 
 A lowered zfn takes the hidden quadruple `(task, frame, result, params)`. The first three are
 erased to `*anyopaque`/`?*anyopaque` so that one prototype serves every zfn and the task head can
-name its own entry; the fourth is `?*const anyopaque` for the optional stack tuple. The erasure
+name its own entry; the fourth is `?*const anyopaque` for the tuple. The erasure
 costs the alignment: `addByValParamAttrs` can only claim `align 1` for `anyopaque`. That claim is
 true, so nothing breaks, but it is weaker than what the pass proved, and the transforms that must
 *derive* an alignment without a typed access of their own (widened vector accesses, memcpy-style
 moves, object-size queries) lose the fact. The backend therefore restates each region's own
 alignment and extent from the types the pass registered (the head, the frame, and the user result),
-and for `params` restates the optional `StackParams` tuple's alignment and
-`dereferenceable_or_null` extent when the callee has a stack tuple.
+and for `params` restates the `StackParams` tuple's alignment and `dereferenceable_or_null` extent
+when the callee's tuple is non-empty (`hasStackParams`). A zero-field tuple has size 0 and align 1,
+so it states the erased `align 1` and no extent.
 
 This gate reads the pre-optimization IR of two cases:
 
@@ -28,10 +29,11 @@ This gate reads the pre-optimization IR of two cases:
   * `params` is always typed null for a callee with no stack parameter, so it keeps the erased
     `align 1` and carries neither `dereferenceable` nor `dereferenceable_or_null` nor `nonnull`.
 * `zstack-param-values`, which has both stack-param and non-stack-param callees. A callee with a
-  `StackParams` tuple gets the tuple's real `align` and `dereferenceable_or_null(tuple_size)` on
-  `params` (never `nonnull` or an absolute `dereferenceable`); a callee without one keeps `align 1`
-  and no extent. The strictest stack tuple in the case asks for align 16 while another asks for
-  align 8, so a hard-coded single tuple alignment cannot pass.
+  non-empty `StackParams` tuple gets the tuple's real `align` and
+  `dereferenceable_or_null(tuple_size)` on `params` (never `nonnull` or an absolute
+  `dereferenceable`); a callee with the zero-field `.empty_tuple_type` keeps `align 1` and no
+  extent. The strictest stack tuple in the case asks for align 16 while another asks for align 8,
+  so a hard-coded single tuple alignment cannot pass.
 
 Blind spots, by construction:
   * it watches two cases, so a hidden-parameter shape only another program reaches is not covered;

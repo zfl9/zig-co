@@ -24,11 +24,12 @@
 - `lib/std/zig/AstGen.zig` 追加第四个隐藏参数 `?*const anyopaque`；`lib/std/co.zig` 的
   `Task.entry` 源码类型同步为四参；`TaskHead.resolve` 硬校验精确四参类型。
 - `src/codegen/llvm.zig` 的 `addZfnHiddenParamAttrs` 由 `AstGen.ZHiddenParam` 角色表驱动：
-  前三个隐藏区间（task/frame/result）重述 `align` 与 `dereferenceable`；第四参 `params` 在 callee
-  有 `StackParams` tuple 时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明
+  前三个隐藏区间（task/frame/result）重述 `align` 与 `dereferenceable`；第四参 `params` 在 callee 的
+  `StackParams` tuple 非空时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明
   `nonnull`、绝对 `dereferenceable` 或 `noalias`（它为 null 时在 resume/cancel 与空站点合法）；
-  callee 无 stack 参数时该指针恒为 null，保持 `align 1` 且不声明 extent。门 `check-zfn-abi-attrs`
-  同时钉住无 stack 参数（`align 1`、无 extent）和有 stack tuple（tuple align、`dereferenceable_or_null`）
+  零字段 tuple（无 stack 参数时为规范空元组 `.empty_tuple_type`）的 size 为 0、align 为 1，
+  该指针恒为 null，保持 `align 1` 且不声明 extent。门 `check-zfn-abi-attrs`
+  同时钉住零字段 tuple（`align 1`、无 extent）和非空 stack tuple（tuple align、`dereferenceable_or_null`）
   两种形状，并接受可选的 error tracing 前导 trace 指针。
 - 没有为 `params` 生成 `z_params` 调试局部量：它在 resume 时为 null，没有跨挂起稳定的 home；
   hidden 具名组保持 `z_task`／`z_frame`／`z_result` 三名及其整组后缀规则。
@@ -40,7 +41,9 @@
   `unknown` 计入 crossing（fail-closed 进 `frame`）：静态不可判定时保住持久帧槽，不冒险生成
   一个 resume 后可能解引用 null 的 tuple 读。
 - `ParamFact`（`passing_modes` 切片、`entries`、`stack_params_ty`）与 `zfn_frame_types` 在同一
-  锁下同批发布到 `Zcu.zfn_param_facts`；`ParamFact.publishLocked` 在表项插入成功后移交切片所有权。失败路径
+  锁下同批发布到 `Zcu.zfn_param_facts`；每个实例都发布一个 tuple 类型，无 stack 参数时为
+  规范空元组 `.empty_tuple_type`，`hasStackParams()` 是判断非空的谓词；`ParamFact.publishLocked`
+  在表项插入成功后移交切片所有权。失败路径
   `dropPublication` 用 `fetchSwapRemove` 移除两张表的键并释放对应条目，`Zcu.deinit` 释放剩余条目。
 - `CallSite` 在锁内复制 callee 的 `passing_modes` 切片与 `stack_params_ty`；表缺失时 `decode` 拒绝，
   不在发射期静默降级为 frame。逐实例发布使泛型不同实例的读集差异自然反映为不同的 `passing_modes`。
@@ -55,7 +58,7 @@
 - 每个站点 setup 路径写 tuple 字段并把 tuple 指针 store 进共享指针槽；resume 续体路径先 store
   null，再与 setup 在 merge label 汇合；merge 处 load 一次指针槽，只发一条 `.call` 与一次
   `DriveStatus` 比较。这样每个站点只有一个内联点，也避免两条 call 各带一套状态检查。
-- 空 tuple 站点（没有 `stack` 参数或 slot 为空）直接传 typed null 常量，不碰共享存储与指针槽；
+- 零字段 tuple 站点（没有 `stack` 参数或 slot 为空，`hasStackParams()` 为 false）直接传 typed null 常量，不碰共享存储与指针槽；
   函数内全为空 tuple 时两个 entry-zone 槽都不建（`tests/zstack-param-only-empty.zig` 钉住）。
 - 否决的替代方案：
   - 每站点一个 alloca：站点数增长时栈用量线性增长；共享槽在同步 drive 内各站点生命期不重叠，
