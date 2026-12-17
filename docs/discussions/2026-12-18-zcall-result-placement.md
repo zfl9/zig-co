@@ -158,3 +158,32 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
 相关钉子：`work/gates/check-placement-reach.py` 的精确计数与新增
 `stack_alloca_*` 校验；`check-call-result-load.py` 的十五个 load pin 与 no-reader pin；
 `check-zcall-tail-cancel.py` 的三种纯返回/负向尾形；`check-log-schema.py` 的新字段闭集。
+
+## 4. 值得回看的点
+
+- **本实现的终态契约与并行新增的 root 方案存在边界重叠。** 本次按原任务实现了
+  `PlanTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 作为 zcall 结果槽
+  与委托准入的前置契约；同时 `docs/open-issues.md` 新增的“root zfn 的 `state.done` 载荷与
+  `.resuming` 载荷共享存储”条目选择了“callee result location 条件性进 frame + 终态复制”的
+  后续方向（该方向计划删除 `zfn_result_writes_terminal` 并统一 spawn/resume/zcall 的结果交付）。
+  两者并不冲突，但后续实现该 root 方向时，请把本文件的 §1.2、`CallSite.callee_result_writes_terminal`
+  与 `docs/z-spec.md` 对 `zfn_result_writes_terminal` 的说明一并重审，避免双层语义并存。
+- **终态检查是 body 内保守 taint。** 它沿 `ret_ptr` 的指针派生 tag 检查 `store`/`set_union_tag`/
+  payload-set，缺节点按可到达挂起处理；但它不跨嵌套 `zcall` 的参数逃逸传播，也不做单独单测，
+  正确性依赖 Sema 不在源码层暴露 `ret_ptr` 与语料/门（`zcall-result-early-write*`）。若未来 AIR
+  出现把 `ret_ptr` 派生指针交给子调用或存入内存的形状，需要先扩展该检查或保持 fail-closed。
+- **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
+  共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
+  `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数门。
+- **非委托站点的代价是可观察的。** `store_delivery`/value-container/loop-switch 删掉 direct 后，
+  store/容器/switch 路径增加结果槽 load/store/copy；`tests/zcall-result-large-aggregate.zig` 的
+  IR 字节读数与 §3 的 ReleaseFast/ReleaseSmall 定向结果只是样本，未跑全量 Release 矩阵；
+  若后续发现大聚合热路径回退，优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是
+  恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。
+- **取消语义与 TLS remat 的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
+  源目的地调用前的 7，`zcall-store-delivery-*` 与 TLS 例子断言取消不写目的地；纯 `runtime_nav_ptr`
+  投影链由 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace` 重发，非纯 place 或普通值仍走
+  原 spill 路径。若后续调整 `SpillAnalysis` 分类，需同时看 `zcall-threadlocal-*`、
+  `zcall-store-delivery-threadlocal-*` 与 `SpillRecord.resetPreservingSlots` 的字段清理。
+- **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
+  本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。
