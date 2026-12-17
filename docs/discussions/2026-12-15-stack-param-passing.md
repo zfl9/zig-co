@@ -118,7 +118,7 @@ passing_mode = if 存在任一 emitted reader r of .arg:
 ```
 
 - reader 集合与 `SlotLoads.collectEmittedReaders` 同一过滤语义：`emission_order.users` 的边，去掉
-  debug 记录等不发射指令的 user；`store_filled`／容器 `br` 规则不适用于 `.arg`。
+  debug 记录等不发射指令的 user；容器 `br` 目标规则不适用于 `.arg`。
 - `crossesSuspend` 的 `unknown` 计入 crossing（fail-closed，进帧）；cleanup body、跨挂起后读、
   回边把读带到挂起之后，都判 `frame`。
 - 没有 reader 的多值参数判 `stack`（空读者集合没有 crossing）；它仍占 tuple 字段，caller 仍按声明
@@ -351,16 +351,10 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
-- `Delivery`／`PlanTables` 的参数根从“按 `.arg` 序号映射槽”改为查询 `ParamFact`：
-  - `.frame` 参数返回 `paramSlotFieldAt(frame_slot)`，可作 `.param` 投递根；
-  - `.stack` 参数拒绝作 place 根（它的值在 tuple 里且只在首驱有效；实际上任何在 continuation
-    之后使用的参数都已判 `frame`，这里是防御性拒绝，不能让 `.arg` 误落到 `.constant_or_abi_arg`）；
-  - 隐藏 `.arg`（不属于用户 `.arg` 序列）仍按 `constant_or_abi_arg` 处理；`compileStoreDestination`
-    仍拒绝隐藏 `.arg` 作为 store 目的地。
-  `StoreDeliveryAdmission`／`compileDeliveryPlace` 改为接收 `ParamFact`（或等价的 frame 映射与用户
-  `.arg` 集合），不再假设 `user_param_insts` 下标就是帧槽号。
-- `Emitter.emitDeliveryRoot` 的 `.param` 根只服务 `frame` 参数；`param_entry_load` 只对 `frame`
-  参数记录，`param_field_ptr` 只给 `frame` 参数与 debug 复用。
+- `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
+  `frame_slot` 与 `stack_field`；`SlotLayout.placeCallResults`/`Placement.callResult` 不再涉及 store
+  目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
+  帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由
   `BodyPipeline` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对
   `spawn_stack_allocs` 的 stack `.alloc` 仍做跨挂起使用检查，不把它们算作帧输入。
@@ -470,7 +464,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
 | `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
 | `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
-| `src/z_lowering/Delivery.zig`／`PlanTables.zig` | 参数根查 `ParamFact`：frame 映射、stack 拒绝、隐藏 `.arg` 语义保持；store 目的地准入 |
+| `src/z_lowering/CallSite.zig`／`PlanTables.zig` | call-result 委托/槽策略与 `ParamFact` 发布；源 store 目的地不再经准入重放 |
 | `src/z_lowering/EmittedBody.zig` | `assertHiddenRegionsStayTyped` 仅前三区间；新增 stack splice 的可见性/支配与放置审计配合 |
 | `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
 | `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |

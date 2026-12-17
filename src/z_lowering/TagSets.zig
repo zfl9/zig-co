@@ -335,10 +335,10 @@ fn isEmittedDebugRecord(tag: Air.Inst.Tag) bool {
 }
 
 /// True for the tags the emitter never reads the operand of for a delivery decision, although the walk
-/// still indexes the record as a user of the value it names. The call-result delivery policy asks this
-/// (`collectCallResults`): it decides whether another consumer competes with a direct delivery, and
-/// counting a dropped record as a competitor is the conservative answer there. `dbg_arg_inline` stays
-/// out for the same reason it stays out of `reads_nothing`.
+/// still indexes the record as a user of the value it names. The call-result placement policy asks
+/// this (`collectCallResults`): it decides whether another consumer competes with caller-result
+/// delegation or a slot read, and counting a dropped record as a competitor is the conservative
+/// answer there. `dbg_arg_inline` stays out for the same reason it stays out of `reads_nothing`.
 pub fn readsNothing(tag: Air.Inst.Tag) bool {
     return contains(&reads_nothing, tag);
 }

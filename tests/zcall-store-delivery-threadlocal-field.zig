@@ -1,19 +1,11 @@
-// A `zcall` result whose destination is a field of a `threadlocal struct`, driven to completion from
-// a second thread: the place is a `runtime_nav_ptr` root plus a field projection, and both the
-// sampling and the projection belong to the thread running the delivery. Expect: worker 42, main 0.
+// A `zcall` result stored into a field of a `threadlocal struct`, driven to completion from a
+// second thread. Expect: worker 42, main 0.
 //
-// The corpus pins the composition's two halves separately -- the `nav` root with no step in
-// `tests/zcall-store-delivery-threadlocal-target.zig`, a field projection over promoted storage in
-// `...-derived-field.zig` -- and this case is the composition itself: `compileDeliveryPlace` accepts
-// a projection over the `runtime_nav_ptr` leaf, so the delivery stays `direct` and
-// `replayDeliveryPlace` emits the nav after the continuation label and projects off that. The count
-// line in `check-placement-reach.py` (`direct=1 stack=0`) is the pin; a refusal would keep the same
-// values through the caller-side slot.
-//
-// The drive matters for the same reason as `...-threadlocal-cross-thread.zig`: a builtin copied into
-// the body at the first drive names the main thread's instantiation, so driving from the worker is
-// what makes the two answers differ. Reading the source's instruction instead of replaying the nav
-// would leave the worker's field at 0 and write the main thread's.
+// The callee writes the caller-side result slot, and the caller tail loads it and stores through
+// the thread-local field pointer. The TLS address is rematerialized at the crossing reader so the
+// worker's drive writes the worker thread's instance, not the main thread's. The placement line in
+// `check-placement-reach.py` (`stack=1`) is the pin; a refusal would still produce the same values
+// through the caller-side slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

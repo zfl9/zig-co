@@ -19,9 +19,9 @@ zfn pick(x: u32) State {
 }
 
 // The dispatch operand is that call site's result: the case hands the switch whatever the callee
-// returned, which is what ends the loop. The callee writes the loop switch's own slot -- the write the
-// dispatch would make -- so `call-result-placement` reports `direct=1` and the re-dispatch is the
-// jump alone; a safety check on the operand reads that same slot.
+// returned, which is what ends the loop. The result is read from its caller-side `.stack` slot
+// (`call-result-placement` reports `stack=1`), and `switch_dispatch` stores the loaded phase into
+// the loop-switch operand slot before jumping back to the head, which reloads and dispatches it.
 zfn machine() State {
     sw: switch (@as(State, .start)) {
         .start => {

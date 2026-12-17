@@ -334,7 +334,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
    唯一 raw 成员读是 `InstView.rawData`（私有，`data()` 的输入），原始 extra 读取仍走 `AirView`。
 
 `Operands`、`AirChecks`、`EmissionOrder.buildUsersIndex`、`AllocStorage`、`BodyPrologue`、
-`Delivery`、`TaskSpawn`、`InstLoc` 等各自只按 form 读，不再维护 tag→payload 的 switch。“读错成员”
+`SlotLayout`、`TaskSpawn`、`InstLoc` 等各自只按 form 读，不再维护 tag→payload 的 switch。“读错成员”
 “漏一个 extra 字段”的检查点因此收敛到 `InstSchema` 与 `InstView` 的解码。
 
 ### 4.2 编译期能保证什么
@@ -394,7 +394,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `AirChecks.checkLowered` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk`；拒绝点与日志 origin 不变 |
 | `AllocStorage.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口由 schema 的 `IndexWindow`/`Switch` 提供；语义容器集合仍由 `TagSets` 决定 |
-| `CallSite` / `TaskSpawn` / `TaskDrive` / `Delivery` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
+| `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
 | `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数钉住）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
 | `TagSets` | 语义集合 + `count` pin；与无 `else` 的 `InstView` form switch 并存，各管一层 |
 | `failure-handling.md` / `log-schema` | `operand-walk-miss` 带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
@@ -565,7 +565,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 - `src/z_lowering/AirChecks.zig` / `EmittedBody.zig`：`scanMissedRefs` 的两个消费点。
 - `src/z_lowering/AllocStorage.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。
 - `src/z_lowering/BodyPrologue.zig`：`redirectUses`/`auditUses`（替换后检查）。
-- `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `Delivery.zig` / `InstLoc.zig`：
+- `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `SlotLayout.zig` / `InstLoc.zig`：
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。
 - `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
   `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 `operand-walk-miss`；

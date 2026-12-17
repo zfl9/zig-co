@@ -55,7 +55,7 @@ const log = FailureChannel.log;
 /// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
 /// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
 /// | `serveValueContainerReads` | `serveSlotReads` + `redirectRead`'s `walk` | yes |
-/// | `serveCallResultReads` | `groupReaders`/`groupByBody` + `redirectRead`'s `walk` | yes |
+/// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveYieldReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
 ///
@@ -189,10 +189,6 @@ fn rewriteParamReaders(
         if (outcome.reason) |reason| reason.token() else null,
     );
     if (summary.entry_load) |load| {
-        // The emitter re-derives a store destination's parameter root at the continuation. The
-        // entry load already names this drive's value there, so record it rather than making the
-        // delivery read the same frame field a second time.
-        try self.tables.param_entry_load.put(self.gpa, arg_inst, load);
         try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
     } else {
         try self.auditUses(inst_count, arg_inst);
@@ -774,6 +770,74 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             summary.load_count,
         });
     }
+    // Pure TLS-place derivations are not parked in a frame slot. Replay the address chain at each
+    // crossing reader so it samples the drive's thread and refers to this drive's instance.
+    for (self.spill.remat_defs.items) |def| {
+        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer readers.deinit(self.gpa);
+        try engine.collectEmittedReaders(def, &readers);
+        var walker: WritableWalker = .{ .sema = self.sema };
+        for (readers.items) |user| {
+            alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
+            if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
+            const replacement = try self.emitRematPlace(def, user);
+            try engine.redirectRead(&walker, user, def, replacement);
+        }
+    }
+}
+
+/// Replay a rematerializable place chain just before `anchor` and return the new pointer ref.
+/// Each node appends its clone in dependency order through `loads_before`, so the chain runs in the
+/// drive and thread that execute the crossing reader.
+fn emitRematPlace(
+    self: *BodyPrologue,
+    inst: Air.Inst.Index,
+    anchor: Air.Inst.Index,
+) FailureChannel.Error!Air.Inst.Ref {
+    switch (AirView.tagOf(self.sema, inst)) {
+        .runtime_nav_ptr => {
+            const copy = try self.writer.appendInst(.{
+                .tag = .runtime_nav_ptr,
+                .data = .{ .ty_nav = InstView.dataAs(self.sema, inst, .ty_nav) },
+            });
+            try self.loads_before.add(self.gpa, anchor, copy);
+            return copy.toRef();
+        },
+        .struct_field_ptr,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => {
+            const field = requirePresent(InstView.fieldPtrOf(self.sema, inst), "a rematerialized place lost its field pointer: inst={d}", .{@intFromEnum(inst)});
+            const base = requirePresent(field.base.toIndexAllowNone(), "a rematerialized field pointer has no base instruction: inst={d}", .{@intFromEnum(inst)});
+            const base_ref = try self.emitRematPlace(base, anchor);
+            const copy = try self.writer.appendStructFieldPtr(field.ptr_ty, base_ref, field.field_idx);
+            try self.loads_before.add(self.gpa, anchor, copy);
+            return copy.toRef();
+        },
+        .bitcast => {
+            const ty_op = InstView.dataAs(self.sema, inst, .ty_op);
+            const base = requirePresent(ty_op.operand.toIndexAllowNone(), "a rematerialized cast has no base instruction: inst={d}", .{@intFromEnum(inst)});
+            const base_ref = try self.emitRematPlace(base, anchor);
+            const copy = try self.writer.appendBitcast(ty_op.ty, base_ref);
+            try self.loads_before.add(self.gpa, anchor, copy);
+            return copy.toRef();
+        },
+        .addrspace_cast, .optional_payload_ptr, .unwrap_errunion_payload_ptr => {
+            const tag = AirView.tagOf(self.sema, inst);
+            const ty_op = InstView.dataAs(self.sema, inst, .ty_op);
+            const base = requirePresent(ty_op.operand.toIndexAllowNone(), "a rematerialized projection has no base instruction: inst={d}", .{@intFromEnum(inst)});
+            const base_ref = try self.emitRematPlace(base, anchor);
+            const copy = try self.writer.appendInst(.{
+                .tag = tag,
+                .data = .{ .ty_op = .{ .ty = ty_op.ty, .operand = base_ref } },
+            });
+            try self.loads_before.add(self.gpa, anchor, copy);
+            return copy.toRef();
+        },
+        else => abortCompilation("a non-place instruction reached rematerialization: inst={d}", .{@intFromEnum(inst)}),
+    }
 }
 
 /// Report the reader a spilled definition's rewrite could not decode, then hand the failure back.
@@ -842,12 +906,11 @@ fn valueContainerSlotPtr(
 }
 
 /// Every instruction that can write a value container's slot: a `br` that targets the container
-/// (the branch that carries the block result), and a call site whose single consumer is a delivery
-/// into the container (the callee writes the slot at its return). The list is an over-approximation
-/// on purpose: a `br` whose operand is a call or a yield leaves the store to the callee or driver,
-/// and the call site is the write that matters there, but keeping the branch in the list can only
-/// make the shared-load proof stricter. A container whose slot has no writer at all is not a shape
-/// the placement can group, and `serveSlotReads` falls back per reader.
+/// (the branch that carries the block result). The list is an over-approximation on purpose: a `br`
+/// whose operand is a call result or a yield carries the value a load placed before the branch,
+/// and keeping the branch in the list can only make the shared-load proof stricter. A container
+/// whose slot has no writer at all is not a shape the placement can group, and `serveSlotReads`
+/// falls back per reader.
 fn collectValueContainerWrites(
     self: *BodyPrologue,
     block_inst: Air.Inst.Index,
@@ -856,28 +919,20 @@ fn collectValueContainerWrites(
     if (self.emission_order.branches_of.get(block_inst)) |branches| {
         try writes.appendSlice(self.gpa, branches.items);
     }
-    var target_it = self.tables.call_result_target.iterator();
-    while (target_it.next()) |entry| {
-        switch (entry.value_ptr.*) {
-            .value_container => |value_container| {
-                if (value_container == block_inst) try writes.append(self.gpa, entry.key_ptr.*);
-            },
-            else => {},
-        }
-    }
 }
 
-/// A call result lands in the caller-side slot the frame reserved for it, in the alloca that
-/// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
+/// A call result lands in the caller-side slot the frame reserved for it (`frame`) or in the
+/// typed pointer into the shared entry-zone alloca (`stack`).
 ///
 /// The callee writes that storage at its `ret`, through the result pointer the call hands it, so the
 /// write is behind the call site's continuation however the reads are placed; a load may therefore
-/// stand anywhere the reads are reachable from. The three gears differ in where the storage lives,
-/// not in how the loads are placed: `.stack` and `.frame` group their readers across the segment
-/// with `groupReaders`, while `.direct` groups only within a body because a re-entry rewrites the
-/// loop switch's slot. The `call-result-load` line reports the shape a definition took, one line per
-/// definition that lays at least one load: `loads` equal to `readers` is the reader-per-load fallback,
-/// and the gap between them is the sharing the placement proved.
+/// stand anywhere the reads are reachable from. The two gears differ in where the storage lives,
+/// not in how the loads are placed: both group their readers with `groupReaders` over the slot
+/// write at the site. The `call-result-load` line reports the shape a definition took, one line per
+/// definition that lays at least one load: `loads` equal to `readers` is the reader-per-load
+/// fallback, and the gap between them is the sharing the placement proved. A site with no
+/// laid-down reader keeps its slot so the callee always receives a valid aligned result pointer,
+/// but lays down no load and prints no line.
 pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
     // refused for a missing one; the lookup still happens once per body, not once per definition.
@@ -892,15 +947,9 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
+        const is_stack = self.layout.call_result_stack.contains(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
-            if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
-            // The switch's slot is issued with the entry zone, before the frame access, so the
-            // read needs no pointer of its own: the alloca already says where the value is.
-            if (self.tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| {
-                const switch_inst = InstView.dataAs(self.sema, loop_switch_inst, .br).block_inst;
-                break :blk self.layout.loop_switch_stack.get(switch_inst) orelse
-                    abortCompilation("dispatch delivery without a loop-switch slot", .{});
-            }
+            if (self.layout.call_result_stack.get(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
@@ -917,33 +966,17 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         defer readers.deinit(self.gpa);
         try engine.collectEmittedReaders(z_inst, &readers);
         if (readers.items.len == 0) continue;
-        var groups: SlotLoads.ReaderGroups = .{};
+        // Every read of a stack site is in the segment the callee wrote the result in, so
+        // `groupReaders` applies unchanged: one load at the earliest covering anchor, a cycle
+        // container's preheader, a branch, or the delivery point. Frame sites cross a suspension
+        // and report an unshared group as `continuation`; the same engine and proofs serve both.
+        var groups = try engine.groupReaders(
+            .{ .at = z_inst },
+            readers.items,
+            if (is_stack) .def_reader else .continuation,
+            entry_root,
+        );
         defer groups.deinit(self.gpa);
-        if (self.layout.call_result_stack.contains(z_inst)) {
-            // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
-            // settles the alloca only then), so the storage holds this call's value anywhere behind
-            // the continuation and the slot's grouping applies unchanged: one load at the earliest
-            // covering anchor (a reader in the same body, a block body's reader that reaches its
-            // parent, or an ancestor-body reader), or at a cycle container's preheader when the body
-            // repeats inside one drive. Readers no shared anchor dominates (the two arms of an `if`
-            // with no parent reader) keep one load each. A cleanup child takes the same rule: the
-            // cancel edge from the site is a real graph edge, and the site's suspend bit keeps a
-            // cleanup load from being hoisted across it.
-            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .def_reader, entry_root);
-        } else if (self.tables.loop_switch_delivery.contains(z_inst)) {
-            // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
-            // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
-            // a suspend point, so it cannot be hoisted across: a load at the body's first reader is
-            // safe because the body's members run in order and a dispatch that leaves it re-enters
-            // at the head, which re-executes that reader (and its load) before this later reader.
-            // Readers in another body are ordered by the body proof `groupByBody` asks, not by the
-            // case-body execution: a block body's reader carries into its parent when no branch to
-            // the block precedes it, and an ancestor-body reader covers a child. Readers the proof
-            // cannot cover keep their own loads.
-            groups = try engine.groupByBody(readers.items, .def_reader, z_inst);
-        } else {
-            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .continuation, entry_root);
-        }
         const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(z_inst),
@@ -1069,12 +1102,10 @@ fn serveGroupedYieldReads(
     // weaker `resumeSaveReachesReader` (`classifyFromStart`: no cut, the own bit counted), whose
     // witnesses are a superset -- every reader that made the layout choose the frame gear is not a
     // save reader here and lands in `slot_readers`. The two enumerations differ only by
-    // `isEmittedRead`'s two extra clauses (`store_filled`, and a `br` whose target is the value),
-    // and neither can name a yield's user: a store is `store_filled` only for a callee-written
-    // delivery, whose value operand is the `z_call`, and a `br` delivers into a container, never
-    // into a yield. A new clause that can drop a yield's crossing reader would break that, and the
-    // assert is where it would surface: a silent return would drop the definition's
-    // `resume-value-load` line and under-report the frame gear.
+    // `isEmittedRead`'s `br` target clause, which cannot name a yield's user: a `br` delivers into
+    // a container, never into a yield. A new clause that can drop a yield's crossing reader would
+    // break that, and the assert is where it would surface: a silent return would drop the
+    // definition's `resume-value-load` line and under-report the frame gear.
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} readers={d}", .{
         @intFromEnum(inst), readers.len,
     });

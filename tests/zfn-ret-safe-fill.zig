@@ -3,10 +3,9 @@
 // slot -- not "no write at all", which is what a plain store of an `undefined` value lowers to in
 // Debug. Expect: 0xaaaaaaaa.
 //
-// The destination is a local the callee fills directly (a store delivery): `slot` is written with
-// `poison` before the `zcall`, the callee writes it from its own `return undefined` while parked
-// across the suspension, and the caller reads the same slot back afterwards. The pre-call value is
-// the observable: without the fill, Debug lowers the delivery to nothing, so `poison` comes back.
+// `slot` is initialized to `poison`; the callee's `ret_safe` fills the caller-side result slot at
+// its terminal return and the caller tail copies that value into `slot`. The pre-call value is
+// the observable: without the fill, Debug lowers the copy to nothing, so `poison` comes back.
 //
 // The annotation drops the case from ReleaseFast/ReleaseSmall, where `Sema.analyzeRet` selects
 // plain `.ret` and there is no safety fill to observe.

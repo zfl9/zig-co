@@ -369,7 +369,17 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   恒传 `null`（tuple 只在首驱、第一个挂起点之前有效，不跨挂起存活）
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
-  内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）
+  内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）。
+  `zcall` 站点的结果位置只有三种来源：caller 隐藏结果位置（`.caller_result`，仅当唯一
+  laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`、两侧 UserRet 经
+  `resolveInferredErrorSetUnion` 解析后精确相同、caller 有运行期结果位置且 callee 只在
+  最后一次可达挂起之后写结果指针时直接委托）、caller-side 共享 entry-zone 结果槽
+  （`.stack`，所有 `.stack` 站点共用一个按最大 `abiSize`/`abiAlignment` 开的 alloca）或
+  frame locals 槽（`.frame`，跨挂起或 callee 可能提前写结果指针时）。源码可见目的地
+  不再有 direct 投递：callee 只写结果槽/隐藏结果位置，caller 的源 store 在站点 guard
+  之后照常复制；取消时源目的地保持调用前最后一次写入。callee 若其复合返回的 `ret_ptr`
+  字段写可能发生在挂起前，会在 lowering 期发布 `zfn_result_writes_terminal=false`，其
+  所有调用站点强制 `.frame` 且拒绝委托（entry-zone 栈槽会被下一次 drive 重新发放）。
 - **结果投递沿用源 return 的 safety 判决**：源 `.ret_safe`（`Sema.analyzeRet` 按所在 block 的
   `block.wantSafety()` 选定，含 `@setRuntimeSafety` scope）投递为 `.store_safe`；值静态为
   `undefined` 且结果有运行期比特时，后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与
@@ -378,9 +388,8 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   `tests/zfn-ret-safe-fill.zig`（`mode-scope: safety-only`）。
   **内联后的站点没有自己的 `ret` 投递**：内联后执行 store 的是 caller 的 `ret`，所以 safety
   判决取 caller 的 `block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖内联后的 body 内部。
-  defined 值没有可观察差异；`undefined` 的 fill 归属钉在
-  `tests/zfn-inline-ret-safe.zig`（caller safety-off + callee safety-on：内联后 slot 保持
-  poison，而非内联的对照由 callee 的 `ret` 填 `0xaa`；该形状在 ReleaseFast/Small 同样成立）。
+  defined 值没有可观察差异；`undefined` 的 fill 归属在内联后不再能通过被覆盖的预填目的地观察
+  （非委派结果槽由 callee 写入，caller 复制回来），判断只由非内联对照钉住。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；
   dispatch 本身不产生 `blockaddress` 与 `indirectbr`，非 `-ffuzz` 构建整个 lowered zfn 两者均为 0 ✓ ——
   与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
@@ -407,7 +416,7 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 |---|---|---|---|
 | `task` | `[0, S)`，`S = @sizeOf(@Task())` 的头（分配基址） | spawn 头（`ctx`/`entry`/`alloc_align`/`alloc_size`/`state` tag/`canceling`）、drive（`state` tag、`.resuming` 载荷）、lowered body（`state` tag、`canceling`） | 驱动门卫、`@task()`、lowered body（`.resuming` 载荷） |
 | `frame` | 头之后 `alignForward(@sizeOf(@Task()), alloc_align)` 起的帧；`zcall` 下是 caller 帧的 `child` 槽 | lowered body 的槽（params/locals/child）、spawn 头的首入参数与 `pc` | 同左 |
-| `result` | root：`state.done` 的载荷；`zcall`：`callResultLocation` 解析出的结果位置（caller 的栈/帧槽、store 目的地、值容器槽或 loop-switch 槽） | callee 终态的一次投递 | 发起者（`t.state.done` 或 zcall 结果位置的读者） |
+| `result` | root：`state.done` 的载荷；`zcall`：`callResultLocation` 解析出的隐藏结果位置（`.caller_result` 委托链）或 caller-side 结果槽（共享 `.stack` alloca / `.frame` 槽） | callee 终态的一次投递 | 发起者（`t.state.done` 或 zcall 结果位置的读者） |
 | `params` | caller 本次 drive 的栈上 `StackParams` tuple（`zcall` 站点共享 entry-zone 存储；`@spawn` 站点自持普通栈 `.alloc`），不进帧、不进任务分配 | caller 首次驱动 setup | callee 的 `stack` 参数读者（只在其首个挂起点之前） |
 
 **两条不变量撑住“区间两两不相交”**（它们就是上表能成立的根据；`assertHiddenRegionsStayTyped` 在每个降低的
@@ -536,7 +545,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    typed null；整个 zfn 没有非空 `stack` 站点时两个入口区槽都不存在。
 3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒四参
    `(task, frame, result, params)`；user args 只经 `frame.params` 与 `params` tuple 传递，单值参数除外
-   （见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）。每个站点只发**一条** `.call`：setup 路径把
+   （见 §3.1）；传 result_ptr = caller-result 委托的隐藏结果位置或 caller-side 结果槽，见下条）。每个站点只发**一条** `.call`：setup 路径把
    tuple 指针写进共享指针槽后跳到 merge label；resume 续体路径把 `null` 写进同一槽后落入 merge label，
    merge 处 load 一次指针槽并只发一次 call 与一次 DriveStatus 比较。因此 resume 的第四个实参恒为
    `null`（`stack` 参数的读者全部在首驱第一个挂起点之前，tuple 无需跨挂起存活）：
@@ -545,26 +554,17 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，
    与 §5.4.2 矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（结果位置与取消路径）**：这个站点把 callee 的结果投递到**结果位置**
-   （`callResultLocation` 解析出的地址，形状见下表），不是单一的“caller 的栈槽”。取消路径只切断
-   **站点之后的尾巴**（`CallTailShape` 那一族：调用点 done 路到函数出口之间的 caller 代码）；
-   它不切断任何一个 frame，也不动已写入的字节。所以“结果位置有没有被写”取决于**谁执行那条写**：
+   （`callResultLocation` 解析出的地址），不是单一的“caller 的本地变量”。结果位置只有三种来源：
 
-   | 结果位置的形状（`CallResultTarget` 与 `PlanTables.loop_switch_delivery`） | 谁写它 | 内层 compositor 被切断时 |
+   | 结果位置的来源 | 谁写它 | 取消路径 |
    |---|---|---|
-   | `.result`（`return zcall f()`）、`.store`（`x = zcall f()`）、`.container`（`br` 携值）；switch 重派发的 loop-switch 槽记在 `PlanTables.loop_switch_delivery` | 这条 zcall 链上**第一个执行自己的 `ret` 投递的 lowered zfn**，通常是 leaf | **写过了**——取消不改变 leaf 的返回路径，它的 `ret` 投递照常执行 |
-   | 同上，但链上下一个 compositor 自己 `return <计算值>` | 那个 compositor 的 `ret` | **没写**，位置保留调用前的最后一次写入 |
+   | `.caller_result`（`return zcall f()` 且满足唯一 immediate `.ret`/`.ret_safe`、解析后 UserRet 精确相同、callee 只终态写、caller 有隐藏结果位置） | 这条链上首个执行自己终态 `ret` 投递的 lowered zfn，通常是 leaf | 写的是 caller 隐藏结果位置（root 是 `task.state.done` 载荷、嵌套是 caller 侧槽或上游隐藏位置），源码与 cleanup 不可寻址 |
+   | `.stack`（其余非委托站点，读全在产生结果的同一 segment 且 callee 终态写） | callee 终态写 caller-side 共享 entry-zone 槽；caller 的源 store/ret 在 guard 之后复制 | caller 的 guard 在源 store/ret 前切断，源目的地保持调用前最后一次写入 |
+   | `.frame`（跨挂起或 callee 可能提前写结果指针） | callee 终态写 frame locals 槽；caller 的源 store/ret 在 guard 之后复制 | 同上，源目的地不变 |
 
-   因此取消路径上的读要分三种情况：
-   - **leaf 在 canceling 下正常 return**：`ret` 仍会 store（见 §5.5 的「取消路径上的结果位置语义」条），值不可观察
-     （caller 的 guard 会切断尾巴，纯 return 站点则把值继续上浮；root 的终局 tag 仍是 `.canceled`）。
-   - **内层 compositor 的 cancel arm**：它的 `ret` 投递不执行（`emitRet` 在整个取消臂上没有
-     配对的那条 store），所以它给下一层的值**没有写**；被切断的只是它的尾巴，frame 完好。
-   - **被切断的站点自己的表达式值**：不可用，不得读取（正确写法：查 canceling 后直接上浮，
-     或任其逐级回卷）。但**该站点的结果位置**里可以是两种东西之一：
-     调用前最后一次写入的值（callee 是计算型 compositor），或 callee 已经写进去的结果
-     （callee 是 leaf 或直通转发）。**该站点的 cleanup body 读到的就是这个位置**——
-     cleanup 在该站点的 cancel arm 上执行，读的正是“该站点暂停时该位置的内容”（见
-     §5.5 的「取消路径上的结果位置语义」条）。
+   因此：源码可见的目的地永远只由 caller 的普通尾代码写；取消时它保持调用前最后一次写入，
+   不依赖站点形状或 callee 是 leaf/compositor。`.caller_result` 只写隐藏位置；内层 compositor 的
+   取消臂不执行自己的 `ret` 投递，那个隐藏/槽位置保留最后一次写入，但无人读取。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 **plain `defer`** 自然执行——
    **用户 `defer` 就是子帧析构机制**；
    **leaf 的 cancel 分支不得返回需析构的 result**。
@@ -573,9 +573,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
-**大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 需经
-调用者侧结果槽（按读者跨挂起分 `stack`／`frame`）由 callee 终态 store、caller 读者 load，或当前
-direct 投递优化；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
+**大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 经
+caller 隐藏结果位置（仅 `.caller_result` 委托）或调用者侧结果槽（按读者跨挂起分 `.stack`／`.frame`）
+由 callee 终态 store、caller 读者 load/复制；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
 参数没有 LLVM `sret`／`noalias` 语义、yielded drive 不写结果、取消 guard 位于源 store 之前，因此
 不能依赖后端消除结果槽或目的地拷贝。通常 `UserRet` 是小标量，继续按值返回即可；超过约 32–64
 字节（按目标 ABI 与实测为准，不是语言硬门槛）的聚合/error union 结果，推荐改写成显式 out 指针
@@ -678,30 +678,29 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
 4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行
    defer 链；**errdefer 不在此列**：取消不是 error 退出，没有 `|err|` 可绑定）→
    逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
-   结果由 callee 直写而本帧不读它）时，省略 canceling 检查与执行检查后的路可观察等价，终态翻译仍由
-   drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。其余站点不得省略。
+   结果经 caller-result 委托直写隐藏结果位置而本帧不读它，或结果零宽直返）时，省略 canceling 检查与
+   执行检查后的路可观察等价，终态翻译仍由 drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。
+   其余站点（包括所有源 store/ret/br 复制结果的站点）不得省略。
    切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的 caller 代码）见本节之后的“取消切断边界”小节，
    那里也是“被切断的尾巴”这个词的定义。
    **且不再发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
-   frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上写过那个位置，
-   那个值同样是 dead（见 §5.5 的「取消路径上的结果位置语义」条），资源的责任在 callee（见 §5.5 的「资源所有权陷阱」条）。
+   frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上把自己的结果写进
+   caller-side 槽或隐藏结果位置，那个值同样是 dead（见 §5.5 的「取消路径上的结果位置语义」条），
+   资源的责任在 callee（见 §5.5 的「资源所有权陷阱」条）。
 5. 终局 → state = .canceled（与 .done 互斥）
 6. **取消路径上的结果位置语义（统一口径：root 与嵌套 callee 一致）**：
-   - 先区分两种形状：**内层 compositor 的取消臂**不执行自己的 `ret` 投递；
-     **在正常 return 路径上观察到 canceling 的 leaf** 仍会 store（本条下面的“确实会写入”）。
-     两者对发起者都是 dead：前者不写新值，后者有值但无人读取。
-   - **正常 return 的 callee**：它的 `return` **确实会写入**发起者提供的结果位置——root/spawn 情形 = `&task.state.done` payload，
-     `zcall` 情形 = 该站点的 `CallResultTarget`（`.result` 结果指针 / `.store` 那条 store 的目的地 /
-     `.container` 的值容器槽）或 `PlanTables.loop_switch_delivery`（loop-switch 槽），地址由 `callResultLocation` 解析（帧槽由序言
-     派生，形参槽在续点上重读，需要重新派生的 place 在续点上重发其投影与 `runtime_nav_ptr`）；
-   - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该位置成为
-     “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
-     payload 永不成为可观察结果 ✓）；
-   - ⇒ **root lowered zfn 与嵌套 callee 的语义模型完全一致** ✓：结果被丢弃是**设计如此** ✓，而协作是全部前提 ✓。
-   - **被切断站点的 cleanup body 读到的值**：这是该站点**结果位置**里最后一次写入的内容——链条上的
-     `ret` 投递已执行（leaf，或把结果直通转发给下一层的 compositor）就是本次调用的结果；否则就是
-     调用前那次写入。frame 不被“切断”，字节也没有被改写成 undef：`var x: T = undefined` 读到的是
-     用户自己声明的东西，与本 lowering 无关。
+   - 结果位置只有三种来源：`.caller_result`（caller 隐藏结果位置）、`.stack`/`.frame`（caller-side
+     槽）。callee 从不直接写源码可见目的地；源 store/ret/br 复制只在 caller 尾代码中执行，取消切断
+     它。因此 cleanup 看到的源目的地（局部、参数指向、全局、threadlocal）总是调用前最后一次写入。
+   - **正常 return 的 callee**：它的 `return` 确实写入发起者提供的隐藏结果位置或 caller-side 槽
+     （root/spawn 是 `&task.state.done` payload，`zcall` 是隐藏结果位置或栈/frame 槽，地址由
+     `callResultLocation` 解析；跨挂起的纯 TLS place 链在 crossing reader 前重发）；但回卷**不读取、
+     不消费、也不对它跑任何 defer** —— caller 在调用点 done 路上即被切断，该槽成为“写了没人看”的值，
+     root 情形再由终局 tag `.canceled` 使其不可达（`.canceled` 与 `.done` 互斥）。
+   - ⇒ **root lowered zfn 与嵌套 callee 的语义模型完全一致**：结果被丢弃是**设计如此**，而协作是全部前提。
+   - **被切断站点的 cleanup body 读到的值**：它读的是源码变量/目的地，不是 callee 结果槽；这个值
+     永远保持调用前最后一次写入，不随 callee 是 leaf/compositor 或结果放置形式改变。frame 不被
+     “切断”，字节也没有被改写成 undef：`var x: T = undefined` 读到的是用户自己声明的东西，与本 lowering 无关。
    - **含 `E!T` 的错误变体** ✓：错误同样只是**结果槽里的一个普通 tag** ✓（`DriveStatus` 只有 `.yielded`/`.done` ⇒
      错误根本不走那条通道 ✓ ⇒ “done 路的强制检查”对成功与错误一视同仁 ✓）⇒ 取消路径下**错误同样不会传播** ✓
      （`try`/`catch` 属 **caller 自己的代码** ⇒ 与尾巴一起被切断 ✗）；但错误是**纯标量 tag** ✓ ⇒
@@ -735,17 +734,17 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
    它从未注册，不执行。两个方向都已钉：`tests/cancel-defer-unwind.zig`（`d1` 在调用前 ⇒ 跑、
    `d2` 在调用后 ⇒ 不跑）、`tests/cancel-cleanup-reads-result-location.zig`（在调用前注册的
-   cleanup 读到的就是结果位置）。实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，
+   cleanup 读到的局部变量仍保持调用前的 7）。实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，
    cleanup 的 join 是 `done_label`：跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。
    没有 cleanup body 时 guard 的 cancel 分支直接进 `done_label`。
-4. **结果位置是 last-write 值，不是 undefined、不是 UB**。这是取消路径上唯一可以安全读取的
-   状态，所以 cleanup body 能观察它（§5.5 的「取消路径上的结果位置语义」条）：链上的 `ret` 投递已执行（leaf，或把值直通转发
-   给下一层的 compositor）⇒ 读到的是本次调用的结果；否则 ⇒ 读到调用前那次写入。两者都是
-   合法可观察值，不是“实现定义的垃圾”。
+4. **源码可见目的地保持调用前最后一次写入，不是 undefined、不是 UB**。callee 只写 caller-side
+   结果槽或 caller 隐藏结果位置，源 store/ret 复制是 caller 尾代码，guard 在它之前切断。所以
+   cleanup body 读局部/参数/全局/threadlocal 看到的就是调用前那次写入；caller-result 委托的隐藏
+   结果位置源码不可寻址，不参与这个观察面。
 
-**一处容易读偏的地方**：上面第 4 条只保证“该位置里有值”，**不**保证那个值是本次调用的结果。
-所以 cleanup 里读它必须两义都接受（例如“已有值 → 照常清理；未变 → 清理上一次的”），把两者
-当作同一件事的代码在两个实现上会得到不同结果。
+**一处容易读偏的地方**：cleanup 读到的源目的地不是“callee 写了什么”，而是**调用前最后一次
+写入**；结果槽/隐藏结果位置的内容与它无关。把两者当作同一件事的 cleanup 代码会随结果放置
+形式误读。
 
 **内联后的站点**：内联把 callee 的 body 放到 caller 的站点位置；callee body 内部仍然存在的站点
 （来自 callee 的 compositor）带着自己的 guard/cleanup 原样保留，按本节第 1–4 条各自切断。被删掉的
@@ -770,21 +769,20 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽，或 `PlanTables.loop_switch_delivery`：loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）
-   **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
-   帧槽（序言派生的 field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional
-   载荷投影）、形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）、
-   以及**投放点上重新派生的 place**（只重放纯投影与 `runtime_nav_ptr`：把源写下的字段投影／`bitcast`／
-   comptime 索引元素视图与 `runtime_nav_ptr` 在续点之后重发一遍；叶子是帧槽、形参槽、链接期常量或
-   `runtime_nav_ptr`，所以得到的是本 drive 的地址）。第四种是 `threadlocal` 目的地的答案：它的地址按线程
-   稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive 的那条线程的实例。`load` 是值不是 place，
-   重放会命名首驱算出的结果；底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律不随第四种重发，
-   整条 place 退回 caller-side slot：callee 写槽，caller 在 guard 之后照常执行源 store。
-   非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
-   地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
-   **`direct` 是纯优化**：callee 的 `ret` 必须与被省略的那条 store 写入同一实例、同一时刻。被省略的
-   store 若执行，其目的地在执行它的那次 drive 派生——这就是上面四种取得方式的判据来源（第 9 条的
-   “交付等价性”）。
+4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload；
+   `zcall` 站点传 caller 隐藏结果位置（仅 caller-result 委托）、共享 `.stack` 槽或 `.frame` 槽），
+   callee 最终 return 时写入该位置；无 result 传 null。callee 从不直接写源码可见目的地；callee
+   复合返回的 `ret_ptr` 字段写若可能在挂起前发生，则其 `callee_result_writes_terminal=false`，
+   调用站点强制 `.frame` 且拒绝委托（`zfn_result_writes_terminal` 发布表）。取消臂上的内层
+   compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也
+   不可观察（§5.5 的「取消路径上的结果位置语义」条）。
+   **每次 drive 当场取得的地址与线程上下文**仍成立：`.caller_result` 的隐藏位置在每次 drive
+   由调用链现成传入；`.stack` 是每次 drive 重新发放的共享 entry-zone alloca；`.frame` 是持久帧槽；
+   `threadlocal` 等纯 place 链（`runtime_nav_ptr` 加指针投影）若跨挂起被一个 reader 使用，
+   `SpillAnalysis` 不把它存进帧槽，而在 crossing reader 前重发整条链（`BodyPrologue.emitRematPlace`），
+   使目的地属于执行该读者的线程。`.stack` 结果的活跃区间由 segment 判据独占：其他 `zcall` 都是
+   挂起点，读者落在其后的站点会被判 crossing 而转 `.frame`，因此共享槽不需要额外重叠证明。
+   非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic 地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
@@ -810,8 +808,8 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    **线程上下文只在表达式求值时取样**。求值发生在承载它的那次 drive 的线程上；结果一旦写进任务存储
    （`frame.params`、`frame.locals`、task head 的 `state` 载荷）就是一个**值**——之后任何 drive 读它都
    不重新求值原表达式，也不重新取样线程上下文。**place 表达式则在对它施加操作的那次 drive 里派生**，
-   所以 lowering 不得把 place 的派生提到挂起点之前（第 4 条的第四种取得方式就是这条的实现：
-   `runtime_nav_ptr` 在续点之后重发）。实参的求值点：`zcall` 是首次到达该调用点的那次 drive（setup 段
+   所以 lowering 不得把 place 的派生提到挂起点之前（§6 第 4 条与 `SpillAnalysis.isRematerializablePlace`
+   把跨挂起的纯 TLS place 链在每个 crossing reader 前重发就是这条的实现）。实参的求值点：`zcall` 是首次到达该调用点的那次 drive（setup 段
    所在 drive）；`@spawn` 是 spawn 点（spawner 的线程，它此后可以不 drive 这个 task）；`@resume`／
    `@cancel` 是发起那次 drive 的线程。
 

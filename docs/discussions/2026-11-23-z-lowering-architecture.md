@@ -61,9 +61,8 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 记录 | `SpillAnalysis` | 记录 ＋ `SpillRecord` | 跨挂起寄存器值集合 |
 | 布局 | `FrameLayout` | 叶子 | 帧版式数据结构与序言发射原语 |
 | 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`ZFnAbi`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
-| 布局 | `PlanTables` | 记录 ＋ `CallSite`/`Delivery` | 站点、投递策略、投递步骤 |
-| 布局 | `Delivery` | 布局（与 `PlanTables` 双向） | 投递准入（place 编译成步骤） |
-| 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费 |
+| 布局 | `PlanTables` | 记录 ＋ `CallSite` | 站点、call-result 委托/槽请求、取消尾判据 |
+| 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费（含共享 `.stack` alloca） |
 | 布局 | `AllocStorage` | 记录 | `alloc` 存储判决（独立命名空间） |
 | 布局 | `PlanSession` | 记录 ＋ `FlatPlan` | 把上面几步合成"一次规划" |
 | 发射 | `BodyPrologue` | 布局 | 序言重写（形参/`alloc`/结果/容器/挂起值） |
@@ -81,8 +80,8 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 装配 | `Diagnostics` | 读取 | 诊断成文 |
 | 装配 | `Pass` | 装配 | 入口：计数、分类、分派、终局报告 |
 
-`Delivery` 与 `PlanTables` 互相 import，是 pass 内**唯一**的文件环（`maintenance.md` §1.0 已裁定：
-同一张记录的两半；Zig 的惰性分析不构成初始化环）。阅读任一侧时把另一侧一起读。
+`PlanTables`、`SlotLayout` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：前者拥有策略表，后者把判决落成
+栈表/帧槽或 remat 链；pass 内没有文件环（`maintenance.md` §1.0）。
 
 ### fan-in 读数（谁被最多文件依赖）
 
@@ -183,7 +182,7 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 `unknown` 是唯一的保守答案，且**算作跨挂起**。图答不出来（一侧不在图里、挂起点没有 emitter 写过的续点）
 时不要试图补一个近似——补出来的近似只会把"看起来同 segment，实际跨挂起"留在后面。
 
-### 3.3 放置判据的三层：AllocStorage / SlotLayout / Delivery
+### 3.3 放置判据的三层：AllocStorage / SlotLayout / PlanTables
 
 放置（placement）在代码里有三个**互不重叠**的判决对象，名字相近但范围不同：
 
@@ -191,16 +190,17 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 |---|---|---|---|
 | `AllocStorage.decidePlacement` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
 | `SpillAnalysis.analyze` | 一个**寄存器值**是否跨挂起 | `SpillRecord.defs` | `locals` 组的槽（`FrameSlotSource.register_value`） |
-| `SlotLayout.Placement.*`（`SlotLayout`） | 一个**值**（call result / container / yield resume）的消费者在哪 | `direct` / `stack` / `frame` | 三个各自的栈表或 `locals` 组 |
+| `SlotLayout.Placement.*`（`SlotLayout`） | 非委托 call result / container / yield resume 的消费者在哪 | `stack` / `frame`（yield resume 另有 `direct`） | 共享 entry-zone `.stack` alloca 或 `locals` 组；call result 的 caller-result 委托由 `PlanTables` 决定且不建槽 |
 
 三条判据都读 `SuspensionGraph`，但**都不互推**：局部进帧不叫 spill，值级 spill 不是一种 placement 取值，
-container 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`conventions.md` §8.1 的"locals / slot /
+`container` 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`conventions.md` §8.1 的"locals / slot /
 promotion / spill / placement"五行就是这张表。
 
-`Delivery` 是第四件事：它判**一个 store 的目的地能不能在投放点重新派生**（`DeliveryPlace` = 根 ＋ 步骤
-列表）。它既不是放置也不是投递策略，是"place 在哪个 drive 派生"。四个根
-（`constant_or_abi_arg`/`local`/`param`/`nav`）就是这条规则的边界；`local`/`nav` 根的**写者**不能重放（重放的
-是地点的派生与读回，见 `open-issues.md` 的投放点读回条目）。
+`SpillAnalysis` 额外把跨挂起的纯 TLS place 链（`runtime_nav_ptr` 加指针投影）划出帧槽，
+`BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发该链：它既不是帧槽也不是栈槽，而是
+“place 在施加操作的那次 drive 派生”的实现。其余值（call result / container / yield resume）的
+放置由 `SlotLayout.Placement.*` 判成 `.stack`/`.frame`（caller-result 委托是 `PlanTables` 的第四个来源，
+不建槽；loop-switch 操作数单独走 entry-zone 槽）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout
 
@@ -286,25 +286,21 @@ promotion / spill / placement"五行就是这张表。
 `AllocStorage.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
 代价是帧字节，不是错码（`maintenance.md` §1.1）。同名形状的 `TagSets.non_register` 那条
 `else` 才是 fail-open 面，由 `check-tag-placement.py` 与 `check-role-coverage.py` 双向对账。
-`return false` 有 41 处（`Delivery` 16、`PlanTables` 6、`SlotLayout` 5、`Operands` 4），绝大多数是
-普通谓词；它们不是失败模式计数（`failure-handling.md` §1 的同一条声明按 60 处计数，因为那里把
-`else => return false` 这类臂也算进去了——两种口径都不是契约，只有“普通谓词不匹配 → `false`”这条规则是）。
+`return false` 多数是普通谓词；具体分布以源码为准，不是契约；只有“普通谓词不匹配 → `false`”这条规则是契约。
 
 ### 5.3 读取点晚于定义点的隐藏操作数
 
-`UsersIndex` 只回答"这条指令读不读某个定义"，并把读记在**指令自己的发射位置**上。pass 若在更晚的位置
-才真正读它（`Emitter.callResultLocation` 在续点 label 之后读 store 的目的指针），索引与放置判据
-都会按较早的位置回答 → 跨挂起判据答 `.none`、定义也不被 spill。这条陷阱的现行答案
-（`.operand` / `.rederived`）与拒绝形状（底部是 load 的 place 退回 caller-side slot）写在
-`maintenance.md` §1.2.3。
-阅读 `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"读点在哪儿"，不是"读了没有"。
+`UsersIndex` 只回答"这条指令读不读某个定义"，并把读记在**指令自己的发射位置**上。现行 lowering
+把跨挂起的 call-result/container/yield 读回放在 `SlotLoads` 的 reader 锚点；纯 TLS place 链
+（`runtime_nav_ptr` 加投影）由 `SpillAnalysis.isRematerializablePlace` 排除出帧槽、在 crossing reader
+前由 `BodyPrologue.emitRematPlace` 重发。不再有“在续点后重新解码 place”的 store 目的地准入。
 
 ### 5.4 顺序敏感的"缓存空表"形状
 
 直接读一张还没填的表**不会失败**：它读到空表、答 `null`（方向安全），于是丢掉的只是那条优化，
-而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`PlanTables.settleStoreDeliveries` 的存在就是这个教训：
-判据依赖更晚才填的表时，把相位检查放进**表的 owner**，并把会写表的步骤编译器收成私有，
-而不是把顺序写成注释，也不是把断言留给外部调用点。
+而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`PlanTables.collectCallResults` 的委托表要等发射序与
+users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后读；判据与相位检查因此放在表的 owner 与布局入口，
+不要留给外部调用点猜顺序。
 
 ---
 
@@ -321,7 +317,7 @@ promotion / spill / placement"五行就是这张表。
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
-| 直投 store 目的地 | `placement-reach` | 精确计数组（形状回退、执行位置与循环覆盖反向对照） |
+| call-result 来源与共享槽计数漂移 | `placement-reach` 精确计数组（含 `zcall-result-early-write` 强制 frame、`zcall-result-stack-shared` 共享 alloca 字节/对齐、线程 place 重发） |
 | alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
@@ -464,7 +460,7 @@ promotion / spill / placement"五行就是这张表。
   `live-across-suspend-reach`。
 - **第一处**：模块 doc（segment 的定义 ＋ 两个 half 各自的反例形状）与 `build` 的 arm 目录。
 
-#### `SpillAnalysis.zig`（125 行，1 pub）
+#### `SpillAnalysis.zig`（含 place remat 分类）
 - **职责**：从发射序与图推出 spill 集合；零宽定义经 `decode.air("spill-zero-width")` 拒绝。
 - **不做**：分配槽（`SlotLayout`）。`SpillRecord` 只记录，分析在这里。
 
@@ -473,7 +469,7 @@ promotion / spill / placement"五行就是这张表。
 #### `CallSite.zig`（222 行，5 pub）
 - **职责**：一个 `.z_call` 的解码结果（`CallArg` 配对、`frame_ty`、`callee_result_ty`）、
   `appendUserParamStores`（子帧形参区的唯一写者）、`relinkArg`（把重指后的操作数同步进站点拷贝）。
-- **不做**：结果投递策略（`PlanTables`/`Delivery`）、帧的分配（`SlotLayout.ChildSlot`）。
+- **不做**：结果投递策略（`PlanTables`/`SlotLayout`）、帧的分配（`SlotLayout.ChildSlot`）。
 - **第一处**：`CallArg` 的 doc——"用 callee 声明的类型而不是实参自己的类型"这条，是站点与 callee
   问同一个问题的全部理由；然后 `appendUserParamStores` 的 doc（`slot_pos` 与声明位置的区别）。
 - **易误判**：`relinkArg` 只重指**单个**站点。别把它改成扫全部站点：另一个站点的读可能在
@@ -486,36 +482,27 @@ promotion / spill / placement"五行就是这张表。
 - **不做**：帧、发射。
 - **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。
 
-#### `PlanTables.zig`（593 行，4 pub，2 test）
-- **职责**：站点与投递策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
-  （唯一消费者且 reader 紧随站点 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
-  `collectStorage`，以及消费形状表 `ResultReader`/`resultReaderOf`（哪个操作数带结果、落到哪种目标）。
-- **注意两个时机**：`collectCallResults` 排在相位 5（要 users 索引），`collectCallTails` 排在
-  `SlotLayout.init` 的尾部（要已落定的 store 目的地）。**它们不在一起跑**，这是本文件最容易读错的地方。
-- **不做**：把投递步骤发射出去（`Emitter.replayDeliveryPlace`）。
-- **牵动**：`placement-reach`、`zcall-tail-cancel`、`delivery_steps`/`store_filled` 的正确性。
+#### `PlanTables.zig`
+- **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
+  （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + callee 终态写 → `call_result_delegated`；
+  其余 runtime-bit 站点进入 `call_result_frame_requests`，包括无 reader 站点）、`collectCallTails`
+  （cancel guard 是否冗余）、`collectStorage`，以及 `resultLocationWritesTerminal`（callee 结果指针写
+  是否可到达挂起，发布到 `zfn_result_writes_terminal`）。
+- **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），
+  `collectCallTails` 在 `SlotLayout.init` 内缓存最终策略后调用；它们在同一个 session 上先后运行。
+- **不做**：发射 load/store（`BodyPrologue`/`Emitter`）。
+- **牵动**：`tests/zcall-store-delivery-*`、`zcall-result-early-write`、`zcall-result-stack-shared`、`placement-reach` 与 `zcall-tail-cancel` 门。
 - **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
 
-#### `Delivery.zig`（771 行，8 pub，1 test）
-- **职责**：投递准入：`CallResultTarget`（联合三变体 ＋ dispatch 那档在 `PlanTables`）、
-  `DeliveryPlace`（根 ＋ 步骤）、公开入口 `settleStoreDeliveries`（内部私有的
-  `compileStoreDestination`/`compileDeliveryPlace`）与
-  `targetAcceptsCalleeResult`/`loopSwitchAcceptsCalleeResult`。
-- **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）；记录消费形状（`PlanTables.collectCallResults`）。
-- **牵动**：`placement-reach` 的精确计数组、`perf-baseline.md` §2.33/§2.34 的读数。
-- **第一处**：`CallResultTarget` 与 `DeliveryPlace` 的两段 doc；`compileStoreDestination` 的
-  "三条候选答案"长注释。
-
-#### `SlotLayout.zig`（734 行，4 pub，1 test）
+#### `SlotLayout.zig`
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
-  `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）；投递准入只调用
-  `Delivery` 的公开入口，不拥有它的对象。
+  `loop_switch_stack`/`yield_direct`）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
+  ＋ `FrameSignature`（重建对的证明）。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  value container → 局部提升 → `PlanTables.settleStoreDeliveries` →
-  `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**调用顺序本身是契约**：
-  `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
-  call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。`FrameSignature.assertMatches`
+  zcall stack params → value container → 局部提升 → `collectCancelTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。
+  **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；call-result 放置读取 `call_site_of` 的
+  `callee_result_writes_terminal` 并共享一个 entry-zone alloca。`FrameSignature.assertMatches`
   的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引。
 
 #### `FrameLayout.zig`（599 行，22 pub，5 test）
@@ -565,7 +552,7 @@ promotion / spill / placement"五行就是这张表。
 
 #### `Emitter.zig`（1148 行，4 pub）
 - **职责**：体走查（`emitBody`）＋ 每个 tag 的专属臂：`emitChildCall`（zcall 站点的完整相位）、
-  `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`、`replayDeliveryPlace`。
+  `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`。
   出口尾由 `emitExitTail` 统一追加：done/yield 出口对先于每个站点的 yielded 边，边的 flush 已收回私有。
   `deinit` 释放本文件创建的两张表，`cleanupBodiesSpliced` 是给装配层的计数读数。
 - **不做**：决定放置（问表）。
@@ -719,11 +706,11 @@ promotion / spill / placement"五行就是这张表。
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `PlanTables.settleStoreDeliveries` 是多余包装 |
+| `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `collectCancelTails` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
-| `Delivery.zig` | `compileDeliveryPlace` 的根与步骤 | 以为 `.rederived` 是优化而非语义；准入在 `PlanTables` |
+| `SpillAnalysis.zig` | `isRematerializablePlace` 与 `BodyPrologue.emitRematPlace` 的 TLS place 重发 | 以为 place 值随普通 spill 进帧槽 |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
 | `SuspensionGraph.zig` | 模块 doc ＋ `build` 的 12 臂目录 | 以为 `forward` 与 `back_edge` 可以合并 |
 | `SpillAnalysis.zig` | `analyze` 的候选过滤 | 以为它会分配槽 |
@@ -762,7 +749,7 @@ promotion / spill / placement"五行就是这张表。
   `locateInstRec` / `splitBodyParamInsts` 嵌得太深」——已退役：判词、读数与重开判据在
   `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”条目。
 - 「这里没有单测」——先确认它不是运行期语义（§6.1）。
-- 「`Delivery` 与 `PlanTables` 互相 import 是环」——已被裁定为同一张记录的两半（§1）。
+- 「PlanTables 与 SlotLayout 的顺序相反才是对的」——现行顺序是 `PlanTables.collectCallResults` 后 `SlotLayout.placeCallResults`；不再存在跨 `PlanTables`/旧 `Delivery` 的文件环。
 - 「`TagSets.count = 221` 是手工维护的清单」——它是上游 tag 数的编译期钉，上游合并时故意红。
 - 「`Placement.valueContainerStaysInSegment` 的 D×R 次 `liveAcrossSuspend`（每个 anchor 换一次
   scratch 重建）是立方级热点」——实测不是（2026-11-26，本机 Debug，临时插桩：`SlotLayout.init`

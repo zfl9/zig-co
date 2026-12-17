@@ -3,11 +3,9 @@
 // write. Expect: worker 42, main 0.
 //
 // This is the cross-thread reading of `tests/zcall-store-delivery-threadlocal-target.zig`. The
-// destination is a `runtime_nav_ptr`, a place the delivery derives again after the continuation
-// label (`compileStoreDestination` answers `.rederived`), so the address the callee receives belongs
-// to the thread running that drive. Reading the source's instruction instead would freeze the first
-// drive's instantiation into the frame and write the main thread's `g` from the worker's drive, so
-// both halves are asserted: the worker's instance must hold 42 and the main thread's must stay 0.
+// callee writes the caller-side result slot; the caller tail loads it and executes the source
+// store, and the TLS address is rematerialized at the crossing reader so it belongs to the drive
+// and thread that performs the store. The worker's instance must hold 42 and the main thread's 0.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

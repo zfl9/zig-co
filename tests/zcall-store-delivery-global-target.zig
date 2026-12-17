@@ -1,30 +1,11 @@
-// A `zcall` result whose only consumer is a store into a global: the callee writes the global
-// directly, so the placement stays `direct=1`. Expect: 42.
+// A `zcall` result whose only consumer is a store into a global. Expect: 42 on completion; the
+// source-visible destination is left unchanged on cancel.
 //
-// The global's address is a link-time constant, so it is the same address in every drive. That is
-// one of the three answers `compileStoreDestination` gives: the delivery reads the destination after
-// the call site's continuation label, and a constant address still names the intended storage there.
-// This case is the constant arm of that predicate -- nothing is promoted into the frame here, and no
-// `rewriteStorage` moves the destination.
-//
-// The lowering log for this shape is `call-result-placement: total=1 direct=1`, and the count line
-// is the observable rather than the value: a rule that demoted this shape would still store 42 into
-// the caller-side slot and copy it afterwards, so the completed path's value alone cannot tell the
-// two answers apart. The pin there lives in `check-placement-reach.py`.
-//
-// A cancel at the site cannot take the write back, and there is nothing to take back: `direct` hands
-// the callee `&g` itself, so the callee's own return is the store. The cancel arm cuts the tail after
-// the site, never a frame and never a write already made -- the rule
-// `tests/cancel-cleanup-reads-result-location.zig` pins for a frame-slot destination, here on a
-// link-time constant one. That phase is the second observable, and the only value assertion that
-// separates the two answers: a demoted shape would copy its slot into `g` after the guard, and the
-// cut would leave `g` at 0.
-//
-// Contrast `tests/zcall-store-delivery-derived-index.zig` and `...-derived-field.zig`, whose
-// destinations are pointer *instructions* laid down before the suspension: those stay `direct=0
-// stack=1`. `tests/zcall-store-delivery-threadlocal-target.zig` is the same spelling through
-// `threadlocal var`, which the predicate refuses.
-// Expect: 42.
+// Call results are never delivered directly into a source-visible destination: the callee writes
+// its caller-side stack slot and the source store copies the loaded value into the global after
+// the site's cancel guard. The completed path still produces 42; the cancel path cuts before the
+// copy, so `g` keeps its pre-call value. The same rule is pinned for parameter and threadlocal
+// destinations in `...-param-target.zig` and `...-threadlocal-target.zig`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -56,9 +37,8 @@ pub fn main() !void {
         if (t.state.done != 42) return error.BadResult;
         if (g != 42) return error.BadStore;
     }
-    // The site is parked inside `idx` when the cancel arrives, so `idx` still takes its return, and
-    // that return is the delivery. The caller never reaches the guard's cancel arm with a store of
-    // its own to skip.
+    // The site is parked inside `idx` when the cancel arrives. `idx` still returns to the caller
+    // slot, but the caller's guard cuts before the source store copy, so `g` stays 0.
     g = 0;
     {
         const t = try @spawn(heap.allocator(), store_global, .{});
@@ -67,6 +47,6 @@ pub fn main() !void {
         @cancel(t, {});
         while (t.state == .yielded) @resume(t, {});
         if (t.state != .canceled) return error.WantCanceled;
-        if (g != 42) return error.CanceledStoreLost;
+        if (g != 0) return error.CanceledStoreWritten;
     }
 }

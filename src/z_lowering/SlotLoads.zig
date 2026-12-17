@@ -15,16 +15,16 @@
 //! |---|---|---|---|
 //! | `insertSlotLoads` | `.before_body` | `.def_reader` | `at_entry = true` |
 //! | `groupReaders` | `.at` or `.deliveries` | `.def_reader` or `.continuation` | -- |
-//! | `groupByBody` | -- | `.def_reader` | `delivered_by` only for a loop-switch result |
+//! | `groupByBody` | -- | `.def_reader` | internal body-grouping half |
 //! | `installGroupedLoads` | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
 //! | `serveSlotReads` | `.deliveries` | `.def_reader` | one value container |
 //! | `serveReads` | -- | -- | `ReadSource.slot` or `.single` |
 //! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | the shared reader filter |
 //!
 //! `groupReaders` is the frame-slot, resume-value and call-result wrapper; `insertSlotLoads` is the
-//! parameter wrapper and the only entry that may create the entry load. `groupByBody` is called
-//! directly only by the loop-switch gear, whose slot a re-entry rewrites and which therefore skips
-//! the preheader. `installGroupedLoads` is the common install step, not a second grouping policy.
+//! parameter wrapper and the only entry that may create the entry load. `groupByBody` is the body
+//! grouping half `runGroupPipeline` calls for every source. `installGroupedLoads` is the common
+//! install step, not a second grouping policy.
 //!
 //! A cleanup body is a body like any other here: its readers enter the same grouping and preheader
 //! rules, and its loads are ordinary body loads. The cancel arm is modeled by the suspension graph
@@ -243,7 +243,7 @@ const ReaderGroup = struct {
 
 /// One definition's readers split into the groups their loads serve. The groups are built from the
 /// readers' emission positions, so a later group's anchor is a later point in the emission order.
-pub const ReaderGroups = struct {
+const ReaderGroups = struct {
     groups: std.ArrayListUnmanaged(ReaderGroup) = .empty,
 
     pub fn deinit(self: *ReaderGroups, gpa: std.mem.Allocator) void {
@@ -404,7 +404,7 @@ fn runGroupPipeline(
     entry_root: u32,
     entry_fallback: bool,
 ) FailureChannel.Error!GroupPipelineResult {
-    var groups = try self.groupByBody(readers, unshared, null);
+    var groups = try self.groupByBody(readers, unshared);
     errdefer groups.deinit(self.gpa);
 
     var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -558,16 +558,12 @@ pub fn groupReaders(
 /// the members it already has, so choosing a later one never drops a load that some reader still
 /// needs.
 ///
-/// `delivered_by` names the suspend point whose value these readers read back, for a load that
-/// lives at the anchor rather than at the definition: the delivery's own suspension does not
-/// separate the anchor from a later reader, because the anchor runs after that continuation (a
-/// loop that re-executes the delivery re-executes the anchor too). Null for readers that are not
-/// deliveries, such as a parameter's.
-pub fn groupByBody(
+/// `delivered_by` no longer exists: the loop-switch slot is no longer a call-result delivery
+/// target, so every grouped source shares the one segment proof.
+fn groupByBody(
     self: SlotLoads,
     readers: []Air.Inst.Index,
     unshared: LoadAnchorKind,
-    delivered_by: ?Air.Inst.Index,
 ) FailureChannel.Error!ReaderGroups {
     const pos_of = &self.emission_order.pos_of;
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
@@ -592,10 +588,7 @@ pub fn groupByBody(
         for (groups.groups.items, 0..) |group, index| {
             const anchor = group.anchor.instOf();
             if (!self.emission_order.anchorDominatesReader(anchor, reader)) continue;
-            const reaches = if (delivered_by) |delivery|
-                self.graph.anchorReachesInSegmentDelivered(pos_of, anchor, reader, delivery)
-            else
-                self.graph.anchorReachesInSegment(pos_of, anchor, reader);
+            const reaches = self.graph.anchorReachesInSegment(pos_of, anchor, reader);
             if (reaches) holder = index;
         }
         if (holder) |index| {
@@ -1077,8 +1070,7 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
 
 /// Lay down one load per group and point every member at it.
 ///
-/// Every grouped source hands in the same shape (`groupReaders`, or `groupByBody` for the
-/// loop-switch slot, whose storage a re-entry rewrites), so the emission is one loop and only the
+/// Every grouped source hands in the same shape (`groupReaders`), so the emission is one loop and only the
 /// callers' report lines differ. A caller that has to name the reader it failed on passes
 /// `on_refuse`; `emitSpills` is the only one that does, because `spill-rewrite` reports the use the
 /// operand walk could not decode and the walk is per reader. The hook returns the error it was
@@ -1220,7 +1212,7 @@ fn loadRedirect(
 /// never happened. Every caller takes its readers from `UsersIndex`, which reports only
 /// instructions that hold the definition, so the miss can only come from this pass rewriting one
 /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
-fn redirectRead(
+pub fn redirectRead(
     self: SlotLoads,
     walker: *WritableWalker,
     user: Air.Inst.Index,
@@ -1365,11 +1357,11 @@ pub fn serveSlotReads(
     return .{ .load = load };
 }
 
-/// Collect the instructions that read `def` in the emitted body. This is the one reader
-/// population every load placement starts from: the filter is `isEmittedRead`, and a source adds
-/// its own evidence (a crossing, a save partition) after the list exists. Keeping the loop here is
-/// what keeps a new exclusion from being applied to one source and forgotten in another. Appends to
-/// `out`; the caller decides whether the list starts empty.
+/// Every `isEmittedRead` read of `def` in the emitted body, in the users index order. This is the
+/// one reader population every load placement starts from: the filter is `isEmittedRead`, and a
+/// source adds its own evidence (a crossing, a save partition) after the list exists. Keeping the
+/// loop here is what keeps a new exclusion from being applied to one source and forgotten in
+/// another. Appends to `out`; the caller decides whether the list starts empty.
 pub fn collectEmittedReaders(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1386,15 +1378,13 @@ pub fn collectEmittedReaders(
 /// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a
 /// load is never hung on an instruction that reads nothing. A record the emitter lays no
 /// instruction down for is not a reader (the flattening drops it, and a load in front of it would
-/// have nothing to consume it); a store the callee's write already filled reads nothing (see
-/// `PlanTables.store_filled`), so its operand keeps naming the z instruction and the emitter lays
-/// no store down; a `br` whose target *is* the definition is that container's delivery, not a read
-/// of its result.
+/// have nothing to consume it); a `br` whose target *is* the definition is that container's
+/// delivery, not a read of its result.
 ///
 /// A parameter's collection and `auditUses` ask the same question without a definition in hand:
 /// their subject is the `.arg`, which no `br` can deliver, so they pass it and the delivery clause
 /// never fires. One predicate serves both so a new "not a reader" shape cannot be added to one
 /// placement path and forgotten in the other.
 pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index) bool {
-    return InstView.isEmittedRead(self.sema, def, user, &self.tables.store_filled);
+    return InstView.isEmittedRead(self.sema, def, user);
 }

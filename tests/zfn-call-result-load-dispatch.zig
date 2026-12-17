@@ -1,7 +1,8 @@
 // A `zcall` result delivered by a loop-switch dispatch and read twice in the case body before the
-// dispatch. Both reads stand behind the call's continuation and before the dispatch terminator, so
-// the body's execution order puts one load at the earlier reader in front of both; the switch head's
-// own slot load is the dispatch operand, not a read of this result.
+// dispatch. All three readers (the two arithmetic uses and the dispatch operand) sit behind the
+// call continuation; the loop back edge crosses the call's suspend point, so the general grouping
+// gives each reader its own load (`readers=3 loads=3`) instead of sharing at the earlier reader.
+// The switch head's loop-switch slot load is separate storage from the call-result stack slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

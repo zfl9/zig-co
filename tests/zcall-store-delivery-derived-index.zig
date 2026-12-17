@@ -1,14 +1,9 @@
-// A `zcall` result whose only consumer is a store through an array element.
+// A `zcall` result whose source store targets an array element. Expect: 42.
 //
-// The place is `&arr[1]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
-// temporary the source materialized for `arr`. A loaded value is not a place the delivery can
-// derive again after the continuation label, so `compileDeliveryPlace` refuses it and the site
-// keeps the caller-side slot: `direct=0 stack=1`.
-//
-// Contrast `tests/zcall-store-delivery-derived-field.zig` for a projection whose base needs no load
-// (`direct=1`), `...-derived-param-cast.zig` for a cast over a parameter leaf, and
-// `...-derived-index-runtime.zig` for the same load-bottomed place at a runtime index.
-// Expect: 42.
+// The callee writes the caller-side `.stack` result slot; the source store loads it and executes
+// `slice_elem_ptr` plus the element store in the caller tail (`stack=1`). Contrast
+// `tests/zcall-store-delivery-derived-field.zig` (local field), `...-derived-param-cast.zig`
+// (casted pointer parameter), and `...-derived-index-runtime.zig` (runtime index).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

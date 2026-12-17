@@ -672,16 +672,16 @@ def main(argv: list[str]) -> int:
             if len(read_blocks) < 2:
                 sys.exit(f"{case}: the branch load is read in {sorted(read_blocks)}, so it does not serve both sides")
         elif shape == "entry-load-delivery":
-            # `p`'s loop reader forces the entry load; its store destination must reuse it. The
-            # store is not a reader, so a second load at the continuation is visible only in the
-            # IR and in the field's load count, not in the `param-load` readers/loads pair.
+            # `p`'s loop reader forces the entry load; its store destination is a real source reader
+            # now and reuses that entry load instead of re-reading the parameter slot at the
+            # continuation. The field load count in the IR pins one load at Entry.
             field_loads = by_field.get(PARAM_FIELD_BASE, [])
             if len(field_loads) != 1 or field_loads[0][0] != "Entry":
                 sys.exit(
                     f"{case}: parameter field {PARAM_FIELD_BASE} has loads in "
                     f"{[(block, line) for block, line, _ in field_loads]}, expected one in Entry"
                 )
-            event = expect_event(0, kind="entry", readers=2, loads=1)
+            event = expect_event(0, kind="entry", readers=3, loads=1)
             if event.group(8) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the entry load does not name a refused preheader proof")
         elif shape == "body-before-loop":

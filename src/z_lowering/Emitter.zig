@@ -9,7 +9,6 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
-const Delivery = @import("./Delivery.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -25,8 +24,6 @@ const TypeFacts = @import("./TypeFacts.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
-const DeliveryPlace = Delivery.DeliveryPlace;
-const DeliveryRoot = Delivery.DeliveryRoot;
 const FrameAccess = FrameLayout.FrameAccess;
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
@@ -288,175 +285,32 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
     return .{ .ptr_inst = field_ptr, .needs_append = true };
 }
 
-/// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
-/// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
-/// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
-fn loopSwitchSlot(self: *Emitter, loop_switch_inst: Air.Inst.Index) Air.Inst.Index {
-    const switch_inst = InstView.dataAs(self.sema, loop_switch_inst, .br).block_inst;
-    return self.layout.loop_switch_stack.get(switch_inst) orelse
-        abortCompilation("dispatch delivery without a loop-switch slot", .{});
-}
-
-/// Pointer a call site hands the callee for its result: the caller-side slot when no single
-/// delivery shape can carry it, the shape's own location otherwise, and the function result
-/// location by default. A result with no runtime bits has no location at all -- the callee writes
-/// nothing and every reader names the type's one value -- so the callee is handed a typed null
-/// there, exactly as a `void` result is.
+/// Pointer a call site hands the callee for its result. A result with no runtime bits has no
+/// location at all -- the callee writes nothing and every reader names the type's one value -- so
+/// the callee is handed a typed null there, exactly as for a `void` result. Every runtime-bit
+/// non-delegated site has a caller-side slot: a typed pointer into the shared entry-zone alloca
+/// (`stack`) or a frame field pointer (`frame`). A delegated site hands the caller's hidden result
+/// pointer directly; the callee writes it at its terminal return and the caller lays down no slot,
+/// load or store.
 fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
     const site = self.tables.call_site_of.get(z_inst) orelse
         abortCompilation("call delivery pointer without a call-site record", .{});
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
-    if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
+    if (self.tables.call_result_delegated.contains(z_inst)) {
+        return requirePresent(
+            self.result_ptr,
+            "delegated call result without a caller result location: inst={d}",
+            .{@intFromEnum(z_inst)},
+        ).ref;
+    }
+    if (self.layout.call_result_stack.get(z_inst)) |slot_ptr| return slot_ptr.toRef();
     if (self.tables.call_result_frame.get(z_inst)) |slot| {
         const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
         return slot_ptr.toRef();
     }
-    // A dispatch-fed result lands in the switch's own slot: the callee's write is the store the
-    // re-dispatch would have made, so the head reads exactly what the callee wrote. The alloca
-    // stands in the entry zone, so the pointer is this drive's even when the callee finishes in
-    // a later one.
-    if (self.tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| return self.loopSwitchSlot(loop_switch_inst).toRef();
-    // Every collected site has exactly one placement: `collectCallResults` puts it in
-    // `call_result_target` or in `call_result_frame_requests`, and the layout settles every request
-    // above. A site in neither table is the two halves disagreeing, not a destination, so the miss
-    // fails here instead of quietly delivering into the shared result location.
-    const target = self.tables.call_result_target.get(z_inst) orelse
-        abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
-    return switch (target) {
-        // The function's own result location is the default destination, and this arm is the only
-        // one that names it: a `void` body has none, while `.value_container` and `.store` hand the
-        // callee storage they resolve themselves. The lookup therefore belongs here rather than
-        // above the switch, where a `void` caller would be asked for a destination it never uses.
-        .result => requirePresent(
-            self.result_ptr,
-            "call result delivered to the result location without one: inst={d}",
-            .{@intFromEnum(z_inst)},
-        ).ref,
-        .value_container => |container_inst| blk: {
-            const slot = try self.valueContainerPtr(container_inst);
-            if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
-            break :blk slot.ptr_inst.toRef();
-        },
-        // The destination is obtained here, at the point the callee receives it: whatever the
-        // source wrote before the suspension no longer names this drive's storage.
-        .store => |delivery| switch (delivery.destination_origin) {
-            // The target outlived the admission that settles its destination, so the phase this
-            // record depends on did not run. Acting on the operand here would hand the callee
-            // whatever the source wrote before the suspension -- the shape the whole decision
-            // exists to refuse -- so this is an internal break, not a destination.
-            .undecided => abortCompilation("store delivery read before the frame settled it", .{}),
-            // The prologue redirected the operand at a slot pointer it emits above every
-            // continuation. The read is this drive's, and the material is already in the body,
-            // so no step has to be replayed.
-            .operand => InstView.dataAs(self.sema, delivery.store_inst, .bin_op).lhs,
-            // The destination is derived again from the steps the admission compiled before the
-            // prologue rewrote the source's operands, so the callee receives this drive's address
-            // instead of the one the first drive parked (see `DeliveryPlace`).
-            .rederived => |place| try self.replayDeliveryPlace(place),
-        },
-    };
-}
-
-/// Replay a compiled destination place where the callee receives it: the root first, then every
-/// derivation in list order. Each step appends at the delivery point, so the address belongs to
-/// this drive -- and, for a `runtime_nav_ptr`, to the thread running it. Nothing here decodes the
-/// source's AIR again: the admission compiled the place before `rewriteStorage` re-pointed the
-/// source's operands, so the only spellings this walk can meet are the ones it admitted (see
-/// `DeliveryPlace`).
-fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.Inst.Ref {
-    var value = try self.emitDeliveryRoot(place.root);
-    var step_idx: u32 = 0;
-    while (step_idx < place.step_count) : (step_idx += 1) {
-        // One step per iteration, read by position: the appends below move the AIR tables this
-        // file never borrows across (see the borrow gate), and the step list lives in the plan's
-        // own table, which nothing here grows.
-        const step = self.tables.delivery_steps.items[place.step_pos + step_idx];
-        value = switch (step) {
-            .field_ptr => |projection| blk: {
-                const projection_inst = try self.writer.appendStructFieldPtr(
-                    projection.ptr_ty,
-                    value,
-                    projection.field,
-                );
-                try self.emitted_body.append(self.gpa, projection_inst);
-                break :blk projection_inst.toRef();
-            },
-            .bitcast => |ty| blk: {
-                const cast_inst = try self.writer.appendBitcast(ty, value);
-                try self.emitted_body.append(self.gpa, cast_inst);
-                break :blk cast_inst.toRef();
-            },
-            // The comptime index is the same on every drive, so the same offset lands in this
-            // drive's element.
-            .slice_elem_ptr => |projection| blk: {
-                const elem_inst = try self.writer.appendSliceElemPtr(
-                    projection.ptr_ty,
-                    value,
-                    projection.index,
-                );
-                try self.emitted_body.append(self.gpa, elem_inst);
-                break :blk elem_inst.toRef();
-            },
-        };
-    }
-    return value;
-}
-
-/// The value a compiled destination starts from, emitted where the delivery stands. Every arm
-/// names storage this drive already holds, which is what makes the whole place safe to derive
-/// after the continuation label.
-fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
-    return switch (root) {
-        // No instruction: an interned constant address, or a hidden `.arg` this drive receives.
-        .constant_or_abi_arg => |ref| ref,
-        // A promoted local: the same field pointer the prologue derives for the local's slot, so
-        // the address is this drive's frame field and not the first drive's stack slot.
-        .local => |alloc_inst| blk: {
-            const slot = self.tables.alloc_frame.get(alloc_inst) orelse
-                abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(alloc_inst)});
-            const alloc_value_ty = InstView.dataAs(self.sema, alloc_inst, .ty).childType(self.pt.zcu);
-            const slot_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, alloc_value_ty)).toIntern()),
-                self.frame_access.frame_ptr_inst.toRef(),
-                slot,
-            );
-            try self.emitted_body.append(self.gpa, slot_ptr);
-            break :blk slot_ptr.toRef();
-        },
-        // A user parameter's value: the call setup wrote this slot before the first drive and
-        // nothing rewrites it, so the load names the caller's value on every drive. When the
-        // parameter's read placement already laid down an entry load, that load is this drive's
-        // value at every continuation and the delivery names it instead of reading the field a
-        // second time. A body or preheader load does not qualify: it stands after some drive root,
-        // and a drive resuming at a continuation past that root never ran it.
-        .param => |param| blk: {
-            if (self.tables.param_entry_load.get(param.arg_inst)) |entry_load| break :blk entry_load.toRef();
-            const param_ptr = try FrameLayout.emitParamFieldPtr(
-                self.pt,
-                &self.writer,
-                self.frame_access.frame_ptr_inst,
-                param.arg_inst,
-                param.field,
-            );
-            try self.emitted_body.append(self.gpa, param_ptr);
-            const param_load = try FrameLayout.appendParamLoad(&self.writer, param_ptr, param.arg_inst);
-            try self.emitted_body.append(self.gpa, param_load);
-            break :blk param_load.toRef();
-        },
-        // A runtime nav: ask again here, so the address belongs to the drive -- and the thread --
-        // that performs the store. The payload is comptime only, so the copy is the same question
-        // the source's instruction asked.
-        .nav => |nav_inst| blk: {
-            const copy = try self.writer.appendInst(.{
-                .tag = .runtime_nav_ptr,
-                .data = .{ .ty_nav = InstView.dataAs(self.sema, nav_inst, .ty_nav) },
-            });
-            try self.emitted_body.append(self.gpa, copy);
-            break :blk copy.toRef();
-        },
-    };
+    abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
 }
 
 /// The done path of a call site checks the task's cancel flag before any of the caller's own
@@ -1069,11 +923,6 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             .switch_dispatch => {
                 return try self.emitSwitchDispatch(inst);
             },
-            // A store whose value a call site already delivered into that destination: the
-            // child wrote it, so the store itself carries no code.
-            .store, .store_safe => {
-                if (!self.tables.store_filled.contains(inst)) try self.emitted_body.append(self.gpa, inst);
-            },
             else => {
                 // The fallback that keeps "every input instruction is answered for" true even
                 // for a tag the named arms above have never heard of. A container this slice
@@ -1318,22 +1167,15 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const br_data = InstView.dataAs(self.sema, inst, .br);
     const target_block = br_data.block_inst;
     if (self.carriesValue(target_block)) {
-        // A call site writes the block's slot itself; every other source is a value in hand, so it
-        // is copied into the slot here. A `yield` is a suspend point that writes nothing, so it is
-        // left alone as well.
-        const from_suspend = if (br_data.operand.toIndexAllowNone()) |operand_inst|
-            self.tables.call_site_of.contains(operand_inst) or AirView.tagOf(self.sema, operand_inst) == .z_yield
-        else
-            false;
-        if (!from_suspend) {
-            const slot = try self.valueContainerPtr(target_block);
-            const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
-            AirWriter.logAllocStore(self.sema, br_data.operand, .block_value);
-            if (slot.needs_append) {
-                try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
-            } else {
-                try self.emitted_body.append(self.gpa, store);
-            }
+        // Every call-result reader, resume-value reader and zero-width value was redirected to
+        // its load or one value by the prologue, so the operand here is a value in hand.
+        const slot = try self.valueContainerPtr(target_block);
+        const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
+        AirWriter.logAllocStore(self.sema, br_data.operand, .block_value);
+        if (slot.needs_append) {
+            try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
+        } else {
+            try self.emitted_body.append(self.gpa, store);
         }
     }
     const target = self.plan.join_label_of.get(target_block) orelse
@@ -1361,15 +1203,16 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
     // value is already in place. A `void` or zero-width result has no bytes: the driver reads
     // none, and a store through the absent location would be the zero-width write the backend
-    // cannot lower. A call wrote the location directly, and a yield is a suspend point that
-    // writes nothing (one whose resume value had bits already failed in the body walk). What is
-    // left is a value in hand -- a definition from an earlier segment, or a container's own
-    // result, both reached as the read the rewrite placed here -- and that has to be stored.
+    // cannot lower. A delegated call site's callee wrote the caller's hidden result location
+    // directly and its `.ret` reads the site itself, so the store is skipped; a non-delegated
+    // call result was redirected to its slot load and stores like any other value. What is left
+    // is a value in hand -- a definition from an earlier segment, a loaded call result, or a
+    // container's own result -- and that has to be stored.
     const needs_store = blk: {
         if (source_tag == .ret_load) break :blk false;
         if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
         const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
-        break :blk !self.tables.call_site_of.contains(operand_inst) and
+        break :blk !self.tables.call_result_delegated.contains(operand_inst) and
             AirView.tagOf(self.sema, operand_inst) != .z_yield;
     };
     if (needs_store) {
@@ -1387,8 +1230,9 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 }
 
 /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
-/// the head that reads it. A call site that delivered the operand filled that slot itself, so the
-/// store is the write the callee already made (`PlanTables.store_filled`) and only the jump remains.
+/// the head that reads it. The loop switch owns its entry-zone operand slot independently of the
+/// call-result policy, so even a call result that feeds the next operand is loaded first and its
+/// value stored here like any other operand.
 ///
 /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
 /// instruction is a terminator, so what follows this case is dead.
@@ -1396,16 +1240,10 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
     const br = InstView.dataAs(self.sema, inst, .br);
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-dispatch-head"));
-    if (self.tables.store_filled.contains(inst)) {
-        // The operand is the call result the callee wrote straight into the slot this dispatch
-        // would store into, so the value the head reads next already stands there.
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
-        return;
-    }
     if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
         if (br.operand.toIndexAllowNone()) |operand_inst| {
-            // Same rule as the switch head: a call result still standing here has no
-            // register to store, so the read shape would have failed first.
+            // A call result still standing here would have been skipped by the reader rewrite;
+            // refuse it instead of storing a result ref the backend cannot lower as a value.
             if (self.tables.call_site_of.contains(operand_inst)) {
                 return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-dispatch-operand"));
             }

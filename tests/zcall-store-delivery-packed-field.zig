@@ -1,7 +1,6 @@
-// A packed struct field destination (`*u4` with a packed bit offset) cannot use direct store
-// delivery: the ABI result pointer is cast to a natural `*T`, which would write the low nibble
-// instead of the packed field's read-modify-write. The site stays on the caller-side slot
-// (`direct=0 stack=1`) and the ordinary packed-field store preserves the sibling nibble.
+// A packed struct field destination (`*u4` with a packed bit offset). The source store keeps its
+// ordinary read-modify-write lowering in the caller tail after loading the caller-side result slot
+// (`stack=1`), so the sibling nibble is preserved.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -1,10 +1,12 @@
 //! Spill analysis in the lowering pass.
 
 const std = @import("std");
+const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const InstView = @import("./InstView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -142,6 +144,13 @@ pub fn analyze(
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
+        // A pure TLS place derivation is rematerialized at its crossing readers instead of parked
+        // in a frame slot: the address belongs to the drive and thread performing the operation,
+        // not to the first drive that evaluated the lvalue.
+        if (isRematerializablePlace(sema, def)) {
+            try spill.remat_defs.append(gpa, def);
+            continue;
+        }
         // `noreturn` never yields a value to hand a reader: there is no one-valued shape to redirect
         // to, so it stays in the `spill-type` family instead of the zero-width one below.
         if (def_ty.toIntern() == .noreturn_type) return sink.refuse(FailureChannel.decodeAirFailure("spill-type"));
@@ -167,4 +176,35 @@ pub fn analyze(
     }
     spill.total_count = total_count;
     spill.total_bytes = total_bytes;
+}
+
+/// Whether `inst` is a pure place derivation rooted at a `runtime_nav_ptr`: the root itself or a
+/// pointer projection/cast over one. These instructions carry no value a later drive can reuse;
+/// replaying the same chain at each crossing reader reproduces the thread-local address in the
+/// context that performs the operation. Any other instruction (a load, value op, call result, or
+/// address computed from a value) is not rematerializable.
+fn isRematerializablePlace(sema: *const Sema, inst: Air.Inst.Index) bool {
+    switch (AirView.tagOf(sema, inst)) {
+        .runtime_nav_ptr => return true,
+        .struct_field_ptr,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => {
+            const field = InstView.fieldPtrOf(sema, inst) orelse return false;
+            const base = field.base.toIndexAllowNone() orelse return false;
+            return isRematerializablePlace(sema, base);
+        },
+        .bitcast,
+        .addrspace_cast,
+        .optional_payload_ptr,
+        .unwrap_errunion_payload_ptr,
+        => {
+            const ty_op = InstView.dataAs(sema, inst, .ty_op);
+            const base = ty_op.operand.toIndexAllowNone() orelse return false;
+            return isRematerializablePlace(sema, base);
+        },
+        else => return false,
+    }
 }

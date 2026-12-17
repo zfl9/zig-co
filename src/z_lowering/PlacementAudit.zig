@@ -8,6 +8,7 @@
 //! `callResult`, …) from reading as general-purpose helpers at file scope.
 
 const std = @import("std");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -31,9 +32,12 @@ const log = FailureChannel.log;
 /// the vocabulary.
 ///
 /// `direct` is the consumer's own location -- no storage of the pass's, so the reader loads the
-/// instruction that produced the value or reads the delivery the producer already wrote. `stack` is
-/// an entry-zone alloca the pass issues, which the entry zone reissues on every drive. `frame` is a
-/// slot in the coroutine frame, the only placement whose storage outlives the segment that filled it.
+/// instruction that produced the value or reads the delivery the producer already wrote. For a
+/// call result it means the caller-result delegation: the callee writes the caller's hidden result
+/// location and the caller lays down no slot, load or store. `stack` is an entry-zone alloca the
+/// pass issues, which the entry zone reissues on every drive; all `.stack` call-result sites share
+/// one such alloca. `frame` is a slot in the coroutine frame, the only placement whose storage
+/// outlives the segment that filled it.
 const Placement = enum {
     direct,
     stack,
@@ -212,9 +216,11 @@ fn alloc(
     return .{ .covered = alloc_total, .placed = alloc_counts };
 }
 
-/// Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
-/// frame. A dispatch-fed result is direct: the loop switch's slot is the destination the dispatch
-/// would have stored into, not storage the pass allocated for the value.
+/// Call-result placement: `direct` is caller-result delegation (the callee writes the caller's
+/// hidden result location), `stack` is a typed pointer into the single shared entry-zone alloca,
+/// and `frame` is a locals slot. The per-site `stack_bytes`/`frame_bytes` count delivered result
+/// bytes; the trailing `stack_alloca_*` fields count the one physical shared stack slot so union
+/// reuse is observable and distinguishable from the per-site byte sum.
 fn callResult(
     pt: Zcu.PerThread,
     tables: *const PlanTables,
@@ -223,38 +229,32 @@ fn callResult(
 ) Zcu.SemaError!Event {
     var call: Placed = .{ .frame = frame.call_result };
     var requested_bytes: u64 = 0;
-    var target_it = tables.call_result_target.iterator();
-    while (target_it.next()) |entry| {
+    var delegated_it = tables.call_result_delegated.keyIterator();
+    while (delegated_it.next()) |z_inst| {
         // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
         // reading disagreeing; the size is the site's own delivered type.
-        const site: CallSite = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "call-result target without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        const site: CallSite = requirePresent(tables.call_site_of.get(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
         const tally = call.tallyPtr(.direct);
         tally.count += 1;
         tally.bytes += result_bytes;
     }
-    var dispatch_it = tables.loop_switch_delivery.iterator();
-    while (dispatch_it.next()) |entry| {
-        const site: CallSite = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "dispatch delivery without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
-        const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
-        // The dispatch is already in the request list below, so only the direct tally counts it here.
-        const tally = call.tallyPtr(.direct);
-        tally.count += 1;
-        tally.bytes += result_bytes;
-    }
+    var stack_max_bytes: u64 = 0;
+    var stack_max_align: InternPool.Alignment = .none;
     for (tables.call_result_frame_requests.items) |z_inst| {
         const site: CallSite = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
-        if (!layout.call_result_stack.contains(z_inst)) continue;
-        const tally = call.tallyPtr(.stack);
-        tally.count += 1;
-        tally.bytes += result_bytes;
+        if (layout.call_result_stack.contains(z_inst)) {
+            stack_max_bytes = @max(stack_max_bytes, result_bytes);
+            stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
+            const tally = call.tallyPtr(.stack);
+            tally.count += 1;
+            tally.bytes += result_bytes;
+        }
     }
-    // A dispatch-fed result has no `call_result_target` entry: the direct half counts it through
-    // `loop_switch_delivery`, and the request list holds it too.
-    const call_total = tables.call_result_target.count() + tables.call_result_frame_requests.items.len;
+    const call_total = tables.call_result_delegated.count() + tables.call_result_frame_requests.items.len;
     alwaysAssert(
         call_total == call.total().count,
         "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
@@ -265,9 +265,26 @@ fn callResult(
         "call-result bytes disagree with the requested results: requested={d} placed={d}",
         .{ requested_bytes, call.direct.bytes + call.stack.bytes + call.frame.bytes },
     );
+    const stack_alloca_count: usize = if (layout.call_result_stack_alloc == null) 0 else 1;
+    alwaysAssert(
+        stack_alloca_count == @intFromBool(call.stack.count != 0),
+        "call-result stack alloca presence disagrees with stack sites: allocas={d} sites={d}",
+        .{ stack_alloca_count, call.stack.count },
+    );
+    alwaysAssert(
+        layout.call_result_stack_bytes == stack_max_bytes and
+            layout.call_result_stack_align == stack_max_align,
+        "call-result shared alloca size/align disagrees with stack sites: bytes={d}/{d} align={d}/{d}",
+        .{
+            layout.call_result_stack_bytes,
+            stack_max_bytes,
+            layout.call_result_stack_align.toByteUnits() orelse 0,
+            stack_max_align.toByteUnits() orelse 0,
+        },
+    );
     if (call_total > 0) {
         log.debug(
-            "call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}",
+            "call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} stack_alloca_count={d} stack_alloca_bytes={d} stack_alloca_align={d}",
             .{
                 call_total,
                 call.direct.count,
@@ -276,6 +293,9 @@ fn callResult(
                 call.direct.bytes,
                 call.stack.bytes,
                 call.frame.bytes,
+                stack_alloca_count,
+                layout.call_result_stack_bytes,
+                layout.call_result_stack_align.toByteUnits() orelse 0,
             },
         );
     }

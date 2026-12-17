@@ -1,5 +1,5 @@
 // A zero-sized zcall result with one ordinary call consumer. Expect: 1.
-// The single-consumer direct-delivery path only counts br/ret/store, so this shape has no slot.
+// A zero-sized result takes the zero-width value path and owns no result slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

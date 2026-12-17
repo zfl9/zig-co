@@ -1,19 +1,13 @@
-// A `zcall` result whose only consumer is a store through a field of a parameter: the handler-shaped
-// write an adapter routine makes. Both stores keep the caller-side slot (`direct=0 stack=2`).
+// A `zcall` result stored through a field of a struct parameter: the handler-shaped write an
+// adapter routine makes. Both stores use the caller-side slot (`stack=2`).
 //
-// The destination is a `struct_field_ptr` whose base is a load of the temporary the source
-// materialized for `p`. A loaded value is not a place the delivery can derive again after the
-// continuation label, so `compileDeliveryPlace` refuses the load and both sites pay the entry-zone
-// slot. The two zfns differ only in where the store sits -- once outside a loop and once inside a
-// non-suspending loop -- so the parameter read is a plain reader in the first and a cycle reader in
-// the second; the answer is the same either way.
+// The callee writes the result slot; the caller tail loads it, reads the parameter's field address,
+// and executes the source store. The two zfns differ only in where the store sits -- once outside a
+// loop and once inside a non-suspending loop -- so the parameter read is a plain reader in the first
+// and a cycle reader in the second; the answer is the same either way.
 //
-// Contrast `tests/zcall-store-delivery-derived-field.zig`, the same projection off a local `alloc`
-// whose base is straight frame storage (no load, `direct=1`), and
-// `...-param-target.zig`/`...-param-target-loop.zig`, whose destinations are the parameter's value
-// itself and need no load either. The count line is the pin here: every one of these shapes
-// produces the right value on the slot path too, so the value assertions alone cannot tell the
-// answers apart.
+// Contrast `tests/zcall-store-delivery-derived-field.zig` (local field) and
+// `...-param-target.zig`/`...-param-target-loop.zig` (store through the parameter itself).
 // Expect: 3.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

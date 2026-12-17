@@ -1,13 +1,6 @@
-// A `void` zfn stores a non-void `zcall` result into a local: the call-result placement is
-// `.store`, which resolves its own destination, and the caller has no function result location at
-// all. Expect: 42.
-//
-// `Emitter.callResultLocation` picks the destination by the plan's `call_result_target`, and only
-// the `.result` arm names `self.result_ptr`; `.container` and `.store` hand the callee storage they
-// resolve themselves. A `void` body has no result location, so a lookup placed before the switch
-// asked such a caller for a destination the site never used and aborted. The other store-delivery
-// cases (`tests/zcall-store-delivery-*`) cannot reach this shape: each declares a non-void caller
-// result, so the function result location exists there even when the target is not `.result`.
+// A `void` zfn stores a non-void `zcall` result into a local: the call-result site is
+// non-delegated and lands in a caller-side `.stack` slot even though the caller has no hidden
+// result location; the caller then loads the slot and stores it into `x`. Expect: 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

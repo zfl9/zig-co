@@ -1,8 +1,8 @@
-// A call result defined outside a loop switch and dispatched inside the loop stays on the
-// caller-side slot: a direct loop-switch delivery writes the switch slot at the callee's return,
-// and the switch's head store would overwrite that value before the dispatch re-enters the head.
-// The placement pin is `direct=0`, and the value assertion pins that the loop exits with the call's
-// result rather than dispatching the initial operand again.
+// A call result defined outside a loop switch and consumed by its dispatch. The result takes a
+// caller-side `.stack` slot (`stack=1`); the dispatch reads it and stores the value into the
+// loop-switch slot before re-entering the head, which reloads and dispatches it. The value
+// assertion pins that the loop exits with the call's result rather than dispatching the initial
+// operand again.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

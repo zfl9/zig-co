@@ -1,8 +1,7 @@
-// A call result whose single reader is a conditional return stays on the caller-side slot: a direct
-// `.result` target would make the callee write the result location at its return even when the
-// branch skips the return. The placement pin is `direct=0 stack=1` for the conditional site (the
-// outer store delivery stays direct), and the value assertion pins that the skipped branch observes
-// the caller's destination unchanged.
+// A call result read by a conditional return and another path has multiple readers, so it is not
+// delegated: `mid`'s `zcall leaf()` writes a caller-side stack slot. `outer`'s store destination is
+// also a source reader, so it uses a caller-side stack slot too. The placement pin is `stack=2`,
+// and the value assertion pins that the skipped branch observes the caller's destination unchanged.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

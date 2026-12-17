@@ -1,22 +1,11 @@
-// A `zcall` result whose only consumer is a store into a `threadlocal var`. Expect: 42.
+// A `zcall` result whose only consumer is a store into a `threadlocal var`. Expect: 42 on
+// completion; the thread's instance keeps its pre-call value on cancel.
 //
-// `threadlocal` storage has one instantiation per thread, and a driver may resume a task from a
-// different thread, so a thread-local address is a question about *when* it is derived, not about
-// whether it is a constant. The frontend lowers a thread-local nav to `runtime_nav_ptr` instead of
-// interning a constant (`Sema.analyzeNavRefInner`), so this destination is a place the delivery
-// derives again at the delivery point: `compileStoreDestination` answers `.rederived` and
-// `Emitter.replayDeliveryPlace` appends a fresh `runtime_nav_ptr` after the continuation label, which
-// names the thread running that drive. Reusing the source's instruction would hand the callee the
-// instantiation the first drive ran on.
-//
-// The count line is the pin, in `check-placement-reach.py` (`direct=1 stack=0`): the completed path
-// stores 42 under either answer, so its value cannot distinguish them.
-//
-// The cancel phase is the other observable, and it is the direct answer's: the callee's own `ret` is
-// the write, so a cancel that arrives while the callee is parked cannot take it back -- `g` holds 42
-// and the guard only cuts the caller's tail. Same phase as `...-global-target.zig` and
-// `...-param-target.zig`.
-// Expect: 42.
+// `threadlocal` storage has one instance per thread. The callee writes the caller-side result
+// slot, and the caller tail loads it and executes the source store; the TLS place is rematerialized
+// at the crossing reader so the store writes the thread that drove the tail (see
+// `...-threadlocal-cross-thread.zig`). The source store is caller tail code behind the cancel
+// guard, so a cancelled site never writes the destination at all.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -48,9 +37,6 @@ pub fn main() !void {
         if (t.state.done != 42) return error.BadResult;
         if (g != 42) return error.BadStore;
     }
-    // The site is parked inside `idx` when the cancel arrives, so `idx` still takes its return, and
-    // that return is the delivery: the destination holds 42 and the guard only cuts the tail. The
-    // runtime never reaches the guard's cancel arm with a store of its own to skip.
     g = 0;
     {
         const t = try @spawn(heap.allocator(), store_threadlocal, .{});
@@ -59,6 +45,6 @@ pub fn main() !void {
         @cancel(t, {});
         while (t.state == .yielded) @resume(t, {});
         if (t.state != .canceled) return error.WantCanceled;
-        if (g != 42) return error.CanceledStoreLost;
+        if (g != 0) return error.CanceledStoreWritten;
     }
 }

@@ -48,7 +48,7 @@ pub const Entry = struct {
     frame_slot: ?u32 = null,
 
     /// The `frame.params` field index of a `frame` entry; only valid when `passing_mode == .frame`.
-    pub fn frameField(self: Entry) u32 {
+    fn frameField(self: Entry) u32 {
         return FrameLayout.paramSlotFieldAt(requirePresent(self.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(self.arg_inst)}));
     }
 };
@@ -173,21 +173,6 @@ pub fn stackParamsType(self: *const ParamFact) Type {
     return Type.fromInterned(self.stack_params_ty);
 }
 
-/// The entry for one multi-valued parameter's `.arg`, or null when the instruction is not one of
-/// the user's multi-valued parameters (the hidden ABI tail has no entry here).
-pub fn entryOf(self: *const ParamFact, arg_inst: Air.Inst.Index) ?Entry {
-    for (self.entries) |entry| {
-        if (entry.arg_inst == arg_inst) return entry;
-    }
-    return null;
-}
-
-/// The passing mode of one multi-valued parameter's `.arg`, or null when the instruction is not
-/// one of the user's multi-valued parameters (the hidden ABI tail has no entry here).
-pub fn passingModeOf(self: *const ParamFact, arg_inst: Air.Inst.Index) ?ZFnParamFact.PassingMode {
-    return if (self.entryOf(arg_inst)) |entry| entry.passing_mode else null;
-}
-
 /// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
 /// parameters removed, in declaration order and with their types. `SlotLayout` builds the frame's
 /// parameter section from the `.arg` sequence, every site addresses it by slot position, and the
@@ -242,10 +227,8 @@ fn declaredUserParamTypes(zcu: *Zcu, func_index: InternPool.Index) []const Inter
 }
 
 /// Whether any emitted reader of `arg_inst` is separated from it by a suspension. The reader
-/// predicate is `InstView.isEmittedRead`, the same one `SlotLoads.collectEmittedReaders` asks;
-/// `store_filled` is not settled yet at this phase, so passing null keeps every candidate read
-/// (the conservative answer). `crossesSuspend` counts `unknown` as a crossing, so an unmodeled
-/// read lands in the frame.
+/// predicate is `InstView.isEmittedRead`, the same one `SlotLoads.collectEmittedReaders` asks.
+/// `crossesSuspend` counts `unknown` as a crossing, so an unmodeled read lands in the frame.
 fn argCrossesSuspend(
     sema: *const Sema,
     emission_order: *const EmissionOrder,
@@ -255,7 +238,7 @@ fn argCrossesSuspend(
     var users = emission_order.users.cursor(arg_inst);
     while (users.next()) |user| {
         if (user == arg_inst) continue;
-        if (!InstView.isEmittedRead(sema, arg_inst, user, null)) continue;
+        if (!InstView.isEmittedRead(sema, arg_inst, user)) continue;
         if (graph.crossesSuspend(&emission_order.pos_of, arg_inst, user)) return true;
     }
     return false;

@@ -53,13 +53,9 @@ from zig_source_ast_client import SourceAstError  # noqa: E402
 # reason beyond "container" and "not a register value": the decision is per instruction rather than
 # per tag. Each entry names why, so the list cannot grow without someone saying what the arm does.
 EXCEPTIONS = {
-    # A store whose value a call site already delivered into that destination carries no code, so the
-    # arm asks `store_filled` per instruction instead of treating the tag uniformly.
-    "store": "per-instruction `store_filled` check",
-    "store_safe": "per-instruction `store_filled` check",
     # The re-dispatch of a loop switch: write this case's operand into the switch's slot and jump
-    # back to the head. The pass creates it, so no table above knows the tag; `store_filled` decides
-    # per instruction whether a call site already wrote that slot, in which case the arm is the jump.
+    # back to the head. The pass creates it, so no table above knows the tag; the arm checks that the
+    # operand is not still a call-site ref the reader rewrite should have replaced.
     "switch_dispatch": "loop-switch re-dispatch the pass lays down itself",
     # A user load the prologue forwarded to an earlier load has no code of its own; the arm asks
     # `alloc_forwarded_loads` per instruction instead of treating the tag uniformly.

@@ -1,16 +1,12 @@
-// A `zcall` result whose destination is a field of a cell reached through a pointer local that is
-// rewritten between the two stores. Both stores keep the caller-side slot (`direct=0 stack=2`).
+// A `zcall` result stored through a field of a cell reached by a pointer local that is rewritten
+// between the two stores. Both sites use the caller-side stack slot (`stack=2`).
 //
-// The destination is a `struct_field_ptr` whose base is a load of `cur`'s cell. A loaded value is
-// not a place the delivery can derive again after the continuation label, so
-// `compileDeliveryPlace` refuses it and both sites pay the entry-zone slot. `cur` also names a
-// different object at each store (`p`, then `q`), so the loaded value differs between the sites:
-// the value assertions cover each destination while the count line covers the placement.
+// The callee writes the result slot; each source store loads it in the caller tail and dereferences
+// whichever cell `cur` names at that point (`p`, then `q`). The count line pins the two placements
+// while the value assertions verify each destination.
 //
 // Contrast `tests/zcall-store-delivery-derived-param-field.zig` and `...-derived-index.zig`, the
-// other load-bottomed destinations, and `...-derived-field.zig`, a projection whose base is straight
-// frame storage (`direct=1`). Without this case a rule that replayed a load would stay green, because
-// every one of these stores the right value on the slot path too.
+// other composed store destinations, and `...-derived-field.zig`.
 // Expect: 2.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

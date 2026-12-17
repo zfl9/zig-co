@@ -21,7 +21,6 @@ const PlanTables = @import("./PlanTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const CallResultTarget = PlanTables.CallResultTarget;
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -31,10 +30,11 @@ const log = FailureChannel.log;
 
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
 /// plus the values that never need a frame slot at all: a container result or a call result whose
-/// reads all stay in the segment that produces it becomes an entry-zone alloca, a loop-switch operand
-/// uses the entry-zone alloca that drive reissues, and a yield resume value reads the driver's
-/// payload. The frame's reason to exist -- surviving a suspension -- does not apply to them. Deciding
-/// that and laying the frame out happen together, since the decision is what asks for the slots.
+/// reads all stay in the segment that produces it becomes an entry-zone alloca (all call-result
+/// `.stack` sites share one), a loop-switch operand uses the entry-zone alloca that drive reissues,
+/// and a yield resume value reads the driver's payload. The frame's reason to exist -- surviving a
+/// suspension -- does not apply to them. Deciding that and laying the frame out happen together,
+/// since the decision is what asks for the slots.
 ///
 /// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
 /// from. Every step `init` calls appears here in the same order; the ones with a precondition state
@@ -47,19 +47,15 @@ const log = FailureChannel.log;
 /// 3. `placeZcallStackParams`: the two entry-zone zcall passing slots (shared `StackParams`
 ///    storage and the `params` pointer slot) when any site has a non-empty stack tuple.
 /// 4. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
-/// 5. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame` -- nothing may compile
-///    a delivery destination before this, because the `alloc` leaf of a place reads this table.
-/// 6. `settleDeliveryPolicy`: `PlanTables.settleStoreDeliveries`, the only reader of `alloc_frame`
-///    outside the prologue and the first writer of `store_filled` (ordinary store targets), whose
-///    phase check lives beside the step table it fills, followed by `collectCallTails`, which reads
-///    `store_filled` (an admitted store is a pure-return tail, a store that fell back to the slot is
-///    not) and therefore has to follow it, not run beside the policy where the tables it reads are
-///    still only candidates.
-/// 7. `placeCallResults`: the call-result delivery placement, which adds the second kind of
-///    `store_filled` entry for a dispatch-fed result after step 6 and decides which loop-switch
-///    entries survive. Step 6 deliberately does not see those entries: a dispatch-fed result is not
-///    a `call_result_target` entry at all, so `callTailShape` answers null whether the dispatch
-///    survives or not and the guard was never elided for it.
+/// 5. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
+/// 6. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+///    caller-result delegation table and the zero-width set) and the body-tree continuation; it
+///    runs before emission, and its tables are already final after `collectCallResults`.
+/// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+///    slot when a read crosses a suspension or its callee may write its result pointer before a
+///    suspension, and every other site joins the shared entry-zone stack slot. A site with no
+///    laid-down reader still joins the stack slot so the callee always receives a valid result
+///    pointer.
 /// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
 ///    or a frame slot the resume value save fills (`yield_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
@@ -80,7 +76,16 @@ const SlotLayout = @This();
 frame: FrameLayout = .{},
 frame_ty: Type = undefined,
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
+/// `.stack` call-result site shares `call_result_stack_alloc`; this map keeps the type-correct
+/// pointer each site hands to its callee and each reader loads through.
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The one shared entry-zone alloca for all `.stack` call-result sites, its padded size,
+/// strictest alignment and site count; null/0 when no site took the stack placement. The audit
+/// reports both the per-site delivered bytes and this physical slot so union reuse stays visible.
+call_result_stack_alloc: ?Air.Inst.Index = null,
+call_result_stack_bytes: u64 = 0,
+call_result_stack_align: InternPool.Alignment = .none,
 value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// The per-drive zcall argument-passing slots; see `ZcallStackParams`.
 zcall_stack_params: ?ZcallStackParams = null,
@@ -279,7 +284,7 @@ const LayoutBuild = struct {
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
             // handing it zero-width storage.
             if (!container_ty.hasRuntimeBits(zcu)) continue;
-            switch (try Placement.valueContainer(self.sema, self.session, self.tables, inst)) {
+            switch (try Placement.valueContainer(self.sema, self.session, inst)) {
                 .stack => {
                     const alloc_inst = try self.writer.appendAlloc(try TypeFacts.naturalPtrType(pt, container_ty));
                     try self.emitted_body.append(gpa, alloc_inst);
@@ -336,59 +341,61 @@ const LayoutBuild = struct {
         }
     }
 
-    /// Settle store deliveries before asking for cancel tails. `PlanTables` owns the phase check that
-    /// makes the first call safe; the second reads the `store_filled` marks that call just wrote.
-    fn settleDeliveryPolicy(self: *LayoutBuild, param_fact: *const ParamFact) Zcu.SemaError!void {
-        try PlanTables.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, param_fact);
+    /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
+    /// and zero-width set were filled by `collectCallResults`; the remaining input is the body-tree
+    /// continuation, so no placement step has to run first.
+    fn collectCancelTails(self: *LayoutBuild) Zcu.SemaError!void {
         try self.tables.collectCallTails(self.sema, &self.session.body_tree);
     }
 
-    /// Place call results in the consumer's location, an entry-zone slot, or the frame.
+    /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
+    /// are not in the request list and own no storage here.
     fn placeCallResults(self: *LayoutBuild) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
         const frame = &self.layout.frame;
-        // Delivery placement: a call result reaches its consumer in the consumer's own location
-        // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
-        // (`frame`) -- the smallest storage whose scope covers the value's live range. The stack
-        // placement is the one whose reads all stay in the segment that produces the result: the
-        // callee writes there and the caller reads there inside one drive, so the frame's reason to
-        // exist, surviving a suspension, does not apply. The alloca sits in the entry zone, which
-        // dominates every continuation (a re-drive is a fresh call that runs that zone again), so the
-        // pointer a callee receives is always the one this drive allocated; a callee that suspends and
-        // resumes takes the fresh pointer from the result argument of its next call.
-        //
-        // A dispatch-fed result has that same same-segment condition and no slot to allocate: the
-        // loop switch's own slot is its storage, so the callee's write is the dispatch's store. A read
-        // that crosses a further suspension drops the entry and takes the frame slot below, which
-        // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
+        var stack_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer stack_sites.deinit(gpa);
+        var max_size: u64 = 0;
+        var max_align: InternPool.Alignment = .none;
         for (self.tables.call_result_frame_requests.items) |z_inst| {
+            const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             switch (Placement.callResult(self.session, self.tables, z_inst)) {
-                .direct => |loop_switch_inst| {
-                    // The child's write is the store the switch_inst would have made. This is the second
-                    // `store_filled` writer, after the delivery policy has already served `collectCallTails`.
-                    const switch_inst = loop_switch_inst orelse
-                        abortCompilation("a call result reported direct without a switch_inst", .{});
-                    try self.tables.store_filled.put(gpa, switch_inst, {});
-                },
                 .stack => {
-                    const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-                    const alloc_inst = try self.writer.appendAlloc(try TypeFacts.naturalPtrType(pt, site.callee_result_ty));
-                    try self.emitted_body.append(gpa, alloc_inst);
-                    try self.layout.call_result_stack.put(gpa, z_inst, alloc_inst);
+                    try stack_sites.append(gpa, z_inst);
+                    const size = try site.callee_result_ty.abiSizeSema(pt);
+                    max_size = @max(max_size, size);
+                    max_align = max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
                 },
                 .frame => |source| {
-                    // The reads cross a further suspension, and the switch slot is reissued by the
-                    // entry zone on every drive: the value takes a frame slot instead and the
-                    // dispatch keeps its store (it reads the frame, then writes the switch slot).
-                    // A dispatch that was recorded for this site loses its entry for the same
-                    // reason -- nothing writes the switch's slot on the callee's behalf any more.
-                    _ = self.tables.loop_switch_delivery.remove(z_inst);
-                    const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                     const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
                     try self.tables.call_result_frame.put(gpa, z_inst, slot);
                 },
             }
+        }
+        if (stack_sites.items.len == 0) return;
+        // One entry-zone alloca serves every stack site: the sites' live ranges cannot overlap
+        // because a `.stack` result has no reader across a suspension and every other zcall is a
+        // suspension point (a reader behind it would have made the site `.frame`). Size and
+        // alignment take independent maxima over the sites; each site's typed pointer bitcast is
+        // derived once in the entry zone and reused by its callee handoff and reader loads.
+        const storage_align = if (max_align == .none) InternPool.Alignment.@"1" else max_align;
+        const array_ty = try pt.arrayType(.{ .len = max_size, .child = .u8_type });
+        const storage_ptr_ty = try pt.ptrType(.{
+            .child = array_ty.toIntern(),
+            .flags = .{ .alignment = storage_align },
+        });
+        const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
+        try self.emitted_body.append(gpa, storage_alloc);
+        self.layout.call_result_stack_alloc = storage_alloc;
+        self.layout.call_result_stack_bytes = max_size;
+        self.layout.call_result_stack_align = storage_align;
+        for (stack_sites.items) |z_inst| {
+            const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+            const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern());
+            const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
+            try self.emitted_body.append(gpa, site_ptr);
+            try self.layout.call_result_stack.put(gpa, z_inst, site_ptr);
         }
     }
 
@@ -470,7 +477,7 @@ pub fn init(
     try build.placeZcallStackParams();
     try build.placeValueContainers();
     try build.promoteLocals();
-    try build.settleDeliveryPolicy(inputs.param_fact);
+    try build.collectCancelTails();
     try build.placeCallResults();
     try build.placeResumeValues();
     try build.placeSpilledValues();
@@ -504,17 +511,15 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
 /// the bare name `Placement` there, so the file, not a prefix, says which question was answered.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
-/// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
-/// this delivery replaces -- a dispatch-fed call result lands in the loop switch's slot, so the
-/// dispatch has nothing left to store -- and is null when no dispatch is involved.
-/// The constructors below answer one path's question and write no table: they read the tables their
-/// question needs and return the answer, which `SlotLayout.init` records where that path's tables
-/// live, because a call result, a container and a resume value each keep their own stack alloca,
-/// their own frame slot map and their own direct marker. Their segment queries stay private here
-/// because the same "reads stay in one segment" answer means a different placement on each path:
-/// an entry-zone slot for a call result, the resume payload for a yield, and a different frame-slot
-/// source on every path. Keeping the query path-agnostic is what lets call result and resume value
-/// share it.
+/// what the producer already wrote. It is used only by resume values here; call-result delegation
+/// is decided in `PlanTables` and those sites never enter the slot placement. The constructors
+/// below answer one path's question and write no table: they read the tables their question needs
+/// and return the answer, which `SlotLayout.init` records where that path's tables live, because a
+/// call result, a container and a resume value each keep their own stack alloca, their own frame
+/// slot map and their own direct marker. Their segment queries stay private here because the same
+/// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
+/// for a call result, the resume payload for a yield, and a different frame-slot source on every
+/// path. Keeping the query path-agnostic is what lets call result and resume value share it.
 ///
 /// `loop_switch` and `register_value` get no constructor on purpose. A loop switch's operand is
 /// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
@@ -525,28 +530,25 @@ const Placement = union(enum) {
     stack,
     frame: FrameSlotSource,
 
-    /// A call result reaches its consumer in the consumer's own location when that consumer is the
-    /// only read and the callee can write it, in an entry-zone slot when every read shares the
-    /// segment that produces the result, and in the frame otherwise.
-    ///
-    /// A dispatch-fed result is the first answer even though it is not the only read: the loop
-    /// switch's slot is the destination the dispatch would have stored into, so the callee writes it
-    /// and the dispatch keeps only its jump. The candidate reaching here has already passed the type
-    /// admission in `PlanTables.collectCallResults`; a read that crosses a further suspension drops
-    /// the entry and takes the frame slot, which gives the dispatch its store back.
+    /// The two storage gears a non-delegated call result can take. Caller-result delegation is
+    /// decided in `PlanTables` and never reaches the slot layout, so this question has no direct
+    /// arm.
+    const CallResultPlacement = union(enum) {
+        stack,
+        frame: FrameSlotSource,
+    };
+
+    /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
+    /// segment that produces the result and the callee writes its result pointer only after its
+    /// last reachable suspension; otherwise it takes the frame slot. Caller-result delegation is
+    /// already excluded from the request list, so this question has only the two storage gears.
     fn callResult(
         session: *PlanSession,
         tables: *const PlanTables,
         z_inst: Air.Inst.Index,
-    ) Placement {
-        if (tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| {
-            if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
-                return .{ .direct = loop_switch_inst };
-            }
-            // The switch slot is reissued by the entry zone on every drive, so a read crossing a
-            // further suspension cannot use it: the value takes a frame slot instead.
-            return .{ .frame = .call_result };
-        }
+    ) CallResultPlacement {
+        const site: CallSite = requirePresent(tables.call_site_of.get(z_inst), "call-result placement without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        if (!site.callee_result_writes_terminal) return .{ .frame = .call_result };
         if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
             return .stack;
         }
@@ -560,14 +562,12 @@ const Placement = union(enum) {
     fn valueContainer(
         sema: *Sema,
         session: *PlanSession,
-        tables: *const PlanTables,
         container_inst: Air.Inst.Index,
     ) Zcu.SemaError!Placement {
         if (try valueContainerStaysInSegment(
             sema,
             &session.emission_order,
             &session.graph,
-            &tables.call_result_target,
             container_inst,
         )) return .stack;
         return .{ .frame = .value_container };
@@ -640,12 +640,11 @@ const Placement = union(enum) {
     }
 
     /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
-    /// is written by the delivery -- the `br` that breaks out of the container, or a call site that hands
-    /// the callee the container's pointer and so writes it in the segment that resumes the body past the
-    /// z instruction -- and read by the container's consumers. A read a suspension separates from a
-    /// delivery reads storage that no longer exists, so every read has to share one segment with every
-    /// delivery. The deliveries are not compared with each other: they sit in arms that exclude one
-    /// another, only one of them executes, and a read only has to share a segment with the one that did.
+    /// is written by the `br` that delivers into the container and read by the container's consumers.
+    /// A read a suspension separates from a delivery reads storage that no longer exists, so every read
+    /// has to share one segment with every delivery. The deliveries are not compared with each other:
+    /// they sit in arms that exclude one another, only one of them executes, and a read only has to
+    /// share a segment with the one that did.
     ///
     /// Anchoring the query on the deliveries is what makes its answer the right one. A delivery that runs
     /// again writes the slot again, so a path that comes back around through it delivers the value the
@@ -656,7 +655,6 @@ const Placement = union(enum) {
         sema: *Sema,
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
-        call_result_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget),
         container_inst: Air.Inst.Index,
     ) Zcu.SemaError!bool {
         const gpa = sema.gpa;
@@ -692,15 +690,6 @@ const Placement = union(enum) {
                 try deliveries.append(gpa, br);
             }
         }
-        var call_result_target_it = call_result_target.iterator();
-        while (call_result_target_it.next()) |entry| {
-            const targets_container = switch (entry.value_ptr.*) {
-                .value_container => |value_container_inst| value_container_inst == container_inst,
-                else => false,
-            };
-            if (!targets_container) continue;
-            try deliveries.append(gpa, entry.key_ptr.*);
-        }
         for (deliveries.items) |delivery| {
             for (readers.items) |reader| {
                 if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .value_container, delivery, reader)) return false;
@@ -715,9 +704,9 @@ const Placement = union(enum) {
         //
         // The arm is a guard rather than an observation: every container collected into
         // `PlanTables.value_containers` is a `block`, a `loop` or a `dbg_inline_block` with a value, and
-        // such a value is produced only by the `br` that breaks out of the container, which is a delivery
-        // (or by a call site that hands the callee the container's pointer, which is one too). A
-        // collection rule that grew past those three tags would be the first shape to reach it.
+        // such a value is produced only by the `br` that breaks out of the container, which is a
+        // delivery. A collection rule that grew past those three tags would be the first shape to
+        // reach it.
         if (deliveries.items.len == 0 and readers.items.len > 1) {
             for (readers.items[1..]) |reader| {
                 if (!graph.isSameSegment(&emission_order.pos_of, readers.items[0], reader)) return false;

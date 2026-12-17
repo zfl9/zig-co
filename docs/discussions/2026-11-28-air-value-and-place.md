@@ -2,7 +2,7 @@
 
 > **地位**：讨论档，供查证与教学，不作判据。语义冲突时以 `docs/z-spec.md`、`doc/langref.html.in` 与现行源码为准。
 > **测量水线**：2026-11-28，stage3 `0.15.2+co.4f97f83ca866943fdfc7ea4a08545b01e8affb767e8b0f85cc29b4a338012886`，Debug；AIR 来自 `--verbose-air`，LLVM IR 来自 `-femit-llvm-ir`。取证函数体时必须实际调用该函数，否则它不进 Sema。
-> **术语边界**：本文主角是 AIR 值引用与 place；前端结果位置（RL）只在第 6 节作背景说明。`docs/glossary.md` 的“结果位置”指 lowering pass 的 `CallResultTarget`，`docs/discussions/2026-10-29-result-location-semantics.md` 专讲 `.{}` / `T{}` 的拷贝与可观察语义。AIR 采用按定义点命名、单一定义的值引用模型，不沿用 `docs/conventions.md` §8.1 已退役的 `ssa` 一词。
+> **术语边界**：本文主角是 AIR 值引用与 place；前端结果位置（RL）只在第 6 节作背景说明。`docs/glossary.md` 的“结果位置”指 lowering pass 的 call-result 委托/槽（`call_result_delegated`），`docs/discussions/2026-10-29-result-location-semantics.md` 专讲 `.{}` / `T{}` 的拷贝与可观察语义。AIR 采用按定义点命名、单一定义的值引用模型，不沿用 `docs/conventions.md` §8.1 已退役的 `ssa` 一词。
 
 ## 1. 术语速查
 

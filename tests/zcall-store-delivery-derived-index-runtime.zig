@@ -1,20 +1,11 @@
-// A `zcall` result whose only consumer is a store through a slice element indexed at runtime
-// (`direct=0 stack=1`).
+// A `zcall` result whose source store targets a runtime-indexed slice element. Expect: 42.
 //
-// The place is `&arr[i]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
-// temporary the source materialized for `arr`. A loaded value is not a place the delivery can
-// derive again after the continuation label, so `compileDeliveryPlace` refuses it before the index
-// is reached, and this site keeps the caller-side slot -- the same answer as the comptime-index
-// shape `tests/zcall-store-delivery-derived-index.zig`. The step compiler still refuses a runtime
-// index as a value the first drive computed; that guard is fail-closed for any place whose slice
-// value is itself a root. No current AIR shape produces one (Sema materializes the slice for a write
-// destination), so this case pins the load refusal and the index rule stays unpinned.
+// Store destinations are ordinary source readers: the callee writes the caller-side slot and the
+// caller loads it before executing `slice_elem_ptr` and the source store in its tail (`stack=1`).
+// The runtime index never moves the call result; the placement line is the pin.
 //
-// Without this case a rule that replayed the slice temporary would still store 42 through the
-// caller-side slot on the ordinary path and stay green.
-//
-// Contrast `...-derived-index.zig` (comptime index, also on the caller-side slot) and
-// `...-rewritten-cell.zig` (a pointer local rewritten between two stores). Expect: 42.
+// Contrast `...-derived-index.zig` (comptime index) and `...-rewritten-cell.zig` (pointer local
+// rewritten between two stores).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

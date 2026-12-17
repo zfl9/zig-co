@@ -50,7 +50,7 @@ const log = FailureChannel.log;
 ///   `inCycle`, then the suspension-aware `driveRootsAtOrBefore`, `resumeOf`, `isSuspendPoint`.
 /// * inst-domain queries (`Air.Inst.Index` plus the `InstTable` that maps it to a node):
 ///   `crossesSuspend`, `isSameSegment`, `anchorReachesInSegment`,
-///   `anchorReachesInSegmentDelivered`, `resumeSaveReachesReader`. The table is required because a
+///   `resumeSaveReachesReader`. The table is required because a
 ///   node id is an emission position, not an AIR index.
 /// * placement entry: `liveAcrossSuspend`, the one form that also writes the
 ///   `live-across-suspend` event.
@@ -444,28 +444,6 @@ fn classifyReadToRead(
     return self.classifyFromStart(a_node, EmissionOrder.no_node, no_suspend_bit, b_node);
 }
 
-/// The read-to-read form for an anchor that is a load of a delivered value: the delivery's own
-/// suspension did not separate the anchor from the value, so it must not separate the anchor from
-/// a later reader either. The anchor runs after the continuation, and a loop that re-executes the
-/// delivery re-executes the anchor before the reader; every other suspension still counts.
-///
-/// Without this, a loop-switch dispatch delivery's readers sit in the delivery's cycle: the
-/// read-to-read query sees the call again around the back edge and refuses to share, even though
-/// the load at the first reader is laid down after the continuation and runs again on each
-/// iteration.
-fn classifyReadToReadDelivered(
-    self: *SuspensionGraph,
-    pos_of: *const InstTable,
-    a: Air.Inst.Index,
-    b: Air.Inst.Index,
-    delivery: Air.Inst.Index,
-) CrossingAnswer {
-    const a_node = pos_of.get(a) orelse return .{ .crossing = .unknown, .reachable = false };
-    const b_node = pos_of.get(b) orelse return .{ .crossing = .unknown, .reachable = false };
-    const delivery_node = pos_of.get(delivery) orelse return .{ .crossing = .unknown, .reachable = false };
-    return self.classifyFromStart(a_node, EmissionOrder.no_node, self.suspend_bit[delivery_node], b_node);
-}
-
 /// The shared classifier. `start` is the first node of the anchor's live range, `cut_node` the
 /// definition whose re-execution begins a new value (`no_node` for a read anchor), and
 /// `own_suspend_bit` the suspension that delivers the anchor (`no_suspend_bit` for a read, whose own
@@ -596,21 +574,6 @@ pub fn resumeSaveReachesReader(
     return self.classifyFromStart(start, EmissionOrder.no_node, no_suspend_bit, reader_node).crossing == .none;
 }
 
-/// The one-way form for a load that reads a delivered value back: like `anchorReachesInSegment`,
-/// but the delivery's own suspension does not count, because the load sits behind its
-/// continuation. A second suspension between the anchor and the reader still keeps them apart.
-/// `delivery` is the `zcall` whose result the readers read; a node that is not a suspend point
-/// contributes no bit, so the query degrades to the plain form.
-pub fn anchorReachesInSegmentDelivered(
-    self: *SuspensionGraph,
-    pos_of: *const InstTable,
-    anchor: Air.Inst.Index,
-    reader: Air.Inst.Index,
-    delivery: Air.Inst.Index,
-) bool {
-    return self.classifyReadToReadDelivered(pos_of, anchor, reader, delivery).crossing == .none;
-}
-
 /// The node a suspend point resumes at: the first instruction of the segment its suspension opens,
 /// which is where the emitter lays the resume label. `EmissionOrder.no_node` for a node that is not
 /// a suspend point and for a point control leaves the function behind (a `ret` follows it, so no
@@ -621,6 +584,20 @@ pub fn anchorReachesInSegmentDelivered(
 pub fn resumeOf(self: *const SuspensionGraph, node: u32) u32 {
     alwaysAssert(node < self.resume_of.len, "a resume position was asked for a node outside the graph: node={d}", .{node});
     return self.resume_of[node];
+}
+
+/// Whether any suspend point is reachable from `inst` in the emission CFG. The result-location
+/// contract asks this of every write through a zfn's result pointer: a write that can reach a
+/// suspension can be separated from the terminal return by a drive boundary, so its bytes would
+/// be lost in an entry-zone stack slot or a reissued caller result location. A miss in `pos_of`
+/// is conservatively a reachable suspension: the write is not laid down where the graph can rule
+/// one out.
+pub fn reachesSuspendFrom(self: *const SuspensionGraph, pos_of: *const InstTable, inst: Air.Inst.Index) bool {
+    const node = pos_of.get(inst) orelse return true;
+    alwaysAssert(node < @as(u32, @intCast(self.suspend_bit.len)), "a result write is outside the graph: node={d}", .{node});
+    const row = rowOf(self.can_reach_suspend, self.row_words, node);
+    for (row) |word| if (word != 0) return true;
+    return false;
 }
 
 /// Whether `node` is a suspend point (`z_yield` or `z_call`) in emission order. The table is private
@@ -1827,48 +1804,6 @@ test "a resume save reaches only readers before the next suspension" {
         &fixture.pos_of,
         @enumFromInt(0),
         @enumFromInt(5),
-    ));
-}
-
-test "a load behind the delivery's continuation does not count the delivery as a crossing" {
-    const gpa = std.testing.allocator;
-    // 0 delivery suspend -> 1 anchor read -> 2 reader -> 0 (the loop back edge). The read-to-read
-    // form sees the delivery again around the loop and calls the pair separated, but the load at 1
-    // stands behind the delivery's continuation and runs again on each iteration, so the delivery
-    // itself is not a separation for the load. A second suspension still is.
-    const edges = [_]u32{ 1, 2, 0 };
-    const offsets = [_]u32{ 0, 1, 2, 3 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 0, .continuation = 1 },
-    });
-    defer fixture.deinit(gpa);
-    try std.testing.expect(!fixture.graph.anchorReachesInSegment(
-        &fixture.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(2),
-    ));
-    try std.testing.expect(fixture.graph.anchorReachesInSegmentDelivered(
-        &fixture.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(2),
-        @enumFromInt(0),
-    ));
-
-    // 0 delivery -> 1 anchor -> 2 second suspend -> 3 continuation/reader -> 0. The anchor's loop
-    // path reaches the second suspension and the reader's continuation is behind it; subtracting
-    // the delivery's bit leaves that second bit in the intersection, so the pair stays separated.
-    const second_edges = [_]u32{ 1, 2, 3, 0 };
-    const second_offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var second = try SuspendCrossingFixture.init(gpa, &second_edges, &second_offsets, &.{
-        .{ .node = 0, .continuation = 1 },
-        .{ .node = 2, .continuation = 3 },
-    });
-    defer second.deinit(gpa);
-    try std.testing.expect(!second.graph.anchorReachesInSegmentDelivered(
-        &second.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(3),
-        @enumFromInt(0),
     ));
 }
 

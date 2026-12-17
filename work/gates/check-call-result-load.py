@@ -35,9 +35,11 @@ once per task. Fifteen pins state those shapes:
     loads stay inside the loop: the case pins that each load is enclosed by the loop that holds its
     readers, not hoisted in front of it;
   * `zfn-call-result-load-dispatch`: the result is the loop-switch dispatch operand and is read
-    twice in the case body before the dispatch. Both reads share the load at the earlier reader;
-    the switch head's own load of the same slot is not a call-result read, so the case pins the
-    sharing separately from the dispatch's operand load;
+    twice in the case body before the dispatch. All three readers sit in the case body; the loop
+    back edge passes the call's suspend point, so the general grouping gives each reader its own
+    load at its own site (`readers=3 loads=3`, `def_reader`). The switch head's loop-switch slot
+    load is no longer the call-result storage and is not counted; the pin shows the dispatch is an
+    ordinary reader after direct loop-switch delivery was removed;
   * `zfn-call-result-load-labeled-block`: a reader inside a labeled block stands before the only
     `break`, and a second reader follows the block. The block reader's load dominates the parent
     read, so the two share it across the body boundary;
@@ -75,6 +77,10 @@ the reads use the one the prologue issued, and both name the same field. The cou
 to match `loads`, every one of them has to be read by another instruction (a load nobody reads is
 what a reader re-pointed by another rewrite leaves behind), and each consumer has to be laid down
 after the load.
+
+  * `zcall-result-no-reader`: a discarded runtime-bit result has no reader and no load line, but the
+    worker still allocates the shared `.stack` slot at the result type's maximum alignment (8 bytes,
+    align 8) and hands the callee a pointer to it; the callee writes the result through that pointer.
 
 Blind spots, by construction:
   * the argument list is read as the callee's own call line spells it, so a pin whose call passes its
@@ -120,7 +126,7 @@ CASES = (
     ("zfn-call-result-load-one-reader", (1, 1), "def_reader", "one_reader"),
     ("zfn-call-result-load-loop", (1, 1), "cycle_container", "loop"),
     ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
-    ("zfn-call-result-load-dispatch", (2, 1), "body_first", "shared_slot"),
+    ("zfn-call-result-load-dispatch", (3, 3), "def_reader", "per_reader"),
     ("zfn-call-result-load-labeled-block", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-labeled-block-break", (2, 1), "delivery", "delivery"),
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
@@ -130,6 +136,7 @@ CASES = (
     ("cancel-cleanup-call-result-arm-reads", (4, 4), "continuation", "per_arm"),
     ("cancel-cleanup-call-result-inner-loop", (2, 2), "cycle_container", "loop"),
 )
+ZERO_READER_CASES = ("zcall-result-no-reader",)
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
@@ -308,7 +315,7 @@ def main(argv: list[str]) -> int:
         if not run_dir.is_dir():
             sys.exit(f"{run_dir}: not a run directory")
     else:
-        pins = run_pins(tuple(case for case, *_ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins = run_pins(tuple(case for case, *_ in CASES) + ZERO_READER_CASES, RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run_dir = pins.run_dir
     for case, expected, kind_wanted, shape in CASES:
@@ -363,21 +370,9 @@ def main(argv: list[str]) -> int:
             result: [line for line in consumer_lines(body, result) if line != index]
             for result, index in loads
         }
-        # A loop-switch dispatch slot is also loaded by the switch head to read its operand. That
-        # load is the dispatch's own read, not a call-result read the placement counts, so the
-        # shared-slot shape subtracts the loads whose only consumers are switch instructions.
-        counted = loads
-        counted_set: set[str] = set()
-        if shape == "shared_slot":
-            counted = [
-                load
-                for load in loads
-                if not all(SWITCH.match(lines[line]) for line in consumers_of[load[0]])
-            ]
-            counted_set = {result for result, _ in counted}
-        if len(counted) != expected[1]:
+        if len(loads) != expected[1]:
             sys.exit(
-                f"{case}: the IR loads the result storage {len(counted)} time(s), the log says "
+                f"{case}: the IR loads the result storage {len(loads)} time(s), the log says "
                 f"{expected[1]}: the count line and the body disagree"
             )
         for result, index in loads:
@@ -391,11 +386,6 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"
-                )
-            if shape == "shared_slot" and result in counted_set and len(consumers) < 2:
-                sys.exit(
-                    f"{case}: {result}: the call-result load is read by fewer than two readers, so "
-                    "the pin no longer shows the shared dispatch shape"
                 )
             start, end = block_span(lines, index)
             if shape == "one_reader":
@@ -550,9 +540,40 @@ def main(argv: list[str]) -> int:
                     "block reader and its parent reader no longer keep separate loads"
                 )
         print(
-            f"{case}: call_result_loads={len(counted)} readers={expected[0]} "
+            f"{case}: call_result_loads={len(loads)} readers={expected[0]} "
             f"anchor_kind={kind} storage={storage}"
         )
+    for case in ZERO_READER_CASES:
+        ir_path = run_dir / f"t_{case}.pre.ll"
+        log_path = run_dir / f"t_{case}.c.log"
+        if not ir_path.is_file() or not log_path.is_file():
+            sys.exit(f"missing IR or compile log for {case}: the no-reader pin did not run")
+        ir = ir_path.read_text(errors="replace")
+        log = log_path.read_text(errors="replace")
+        if EVENT.search(log) is not None:
+            sys.exit(f"{case}: a no-reader call result printed a call-result-load line")
+        worker = function_body(ir, f"{case}.worker")
+        callee = function_body(ir, f"{case}.produce")
+        if worker is None or callee is None:
+            sys.exit(f"{case}: missing worker or produce body in the pre-opt module")
+        slot = re.search(r"^\s*(%[-A-Za-z$._0-9]+) = alloca \[8 x i8\], align 8$", worker, re.M)
+        if slot is None:
+            sys.exit(f"{case}: the worker has no 8-byte align-8 shared stack slot for the u64 result")
+        slot_value = slot.group(1)
+        call_line = next((line for line in worker.splitlines() if f"@{case}.produce(" in line), None)
+        if call_line is None:
+            sys.exit(f"{case}: the worker no longer calls produce")
+        parsed = CALL.match(call_line)
+        if parsed is None:
+            sys.exit(f"{case}: the produce call line no longer matches the call shape: {call_line.strip()}")
+        args = [match.group(1) for match in ARG.finditer(parsed.group(2))]
+        if not any(re.search(r"(?:^|\s)" + re.escape(slot_value) + r"(?:[\s,]|$)", arg) for arg in args):
+            sys.exit(f"{case}: the callee call does not receive the shared stack slot pointer")
+        if re.search(r"\bload [^\n]*ptr " + re.escape(slot_value) + r"\b", worker):
+            sys.exit(f"{case}: a load reads the shared slot even though the result has no reader")
+        if not re.search(r"store i64 [^\n]*ptr %3, align 8", callee):
+            sys.exit(f"{case}: the callee does not store its u64 result through the aligned result pointer")
+        print(f"{case}: no_reader slot={slot_value} bytes=8 align=8 call_arg=ok callee_store_align=8")
     return 0
 
 

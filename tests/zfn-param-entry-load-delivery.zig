@@ -1,12 +1,12 @@
-// A parameter read inside a loop that contains a `zcall` forces the entry load, and the same
-// parameter is the destination of a store whose value is another `zcall` result. The delivery
-// must reuse that entry load; re-deriving the parameter slot at the continuation would read the
-// same frame field twice per drive. Expect: 2.
+// A parameter read inside a loop that contains a `zcall` forces the entry load; the same
+// parameter is the destination of a store whose value is another `zcall` result. The store
+// destination is an ordinary source reader of the parameter, so it reuses the entry load rather
+// than re-deriving the parameter slot at the continuation. Expect: 2.
 //
 // The loop reader is `@intFromPtr(p)`: it crosses the `zcall`'s continuation, so the preheader
-// proof fails (`anchor-crosses-suspend`) and the parameter falls back to one entry load. The
-// store destination is not a reader (`store_filled`), so without this pin the delivery's own
-// re-read is invisible to the placement counts and only the pre-opt IR shows the duplicate.
+// proof fails (`anchor-crosses-suspend`) and the parameter falls back to one entry load. With
+// direct store delivery removed the store destination is a real reader too, so the parameter has
+// three readers served by that one entry load; the pre-opt IR pins the single field load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

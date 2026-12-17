@@ -1,7 +1,6 @@
-// A call result whose single reader is a store after another caller store stays on the caller-side
-// slot: a direct store delivery would write the result at the callee's return, before the
-// intervening store, and the earlier write would win. The placement pin is `direct=0 stack=1`, and
-// the value assertion pins the source order.
+// A call result stored after an intervening caller store. The callee writes the caller-side result
+// slot (`stack=1`), and both source stores execute in source order in the caller tail; the value
+// assertion pins that the intervening `p.* = 10` is overwritten by the result store.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

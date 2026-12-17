@@ -15,7 +15,7 @@
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
-> 读回与直投侧另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
+> 读回与 store 目的地钉例另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
 > 与 `tests/zcall-store-delivery-*`。
 
 ## 1. 家族全图
@@ -36,7 +36,7 @@
 | 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
 |---|---|---|---|
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
-| `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：消费者的最终位置（dispatch 时是 loop-switch 的 entry-zone 槽）；`stack`：entry-zone alloca；`frame`：`locals` 槽 |
+| `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：caller-result 委托（写 caller 隐藏结果位置，不建槽）；`stack`：共享 entry-zone alloca 中的站点指针；`frame`：`locals` 槽 |
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca（无条件发，所以 `frame` 恒 0）；`frame` 是从 `total - stack` 推导的防回退读数，不是硬编码值，也不对应任何帧槽来源 |
@@ -57,7 +57,7 @@ segment 内完成这次创建/驱动，不切 segment。
 
 | 放置 | 含义 | 能跨挂起 |
 |---|---|---|
-| `direct` | 不额外分配 pass 存储：call-result/resume-value 读生产者已经写好的投递位置；register-value 读产生它的指令 | 不适用：不额外分配槽 |
+| `direct` | 不额外分配 pass 存储：call-result 委托写 caller 隐藏结果位置；resume-value 读生产者已经写好的投递位置；register-value 读产生它的指令 | 不适用：不额外分配槽 |
 | `stack` | 原生栈上的存储，只在当前 segment 有效 | 否 |
 | `frame` | 任务帧里的槽，跟任务一起存活 | 是 |
 | （无） | 寄存器值没有 `stack` 档：它没有 entry-zone alloca 这个终点 | 不适用 |
@@ -126,22 +126,24 @@ zfn h() u32 {
 
 ## 4. `call-result`：`zcall` 的返回值
 
-结果有三种放置。direct 的条件很窄：
+结果位置有三种来源：`.caller_result` 委托、共享 `.stack` 槽、`.frame` 槽。委托条件很窄：
 
-- 交付形状只有一个：dispatch 之外，它还必须是该结果全函数唯一的 laid-down read；
-- 这个交付形状是 `ret`、写进某个 value container 的 `br`、`store`，或 `switch_dispatch`；
-- 目标类型与 callee 结果类型精确相同；store 还要求指针在 generic address space 且非 volatile；
-- store 目的地必须能在续点之后重新派生（`PlanTables.compileStoreDestination`）：留在原生栈的局部、
-  以 `load` 为底的 place、运行期索引等会退回 caller-side slot。place 的取值/取样规则见
-  `docs/z-spec.md` §6.9。
+- 全函数唯一的 laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`；
+- 两侧 UserRet 经 `TypeFacts.resolveInferredErrorSetUnion` 解析后精确相同；
+- caller 有运行期结果位置，且 callee 的 `callee_result_writes_terminal` 为真（只在最后一次可达挂起后写结果指针）；
+- 其他 sites（包括 store/`br` 容器/`switch_dispatch`）不再有 direct 投递：callee 写 caller-side 槽，
+  caller 源 store/ret/br 在 guard 之后复制。
 
-### direct
+### caller_result 委托
 
 ```zig
 zfn direct_return(v: u32) u32 {
-    return zcall multi_yield(v); // ret：直接写调用者的结果位置
+    return zcall multi_yield(v); // ret：直接写调用者的隐藏结果位置
 }
 ```
+
+callee 的结果直接写 caller 隐藏结果位置（root 为 `task.state.done` 载荷，嵌套为 caller 侧槽或
+上游隐藏位置），源码与 cleanup 不可寻址。无槽、无 caller load/store。
 
 `switch_dispatch` 是特例：子调用的写可以就是 dispatch 的 store，结果落在 loop switch 自己的
 entry-zone 槽里，类型检查只要求操作数与 callee 结果精确相同。普通读者仍可存在，因为都读同一个槽；
@@ -182,8 +184,7 @@ zfn crossing(v: u32) u32 {
 if (zcall foo()) { ... }
 ```
 
-消费者是 `cond_br` 的条件，不在 `ret` / `br` / `store` / `switch_dispatch` 这几种投递形状里，
-所以不会 direct。如果结果只在这里用、且没有跨挂起，它通常是 stack；跨挂起才进 frame。
+消费者是 `cond_br` 的条件，不是唯一 immediate `.ret`/`.ret_safe` 委托形状，所以不会委托。如果结果只在这里用、且没有跨挂起，它通常是 stack；跨挂起才进 frame。
 
 ## 5. `value-container`：block/loop 的结果容器
 
@@ -202,8 +203,7 @@ const res = b: {
 - `zcall foo()` 自己的结果是一个 `call-result`；
 - block 的结果是另一个 `value-container`。
 
-`zcall` 的结果可能 direct 写进 block 的容器；容器本身再根据“读者是否跨挂起”决定 stack 还是
-frame。`value-container` 没有 direct，只有 stack / frame。
+`zcall` 的结果先经自己的 caller-side 结果槽/隐藏结果位置（或委托）；写进 block 容器（`value-container`）由源 `br` 的普通 store 完成，容器再根据“读者是否跨挂起”决定 stack 还是 frame。`value-container` 没有 direct，只有 stack / frame。
 
 ### 留在 stack
 
@@ -214,8 +214,7 @@ const sum = (blk: {
 }) + 1;
 ```
 
-容器的写和读都在同一个 segment 里，放 entry-zone alloca。投递进容器的 `br` 与投递进该容器的
-调用结果（`call_result_target`）也算写者；它们与读者必须同一个 segment。
+容器的写和读都在同一个 segment 里，放 entry-zone alloca。投递进容器的 `br` 是唯一写者；call-result 站点不直接写容器槽，先写自己的结果槽再经 `br` 复制。
 
 ### 进 frame
 
@@ -367,7 +366,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 | 普通寄存器值跨挂起 | spill | `locals` 组的槽 |
 
 放置来源与读回 load 条数是两件事：上述三个来源中由 pass 注入的读回 load 现在都按可证明的执行
-位置共用（`register-value-load`／`resume-value-load`／`call-result-load`）；直投目的地根本没有这类 load。规则见
+位置共用（`register-value-load`／`resume-value-load`／`call-result-load`）；caller-result 委托没有结果槽或这类 load。规则见
 `docs/maintenance.md` §1.2.9。
 
 三者在帧里是**同一组**：一个槽有没有、装什么类型，与“哪个分析把它放进来”无关，而后者是放置
@@ -456,13 +455,11 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `PlanTables.CallResultTarget` / `PlanTables.targetAcceptsCalleeResult` / `PlanTables.storeAcceptsCalleeResult`
-  （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查，`collectCallResults` 还要求
-  目标 reader 是站点之后同一 body 的下一条 laid-down runtime 指令（跳过不发射运行期指令的记录）；
-  store 另查指针的 single-item、vector lane、packed offset 与不低于结果 ABI alignment 的形状，
-  并经过 `PlanTables.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch
-  记在 `PlanTables.loop_switch_delivery`，由 `PlanTables.loopSwitchAcceptsCalleeResult` 查类型，
-  `loopSwitchDeliveryRunsAtSite` 要求 switch head 在站点之前、dispatch 在站点之后。
+- `SlotLayout.Placement.callResult` / `SlotLayout.Placement.valueContainer` / `PlacementAudit.callResult`
+  / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同且
+  callee 终态写时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或 `.frame` 槽
+  （无 reader 仍建槽）。`PlanTables.resultLocationWritesTerminal` 发布 callee 提前写结果指针的事实；
+  `PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

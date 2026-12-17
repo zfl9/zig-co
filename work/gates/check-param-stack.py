@@ -15,7 +15,7 @@ Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack
     resume path, then loads the slot once for its single call; the empty-tuple site passes the
     typed `null` directly and touches neither the slot nor the shared storage;
   * a function whose only sites are empty tuples has no `alloca ptr` and no byte-array storage
-    alloca at all;
+    alloca beyond the call-result `.stack` slots its own result sites own;
   * a zfn host spawning a stack-parameter callee inside a loop owns one per-site tuple alloca,
     writes its fields, and passes it as the fourth argument of the first drive.
 
@@ -147,8 +147,16 @@ def pre_checks(pins) -> list[str]:
 
     empty_ir = (pins.run_dir / "t_zstack-param-only-empty.pre.ll").read_text(errors="replace")
     worker = function_body(empty_ir, "zstack-param-only-empty.worker")
-    if ALLOCA_PTR.search(worker) is not None or ALLOCA_BYTES.search(worker) is not None:
-        faults.append("zstack-param-only-empty.worker: empty-tuple sites still allocate params storage or a pointer slot")
+    empty_log = pins.text("zstack-param-only-empty")
+    call_result_allocas = sum(
+        int(match.group(1))
+        for match in re.finditer(r"call-result-placement: .*? stack_alloca_count=(\d+)", empty_log)
+    )
+    if ALLOCA_PTR.search(worker) is not None or len(ALLOCA_BYTES.findall(worker)) != call_result_allocas:
+        faults.append(
+            "zstack-param-only-empty.worker: empty-tuple sites still allocate params storage or a pointer slot "
+            f"(params byte allocas={len(ALLOCA_BYTES.findall(worker))}, call-result allocas={call_result_allocas})"
+        )
     for callee in ("one", "two"):
         calls = call_arguments(worker, f"zstack-param-only-empty.{callee}")
         if len(calls) != 1 or calls[0][-1] != "null":

@@ -1,13 +1,9 @@
-// A `zcall` result whose only consumer is a store through a local struct field. Expect: 42.
+// A `zcall` result stored through a local struct field. Expect: 42.
 //
-// The destination is `&s.x`: a field projection off an `alloc` the frame took. The projection stands
-// where the source wrote it, but its base is storage the entry zone names on every drive, so the
-// delivery derives the place again after the continuation label (`compileStoreDestination` answers
-// `.rederived`) and hands the callee that address: `direct=1 stack=0`.
-//
-// The array spelling is `tests/zcall-store-delivery-derived-index.zig`; it stays on the caller-side
-// slot because its place bottoms out in a load of a temporary the source wrote before the suspension.
-// A projection off a constant address is the `...-global-target.zig` shape.
+// The callee writes the caller-side result slot; the source store reads the slot and forms `&s.x`
+// only in the caller tail behind the site's guard, so the placement is the entry-zone `.stack`
+// slot (`stack=1`). The array spelling is `tests/zcall-store-delivery-derived-index.zig`; the
+// global-field spelling is `...-global-field.zig`.
 // Expect: 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

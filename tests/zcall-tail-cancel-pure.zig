@@ -6,10 +6,10 @@
 // the three tail sites have no `task.canceling` load; `root_pure` is the positive control, because
 // its continuation has more calls after the first site and therefore keeps the guard.
 //
-// The two store-delivery functions are negative controls: a filled store is not enough. `store_tail`
-// assigns to a mutable local, so `return r` is a load plus `ret`; `store_tail_ptr` stores through a
-// pointer and reads it back with a load. `CallTailShape.store_then_ret_load` admits only a filled
-// store followed by `ret_load`, the emitter's no-store arm, so both keep the guard.
+// The two store-tail functions are negative controls: a store result is loaded from the caller-side
+// slot and copied by the source store in the caller tail, so the continuation contains caller
+// instructions and both keep the guard. `store_tail` assigns to a mutable local and `return r`;
+// `store_tail_ptr` stores through a pointer and reads it back with a load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -59,18 +59,18 @@ zfn root_pure(v: u32) u32 {
     return first;
 }
 
-// The result is delivered through a mutable local: the callee fills the store destination and the
-// tail reads it back. A filled store is not enough; the return has to be a `ret_load` for
-// `CallTailShape.store_then_ret_load`. Here `return r` is a load plus `ret`, so the guard stays.
+// The result is loaded from its caller-side slot and stored into a mutable local in the caller
+// tail; `return r` is a load plus `ret`, so the continuation has caller instructions and the guard
+// stays.
 zfn store_tail(v: u32) u32 {
     var r: u32 = 0;
     r = zcall scalar_child(v);
     return r;
 }
 
-// The store destination is a pointer the caller handed in. The callee fills it, but `return out.*`
-// still emits a load of the pointer and a load of its pointee, so the continuation is not the
-// `ret_load` that `CallTailShape.store_then_ret_load` admits; the guard stays.
+// The result is loaded from its caller-side slot and stored through the pointer in the caller tail;
+// `return out.*` still emits a load of the pointer and its pointee, so the continuation has caller
+// instructions and the guard stays.
 var delivered: u32 = 0;
 
 zfn store_tail_ptr(out: *u32, v: u32) u32 {

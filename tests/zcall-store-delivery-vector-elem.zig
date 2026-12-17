@@ -1,6 +1,6 @@
-// A vector element destination carries a vector lane index, so the ABI result pointer's natural
-// `*T` write cannot reproduce the element store's lowering. The site stays on the caller-side slot
-// (`direct=0 stack=1`) and the ordinary element store writes the requested lane.
+// A vector element destination (`vec[2]`). The callee writes the caller-side result slot
+// (`stack=1`), and the source vector-element store runs in the caller tail so the requested lane
+// is written without disturbing the others.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

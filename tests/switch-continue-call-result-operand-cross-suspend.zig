@@ -1,11 +1,9 @@
-// A call result that reaches the dispatch one suspension later (a second `zcall`) cannot live in the
-// loop-switch slot: the entry zone reissues that alloca every drive, so a value the callee wrote in
-// an earlier drive is gone. The result takes the frame slot (`call-result-placement` reports
-// `direct=0 frame=1`), and the dispatch reads it there before storing it into the switch's slot.
-// The value assertion is the harness guard, not the pin for the placement: a reissued stack alloca
-// may still hold the bytes the first callee wrote, so a misplaced result can read back correctly. The
-// placement itself is pinned by the `call-result-placement` count (gate `placement-reach`), which
-// reports `direct=0 frame=1` for this shape.
+// A call result read after a second `zcall` crosses a suspension, so that result takes a frame
+// slot; the second call's immediately consumed result takes the shared `.stack` slot. The
+// `call-result-placement` line reports `stack=1 frame=1`, and `switch_dispatch` reads the framed
+// value before storing it into the loop-switch slot. The value assertion is the harness guard, not
+// the placement pin: a reissued stack alloca may still hold stale bytes, so the gate
+// `placement-reach` pins the counts.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

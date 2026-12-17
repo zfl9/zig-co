@@ -47,7 +47,6 @@ test {
     _ = @import("z_lowering/ZFnAbi.zig");
     _ = @import("z_lowering/AirChecks.zig");
     _ = @import("z_lowering/AirView.zig");
-    _ = @import("z_lowering/Delivery.zig");
     _ = @import("z_lowering/Diagnostics.zig");
     _ = @import("z_lowering/BodyPipeline.zig");
     _ = @import("z_lowering/FailureChannel.zig");

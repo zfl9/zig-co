@@ -174,6 +174,9 @@ FIELD_KEYS = {
     "stack_bytes",
     "frame_bytes",
     "direct_bytes",
+    "stack_alloca_count",
+    "stack_alloca_bytes",
+    "stack_alloca_align",
     # promotion and placement detail
     "context",
     "also_reason",

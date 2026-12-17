@@ -27,9 +27,9 @@ zfn switch_resume(x: u32) u32 {
     }
 }
 
-// A labeled switch whose next operand is a `zcall` result. The callee writes the switch's slot
-// directly (`store_filled`), so the re-dispatch is only a jump back to the head, which reloads the
-// operand and dispatches again.
+// A labeled switch whose next operand is a `zcall` result. The result is loaded from its
+// caller-side slot, then `switch_dispatch` stores the loaded phase into the loop-switch operand
+// slot and jumps back to the head, which reloads and dispatches it.
 const Phase = enum { first, second };
 
 zfn next_phase() Phase {

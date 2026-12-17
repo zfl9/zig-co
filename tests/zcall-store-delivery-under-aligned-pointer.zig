@@ -1,7 +1,6 @@
-// A destination pointer aligned below the result type's ABI alignment cannot use direct store
-// delivery: the callee writes through a natural `*T` and promises `T`'s alignment, while the
-// source store is `align(1)`. The site stays on the caller-side slot (`direct=0 stack=1`) and the
-// caller's ordinary store keeps the source alignment.
+// A `zcall` result stored through an `align(1)` pointer. The callee writes the caller-side result
+// slot (`stack=1`), and the source store runs in the caller tail with its own alignment, preserving
+// the pointer's alignment promise.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

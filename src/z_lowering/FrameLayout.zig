@@ -59,7 +59,7 @@ pub const Group = enum {
 
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 /// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
-/// field of the frame tables in `PlanTables`, `Delivery.ParamSlot.field`); narrowing here would make
+/// field of the frame tables in `PlanTables`); narrowing here would make
 /// each of those agree with this file by cast instead of by type.
 pub const pc: usize = 0;
 
@@ -418,15 +418,6 @@ pub fn emitParamFieldPtr(
     const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
     const arg_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern());
     return writer.appendStructFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
-}
-
-/// A load of one frame parameter through its field pointer. The slot holds the argument's own type,
-/// so the load's type is the `.arg`'s: every placement reads through this one derivation -- the
-/// prologue, a container preheader, a reader, and the delivery that re-reads a parameter's
-/// destination after a continuation label.
-pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
-    return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
 }
 
 /// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it

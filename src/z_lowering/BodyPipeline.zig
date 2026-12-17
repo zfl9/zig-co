@@ -94,6 +94,7 @@ fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
+    _ = zcu.zfn_result_writes_terminal.remove(func_index);
     if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
@@ -388,6 +389,7 @@ fn lowerZFnBodyInner(
     try emission.prologue();
     try emission.emit();
     try emission.verify();
+    try emission.publishResultWrites();
 }
 
 /// The plan outputs `BodyEmission` borrows. Grouping them keeps `init` from taking twelve
@@ -567,6 +569,24 @@ const BodyEmission = struct {
                 .rewritten_insts = expansion.rewritten_insts.items,
             });
         }
+    }
+
+    /// Publish whether this body's result pointer is written only after its last reachable
+    /// suspension, beside the frame and parameter facts. A call site reads it to decide whether a
+    /// stack result slot or caller-result delegation is safe; an early-writing callee forces a
+    /// frame slot and never delegates. Runs after emission so the taint walk reads the final body.
+    fn publishResultWrites(self: *BodyEmission) FailureChannel.Error!void {
+        const terminal = if (!self.result_has_bits) true else try PlanTables.resultLocationWritesTerminal(
+            self.sema,
+            &self.session.emission_order,
+            &self.session.graph,
+            self.tables.ret_ptr_insts.items,
+            self.result_has_bits,
+        );
+        const zcu = self.pt.zcu;
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        try zcu.zfn_result_writes_terminal.put(self.gpa, self.func_index, terminal);
     }
 
     /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and

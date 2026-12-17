@@ -1,28 +1,11 @@
-// A `zcall` result whose only consumer is a store through a parameter, inside a loop that does not
-// yield: the callee writes the caller's destination itself and the placement stays `direct=1`.
-// Expect: 2.
+// A `zcall` result stored through a parameter inside a loop that does not yield. Expect: 2.
 //
-// The destination is a parameter's `.arg`, which is neither a frame `alloc` nor an interned constant
-// address, so the delivery cannot read the address the source wrote before the suspension: `airArg`
-// lowers that instruction to `undef`. What the delivery does instead is re-read the frame's parameter
-// slot after the call site's continuation label (see `compileStoreDestination` and
-// `Emitter.callResultLocation`). The slot is frame storage the call setup wrote before the first
-// drive, so the read names the caller's pointer on every drive.
+// The callee writes the caller-side result slot (`stack=1`), and the caller tail loads it and
+// executes the source store through the pointer parameter on every iteration. The trip count is a
+// runtime parameter so the loop cannot be unrolled away.
 //
-// The loop is load-bearing: a drive that resumes at the `zcall`'s continuation enters inside the
-// loop, so the loop's preheader load has not run on the path that reaches the parameter reader and the
-// reader falls back to the entry load (`param-load ... reason=anchor-crosses-suspend`). That makes
-// this the shape where a parameter load was already entry-derived
-// before the delivery could re-read, which is why the count line is the pin rather than the value: a
-// rule that placed the result in the caller-side slot would still produce 2, and only
-// `call-result-placement: total=1 direct=1 stack=0` together with the absence of a stack alloca
-// (frame_bytes stay 0) separates the two answers. The trip count is a runtime parameter so the loop
-// cannot be unrolled away.
-//
-// Contrast `tests/zcall-store-delivery-param-target.zig`, the same destination outside a loop, where
-// the parameter's only other reader sits at its own position; the delivery re-read is what makes both
-// shapes `direct`, and neither depends on where `rewriteStorage` places a load.
-// Expect: 2.
+// Contrast `tests/zcall-store-delivery-param-target.zig`, the same store outside a loop; both use
+// the caller-side slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

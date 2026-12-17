@@ -1,5 +1,6 @@
 // A zero-sized zcall result stored through a volatile pointer. Expect: 1.
-// Volatile disables direct store delivery, so the result needs a caller-side value path even with no bits.
+// A zero-sized result takes the zero-width value path; the source volatile store remains caller
+// tail code and needs no result slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

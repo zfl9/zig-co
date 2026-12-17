@@ -434,21 +434,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
-- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
-  `zcall` 结果一行（只覆盖进 `call_result_frame_requests`、因而由本 pass 铺读回 load 的站点；直接投递
-  给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `PlanTables.CallResultTarget`），字段与
-  另两个 load 事件相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
-  结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
-  `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
-  register value 相同的分组，报 `body_first`／`cycle_container`／`def_reader`／`branch`（`.frame` 的未共享
-  锚点报 `continuation`；条件分支沿属主链穿过臂内的 `block`／`loop` body，`labeled-block-break`
-  这种没有条件分支可用的形状在恢复点报 `delivery`）；cleanup body 的 reader 与普通 reader 一样
-  由 `groupByBody`/`preheaderFor` 分组，站点之前的值因 crossing 不会与 cleanup reader 共组；
-  `.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
-  （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
-  操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其
-  load。`readers/loads` 是这一半的
-  收益观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
+- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第二个存储：每个
+  runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_frame_requests` 全体；
+  委托站点没有我们的 load，见 `PlanTables.collectCallResults`/`call_result_delegated`），
+  字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
+  不装 load。存储由 callee 终态写：它在 `ret` 处通过调用时传入的结果指针落值，而这次写发生在
+  caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。`.stack`（共享 entry-zone
+  alloca 中按站点类型 bitcast 的指针，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）
+  都走与落槽 register value 相同的 `groupReaders` 分组，报 `body_first`／`cycle_container`／
+  `def_reader`／`branch`／`delivery`；`.frame` 的未共享锚点报 `continuation`，`.stack` 的未共享
+  锚点报 `def_reader`。loop-switch dispatch 不再有专用槽投递：dispatch 是普通 reader，其 operand
+  先 load 成普通值，再由 dispatch 自己的 store 写进 loop-switch 操作数槽。`readers/loads` 是收益
+  观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - `value-container-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
   按 def 一行（reader 可跨 body，事件不带 body 字段），与 `call-result-load` 同形：`.stack` 与
@@ -493,10 +490,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
 - `loop-switch-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   loop-switch 操作数只走 entry-zone stack 放置：head 的 store/load 与 `switch_dispatch` 的 store
-  （或代替它的子调用写）都在同一个 drive 内，槽不需要跨挂起。`total` 是申请槽的非零宽操作数，
-  `stack` 是拿到 entry-zone alloca 的，`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的
-  操作数字节和（`total_bytes - stack_bytes`）；今天 `frame`/`frame_bytes` 恒为 0。这是从 operand
-  集合与 stack 表推导的防回退读数，不是硬编码常量：若操作数拿不到 alloca，它会出现在 `frame` 里，
+  都在同一个 drive 内，槽不需要跨挂起。`total` 是申请槽的非零宽操作数，`stack` 是拿到 entry-zone
+  alloca 的，`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和
+  （`total_bytes - stack_bytes`）；今天 `frame`/`frame_bytes` 恒为 0。这是从 operand 集合与
+  stack 表推导的防回退读数，不是硬编码常量：若操作数拿不到 alloca，它会出现在 `frame` 里，
   `placement-reach` 门会失败。`total` 不含零宽操作数。
 - `register-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在分母里，
@@ -505,16 +502,20 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`locals` 组里 `FrameSlotSource.register_value` 那些）。**没有 `stack`**：寄存器值没有 entry-zone
   alloca 这个可能的终点，只有"自己的指令"或"帧"。这行记在**落槽**的地方，不记在分析跑的地方：
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
-- `call-result-placement: total=... direct=... stack=... frame=...
-  direct_bytes=... stack_bytes=... frame_bytes=...` /
+- `call-result-placement: total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
+  frame_bytes=... stack_alloca_count=... stack_alloca_bytes=... stack_alloca_align=...` /
   `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
   承载的类型的字节和（`work/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
   无 emitted reader 的有运行期位 `@yield` 仍计入 `resume-value-placement` 的 `direct`（空 reader 集跨不过
   挂起），但不占槽、不发 load 或指针材料；`ResumeArg = void` 不进入该事件。
-  调用结果的 `direct` 是“消费者自己的位置”：结果位置、容器槽、store 的目的地，以及 loop switch 的
-  dispatch 槽 —— 最后一种就是一个 entry-zone alloca，所以 `direct` 不等于“不占栈”。
+  调用结果的 `direct` 只计 caller-result 委托（写 caller 隐藏结果位置，0 槽 0 load 0 store）；
+  `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`stack_alloca_count`
+  （0/1）、`stack_alloca_bytes`、`stack_alloca_align` 描述那一个物理共享槽，与逐站点字节和
+  `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。
+- `register-value-placement` 的 `direct` 也包含跨挂起的纯 TLS place 链（`SpillAnalysis.isRematerializablePlace`）：
+  它们不进帧槽，由 `BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发，故不产生 load 或 frame 字节。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**

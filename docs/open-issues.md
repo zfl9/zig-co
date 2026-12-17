@@ -7,305 +7,9 @@
 
 ## 1. 当前 open 条目
 
-> **落地顺序：** 条目按推荐顺序排列：文档修正与低风险小清理 → direct 收敛（前置契约、仅保留 caller result 委托、
-> cancel guard、共享优化、Release 验证）→ 块参数（设计、fallthrough、基础、stack params、
+> **落地顺序：** 条目按推荐顺序排列：块参数（设计、fallthrough、基础、stack params、
 > loop-switch head）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
-
-### zcall 结果终态写入契约与结果槽前置检查
-
-**优先级：高（direct 收敛与块参数相关实现的前置正确性检查）。**
-
-`zcall` 的结果槽与结果位置依赖“结果指针只在 callee 终态写入”的契约：callee 的 lowering
-只按自身 UserRet 是否有运行期位决定执行结果 store；若复合返回的 `ret_ptr` 字段写入可能在
-挂起前发生，任何 entry-zone `.stack` 结果槽或可能被 reissue 的 caller result 位置（包括
-`.caller_result` 委托链中的外层 stack slot）都会丢失早期字节，而 frame 槽可保留。实现
-caller-result 委托与 direct 收敛前先把这条契约钉成检查/测试（或明确禁止该形状），并保留
-无 reader 站点也必须有合法对齐 `.stack` 结果指针的 ABI 约束。
-
-### call-result 仅保留 caller result 委托，删除其余 direct 形状（已裁定）
-
-**优先级：高（用户已裁定：保留 `.ret`/`.ret_safe` 的 caller result pointer 委托；删除 `.value_container`/`.store`/`.switch_dispatch` direct；未改代码）。**
-
-**背景：** 当前 `zcall` 结果有三种放置：`direct`、`stack`、`frame`。`const x = zcall f()`
-这类普通值使用本来就不走 direct：同一 segment 内的读使用 entry-zone alloca（`stack`），跨下一次挂起
-或循环回边的读使用 `locals` 槽（`frame`）。direct 只接受四种单一投递形状：`ret`／`ret_safe`、
-写进 value container 的 `br`、`.store`／`.store_safe`、`switch_dispatch`，并在
-`PlanTables.collectCallResults` 中通过类型、目标指针形状与执行位置准入后，把目标地址直接交给 callee，
-让 callee 的 `ret` 写消费者目的地。
-
-源 AIR 的 `.store`／`ret`／`br` 已经由 Sema 发出，lowering 在 slot 模式下只需要为这些读者插入从
-结果槽读回的 `load`，不需要再合成消费者 store。以 `place = zcall f()` 为例，direct 做的是跳过这条
-源 store 并把 callee 的结果指针接到目的地；slot fallback 做的是 callee 写临时槽、caller `load` 后照常
-执行源 store。`return zcall f()` 与 `break :blk zcall f()` 同理。
-
-按 2026-12-15 的语料读数，`call-result` 520 项中 direct 89（17.1%）、stack 328（63.1%）、
-frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去掉它不会移除 stack/frame 两档放置，
-也不会改变普通值使用的当前形状。读数来源见
-`docs/discussions/2026-12-15-coroutine-performance-reassessment.md`。
-
-**重新裁定（仅保留 caller result 委托）：** `direct` 不再作为独立放置挡位；只保留 `.ret`/`.ret_safe`
-的一种来源：caller 自己的隐藏 result 指针（`.caller_result`）。准入：有运行期位；唯一 laid-down
-reader 是 `.ret`/`.ret_safe`，且是站点后同一 body 的下一条 laid-down runtime 指令（跳过不发
-运行期记录）；caller 与 callee 的结果类型经同一 `resolveInferredErrorSetUnion` 解析后精确相同；
-caller 有合法隐藏 result 位置。此时 `Emitter.callResultLocation` 直接返回 caller 的 `result_ptr`，
-callee 在终态写入 caller 的 result location，caller 的 `emitRet` 按“操作数是 call site”跳过 store；
-不建 `.stack`/`.frame` 结果槽，不发 caller load/store。结果位置是隐藏内存（root 是
-`task.state.done` payload，嵌套是 caller-side slot 或上游隐藏 result），源码与 cleanup 不能寻址；
-仅保留这条委托时取消路径的可观察语义不变；不得保留任何 source-visible 的 `.store` direct。
-`.value_container`、`.store`、`.switch_dispatch` 三条 direct 全部删除。`FrameSlotSource` 不新增
-成员；result location source 集合为 `.stack`、`.frame`、`.caller_result`。
-
-**AIR 类型判据：** AIR 过了 Sema 后没有泛型实例化；若 return 需要 coercion/cast，Sema 会发
-`bitcast`/错误集 wrapper 等指令，该指令本身成为 `z_call` 结果的 reader，`.ret` 的 operand
-不再是 `z_call` ref，如此准入自然拒绝。因此“唯一 reader 是 `.ret`/`.ret_safe`”保证 Sema 当时
-做的是 identity coercion（`Type.eql`），AIR 无运行时 cast 指令；但 inferred error set 的 interned
-类型身份可在 body 完成后变化：caller 的 `result_ty` 经 `resolveInferredErrorSetUnion` 解析，
-`z_call` 的 `callee_result_ty` 保留 pre-resolution 形式。准入比较必须先对两侧做同一解析再精确
-比较（相同才委托，否则回退 `.stack`/`.frame`），避免旧 inferred-error-set direct 漏判，也不要求
-AIR 保留推断错误集语义。
-
-**`ret_load` 边界：** `ret_load` 的 operand 是 `ret_ptr` 指针而不是值 ref，表示结果已写入该指针指向的存储；AstGen 在 return 的 result location 为 `.ptr`（如 `return .{...}`）时发 `ret_load`，Sema 在非 comptime/非内联路径保留该指令。lowering 的 `BodyPrologue.rewriteStorage` 把 `ret_ptr` 重定向到 caller 隐藏 result 位置，`Emitter.emitRet` 对 `ret_load` 不发 store；codegen 在有隐藏 result 指针（zfn ABI）时直接返回，否则按普通 ABI 读指针返回。它本身已是 pointer-based result location 流程，不能以 `z_call` 结果值 ref 作为 operand，也不属于 caller-result 委托准入；`return zcall f()` 仍是 `.ret`/`.ret_safe`。原 `CallTailShape.store_then_ret_load` 是 `.store` direct 把值写入 ret_ptr 根目的地后再 `ret_load` 的形状，随 `.store` direct 删除一并退化，不需要单独的 direct 优化。
-
-**当前实现的复杂度成本：**
-
-- `Delivery.zig` 的 place 派生代数：`DeliveryRoot`（常量／隐藏 `.arg`、提升局部、形参槽、
-  `runtime_nav_ptr`）、`DeliveryStep`（`field_ptr`、`bitcast`、`slice_elem_ptr`）、
-  `compileDeliveryPlace`／`replayDeliveryPlace`，以及在续点之后重新取得地址所需的全部规则。
-- `storeAcceptsCalleeResult` 的目标指针形状检查：地址空间、volatile、单元素指针、
-  `vector_index`、`packed_offset`、`ptrAlignment >= callee_result_ty.abiAlignment`，以及未来可能新增的
-  其他 lowering 形状。
-- `collectCallResults` 的执行位置准入：reader 必须是站点之后同一 body 的下一条 laid-down runtime
-  指令；loop-switch direct 另有 head store 在站点之前、dispatch 在站点之后的顺序准入。
-- `call_result_target`、`store_filled`、`loop_switch_delivery`、`DestinationOrigin`（`.operand`／
-  `.rederived`）、`Emitter.callResultLocation` 的多个目标分支，以及它们和 `collectCallTails`
-  cancel guard 省略判据之间的耦合。
-- 对应的放置门、placement pin、维护文档与讨论档同步面。
-
-**已裁定方案：**
-
-1. **未委托站点保留 `stack`／`frame` 两档。** 未取得 caller-result 委托的有运行期位 `zcall`
-   结果走 caller-side slot：所有读都在产生它的 segment 内时用 entry-zone alloca（`stack`），
-   有读跨挂起（含回边）时用 `frame` 槽（`frame`）。保留 `zInstResultStaysInSegment` 的
-   stack/frame 判决、zero-width result 的 value 路径、源 AIR 的 store/ret/br，以及 reader 的 load
-   插入；`collectCallResults` 只登记需要槽的站点，除 caller-result 委托外不再选择 direct target。
-   采用两档而不是“始终 stack + done 路 load + 通用 spill”，是为了避免跨挂起结果多一层立即
-   load + spill def 点 store：跨挂起结果继续由 callee 直接写 frame 槽。
-   **选档判据唯一：** 有运行期位且未委托的结果由 `SlotLayout.Placement.callResult` 调用
-   `zInstResultStaysInSegment`，对 `EmissionOrder.users` 中每个 laid-down reader（跳过 self 与
-   debug records）问 `SuspensionGraph.liveAcrossSuspend`；任一 reader 与结果产生段之间存在
-   挂起点（含回边，`unknown` 保守算 crossing）即 `.frame`，否则 `.stack`；与读者数量、投递形状、
-   结果大小无关，零宽结果走 value 路径。**无 laid-down reader 的结果仍必须建 `.stack` 槽并把
-   合法对齐的结果指针传给 callee，不能因 caller 没有读者省略**：callee 的 lowering 只按自身
-   UserRet 是否有运行期位决定是否执行结果 store（复合返回的 `ret_ptr` 写同理），同一 callee
-   可以有多个形状不同的 caller；对运行期位结果传 null/无效指针会违反调用约定。无读者时只是不
-   安装任何结果 load；后续共享 stack union 仍须为这类站点提供合法共享存储，不能连槽一起省。**load 安装不改引擎：** 仍由 `serveCallResultReads`
-   调 `SlotLoads.groupReaders` + `installGroupedLoads`，按 `groupByBody`、循环 preheader、branch、
-   delivery point 等通用证明决定锚点，不强制在 cancel guard 后的 done 路开头立即 load；删除
-   loop-switch 专用的 `loop_switch_delivery`/`groupByBody(delivered_by)` 分支后，stack/frame
-   统一走同一引擎（共享 stack union 时仅需把每站点 slot 指针 bitcast 到自身结果类型再交给引擎）。
-2. **删除其余 direct 形状；仅保留 caller result 委托。** 删除 `.value_container`、`.store`、
-   `.switch_dispatch` 的 direct 准入与发射：`storeAcceptsCalleeResult`、`targetAcceptsCalleeResult`
-   的 store/value_container 分支、`loopSwitchAcceptsCalleeResult`、`loop_switch_delivery`、
-   `store_filled`、`Delivery.zig` 的 store-destination 准入与回放、`Emitter.callResultLocation`
-   的对应分支。caller result 委托用一个简单标记/表（如 `call_result_delegated` 或
-   `.caller_result` 来源）替代整个 `CallResultTarget`/Delivery 机制；`.ret`/`.ret_safe` 的
-   唯一 immediate reader 规则保留，`callTailShape` 识别它为 `direct_return`。loop-switch 自己的
-   entry-zone 操作数槽保留，因为它承载 `continue :sw` 跨回边的操作数，与 call-result direct 是
-   两个机制；后续 loop-switch head 参数化再单独消除它。
-**不采用的候选：始终 stack 槽 + done 路立即 load + 通用 register-value spill。**
-
-曾评估不再分 `stack` / `frame` 两档：每个有运行期位的 `zcall` 站点总是建 entry-zone stack
-`.alloc` 作为结果槽，并在 done 路（cancel guard 之后、正常继续处）立即发一条 `load`，把该
-`load` 作普通 AIR value 重指所有结果读者；跨挂起的读者交给通用 `SpillAnalysis`，即该 value 在
-def 点/挂起前 store 进帧 `locals` 槽，读者再 load。该方案的正常路径语义与当前 `.frame` 档等价，
-但已裁定不采用：
-
-- 每次 drive 都是 lowered zfn 的一次新调用，caller 的 entry-zone alloca 在该 drive 的栈帧里，
-  caller 把它的指针作为隐藏 `result` 参数传给 callee；callee 在收敛的最终 drive 才写该槽
-  （“result 仅在终态投递一次”的既有契约），前 N−1 个 yielded drive 不访问旧 drive 的栈槽。
-- 正常完成路径：`load` 只在 done 路（guard 之后）执行，产物是普通值；后续 `const x` 绑定、
-  源 `store`/`ret`/`br` 或 `if`/`switch` 等读者全部透明地重指到该值。
-- 取消路径：`load` 不执行，cleanup body 不会读到未写的槽；写源目的地的源 AIR 代码仍在 guard
-  之后，被取消切断——这与未委托站点统一 slot 的方案相同，是前述待裁定的取消语义改变。frame-direct 与
-  stack+spill 两档之间在取消路径上没有差别（都把编译器临时槽与源目的地分开）。
-- `const x = zcall f(); const y = zcall f(); const z = x + y;` 中，两个站点各得自己的栈槽和
-  立即 load；`x` 的 load 值跨越第二个 zcall，进入通用 spill（def 点 store 到帧槽、读者 load），
-  `y` 的 load 值在同一段内使用而不 spill。与普通 AIR 值跨挂起的规则一致。
-
-但它把跨挂起结果的内存代价从 1 次 callee store + 读者 load 变成：caller 栈槽 alloca、callee
-store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 store**到帧槽，再加读者 load。
-当前语料中约 19.8% 的 call-result 落在 frame 档（103/520，2026-12-15 读数），这些站点在 Debug
-（不做 mem2reg/SROA）和 out-of-line callee 下会直接多出这组 store/load 与栈字节；只有 callee
-被 LLVM 内联且 alloca 不逃逸时才可能被优化掉，不能作为通用假设。并且这条路线需要在 lowered
-平面 CFG 中把 done 路 `load` 作为一个新值定义纳入发射序/支配/用户索引/spill/load-sharing，不能让
-它停留在原 `z_call` 结果位置，实现面并不比保留 `stack`/`frame` 两档小。
-
-**已裁定：** 未委托站点采用 `stack`/`frame` 两档，不采用始终 stack + 通用 spill；caller-result
-委托只改变结果位置来源，不是独立放置挡位。结果指针终态写入契约的前置检查单列，见
-`zcall 结果终态写入契约与结果槽前置检查`。
-
-**用户性能约定：大 `UserRet` 建议显式 out 指针参数（已写入 `z-spec` §5.2）。**
-
-**值模型对照（普通 `.call` / `.z_call` / LLVM sret）：**
-
-- 普通 `.call` 结果是一个普通 `Air.Inst.Ref`（和算术结果同类）；ABI 是否走 sret 由后端
-  `firstParamSRet`/`isByRef` 决定，对前端透明。`const x = f()` 绑定 call 结果 ref（不取址时不建槽）；
-  走 sret 时 LLVM 才在 caller 建临时 alloca，AIR 结果 ref 在 `isByRef` 类型下以该槽指针表示，否则
-  load 成值；`p.* = f()` 的 AIR 始终是 call 结果 ref + 源 `.store p.*, %r`，非 sret 小标量就是
-  寄存器返回值 + 目的地 store。
-- LLVM 在后端可证明安全时（内联、无别名、非 volatile、对齐/大小满足、无部分写/展开/线程观察等）
-  可把 sret 临时槽改成最终目的地，让 callee 直接写 `p.*` 并吸收源 store；Debug 或别名/volatile/
-  packed/低对齐通常保留临时槽+memcpy。这属于优化边界，不是语言/前端保证。
-- `.z_call` 结果在语义上同样是 UserRet 值 ref；未取得 caller-result 委托时 lowering 显式给一个
-  编译器结果槽（按 `zInstResultStaysInSegment` 分 `.stack`/`.frame`），callee 终态写槽、caller
-  读者 load，源 AIR store/ret/br 保留；取得委托时（同类型 `return zcall f()`）把 caller 隐藏
-  result 指针直接交给 callee，无槽、无 caller load/store、源 ret 仍跳过 store。差异在于：未委托的
-  运行期位结果（含小标量）都有槽 store+load（普通标量 `.call` 可纯寄存器）；zfn 隐藏 `result`
-  参数没有 LLVM `sret`/`noalias`、返回 `DriveStatus` 且 yielded drive 不写；结果指针逃逸到 callee；
-  cancel guard 在源 store 之前，禁止把 source-visible 目的地直接交给 callee 提前写。因此未委托
-  站点的 result slot store + caller load（以及写到源 place 时的 load+store）是 lowering 明确成本，
-  通常不能由 LLVM 消除；免掉 `.z_call` 槽的是 caller-result 委托（`.ret`/`.ret_safe` 纯返回）与
-  纯尾站点内联。
-- 无 `p.*` 目的地时（如 `const x = zcall f()`）标量/聚合仍有结果槽往返；无读者站点仍保留 `.stack`
-  槽与合法结果指针，仅不安装 load。
-
-**写法建议：** 小标量 `UserRet` 继续正常按值返回；通常 `UserRet` 都很小。超过约 32–64 字节（按目标
-ABI/寄存器返回能力为参考，不是语言硬门槛）的聚合/error union 结果，`z-spec` 已建议用户改写为显式
-out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error 码/`E!void`），由 callee 直接写
-调用者提供的目标存储。这样 lowering pass 保持透明：它是普通指针参数 + 无大 payload 的 UserRet
-（`void` 时连 call-result slot 都没有；返回 error 时只留小标量 error 结果），不需要新 lowering 模式；
-若 out 指向 caller 局部，地址逃逸/跨挂起会按现有 `AllocStorage` 提升到 frame，生命周期规则不变。
-取舍：out 参数写是 callee 普通 store，取消时不受 caller cancel guard 的“切断源 store”保护
-（可能部分写/已写，依赖 callee 协作式检查 `canceling`），也不提供结果槽那种统一的“取消不写源
-目的地”保证；调用者承担初始化、别名、对齐与 `@spawn` 目标生命周期责任；小标量不要改（多一个
-指针参数/帧槽和间接访问，通常更差）。
-
-**LLVM 优化边界（收益分析）：**
-
-- callee 被 LLVM inline 后，result pointer 成为函数内的普通 alloca 且地址不再逃逸时，SROA／
-  mem2reg 有机会把 `store`／`load` 提升成 SSA 值并和消费者 store 合并；但 zfn 是带挂起切分的状态
-  机，Debug 不优化、`-ffuzz` 覆盖点限制内联、大函数也可能不 inline，所以不能假定 LLVM 一定消掉拷贝。
-- callee 不 inline 时跨 call 边界不能做 store→load forwarding：callee 对 result pointer 的 store 与
-  caller 的 load 都必须保留，随后再有源 store 写目的地。标量结果只是 L1 上多一条 store+load；
-  大聚合结果会多一整次拷贝（callee→slot，slot→目的地），这是 direct 真正的收益区间。
-- 在指纹 `5beeec97...` 上用 `-OReleaseFast -femit-llvm-ir` 查看
-  `tests/zcall-store-delivery-packed-field.zig`，`writer` 中仍能看到 `%.sroa.0 = alloca i8`、
-  `store i4 ..., ptr %.sroa.0` 与后续 `load i8, ptr %.sroa.0`；这是单例观察，不是全量测量，
-  说明至少该形状不能依赖优化器自动消除。
-- 直接去掉 direct 不会把 stack 结果送到 frame；同一 segment 内的结果仍然留栈，留栈本身比进帧更省。
-
-**收益：**
-
-- 正确性面缩小：不再把任意源指针经 `*anyopaque` 当作自然 `*T` 写入，packed/vector/低对齐/地址空间
-  等指针形状问题不再进入 call-result 投递；不再需要在续点后重新派生 `runtime_nav_ptr`、参数槽或
-  局部 slot pointer；也不再需要执行位置与 loop-switch head store 的顺序准入，删掉一整类
-  “callee 在 ret 写、reader 却在别处或别时执行”的 miscompile 可能。
-- 取消语义统一：slot 模式下 callee 只写临时槽，写源目的地的是 caller 的普通尾代码；guard 是否切
-  断该 store 与普通 caller 尾代码一致，不再依赖某个站点是否被 direct 准入。
-- 代码与文档同步面显著减少：`Delivery.zig`、目标表、形状守卫、placement pin 与讨论档的耦合都收缩，
-  对上游 Sema/AIR 变更的 port 冲突面也更小。
-- 结果位置 ABI 不变：zfn 仍以 `?*anyopaque` 接收结果指针；CPU 不能因此省略调用约定里的结果指针，
-  但 slot 路径本身就是当前 80% 以上结果使用的路径。
-
-**风险与必须明确拍板的点：**
-
-- cancel guard 省略判据重做单列，见 `去其余 direct 后 cancel guard 省略判据重做`。
-- 性能回退风险与 ReleaseFast/ReleaseSmall 验证单列，见 `zcall slot 化后的 ReleaseFast／ReleaseSmall 聚合返回性能验证`。
-- **取消路径的可观察行为改变（用户已裁定统一口径）。** 删除 `.store`/`.value_container`/
-  `.switch_dispatch` direct 后，source-visible 目的地只由 caller 的普通尾代码写；callee 只写
-  caller-side 临时槽，调用点之后的源 `store`/`ret`/`br` 都在 cancel guard 的正常继续路上，
-  取消时被切断。因此取消时的 cleanup body 永远观察到源码调用前最后一次写入，不会被任何
-  callee 结果污染，也不会出现“某些投递形状写入、另一些不写”的源存储形状依赖。典型例子：
-  `var x = -1; defer g += x; x = zcall f();` 无论 callee 完成/取消、结果原来是 stack/frame 还是
-  任何站点形状，cancel cleanup 都读 `x == -1`；原 `.store` direct 会把 callee 结果写进 x，使
-  cleanup 看到新值；需要同步更新 `z-spec.md` §5.5／§6.4、`tests/zcall-store-delivery-global-target.zig`、
-  `tests/zcall-store-delivery-param-target.zig`、`tests/zcall-store-delivery-threadlocal-target.zig`
-  与 `tests/cancel-cleanup-reads-result-location.zig` 等现有 store-direct 期望，删除“形状决定 cleanup
-  可见值”的旧断言。**保留的 caller-result 委托只写 caller 的隐藏结果位置**（root 是
-  `task.state.done` payload，嵌套是 hidden result slot），源码与 cleanup 不可寻址，不在此列；
-  不得在委托链上重新引入 source-visible `.store` 目的地。
-- **placement/log schema 变化。** 去掉 store/container/loop direct 后 `call-result-placement` 的
-  `direct` 只计 caller-result 委托（或改名为 `.caller_result` 来源，需同批改 schema/audit/门）；
-  `store_filled` 相关 gate 与 `check-placement-reach.py` 的 pin 都要改；`check-log-schema`、
-  `PlacementAudit`、`docs/maintenance.md`、`docs/discussions/**`、`docs/glossary.md` 与
-  `open-issues` 水线需同批同步，不能只改 lowering。
-- **与后续 loop-switch 候选优化的关系。** `loop-switch re-dispatch` 候选里的 `store_filled` 分支承诺
-  依赖当前 dispatch direct 形状；删除 `.switch_dispatch` direct 后，`switch_dispatch` 会恢复 store，
-  后续候选需要按新形状重新评估（或只做 direct re-dispatch 的编译器自有槽版本）。
-
-**随本项关闭/吸收的 direct 专用条目：** “Delivery 的 place 步骤缺少 `ptr_elem_ptr` 等纯指针投影”
-与“Delivery 隐藏 `.arg` 根不区分 `params` 角色”只服务 store-destination/direct 准入，随其余 direct
-删除关闭删除；旧“推断错误集 zcall 结果无法进入 direct target”不再单列，但其解析一致性要求已纳入
-caller-result 委托准入：caller 与 callee 的结果类型都先经 `resolveInferredErrorSetUnion` 再精确
-比较，不相等回退 `.stack`/`.frame`。
-
-**候选验收（实施时）：**
-
-- 源码：有运行期位的 `zcall` 结果来源为 `.stack`/`.frame` 或 `.caller_result` 委托；仅 `.ret`/`.ret_safe`
-  唯一 immediate reader 且两侧解析后 UserRet 精确相同走委托，`Emitter.callResultLocation` 返回
-  caller 隐藏 result 指针，无 stack/frame 槽、无 caller load/store；其余站点（包括 `.store`、
-  `.br` -> value container、`.switch_dispatch`）删除 direct 目标，`Delivery.zig` store-destination/
-  目标表/守卫删除；源 AIR 的 store/ret/br 保留，非委托读者按 load 分组；无 reader 站点仍必有
-  合法对齐 `.stack` 槽；emitter 没有遗留 store/container/loop direct 分支。
-- 委托验收：同类型 `return zcall noinline f()`（标量、聚合、error union、`ret_safe`）保持零额外槽、
-  零 caller load/store；类型不同、需要 cast/bitcast、存在额外 reader、非 immediate return/存在
-  挂起、caller 无 result 位置都落 `.stack`/`.frame`；取消路径 cleanup 不观察结果位置；解析后的
-  推断错误集同类型进委托、不同或未解析回退 slot；复合 `ret_ptr` 早期写受终态契约约束并在
-  Debug/ReleaseFast/ReleaseSmall 覆盖。
-- 语料：现有 `.store` direct 正例（`zcall-store-delivery-*`、`zcall-result-placement`、
-  `zfn-ret-safe-fill`、`zcall-store-delivery-conditional-store`／`ordered-store`／`packed-field`／
-  `under-aligned-pointer`／`vector-elem`）转成 stack/frame 计数并更新 placement pin；`return zcall`
-  委托正例（含 `zcall-tail-cancel-pure`／`zcall-result-placement` 的 direct-return 部分）保持
-  `direct=1`，并更新 store/container/loop direct 的旧断言；取消相关断言按裁定的新语义更新。
-- 全量校验：`run-tests`、`run-reject`、`run-unit`、`gates` 全绿；`placement-reach` 与
-  `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
-  `docs/`；更新本条目移除该 open item 并写下最终判词。
-
-### 去其余 direct 后 cancel guard 省略判据重做
-
-**优先级：高（与 direct 收敛同步或紧随；不得假设 guard 数不变）。**
-
-**cancel guard 省略判据要重做。** `PlanTables.callTailShape` 与 `collectCallTails` 目前通过
-`call_result_target`（`.result`／`.store`）与 `store_filled` 判断纯尾站点；删除 `.store`、
-`.value_container`、`.switch_dispatch` direct 后，这些 store/dispatch 分支消失，但保留的
-caller-result 委托仍认 `.ret`/`.ret_safe` 唯一 immediate reader，`callTailShape` 应只识别委托标记
-为 `.direct_return`（`zcall-tail-cancel-pure` 的委托纯尾 guard 省略保留）。原 `.store` direct
-尾站点变成 slot load + 源 ret/store/br，需按取消语义重评/保守保留 guard；同步 `zcall-tail-cancel`、
-`zcall-inline` 等门与语料，不应假设 guard 数不变。
-
-### zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）
-
-**优先级：中（caller-result 委托与其余 direct 收敛后的基线稳定再独立实施）。**
-
-**`.stack` 档的 entry-zone 共享 union 优化（用户要求纳入考虑）。** 同一函数的全部 `.stack`
-档 call-result 可以共享一个 entry-zone alloca（逻辑 union），按所有这类结果类型的最大
-`abiSize` 与最大 `abiAlignment` 取大小/对齐，每个 zcall 站点在把结果指针交给 callee 或读回时
-按自身结果类型取地址/bitcast。零宽结果不参与；`.frame` 档仍占各自 frame locals 槽。
-- **重叠前提：** `.stack` 档由 `zInstResultStaysInSegment` 保证每个读者都在产生结果的同一
-  segment 内，没有挂起边；若某结果在另一 zcall 写入共享槽之后仍被读，它就会跨挂起而落入
-  `.frame`。嵌套 zcall 参数中内层结果在外层 callee 终态写之前已作为外层实参读入/拷贝进子帧，
-  互斥分支与循环每次执行也都在下一次写入前完成读回；实现仍应以 `SuspensionGraph`/发射序证明
-  活跃区间不重叠（或对无法证明的站点回退独立槽/ frame），并用门与测试钉住。
-- **对齐与类型：** 共享 alloca 对齐取最大站点结果的 `abiAlignment`，大小取最大 `abiSize`；
-  每站点指针 cast/bitcast 必须使该站点 load/store 的对齐承诺不超过底层 alloca，且不能小于该
-  结果类型所需对齐；不能简单用 align 1 的字节数组充数。不同站点是非重叠编译器临时槽，类型
-  punning 不暴露给源码，也不与 `StackParams`/loop-switch/value-container 槽混合共享。
-- **收益边界：** 共享只减少 entry-zone alloca 数量、栈帧字节与对齐 padding；每个站点的
-  callee store 与读者 load 仍然存在，**不减少动态 store/load**。避免通用 spill 额外 store/load
-  的是选择 `stack`/`frame` 两档本身。放置报告 `call_result_stack` 的站点数与共享槽字节/alloca
-  计数需要区分，相关 placement 门、pin、审计与文档同批更新。
-
-### zcall slot 化后的 ReleaseFast／ReleaseSmall 聚合返回性能验证
-
-**优先级：中（direct 收敛落地时或紧随的验收项）。**
-
-**性能回退风险与保留收益。** 删除 `.store`/`.value_container`/`.switch_dispatch` direct 后，非委托
-站点的 out-of-line callee 大聚合返回、store/container 投递与 loop-switch dispatch 会多出 store/load
-或一份拷贝；Debug 也会有可观察的额外指令与栈字节。但保留的 caller-result 委托使同类型
-`return zcall f()` 仍零槽零拷贝，纯尾大聚合返回保持 direct 收益。需要在 `-OReleaseFast`／
-`-OReleaseSmall` 上补两类定向读数：委托大聚合返回保持零额外槽/load/store；非委托大聚合 store、
-value-container、loop-switch 返回的成本，对比 IR 指令、结果字节拷贝数和
-`run-coroutine-cost.sh bench-resume` 等读数；标量结果预期影响小，但不能只凭直觉。
+> 已落地的 call-result 收敛（终态写入契约、仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据、Release 验证）见 `docs/discussions/2026-12-18-zcall-result-placement.md`。
 
 ### 扁平 zfn CFG 块参数：设计定稿与边界确认（待讨论）
 
@@ -398,7 +102,7 @@ source body，它们仍走上游“terminator 结束 body”规则）。需要�
 
 ### 扁平 zfn CFG 基础块参数：`z_label(T)` + `z_br(label, value)`（实现主项）
 
-**优先级：高（架构补全与槽缩减；设计定稿后实施；与 direct 删除相关但不强绑同批，建议在其后落地）。**
+**优先级：高（架构补全与槽缩减；设计定稿后实施；与 call-result 放置无关，可独立落地）。**
 
 **背景：** 上游 Zig 的 block 结果沿 `.br` 边传递：`.br` 的 `block_inst` 是目标 `.block`
 指令，`operand` 是该边送来的结果；`.block` 有结果类型。`.cond_br`/`.switch_br`/`.loop` 本身
@@ -536,10 +240,9 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
   点存帧、`SlotLoads` 在 use 点分组 load；frame/spill、`alloc`/`load`/`store` 机制保持不变，
   只删除专门的 value-container 放置与分析。本方案只表达 Sema AIR 原有的边值合并，不新增 SSA
   提升或优化职责；
-- 与 `call-result direct delivery` 的关系：zcall 结果仍跨函数，只能经 caller-side 结果槽
-  （`stack`/`frame`）传递；lowering 把结果读者重指到结果槽的 load ref，这个 ref 再作为普通值
-  参与 `add` 或 `z_br` 边值。块参数不依赖 direct 先删，但去 direct 同样应删除整个
-  `call_result_target`（其中 `value_container` 目标没有落点）。
+- 与 call-result 放置的关系：zcall 结果仍跨函数，只能经 caller-side 结果槽（共享 `.stack`/`.frame`）
+  传递，或唯一 immediate `.ret`/`.ret_safe` 的 caller-result 委托；lowering 把结果读者重指到结果槽
+  的 load ref，这个 ref 再作为普通值参与 `add` 或 `z_br` 边值。块参数不改变 call-result 放置。
 
 **风险与代价：**
 
@@ -566,7 +269,7 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
   一并退役；`call-result-load` 的装载分组、`placement-reach` 的 `value_container` counts 删除或
   改成 block-arg/spill 形状；`SlotLayout.Placement.valueContainer`、
   `BodyPrologue.serveValueContainerReads`、`Emitter.emitBr` 的 store 分支、
-  `ResultReader.value_container`、`CallResultTarget.value_container`、活跃文档
+  `PlanTables.value_containers` 收集、活跃文档
   （`maintenance.md`/`glossary.md`/讨论档）需同批同步；`tests/zfn-value-container-*` 改为
   block-arg/phi 用例，并覆盖跨挂起 spill（label def store 帧、use 按需 load）、
   `tests/block-multi-zcall-result.zig`、嵌套 block/loop break、zero-width、by-ref 聚合、
@@ -614,7 +317,7 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
 
 ### loop-switch head 参数化（块参数第二消费者）
 
-**优先级：中（基础块参数落地后独立提交；依赖 direct 删除后的 switch_dispatch 形状）。**
+**优先级：中（基础块参数落地后独立提交；基于当前 switch_dispatch 形状）。**
 
 **同机制的第二个消费者（独立后续步骤）：loop-switch head 参数。** `loop_switch_br` 的
   dispatch key 本质上是一个每次重入都显式给出新值的循环头参数：首次进入由父 block 的
@@ -623,15 +326,14 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
   `z_switch_br` 的 operand，消除 head store/load、dispatch store 与 lowering 自建的
   `SlotLayout.loop_switch_stack` entry-zone alloca（`placeLoopSwitchOperands`）。零宽/折叠 switch
   不建参数、不建槽；若 source AIR 因 by-ref capture 存在 `operand_alloc`，那是 capture 地址
-  语义的源码槽，不属于本项删除对象。与 `loop_switch_delivery`（call 结果 direct 写 loop-switch
-  槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：统一 slot 后 `switch_dispatch`
-  只是普通 call-result reader，`serveCallResultReads` 会把它的 `.br.operand` 重指到结果槽的
-  `load`（或已有值），`emitSwitchDispatch` 直接把该普通 value ref 作为 `z_br(head, value)` 的
-  入参，不需要为“zcall 结果作为 next operand”另造形状；`loop_switch_delivery`/`store_filled`
-  dispatch 半/`ResultReader.loop_switch` 等特殊分支随之删除，结果放置仍由
-  `zInstResultStaysInSegment` 决定 stack/frame。需同步 `loop-switch-placement` 事件、
-  `loop-switch-stack-placement` 等语料、placement 门与 z-spec 水线；因它依赖同一
-  `z_label(T)`/`z_br(value)` 能力，可作为基础落地后的独立提交。
+  语义的源码槽，不属于本项删除对象。当前 call-result 只有 caller-result 委托与共享
+  `.stack`/`.frame` 槽；非委托结果先经自己的结果槽，`switch_dispatch` 是普通 reader，
+  `serveCallResultReads` 会把它的 `.br.operand` 重指到结果槽的 `load`（或已有值），
+  `emitSwitchDispatch` 直接把该普通 value ref 写入 loop-switch 槽并 `z_br` head。block-arg 落地后
+  `emitSwitchDispatch` 可直接把该值作为 `z_br(head, value)` 的入参，不需要为“zcall 结果作为 next
+  operand”另造形状；结果放置仍由 `zInstResultStaysInSegment` 决定 `.stack`/`.frame`。需同步
+  `loop-switch-placement` 事件、`loop-switch-stack-placement` 等语料、placement 门与 z-spec 水线；
+  因它依赖同一 `z_label(T)`/`z_br(value)` 能力，可作为基础落地后的独立提交。
 
 - loop-switch 第二消费者（独立步骤）：head `z_label(T)` 接受初入/`switch_dispatch` 的 `z_br`
   值，初入边显式带值；`loop_switch_stack` 与 head/dispatch store/load 删除，零宽/折叠路径不变，
@@ -723,7 +425,7 @@ source-ast 单测：`fn f() if (cond) A else B { ... }`（以及签名位置的 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
 lowering 的保守漏省，不改变源码判据。**
 
-**优先级：低（纯 lowering 的漏省；阻塞于 direct 删除的 cancel guard 判据重做与块参数落地，届时按新形状重评）。**
+**优先级：低（纯 lowering 的漏省；块参数落地后按新形状重评）。**
 
 **当前状态：** 外层站点内联一个 callee 后，callee body 里若还留下一个未内联的尾 `zcall`，这个内层
 站点的 cancel guard 仍然是保守保留的。临时 probe（指纹 `55c6184e`）用
@@ -739,10 +441,11 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
 
 **机理：两道门叠在一起。**
 
-1. 内层站点的结果读者是到 inline merge 的 `br`。按 `collectCallResults` 的单读者规则，它落
-   `CallResultTarget.value_container`；`callTailShape` 对 `.value_container` 直接返回 null，所以
-   `collectCallTails` 在第一道门就跳过。这里是内联 merge 的值容器，不是普通 block/loop 的容器；
-   把 `.value_container` 一律放开会把所有容器尾都变成候选，不能这么做。
+1. 内层站点的结果读者是到 inline merge 的 `br`。当前 `collectCallResults` 只把唯一 immediate
+   `.ret`/`.ret_safe` 委托给 caller-result 位置，其余站点（包括这个 `br` 读者）进入 caller-side
+   槽；`callTailShape` 对未委托站点返回 null，所以 `collectCallTails` 在第一道门就跳过。这里是
+   内联 merge 的值容器，不是普通 block/loop 容器；把 `br` 容器尾一律放开会把所有容器尾都变成
+   候选，不能这么做。
 2. 即使把第一道门放开，`callContinuationIsPureReturn` 仍在**站点所属的 body**里扫 continuation：
    它只接受 `ret`/`ret_safe`/`ret_load` 以及不落代码的记录，遇到指向 inline merge 的 `br` 仍然
    返回 false。inline block 被摊平时没有这条 `br`，所以第二道门不触发；物化时它一直在。
@@ -758,9 +461,8 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
    独立标记（AIR payload 或 BodyTree 的 inline 归属表），要么先只支持 `.dbg_inline_block`
    （`.inline_body`），不要把普通 `.block_body` 放进来。
 2. **给 `CallTailShape` 增加一种受限形状**，例如 `inline_merge_then_pure_exit`，携带 inline owner。
-   `callTailShape` 只在 `value_container` 的容器等于该站点的 owner、且父 continuation 通过下面的
-   递归检查时返回它；普通 `.value_container` 仍然 null。这样 `targetAcceptsCalleeResult` 的类型
-   检查、`store_filled` 等既有语义不变，只是把“内联 merge 的值容器”从拒绝面里开一个口。
+   `callTailShape` 只在结果经 inline merge 且父 continuation 通过下面的递归检查时返回它；普通
+   容器尾仍然 null。这样既有委托/槽语义不变，只是把“内联 merge 的纯尾”从拒绝面里开一个口。
 3. **把 continuation 检查改成携带“当前值”的递归**，而不是只扫描一个 body：
    - 从站点之后扫当前 body；允许不落代码的记录；
    - 若遇到终止成员 `br`，且目标是当前 body 的 inline owner，则在父 body 中从 owner 之后
@@ -770,7 +472,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
    - `br` 必须是该 body 的终止成员；用 body 嵌套深度/访问集防环（body tree 本身 parent-first，
      深度有上限）。
 4. **保留既有 veto**：站点有 cleanup child 时 `collectCallTails` 仍然直接跳过；内层站点自己的
-   `callTailShape` 仍必须成立（例如 `store_then_ret_load` 的 store 仍要 `store_filled`）。
+   `callTailShape` 仍必须成立（当前只有委托或零宽直接返回命中）。
 5. **不要选“把 inline block 提前摊平”**：那会丢 `.dbg_inline_block` 的 debug scope，等于为了
    lowering 的省列改 Sema 的调试信息；也不要把内层站点的结果改写成外层结果指针，那会动 inline
    merge 的投递、coercion 与 safety 归属，收益不值得。
@@ -796,32 +498,30 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
 
 ### loop switch re-dispatch 的直接分发（候选）
 
-**优先级：低（候选；依赖 direct 删除与 loop-switch head 参数化后的新形状，届时重评/重设计）。** 收益只在 loop switch 的 `continue` 重派发路径；先保留现有 `store_filled`／零位捷径。
+**优先级：低（候选；依赖 loop-switch head 参数化后的新形状，届时重评/重设计）。** 收益只在 loop switch 的 `continue` 重派发路径；当前非零宽路径保留 store + head load，零位路径保留无槽捷径。
 
 **现状：** zfn 的 loop switch 头部用 `z_switch_br` 做初始分发；`continue` 对应的源
 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到 head，
-head 从槽位 load 后重新派发。两条优化已经实现，必须保留：
-- `store_filled`：callee 已把结果写进槽位，store 跳过，只发 `z_br` head；
-- 零位操作数：无槽位，无 store，也无 head load/比较；只发 `z_br` head，head 只有 fold 的
-  `z_br`（或零 case 的 else `z_br`）。
+head 从槽位 load 后重新派发。call-result 的 loop-switch direct 已删除，dispatch 的 operand 是普通
+reader：结果先从自己的 call-result 槽 load（或来自普通值），再由 dispatch 的 store 写入
+loop-switch 操作数槽；零位操作数没有槽位、无 store、也无 head load/比较，只发 `z_br` head（或
+folded case 的 `z_br`）。
 
 普通函数的 `switch_dispatch` 走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`，已经有 direct
 dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blocks；z pass 目前没有用这条路径。
 
 **候选（未实现）：** 把 `switch_dispatch` 的 `store + z_br` 回 head 改成在 dispatch 点直接发
 `z_switch_br`：
-- 非 `store_filled`：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
-- `store_filled`：不 store，从槽位 load 出 dispatch 值，做 `z_switch_br`；
+- 非零位：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
 - 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch，也不 load/比较；
 - `switch_dispatch_info` 以 dispatch 点的 `z_switch_br` 为键，复用 `lowerSwitchDispatch`/jump table/权重；
 - case 标签直接是 case body 的 `z_label`，去掉 `Case` trampoline；cold 标记落在 case body。
 
 **不做什么：** 非 zfn body 只展开 `@spawn`/`@resume`/`@cancel`，其余 AIR 原地保留；不改普通函数的
 `airSwitchDispatch`/`lowerSwitchDispatch`；不把 `switch_dispatch` 从 `Air.Inst.Tag` 删除（普通函数仍
-用）；不把 zfn 的 switch 改成 `z_cond_br` 比较链（硬约束）；不移除 `store_filled`/零位操作数的现有
-优化。
+用）；不把 zfn 的 switch 改成 `z_cond_br` 比较链（硬约束）；不移除零位操作数的现有优化。
 
-**验收：** `store_filled`（无 store、有 head load）/零位（无 slot/store/load/比较）路径的现有测试/
+**验收：** 非零位（有 slot/store 与 head load）/零位（无 slot/store/load/比较）路径的现有测试/
 门继续绿；direct re-dispatch 的 LLVM IR 是
 `switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
 `run-unit`/`gates` 全绿；帧版式/行为不变。
@@ -834,22 +534,21 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 1. **`alloc`**：`AllocStorage` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
 2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
-3. **`call_result`**：当前有 `direct`/`stack`/`frame`；按 direct 收敛条目，来源收敛为 `.stack`/`.frame`/`.caller_result`：`.caller_result` 仅用于 `.ret`/`.ret_safe` 唯一 immediate reader 且两侧解析后 UserRet 精确相同的委托（写 caller 隐藏结果位置，无槽无 load/store，不是独立挡位）；其余站点的结果由 callee 写结果槽，caller 所有 reader 从槽读回并按 `SlotLoads` 分组：无 crossing 用 entry-zone `.stack` 槽，任一 crossing 用 `.frame` 槽；无 reader 的站点仍必须分配 `.stack` 槽并传合法对齐的结果指针（ABI 契约），只是不装 load。当前每站点独立槽；跨站点 `.stack` 共享 union 见 `zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）`。
+3. **`call_result`**：来源为 `.caller_result` 委托、共享 `.stack` 槽、`.frame` 槽。委托仅用于唯一 immediate `.ret`/`.ret_safe`、两侧经 `resolveInferredErrorSetUnion` 解析后 UserRet 精确相同、callee 只终态写结果指针且 caller 有运行期结果位置；callee 写 caller 隐藏结果位置，无槽无 load/store，不是独立挡位。其余站点由 callee 写结果槽，caller 所有 reader 从槽读回并按 `SlotLoads` 分组：无 crossing 的入口区 `.stack` 槽共享一个 entry-zone alloca（大小/对齐取各站点最大值，每站点按自身类型取 bitcast 指针）；任一 crossing 用 `.frame` 槽。无 reader 站点仍建 `.stack` 槽并传合法对齐结果指针（ABI 契约），只是不装 load。取消 guard 仅对委托纯 ret 与零宽纯 ret 省略。
 4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveYieldReads`/`serveDirectYieldReads`/`serveGroupedYieldReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不发 state access、payload／slot 指针与 load（`serveYieldReads` 先收 emitted reader，全部无 reader 时不调用 `payloadStatePointer`），由 `tests/zfn-resume-value-no-reader.zig`／`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门钉住。
 
 **边界与现状：**
 
 - `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
 - `loop_switch_stack` 是 entry-zone stack，不在帧里；其在块参数 head 参数化落地后删除，见 `loop-switch head 参数化（块参数第二消费者）`。
-- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；当前 `call_result` 仍含四条 direct 形状，按 direct 收敛条目仅保留 `.caller_result` 委托，其余 `.value_container`/`.store`/`.switch_dispatch` 删除；`.caller_result` 不占 `FrameSlotSource`。
+- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；call-result 的四个 direct 形状已全部删除，只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
 - `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
 - `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
 
-**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的槽内 load 分组（caller-result 委托与其余 direct 删除是后续事项）。
+**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享（含纯 TLS place 链 remat）；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的 caller-result 委托、共享 `.stack`/`.frame` 槽与槽内 load 分组。
 
 **优化候选（不改变四类 source）：**
 
-- `call_result` 的 `.stack` 跨站点共享一个 entry-zone alloca：已记入 `zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）`，需不重叠证明。
 - 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为有 reader 的 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
 
 **命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
@@ -1060,14 +759,14 @@ read-only access 强制 frame、zero-width 不建槽；`run-tests`/`run-reject`/
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `758fc797f515435733dceae19362b93d749fa8d5710c6207293b707ccb87c7b1`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-17 无 reader resume value 清理：`BodyPrologue.serveYieldReads` 先收集 emitted reader，0 reader 的 yield 不再下发 `payloadStatePointer`／payload 指针／frame 槽指针与 load，valued 仍记 `direct`、void 仍走 `zero_width_yields`，`tests/zfn-resume-value-no-reader.zig`／`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门钉住。其上保留 call-result direct 准入：要求目标 reader 是 zcall 站点之后同一 body 的下一条 laid-down runtime 指令（跳过 `.arg`、`.ret_ptr` 与 debug records），否则回退 caller-side slot；loop-switch 的 direct 投递要求 switch head 在站点之前、dispatch 在站点之后，避免循环外调用被 head store 覆盖；store 目的地准入同时拒绝非 single-item 指针、`vector_index`、`packed_offset` 以及低于结果类型 ABI alignment 的指针，`tests/` 覆盖点为 `zcall-store-delivery-conditional-store`／`-ordered-store`／`-packed-field`／`-under-aligned-pointer`／`-vector-elem`、`zcall-result-conditional-return` 与 `switch-continue-call-result-operand-outside-loop`，placement-reach 钉住对应 direct/stack 计数。其上保留 2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性：`AstGen.ZHiddenParam` 枚举作为隐藏参数顺序/数量的唯一来源，`z_hidden_param_count` 由它派生，AstGen 生成循环、`TaskAbi.Head.resolve` 校验、`BodyPipeline.splitBodyParamInsts` 与 codegen `addZfnHiddenParamAttrs` 全部按角色 `switch`/驱动。`StackParams` tuple 对每个 zfn 都发布，无 `stack` 参数时为规范空元组 `.empty_tuple_type`（size 0、align 1），`ZFnParamFact.hasStackParams()` 判断是否非空；`stackParamsType()` 返回必有的 `Type`，`ZHiddenAbiTypes.stack_params_ty` 与后端角色 `switch` 无可空分支，lowering 的 `orelse abortCompilation` 全部去掉，存储/alloc/merge label 的物理分支保留。`params` 在 tuple 非空时重述 tuple `align` 与 `dereferenceable_or_null(tuple_size)`，零字段 tuple 保持 `align 1` 且不声明 extent，`check-zfn-abi-attrs` 同时钉零字段与非空两例。其上保留 2026-12-16 参数 load 环判定：`SuspensionGraph.inCycle` 改为纯结构 CFG 环查询并移除 `@yield` 切边，`is_yield` 只保留给 `driveRootsAtOrBefore` 的硬 drive 边界；`SlotLoads.readerInCycle` 以结构环开 preheader 候选，参数源在 `preheaderFor` 被拒时走 entry fallback；`zfn-param-yield-tail`、`zfn-param-switch-dispatch-after-yield` 与新增 `zfn-param-yield-condition` 钉 `entry` 锚点。其上保留 2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
+指纹 `7508a7a2a092d0a00f2acead3ff541778abec8dd72cbe2da966bc93f02afabf0`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-18 zcall 结果放置收敛：`collectCallResults` 仅对唯一 immediate `.ret`/`.ret_safe`、两侧经 `resolveInferredErrorSetUnion` 解析后 UserRet 精确相同、caller 有结果位置且 callee 终态写结果指针的站点建立 caller-result 委托；其余 runtime-bit 站点进入共享 entry-zone `.stack` alloca（最大 `abiSize`/`abiAlignment`，逐站点 typed bitcast）或 `.frame`；`Delivery.zig`、store/container/switch_dispatch direct 与 `store_filled`/`loop_switch_delivery`/`call_result_target`/`param_entry_load` 删除，`serveCallResultReads` 统一 `groupReaders`，无 reader 站点保留合法 `.stack` 槽；`PlanTables.resultLocationWritesTerminal` 发布 `Zcu.zfn_result_writes_terminal` 并强制提前写结果指针的 callee 用 frame/拒绝委托；cancel guard 只省略委托纯 ret 与零宽直接 ret；跨挂起纯 TLS place 链由 `SpillAnalysis.isRematerializablePlace` 排除帧槽并在 crossing reader 前由 `BodyPrologue.emitRematPlace` 重发。`call-result-placement` 尾附 `stack_alloca_count/bytes/align`；语料与门见 `docs/discussions/2026-12-18-zcall-result-placement.md`。其上保留 2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性：`AstGen.ZHiddenParam` 枚举作为隐藏参数顺序/数量的唯一来源，`z_hidden_param_count` 由它派生，AstGen 生成循环、`TaskAbi.Head.resolve` 校验、`BodyPipeline.splitBodyParamInsts` 与 codegen `addZfnHiddenParamAttrs` 全部按角色 `switch`/驱动。`StackParams` tuple 对每个 zfn 都发布，无 `stack` 参数时为规范空元组 `.empty_tuple_type`（size 0、align 1），`ZFnParamFact.hasStackParams()` 判断是否非空；`stackParamsType()` 返回必有的 `Type`，`ZHiddenAbiTypes.stack_params_ty` 与后端角色 `switch` 无可空分支，lowering 的 `orelse abortCompilation` 全部去掉，存储/alloc/merge label 的物理分支保留。`params` 在 tuple 非空时重述 tuple `align` 与 `dereferenceable_or_null(tuple_size)`，零字段 tuple 保持 `align 1` 且不声明 extent，`check-zfn-abi-attrs` 同时钉零字段与非空两例。其上保留 2026-12-16 参数 load 环判定：`SuspensionGraph.inCycle` 改为纯结构 CFG 环查询并移除 `@yield` 切边，`is_yield` 只保留给 `driveRootsAtOrBefore` 的硬 drive 边界；`SlotLoads.readerInCycle` 以结构环开 preheader 候选，参数源在 `preheaderFor` 被拒时走 entry fallback；`zfn-param-yield-tail`、`zfn-param-switch-dispatch-after-yield` 与新增 `zfn-param-yield-condition` 钉 `entry` 锚点。其上保留 2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.758fc797...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
-- Debug 全量：`./work/run-tests.sh` **843/843 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **160/160 PASS**。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.7508a7...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- Debug 全量：`./work/run-tests.sh` **850/850 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
-- Release 定向：未在本指纹重跑；上一指纹（539fe897）的 `./work/run-coroutine-cost.sh bench-resume` 读数为 ReleaseFast z **1,358 ps/resume**（native 1,708）、ReleaseSafe z **1,282 ps/resume**、Debug z 7,297 ps，`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS；全量 Release 测试未重跑。
-- 在账 bug：`./work/run-bug.sh` **crash=4/4**（三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`，仍是 `tests-bug/` 的在账项）；direct delivery 与 packed-field 的 exhibit 已转正到 `tests/`。
-- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `gates/sweep.sh`（本轮只复跑 `resume-value-load` 五例全绿）、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
+- Release 定向：`-OReleaseFast` 与 `-OReleaseSmall` 各 **53/53 PASS**（`zcall-result*`、`zcall-store-delivery*`、`zfn-call-result-load*`、`switch-continue-call-result*`、`threadlocal*`、`zfn-inline*`；`mode-scope` 仍排除 3 个 safety-only 例），全量 Release 测试未重跑。`./work/run-coroutine-cost.sh bench-resume`（5,000,000 rounds，pair）：ReleaseFast z **1,141 ps**（native 1,511；75%）、ReleaseSafe z **1,080 ps**（native 861；125%）、Debug z **6,622 ps**（native 2,111；313%）；上一水线（539fe897）记录为 1,358 / 1,282 / 7,297 ps，仅作同机上下文。
+- 在账 bug：`run-bug.sh` 本轮未重跑；既有记录仍为 **crash=4/4**（三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`，仍是 `tests-bug/` 的在账项）。
+- 本指纹未重取的面：输出一致性对照、ReleaseSafe/Fast/Small 全量矩阵、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

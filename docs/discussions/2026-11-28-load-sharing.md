@@ -109,7 +109,6 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 不适用（zfn 不能混用 `zcall` 与 `@yield`） |
 | resume direct | driver 写 payload | 每次 dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
 | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | `write_dominates_site` |
-| call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
 | value container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | `deliveries_outside_cleanup` |
 | alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
 | alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（需 reaching-def／别名） |
@@ -123,7 +122,7 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 
 - `TaskDrive`／`TaskAbi` 的 state／entry／alloc_align／cancel load 是可变外部字段，每 drive
   或每检查一次，不进这个引擎。
-- delivery 目的地的 param 重读属于 param 源，只有 entry/prologue load 能可靠复用；body／preheader
+- 参数读的 entry fallback 属于 param 源，只有 entry/prologue load 能可靠复用；body／preheader
   load 在 resume 驱动上可能没执行。
 - yield save 的 payload load 属于 resume 源，可服务同段 reader（`PlanTables.yield_save_readers`）。
 - 用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
@@ -198,8 +197,7 @@ live range 反而更长；所以不合并（`zfn-register-value-load-if-arms`／
 ### 4.4 规则 D：交付恢复点锚点
 
 交付类来源（`.stack`／`.frame` call result、resume value）在挂起点的恢复处才持有本 drive 的值；
-`resumeOf(site)` 给出恢复指令，`anchorCoversGroup` + `groupsReadTwice` 与规则 C 相同。`.direct`
-call result 的 loop-switch 槽不走这两个 merge（§5.2）。它接住没有分支可用的形状：
+`resumeOf(site)` 给出恢复指令，`anchorCoversGroup` + `groupsReadTwice` 与规则 C 相同。它接住没有分支可用的形状：
 `labeled-block-break` 的 block reader 与父体 reader（`delivery`），以及 `@yield` 后接 `switch`
 的 case reader 与 join reader。单个组不用它（reader 锚点更近、preheader 更便宜），两臂互斥也
 不用它。
@@ -232,8 +230,8 @@ load；一旦 entry 存在，它吸收**所有**普通组（包括已经取到 p
 entry dispatch 之前、每个 drive 都执行，`at_entry` 的证明就是“读到它的 reader 都已经在槽里看到
 本 drive 的值”；再铺一条只会把同一个值读两次。
 
-entry 的 `reason` 是 `root-not-before` 或 `anchor-crosses-suspend`；`PlanTables.param_entry_load`
-记录它，`Emitter` 在 store 目的地重读参数根时复用它。`auditUses` 必须在所有插入与重定向之后跑，
+entry 的 `reason` 是 `root-not-before` 或 `anchor-crosses-suspend`；`BodyPrologue.rewriteParamReaders`
+记录它并直接复用 entry load。`auditUses` 必须在所有插入与重定向之后跑，
 否则“users index 没报出来的引用”会被漏掉。
 
 entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参数时也执行。但在 preheader 被拒的
@@ -286,9 +284,6 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   槽里的值。reader 在 cleanup 自己的环里时，入口一条仍优于每轮一条。
 - **branch／delivery**：不是容器，锚点在一条路径上至多执行一次；`anchorCoversGroup` 给出覆盖，
   `groupsReadTwice` 给出“这条路径原本读两个组”的证据，所以合并只减少动态 load，不增加。
-- **`.direct`（loop-switch）**：槽在重入时被 `switch_dispatch` 重写，重入是回边不是挂起点；
-  同一 case body 的成员按发射序执行，重入会先重跑最早 reader 及其 load，所以只在 body 内共享，
-  不提到环前。
 
 ### 5.3 锚点处槽里是 reader 要读的值
 
@@ -358,8 +353,8 @@ preheader 形式（`allocPreheaderShape`）再加：每条 load 都在同一环�
 
 - 参数是 `before_body`（body 内没有写点）；
 - value container 是 `.deliveries`（多个静态投递点，每路径单写）；
-- `call_result .direct` 的 loop-switch 槽在重入时被重写（多写），所以只做 body 内分组；
-- `alloc` 多 store、loop-switch operand 根本不在引擎里。
+- call-result 的 `.stack`/`.frame` 槽每次调用写一次；
+- `alloc` 多 store 与 loop-switch operand 多写，不在引擎里。
 
 “多 readers”也不是必要条件：单个 reader 在环内也可以用 preheader（每迭代一条变每入口一条）；
 branch／delivery 才要求“两个组”的证据。引擎的选择是局部的：最近覆盖锚点、重复则 preheader、
@@ -371,9 +366,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`。entry 组 append 到
   `emitted_body`（field pointer 之后、dispatch 之前）；`cleanup_entry` 与指令锚点走
   `loads_before.add`；`Emitter.emitLoadsFor` 在锚点前发出。
-- `isEmittedRead` 是唯一的读过滤：`emitsNothing`（debug record 等不发射的指令）、
-  `store_filled`（callee 已写完的 store，操作数仍命名 z 指令）、`br` 的目标就是容器（那是投递，
-  不是读）。参数收集与 `auditUses` 用同一问法，避免新增“不是 reader”的形状只改一处。
+- `isEmittedRead` 是唯一的读过滤：`emitsNothing`（debug record 等不发射的指令）、`br` 的目标就是容器（那是投递，
+  不是读）。call-result 的源 store 是普通读者；参数收集与 `auditUses` 用同一问法，避免新增“不是 reader”的形状只改一处。
 - 每个来源各写一遍“遍历 `users` + `isEmittedRead`”的读者收集（`rewriteParamReaders`、
   `emitSpills`、`serveCallResultReads`、`serveGroupedYieldReads`、`serveDirectYieldReads`、
   `serveSlotReads`）；过滤条件一致，是重复的收集代码，不是判据重复。收成辅助函数的方向在
@@ -384,7 +378,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   entry 组”；收进共享 pipeline 的方向也在 `open-issues.md`。
 - 新 load 的 def 不会跨挂起点：entry load 在 dispatch 前、每个 drive 重执行；preheader 与其
   reader 同段；所以引擎不需要为新增 load 再跑一遍 spill 分析。`alloc` 被 spill 的 load 不转发
-  （§5.6）；`param_entry_load` 只做 store 目的地的参数根复用。
+  （§5.6）。跨挂起的纯 TLS place 链（`runtime_nav_ptr` 加投影）不进帧槽，由
+  `BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发。
 - 事件与门：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
   `call-result-load`、`value-container-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
   `anchor_kind`，参数另有 `reason`。缺行即零，与 placement 事件同约定。
@@ -409,7 +404,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 - 跨段 value container：没有段内到达定值，只能 per-reader（§8）；
 - alloc 多 store：没有单一值，合并会读到某一版（§8）；
 - alloc 被 spill 的 load：`store_by_def` 命名它，不能删；
-- loop-switch operand、`call_result .direct`：多写/重入重写，不能提前；
+- loop-switch operand：多写/重入重写，不能提前；
 - resume direct 在环尾：payload 每次 dispatch 重写，环外 load 会读上一次的值；
 - entry 在某 drive 没人读参数时仍执行：这是 fallback 的安全代价，不是遗漏。
 
@@ -442,7 +437,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | `check-param-load.py` | entry／body／cycle_container／cleanup／branch；cleanup 行的真实 anchor kind、`body_id`、entry 的 `reason` |
 | `check-register-value-load.py` | body_first／cycle_container／cleanup_entry／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
 | `check-resume-value-load.py` | frame 与 direct 两个挡位；body_first／cycle_container／delivery；cleanup 不适用 |
-| `check-call-result-load.py` | `.stack`／`.frame`／`.direct`；body_first／cycle_container／branch／delivery／cleanup_entry；`.direct` 的 per-body 形状 |
+| `check-call-result-load.py` | `.stack`／`.frame` 槽的 reader 分组与 no-reader `.stack` 槽 ABI pin；body_first／cycle_container／branch／delivery／per_reader／no_reader |
 | `check-value-container-load.py` | `.stack`／`.frame` 共同锚点；preheader；cleanup 的 `cleanup_entry` 与 proof 拒绝时的 body 分组（投递在 cleanup 内）； |
 | `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 钉 load 条数与使用者 |
 

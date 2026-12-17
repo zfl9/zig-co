@@ -1,7 +1,7 @@
-// A call result whose single reader is a store in a conditional body stays on the caller-side slot:
-// a direct store delivery would make the callee write `p.*` at its return even when the branch
-// skips the store. The placement pin is `direct=0 stack=1`, and the value assertion pins that the
-// skipped branch leaves the destination unchanged.
+// A call result stored conditionally in an if arm. The callee writes the caller-side result slot
+// (`stack=1`), and the source store runs only on the taken arm in the caller tail; the skipped arm
+// leaves the destination unchanged. The placement pin is `stack=1` and the value assertion pins
+// the conditional copy.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
