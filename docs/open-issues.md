@@ -970,9 +970,9 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### root zfn 的 `state.done` payload 与 `.resuming` 载荷共享存储：跨挂起部分写可能被覆盖（待讨论）
+### root zfn 的 `state.done` payload 与 `.resuming` 载荷共享存储：callee result location 条件性进 frame + 终态复制（已定方向，待实施）
 
-**优先级：待讨论（正确性边界；按当前源码与 `z-spec.md` 的 `Task.state` union 布局推导，未改代码）。**
+**优先级：高（正确性边界；方向已定，未改代码）。**
 
 **当前状态：** `Task.state` 是 `union(enum) { spawning, resuming: ResumeArg, yielded, done: Result, canceled }`；
 root zfn 的隐藏 `result` 指针由 `TaskSpawn`/`TaskDrive` 指向 `task.state.done` payload，`.done` 与
@@ -1004,20 +1004,59 @@ payload，done payload 的字节才完整保留。
 resume 去覆写它。若 Result 与 ResumeArg 只有部分字节重叠，仍不能依赖 offsets 来保留结果，
 应按类型/布局通用处理。
 
-**候选处理方向（待讨论）：**
+**选定方案（待实施，替代 root 专用临时处理）：callee result location 条件性进 frame + 终态复制**
 
-- 要求 root 的结果写也必须 terminal（对非 terminal 的 root 结果写拒绝或明确禁止该形状）；
-- 或给 root 另设持久的索引/结果暂存（例如 root frame 中的专用结果槽）并在终态复制到
-  `state.done`（有额外 copy，但避开 `.resuming` 载荷覆盖；需定义谁在何时复制、零宽/ cancel 路径）；
-- 或改变 `Task.state` 的 ABI/布局，使 `.resuming` 实参与 `.done` payload 不共享可被覆盖的
-  存储（例如将 resume 实参放在独立的 task head 字段，或为 union payload 保留隔离区）；这会牵动
-  `TaskAbi`、`TaskSpawn`/`TaskDrive`、`@Task()` ABI 与 `z-spec.md` §2/§4/§6.5；
-- 无论选哪条，都要同步 `zfn_result_writes_terminal` 的消费者与 `state.done` 结果位置语义。
+- 对每个 zfn 的 `ret_ptr`（return 的 pointer RL 占位）做 crossing/escape 分析：
+  - 无 crossing、无逃逸、所有通过 `ret_ptr` 派生指针的访问都落在 terminal 段时，保持现有
+    最优形状：`ret_ptr` uses 直接重定向到 caller 隐藏 `result` 位置，字段写入直写，`.ret_load`
+    只发 `z_br done_label`，不建槽、不复制；
+  - 只要存在跨挂起访问或指针逃逸（写/读/地址逃逸，且挂起点可达），就在 **callee 自己的
+    `frame.locals`** 为这个结果位置开一个 `UserRet` 槽（新 `FrameSlotSource`，例如
+    `result_location`；不是 `call_result`/`register_value`），让该函数的所有 `ret_ptr` 派生
+    指针都指向这个 frame 槽；跨 drive 的部分字段写因此持久保留；
+  - 终态返回（`.ret_load`）时在 Emitter 补一次 terminal 交付：
+    ```
+    %v = load *UserRet, %frame_result_slot_ptr
+    store %result_ptr, %v
+    z_br done_label
+    ```
+    （zero-width 不建槽不复制；源 `.ret`/`.ret_safe` 仍直接 terminal store 到 `result_ptr`，
+    混合返回路径互不干扰；`.ret_load` 自身的 return 终态语义不变）。
+- 于是 hidden `result` 指针对**所有 zfn**都只在终态写一次：root 写入 `task.state.done` payload 的
+  时机在最后一次挂起之后（不会被下一次 `@resume`/`@cancel` 写 `.resuming` 实参覆盖）；zcall
+  child 写入 caller 的 `.stack`/`.frame`/caller-result 位置也在终态；不再需要
+  `PlanTables.resultLocationWritesTerminal` / `BodyPipeline.publishResultWrites` /
+  `Zcu.zfn_result_writes_terminal` / `CallSite.callee_result_writes_terminal` 以及
+  `collectCallResults`/`SlotLayout.callResult` 的 terminal 特判；caller-result 委托只需回到
+  “唯一 immediate `.ret`/`.ret_safe` + 解析后类型相同”，`spawn`/`resume`/`cancel`/`zcall` 共用
+  同一套结果交付规则。
+- 分析与检测须在 `SlotLayout.init`/frame 发布前完成（当前 `resultLocationWritesTerminal` 在
+  emission 后；需前移并在 spawn expansion 的 `FrameSignature` rebuild 中保持同一结果槽决定），
+  且检测的是 `ret_ptr` 派生指针的**访问/逃逸与挂起可达性**，不能只看 write。
+
+**指针派生分析复用 `AllocStorage`：** 复用现有 `AllocStorage.Flow`/`UseRole`/派生闭包，
+而不是再造一套 taint：把指针来源泛化为两个根——`.alloc` 与 `.ret_ptr` 占位（同一个函数内可能
+有多个 `.ret_ptr`，它们都指向同一个函数结果位置，需合并为一个共享根/同一结果槽）；两者只在
+“根来源”和放置结果上不同：
+
+- `.alloc` 根：不跨挂起/不逃逸 → `.stack`（原 alloca），跨挂起/逃逸/地址观察 → `.frame`
+  `alloc` 槽；
+- `.ret_ptr` 根：不跨挂起/不逃逸 → 沿用 caller hidden `result` 位置（无槽、无 copy），
+  跨挂起/逃逸 → callee `frame.locals` 的结果位置槽（无 `.stack` 档），终态由 `.ret_load`
+  复制到 hidden `result`；`ret_load` 只是终态返回标记，其 operand 的 placeholder 使用不应被算成
+  访问或 crossing 触发。
 
 **验收（实施时）：** 增加 root `return .{ .a = 1, .b = @yield() }`（`ResumeArg` 非零宽）和 compositor
 `return .{ .a = 1, .b = zcall ... }` 的部分写用例，断言挂起前的字段在最终 done 结果中保持；
-覆盖 `ResumeArg` 零宽、Result 与 ResumeArg 大小不同、终态前无挂起、取消路径与 cancel cleanup；
-`run-tests`/`run-reject`/`run-unit`/`gates` 全绿，并同步 `z-spec`、`maintenance` 与相关桥接文档。
+覆盖 `ResumeArg` 零宽、Result 与 ResumeArg 大小不同、terminal-only `return .{}` 保持零槽零 copy、
+跨挂起结果槽与 ret_load 终态 copy、混合 `.ret`/`.ret_load` 返回、取消路径在复制前发生、逃逸/
+read-only access 强制 frame、zero-width 不建槽；`run-tests`/`run-reject`/`run-unit`/`gates` 全绿；
+同步 `FrameSlotSource`/`PlacementAudit`/placement pin/frame-bytes、`z-spec`、`maintenance` 与
+`check-param-load`/`check-placement-reach` 等相关门。
+
+**未采用/备选方向（若上述方案否决再议）：** 仅要求 root 结果写 terminal；给 root 单独设结果暂存；
+或改变 `Task.state` ABI/布局隔离 `.resuming` 与 `.done` 载荷（牵动 `TaskAbi`/`TaskSpawn`/`TaskDrive`
+与 `z-spec` §2/§4/§6.5）。
 
 ## 2. 当前水线（唯一基准）
 
