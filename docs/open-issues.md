@@ -124,7 +124,7 @@ stack 结果槽（含现有 stack 档）都会丢失早期字节，而 frame 槽
 
 普通 `.call` 与 `.z_call` 在 AIR/初始 LLVM IR 都保留结果值到目的地的 caller 侧 store；`sret`
 只改变返回值的传递方式，直写最终 place 只是 LLVM 后端在可证明安全时（内联、无别名、非 volatile、
-无部分写观察等）的少数优化，语言规范不能依赖。对 `.z_call` 还叠加密钥隐藏参数无 `sret`/`noalias`、
+无部分写观察等）的少数优化，语言规范不能依赖。对 `.z_call` 还叠加隐藏参数无 `sret`/`noalias`、
 结果指针逃逸到 callee、cancel guard 在源 store 之前等限制，因此去 direct 后的 result slot store +
 caller load（以及写到源 place 时的 load+store）是 lowering 明确的成本，不能假设 LLVM 消除。
 
