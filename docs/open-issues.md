@@ -149,6 +149,26 @@ cold/coverage/`ret`/`unreach`/`trap`；缺的正是“边上的值合并”。`v
 `value_container_frame`。这也和 source `.br`/`.z_br` 的分工对应：source `.br` 带结果
 delivery，`.z_br` 只是无值无条件跳转。
 
+**源码语义对应：** Zig 语法层 `if` / `switch` / `while` / `for` 都可以作为有结果的表达式，
+但在 AIR 层，运行时结果都归约成“merge `.block(T)` + 各路径 `.br(block_inst, value)`”：
+
+- `if`：外层结果 `.block` 包一个 `.cond_br`，两个 arm 通过 `.br(block_inst, value)` 送到
+  外层 block；
+- `switch`：外层结果 `.block` 包一个 `.switch_br`，每个 case/else arm 通过 `.br` 把值送到
+  外层 block；`.switch_br` 自身是 `noreturn`，没有值；
+- `while`/`for`：`.loop` 本身 `noreturn`，循环体尾是 `.repeat` 回边（无 operand）；
+  `break :label value` / `else` 的值仍由外层 wrapper `.block` 的 `.br(block_inst, value)` 投递；
+  因此 **loop 表达式结果也按同一套 merge block + br value 支持**，`.repeat` 不需要带 operand；
+- `cond_br`/`switch_br`/`loop`/`repeat` 都只是控制分裂/回边原语，不参与值传递，本方案不改它们；
+- 边界：Sema 对 comptime-known、零宽/单值结果或 trailing break 会裁剪掉 `.block`（直接返回值或
+  内联指令）；RL（result location）要求直接写入指针/place 时会选择各路径直接 `.store` 到目标
+  （此时控制 `.block` 可能是 void 结果），这些都不需要 block argument。
+
+**核心简化：** 对 lowering 来说这只是 **结构 AIR 到 flat CFG 的拼写映射**：
+`.block(T)` → `z_label(T)`，`.br(block_inst, value)` → `z_br(target_label, value)`；不改变 Zig 语义，
+不改 Sema 的结构化 AIR，也不让前端知道 `z_*`。目标是为 flat Emitter 的 CFG 保留边上的值投递
+能力，避免把 merge 值物化成 entry-zone/frame 槽；`cond_br`/`switch_br`/`loop`/`repeat` 保持原样。
+
 **候选方案（推荐方向，优于字面 `z_phi`）：** 采用 block-argument 形态，把值放在分支边上，
 而不是在块首列 incoming 列表：
 
