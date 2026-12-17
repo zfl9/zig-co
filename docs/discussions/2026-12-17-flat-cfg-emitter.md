@@ -120,7 +120,20 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
 | `z_label(id)` | 按 id 惰性获取/创建 LLVM basic block（`getZLabelBlock(id)`），将 IRBuilder 插入点切换到该基本块；规范要求前一条指令已终止，不生成额外控制流 |
 | `z_br(id)` | 无条件分支 `br label %ZLabel` |
 | `z_cond_br(cond, then_id, else_id)` | 条件分支 `br i1 %cond, label %then, label %else`；`likely`/`unlikely`/`unpredictable` 映射为 LLVM 分支权重/hint |
-| `z_switch_br` | 复用上游 `switch_br` 的 `buildSwitchDispatch`/`lowerSwitchDispatch` 路径：对条件、范围、权重与跳转表选择采用相同处理；各 case/else 直接指向对应 `z_label` 基本块，无内联 case body 与 case trampoline 基本块 |
+| `z_switch_br` | 复用上游 `switch_br` 的 `buildSwitchDispatch`/`lowerSwitchDispatch` 路径：对条件、范围与权重采用相同处理；各 case/else 直接指向对应 `z_label` 基本块，无内联 case body 与 case trampoline 基本块 |
+
+**`z_switch_br` 不生成 IR 级显式 `jmp_table`。** 普通函数的源码 `loop_switch_br` 在
+`airSwitchBr(..., is_dispatch_loop = true)` 下可以通过 `buildSwitchDispatch` 构造一个常量
+`blockaddress` 数组加 `indirectbr` 的手工 dense jump table，用于改善 labeled switch 的
+computed-goto 机器码形态。`airZSwitchBr` 则固定调用
+`buildSwitchDispatch(..., is_dispatch_loop = false)`：在 flat zfn 中不生成 IR 级
+`blockaddress`/`indirectbr`，而是发出标准的 LLVM `switch`/range 条件链，并把稠密 switch 是否
+下沉为机器跳转表留给 LLVM 后端代码生成（机器级 jump table 不引入 IR 级 `blockaddress`，也不影响
+LLVM 内联决策）。这是有意的设计约束，不是遗漏的优化：函数 IR 中的 `blockaddress`/`indirectbr`
+会触发 LLVM 的不内联限制（与 `-ffuzz` 覆盖点 pc 表的 `blockaddress` 同理），而 lowering 后
+zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr`，由
+`work/gates/check-dispatch-shape.py` 钉住。后续若优化 loop-switch 重派发，也不得在基准路径
+重新引入 IR 级 `blockaddress`/`indirectbr`；是否受益须按内联损失与机器码形态另行测量。
 
 因此最终 LLVM IR 是原生 basic block 与 `br`/`brCond`/`switch` 等标准终结指令，LLVM 优化器看到
 的不是专门的 z 控制流语义。该映射并非完全无附加标记：后端会在标签基本块入口实现两项由 lowering
