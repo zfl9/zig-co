@@ -568,6 +568,33 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
   新增 spill/phi 门同步，`value-container-*` 门退役；所有新增/变化的 pin 与 `docs/` 活文档同批
   更新，最后在本文件移除该条目。
 
+### frame.locals 最终四类 slot source（参考基线；多数已实现）
+
+**优先级：参考条目（无新增正确性缺口；多数机制已存在，少数依赖前面的待实施项）。**
+
+最终 `frame.locals` 的 slot source 只有四类：
+
+1. **`alloc`**：`AllocStorage` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
+2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。
+3. **`call_result`**：当前仍有 `direct`/`stack`/`frame`；按首条移除 direct 后只剩 `stack`/`frame`，判据是任一 reader crossing。无 crossing 用 entry-zone `.stack` 槽，任一 crossing 用 `.frame` 槽。callee 写结果槽，caller 所有 reader 都从槽读回并按 `SlotLoads` 分组；无 reader 的站点仍必须分配 `.stack` 槽并传合法对齐的结果指针（ABI 契约），只是不装 load。当前每站点独立槽；跨站点 `.stack` 共享 union 仍是首条里的候选优化。
+4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见下一条 `resume value 保持独立放置`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveYieldReads`/`serveDirectYieldReads`/`serveGroupedYieldReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不 materialize，但当前仍会发 dead state/payload 指针材料，清理项见下一条。
+
+**边界与现状：**
+
+- `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
+- `loop_switch_stack` 是 entry-zone stack，不在帧里；其在块参数 head 参数化落地后删除，见块参数条目的第二消费者。
+- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；当前 `call_result` 仍含 `direct`，待首条实施后删除。
+- `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
+- `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
+
+**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的槽内 load 分组（仅 direct 删除是后续事项）。
+
+**优化候选（不改变四类 source）：**
+
+- 无 reader 的有运行期位 yield 跳过 state/payload 指针材料：已记入下一条 resume value 条目。
+- `call_result` 的 `.stack` 跨站点共享一个 entry-zone alloca：已记入首条 direct 删除条目，需不重叠证明。
+- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
+
 ### resume value 保持独立放置：无 reader / 全非 crossing / 任一 crossing 三档（设计固化＋死材料清理）
 
 **优先级：低（当前三档语义已基本成立；无 reader 会发无用 payload/state 指针材料；防止后续
