@@ -51,6 +51,15 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
    路径、源 AIR 的 store/ret/br，以及 reader 的 load 插入；`collectCallResults` 只登记需要槽的
    站点，不再选择 direct target。采用两档而不是“始终 stack + done 路 load + 通用 spill”，是为了
    避免跨挂起结果多一层立即 load + spill def 点 store：跨挂起结果继续由 callee 直接写 frame 槽。
+   **选档判据唯一：** 有运行期位的结果由 `SlotLayout.Placement.callResult` 调用
+   `zInstResultStaysInSegment`，对 `EmissionOrder.users` 中每个 laid-down reader（跳过 self 与
+   debug records）问 `SuspensionGraph.liveAcrossSuspend`；任一 reader 与结果产生段之间存在
+   挂起点（含回边，`unknown` 保守算 crossing）即 `.frame`，否则 `.stack`；与读者数量、投递形状、
+   结果大小无关，零宽结果走 value 路径。**load 安装不改引擎：** 仍由 `serveCallResultReads`
+   调 `SlotLoads.groupReaders` + `installGroupedLoads`，按 `groupByBody`、循环 preheader、branch、
+   delivery point 等通用证明决定锚点，不强制在 cancel guard 后的 done 路开头立即 load；去 direct
+   后删除 loop-switch 专用的 `loop_switch_delivery`/`groupByBody(delivered_by)` 分支，stack/frame
+   统一走同一引擎（共享 stack union 时仅需把每站点 slot 指针 bitcast 到自身结果类型再交给引擎）。
 2. **删除 call-result 的 direct 投递。** `call_result_target`、`store_filled`（含 dispatch 那半）、
    `loop_switch_delivery`、`Delivery.zig` 的 store-destination 准入与回放、`targetAcceptsCalleeResult`／
    `storeAcceptsCalleeResult`／`loopSwitchAcceptsCalleeResult`，以及 emitter 的 direct 目标分支。
