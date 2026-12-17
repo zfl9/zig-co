@@ -252,6 +252,16 @@ AIR 索引的相位），而在 `AllocStorage` 里选择逻辑锚点：对每个
 `var x = zcall f(); _ = zcall g(); return x;`、`return &x`、`&x` 逃逸进调用等必须仍为 frame；
 并同步 placement gate/pin、frame-bytes 读数与 `docs/maintenance.md`。
 
+**与 AstGen 重排方案的取舍（未采用无条件重排）：** 另一个想法是在 AstGen 先求值 RHS、再发
+`.alloc x`、再 `.store x, value`，让lowering 自动看到 alloc 不跨挂起。但无条件重排会破坏 pointer
+RL：`var x: T = .{...}` / 匿名 init / 控制流 provider 当前依赖先有 alloc 才能把 `&x` 作为 `.ptr`
+RL 传入并逐字段直写（部分写、volatile/packed、零临时语义都在文档中钉住）；先求值 RHS 就没有目标
+槽，只能造临时值再 store，改变语义/性能。若要做，必须先让 `AstRlAnnotate` 对 varDecl 返回并记录
+“init 是否消费 pointer RL”，消费时保留现有 alloc-first 路径，不消费时才 value-first + alloc +
+store（typed/inferred alloc、comptime var、`dbg_var_ptr` 顺序与 Sema 推断 alloc 解析都要同步）；
+这仍然是跨全 Zig 前端的上游行为改动，port/回归面大。相对而言 lowering 内的 `AllocStorage`
+逻辑锚点只影响 zfn 放置、不改 AIR 顺序与 RL，优先推荐。
+
 ### 为扁平 zfn CFG 增加块参数：`z_label(T)` + `z_br(label, value)`（待讨论设计）
 
 **优先级：待讨论（架构补全与槽缩减；未改代码）。与上一节移除 call-result direct delivery 的方案相关，但不强绑同批。**
