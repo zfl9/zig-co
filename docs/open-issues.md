@@ -568,6 +568,62 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
   新增 spill/phi 门同步，`value-container-*` 门退役；所有新增/变化的 pin 与 `docs/` 活文档同批
   更新，最后在本文件移除该条目。
 
+### resume value 保持独立放置：无 reader / 全非 crossing / 任一 crossing 三档（设计固化＋死材料清理）
+
+**优先级：低（当前三档语义已基本成立；无 reader 会发无用 payload/state 指针材料；防止后续
+误并入 register_value）。**
+
+**结论：** `resume_value` 保持为独立的放置路径与 `FrameSlotSource.resume_value`（仅 frame 档
+占槽），不并入通用 `register_value` spill；两者只共享 `SlotLoads` 的分组/合并/preheader/
+branch/delivery 引擎与 `FrameLayout` 的槽分配机械。理由是 `@yield` 结果不是 caller 侧 SSA def：
+其存储来自 task `.resuming` payload，无 crossing 时应把 load 推迟到 reader 分组处，无 reader 时
+完全不 materialize；通用 register-value 的“continuation 处先 materialize load 成 def，再按
+crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这两档的惰性收益。
+
+**三档模型（按 emitted reader）：**
+
+1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不应发只为
+   materialize 服务的 state/payload 指针材料。当前 `serveYieldReads` 在 `yield_direct` 非空时
+   会先发 `payloadStatePointer` 与每 yield 的 `emitResumingPayloadPtr`，再在
+   `serveDirectYieldReads` 发现 0 reader 返回；这些死指针在 Debug 下存在（无内存读/语义影响，
+   Release 可 DCE）。清理方向：先确认有 emitted reader 再发对应材料，全部无 reader 时连 state
+   access 都不发。
+2. **有 reader 且全部非 crossing**：`.direct`；不在 continuation 发 load。每个
+   `SlotLoads.groupReaders` 组从 `.resuming` payload 发自己的 load（现有 `serveDirectYieldReads`
+   → `groupReaders`/`installGroupedLoads`），循环/分支/preheader 共享规则不变。
+3. **任一 reader crossing**：分配 `frame.locals` 槽（`FrameSlotSource.resume_value`）；
+   continuation 立即 `%v = load %task.payload; store %frame.locals[i], %v`（同 register-value
+   def-store：不能推迟到下一 segment，每次 drive 重新进入函数，SSA/寄存器 ref 不跨 drive 存活）。
+   然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
+   （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
+   `serveGroupedYieldReads` 分 `yield_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
+   `slot_readers`（分组 slot load），`emitYieldResumeSave` 发 `%v` 与 store。
+
+同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`
+查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；
+`resume-value-load` 日志与 `resume-value-placement` 的 `direct`/`frame` 计数继续分别记录读者 load
+数与放置，frame 槽计入 `locals-placement`。
+
+**不做：** 不把 yield 并入 `SpillAnalysis` 的 `register_value`；不把 `.z_yield` 塞进
+`isRegisterValue`；不在无 reader/全非 crossing 时提前 load；不改 `zcall_result`（其跨函数结果槽
+与 `resume_value` 是不同来源，仅共享 `SlotLoads` 分组）。
+
+**验收：**
+
+- 新增/补充无 reader 的有运行期位 `_ = @yield()` 用例：`resume-value-placement` 记 `direct`、无
+  `resume-value-load` 行、IR 无 payload load/state-payload 指针材料（或至少无 load/store）、无帧
+  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `zero_width_yields`，无任何 payload
+  材料。
+- 全非 crossing 多组（分支/循环/preheader）用例保持每组 load 从 payload、continuation 无提前
+  load；`resume-value-load` 的 `direct` pin 不变。
+- crossing 用例保持 continuation `%v` + frame store；同段 reader 直接引用 `%v`，仅 crossing 组
+  发 frame slot load；`resume-value-placement` `frame` 计数、`FrameSlotSource.resume_value`、
+  `locals-placement`、`frame-bytes`、`placement-reach`/`resume-value-load` 门与 pin 同步；现有
+  `tests/zfn-resume-value-load-*`、`tests/resume-value-placement.zig` 保持覆盖。
+- 文档同步：`docs/maintenance.md`（`serveYieldReads` 三档、无 reader 规则）、`docs/glossary.md`
+  （resume value 行）、`docs/discussions/2026-11-04-placement-family.md` 与结果位置讨论档；全量
+  `run-tests`/`run-reject`/`run-unit`/`gates` 绿，移除本条目时写明实现位置与读数。
+
 ### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
 
 **优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
