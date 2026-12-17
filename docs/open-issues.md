@@ -7,7 +7,56 @@
 
 ## 1. 当前 open 条目
 
-### 移除 zcall call-result direct delivery，统一走 caller-side slot（已裁定方案，待实施）
+> **落地顺序：** 条目按推荐顺序排列：文档修正与低风险小清理 → direct 删除（前置契约、主项、
+> cancel guard、共享优化、Release 验证）→ 块参数（设计、fallthrough、基础、stack params、
+> loop-switch head）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
+
+### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
+
+**优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
+
+**当前状态：** `docs/z-spec.md` §6.4 的结果位置段落仍写“把源写下的纯投影、单写单元的 `load` 与
+`runtime_nav_ptr` 在续点之后重发”，并保留“到底部是 `load` 的 place 只在可证明不变时重发”的详细
+判据；但 `Delivery.compileDeliveryPlace` 现在拒绝所有以 `load` 为底的 place，
+`docs/maintenance.md` 的 place 代数与 `docs/glossary.md` 的“结果位置”行已经写成拒绝，
+`docs/perf-baseline.md` §2.35 也记录 `delivery_cell` 已退役。`docs/discussions/2026-11-23-z-lowering-architecture.md:293`
+仍把“底部是 load 的单写单元”列为现行分支。
+
+**机理：** `delivery_cell`/`singleWrittenCell`/`PromotionReason.delivery_cell`/`DeliveryStep.load` 的
+删除只同步了部分活文档；规范里保留的旧判据仍声称 `load` 可重放，而实际 lowering 会在
+`compileDeliveryPlace` 处 fail-closed 退回 caller-side slot。`docs/z-spec.md` 是本仓语义优先级最高的
+文档，规范与代码相反会让下一位实现者按规范恢复已退役的机制，或写出错误的 placement 预期。
+
+**候选修法与验收：** 将 `z-spec.md` §6.4 的第四种取得方式改为“只重放纯投影与 `runtime_nav_ptr`；`load`
+是值不是 place，底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律退回 caller-side
+slot”，同时更新讨论档中的现行分支列表；`perf-baseline.md` 的历史行按测量水线保留，不改写旧读数。
+改后跑 `spec-refs`／`source-doc-refs`（及 docs 相关门）并 grep 确认活文档不再有“单写单元”重放
+承诺；若决定恢复该机制，应另立条目并按新的单写证明与帧成本重新裁定，不在本条里默默恢复。
+
+### resume value 无 reader 的 state/payload 指针材料清理
+
+**优先级：低（小改动；独立于 direct 删除，设计与三档模型见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`）。**
+
+当前 `serveYieldReads` 在 `yield_direct` 非空时会先发 `payloadStatePointer` 与每 yield 的
+`emitResumingPayloadPtr`，再在 `serveDirectYieldReads` 发现 0 reader 返回；无 reader 的有
+运行期位 `_ = @yield()` 会留下死的 state/payload 指针材料（无 value load/store/帧槽，Debug
+下存在，Release 可 DCE）。清理：先确认有 emitted reader 再发对应材料，全部无 reader 时连
+state access 都不发；保持无 reader 不下发 `load %task.payload`、无 store/load/改写、无帧槽；
+`ResumeArg = void` 仍走 `zero_width_yields` 无 payload 材料。验收见
+`参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`（含 `_ = @yield()` 用例、IR 无 payload load/指针材料、
+`resume-value-placement` 记 `direct` 且无 `resume-value-load` 行）。
+
+### zcall 结果终态写入契约与 stack 槽前置检查
+
+**优先级：高（direct 删除主项的前置正确性检查）。**
+
+`zcall` 的 `.stack` 结果槽（包括现有 stack 档）依赖“结果指针只在 callee 终态写入”的契约：
+callee 的 lowering 只按自身 UserRet 是否有运行期位决定执行结果 store；若复合返回的 `ret_ptr`
+字段写入可能在挂起前发生，任何 entry-zone stack 结果槽都会丢失早期字节，而 frame 槽可保留。
+实现 direct 删除前先把这条契约钉成检查/测试（或明确禁止该形状），并保留无 reader 站点也必须
+有合法对齐 `.stack` 结果指针的 ABI 约束。
+
+### 移除 zcall call-result direct delivery，统一走 caller-side slot（主项；已裁定）
 
 **优先级：高（用户已裁定：采用 `.stack`／`.frame` 两档，删除 direct；未改代码）。**
 
@@ -69,24 +118,6 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
    `storeAcceptsCalleeResult`／`loopSwitchAcceptsCalleeResult`，以及 emitter 的 direct 目标分支。
    loop-switch 自己的 entry-zone 操作数槽保留，因为它承载 `continue :sw` 跨回边的操作数，与
    call-result direct 是两个机制；后续 loop-switch head 参数化再单独消除它。
-3. **`.stack` 档的 entry-zone 共享 union 优化（用户要求纳入考虑）。** 同一函数的全部 `.stack`
-   档 call-result 可以共享一个 entry-zone alloca（逻辑 union），按所有这类结果类型的最大
-   `abiSize` 与最大 `abiAlignment` 取大小/对齐，每个 zcall 站点在把结果指针交给 callee 或读回时
-   按自身结果类型取地址/bitcast。零宽结果不参与；`.frame` 档仍占各自 frame locals 槽。
-   - **重叠前提：** `.stack` 档由 `zInstResultStaysInSegment` 保证每个读者都在产生结果的同一
-     segment 内，没有挂起边；若某结果在另一 zcall 写入共享槽之后仍被读，它就会跨挂起而落入
-     `.frame`。嵌套 zcall 参数中内层结果在外层 callee 终态写之前已作为外层实参读入/拷贝进子帧，
-     互斥分支与循环每次执行也都在下一次写入前完成读回；实现仍应以 `SuspensionGraph`/发射序证明
-     活跃区间不重叠（或对无法证明的站点回退独立槽/ frame），并用门与测试钉住。
-   - **对齐与类型：** 共享 alloca 对齐取最大站点结果的 `abiAlignment`，大小取最大 `abiSize`；
-     每站点指针 cast/bitcast 必须使该站点 load/store 的对齐承诺不超过底层 alloca，且不能小于该
-     结果类型所需对齐；不能简单用 align 1 的字节数组充数。不同站点是非重叠编译器临时槽，类型
-     punning 不暴露给源码，也不与 `StackParams`/loop-switch/value-container 槽混合共享。
-   - **收益边界：** 共享只减少 entry-zone alloca 数量、栈帧字节与对齐 padding；每个站点的
-     callee store 与读者 load 仍然存在，**不减少动态 store/load**。避免通用 spill 额外 store/load
-     的是选择 `stack`/`frame` 两档本身。放置报告 `call_result_stack` 的站点数与共享槽字节/alloca
-     计数需要区分，相关 placement 门、pin、审计与文档同批更新。
-
 **不采用的候选：始终 stack 槽 + done 路立即 load + 通用 register-value spill。**
 
 曾评估不再分 `stack` / `frame` 两档：每个有运行期位的 `zcall` 站点总是建 entry-zone stack
@@ -115,10 +146,7 @@ store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 s
 平面 CFG 中把 done 路 `load` 作为一个新值定义纳入发射序/支配/用户索引/spill/load-sharing，不能让
 它停留在原 `z_call` 结果位置，实现面并不比保留 `stack`/`frame` 两档小。
 
-**已裁定：** 采用 `stack`/`frame` 两档，不采用始终 stack + 通用 spill。无论哪条路线都依赖结果
-指针只在终态写入的契约；若 callee 的复合 `ret_ptr` 字段写入可能在挂起前发生，任何 entry-zone
-stack 结果槽（含现有 stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成
-检查/测试或明确禁止形状。
+**已裁定：** 采用 `stack`/`frame` 两档，不采用始终 stack + 通用 spill。结果指针终态写入契约的前置检查单列，见 `zcall 结果终态写入契约与 stack 槽前置检查`。
 
 **用户性能约定：大 `UserRet` 建议显式 out 指针参数（已写入 `z-spec` §5.2）。**
 
@@ -182,6 +210,8 @@ out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error �
 
 **风险与必须明确拍板的点：**
 
+- cancel guard 省略判据重做单列，见 `去 direct 后 cancel guard 省略判据重做`。
+- 性能回退风险与 ReleaseFast/ReleaseSmall 验证单列，见 `zcall slot 化后的 ReleaseFast／ReleaseSmall 聚合返回性能验证`。
 - **取消路径的可观察行为改变（用户已裁定统一口径）。** 采用纯 slot 后，callee 只写编译器
   结果临时槽；调用点之后的源 `store`/`ret`/`br` 都在 cancel guard 的正常继续路上，取消时被切断。
   因此取消时的 cleanup body 永远观察到源码调用前最后一次写入，不会被任何 callee 结果污染，也
@@ -192,16 +222,6 @@ out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error �
   `tests/zcall-store-delivery-param-target.zig`、`tests/zcall-store-delivery-threadlocal-target.zig`
   与 `tests/cancel-cleanup-reads-result-location.zig` 等现有 direct 期望，删除“形状决定 cleanup
   可见值”的旧断言；此裁定覆盖全部站点，不再保留 direct 特例。
-- **cancel guard 省略判据要重做。** `PlanTables.callTailShape` 与 `collectCallTails` 目前通过
-  `call_result_target`（`.result`／`.store`）与 `store_filled` 判断纯尾站点；去掉 direct 后，纯尾站点
-  的 continuation 会变成 slot load + 源 ret/store/br。可以另立“只读 slot 后纯返回”的判据，或先保守
-  保留 guard，再按取消语义决定；需同步 `zcall-tail-cancel`／`zcall-inline` 等门与语料，不应假设 guard
-  数不变。
-- **性能回退风险。** direct 被去掉后，out-of-line callee 的大聚合返回、尾 `return zcall`、value
-  container 投递与 loop-switch dispatch 都会多出 store/load 或一份拷贝；Debug 也会有可观察的额外
-  指令与栈字节。需要在 `-OReleaseFast`／`-OReleaseSmall` 上补一个“大聚合结果返回/写入”定向用例，
-  对比 IR 指令、结果字节拷贝数和 `run-coroutine-cost.sh bench-resume` 等读数；标量结果预期影响小，
-  但不能只凭直觉。
 - **placement/log schema 变化。** 去掉 direct 后 `call-result-placement` 的 `direct` 计数会恒为 0
   （或需要决定是否退役该字段），`store_filled` 相关 gate 与 `check-placement-reach.py` 的 pin 都要
   改；`check-log-schema`、`PlacementAudit`、`docs/maintenance.md`、`docs/discussions/**`、
@@ -209,6 +229,8 @@ out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error �
 - **与后续 loop-switch 候选优化的关系。** `loop-switch re-dispatch` 候选里的 `store_filled` 分支承诺
   依赖当前 direct dispatch 形状；若先做本删除，`switch_dispatch` 会恢复 store，后续候选需要按新形状
   重新评估（或只做 direct re-dispatch 的编译器自有槽版本）。
+
+**随本项关闭的 direct 专用条目：** “Delivery 的 place 步骤缺少 `ptr_elem_ptr` 等纯指针投影”、“推断错误集 zcall 结果无法进入 direct target”、“Delivery 隐藏 `.arg` 根不区分 `params` 角色”只服务 direct／Delivery store-destination 准入；随 direct 删除一并关闭删除，不单独实施。
 
 **候选验收（实施时）：**
 
@@ -220,60 +242,144 @@ out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error �
   `under-aligned-pointer`／`vector-elem`）转成 stack/frame 计数并更新 placement pin；
   `switch-continue-call-result-operand` 的 dispatch 恢复 store 路径
   （`switch-continue-call-result-operand-outside-loop` 仍为回退行为）；取消相关断言按裁定的新语义更新。
-- loop-switch 第二消费者（独立步骤）：head `z_label(T)` 接受初入/`switch_dispatch` 的 `z_br`
-  值，初入边显式带值；`loop_switch_stack` 与 head/dispatch store/load 删除，零宽/折叠路径不变，
-  source `operand_alloc` 保留；相关 placement 事件/门/语料同步。
 - 全量校验：`run-tests`、`run-reject`、`run-unit`、`gates` 全绿；`placement-reach` 与
   `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
   `docs/`；更新本条目移除该 open item 并写下最终判词。
 
-### AllocStorage：以首次初始化写作为本地存储生命周期锚点（候选优化）
+### 去 direct 后 cancel guard 省略判据重做
 
-**现状：** `var x: T = zcall f();` 的源 AIR 顺序是 `%x = .alloc`、`.z_call`、`.store %x, %result`。
-`AllocStorage.Flow` 以 `.alloc` 的定义点作为存储建立点，对 `.store`/后续使用问
-`liveAcrossSuspend`；`.z_call` 位于 `.alloc` 与 `.store` 之间，于是判 `.crosses_suspend` 并提升进
-`frame.locals`。但 `%x` 在 store 之前未初始化、没有任何可观察的读写或地址逃逸；只要初始化 store
-及其后的全部使用都在同一 done segment（无后续挂起、无逃逸），entry-zone stack alloca 每次 drive
-重新建立即可，不需要跨 drive 保留，提升到 frame 浪费帧槽。
+**优先级：高（与 direct 删除同步或紧随；不得假设 guard 数不变）。**
 
-**候选方案：** 不物理移动 `.alloc` 指令（会牵动 body member 顺序、EmissionOrder/UsersIndex 与
-AIR 索引的相位），而在 `AllocStorage` 里选择逻辑锚点：对每个 `.alloc`，若它在首个 laid-down
-初始化写之前没有任何 access/observe/escape/派生使用（debug records 等 silent 记录可忽略），且该
-首个使用是直接写该 alloc 的初始化 `.store`/`.store_safe`（如 `var x = zcall f()` 的
-`.bin_op.lhs == alloc` 的 store），则把该 store 作为 `liveAcrossSuspend` 的比较锚点，再正常走原有
-派生/使用角色分类：所有后续使用同段且不逃逸 → `.stack`，任一使用跨后续挂起或逃逸（地址取出、
-普通调用实参、return、asm/atomic、后续 zcall 等）→ `.frame`。
+**cancel guard 省略判据要重做。** `PlanTables.callTailShape` 与 `collectCallTails` 目前通过
+`call_result_target`（`.result`／`.store`）与 `store_filled` 判断纯尾站点；去掉 direct 后，纯尾站点
+的 continuation 会变成 slot load + 源 ret/store/br。可以另立“只读 slot 后纯返回”的判据，或先保守
+保留 guard，再按取消语义决定；需同步 `zcall-tail-cancel`／`zcall-inline` 等门与语料，不应假设 guard
+数不变。
 
-**注意：** “`.alloc` 紧邻在 `.z_call` 前且中间无 AIR”既非充分也非必要：参数求值 AIR、debug 记录
-可位于两者之间；但若 store 之前存在写/读/派生/逃逸，或首个 store 不支配其他使用（分支/多初始化
-路径），则不能只换锚点，应保守留 `.frame`。还必须验证取消路径 cleanup 不会读到这个尚未初始化的
-变量（词法上通常不可能；若存在跨 cleanup 的读，按原有使用分类会因 cancel edge/挂起跨段进 frame）。
-该优化实现前需补正反例：`var x = zcall f(); return x;` 期待 `alloc-placement` stack；
-`var x = zcall f(); _ = zcall g(); return x;`、`return &x`、`&x` 逃逸进调用等必须仍为 frame；
-并同步 placement gate/pin、frame-bytes 读数与 `docs/maintenance.md`。
+### zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）
 
-**与 AstGen 重排方案的取舍（未采用无条件重排）：** 另一个想法是在 AstGen 先求值 RHS、再发
-`.alloc x`、再 `.store x, value`，让lowering 自动看到 alloc 不跨挂起。但无条件重排会破坏 pointer
-RL：`var x: T = .{...}` / 匿名 init / 控制流 provider 当前依赖先有 alloc 才能把 `&x` 作为 `.ptr`
-RL 传入并逐字段直写（部分写、volatile/packed、零临时语义都在文档中钉住）；先求值 RHS 就没有目标
-槽，只能造临时值再 store，改变语义/性能。若要做，必须先让 `AstRlAnnotate` 对 varDecl 返回并记录
-“init 是否消费 pointer RL”，消费时保留现有 alloc-first 路径，不消费时才 value-first + alloc +
-store（typed/inferred alloc、comptime var、`dbg_var_ptr` 顺序与 Sema 推断 alloc 解析都要同步）。
-这个通用判据成立是因为：init 不消费 pointer RL 时 `alloc` 的唯一初始用途是外层初始化 store，
-alloc 本身无运行期副作用，先求值 init 值、再 alloc/store 与现有顺序语义等价；不必只特判
-`.call`/`.z_call`（它们只是最常见的非消费子集，特判会漏掉 `@as`/包装/控制流 value provider）。
-但 value-first 路径必须用值语义的 result info（typed 显式类型 coercion；inferred 走
-`alloc_inferred`+`store_to_inferred_ptr` 并验证 Sema 推断解析）而不是简单 `.none`，否则字面量/匿名
-类型推断与 coercion 行为可能变化。这仍然是跨全 Zig 前端的上游行为改动，port/回归面大。相对而言
-lowering 内的 `AllocStorage` 逻辑锚点只影响 zfn 放置、不改 AIR 顺序与 RL，优先推荐。
-若比较“事后重排已生成的 ZIR/AIR 指令”则更棘手：ZIR/AIR 的 `Inst.Ref`/索引编码进指令与
-`extra`、body slice、call/zcall 参数表、debug records 及各相位表，交换/插入指令要重映射所有引用并
-重建支配/发射序，且 `z_lowering` 的快照—追加边界不允许改写旧索引；在 AstGen 源头决定“先发谁”
-只是改变新指令的追加顺序，不需要任何 remap；或连顺序都不动、在 lowering 里换逻辑锚点。
+**优先级：中（direct 删除基线稳定后独立实施）。**
 
-### 为扁平 zfn CFG 增加块参数：`z_label(T)` + `z_br(label, value)`（待讨论设计）
+**`.stack` 档的 entry-zone 共享 union 优化（用户要求纳入考虑）。** 同一函数的全部 `.stack`
+档 call-result 可以共享一个 entry-zone alloca（逻辑 union），按所有这类结果类型的最大
+`abiSize` 与最大 `abiAlignment` 取大小/对齐，每个 zcall 站点在把结果指针交给 callee 或读回时
+按自身结果类型取地址/bitcast。零宽结果不参与；`.frame` 档仍占各自 frame locals 槽。
+- **重叠前提：** `.stack` 档由 `zInstResultStaysInSegment` 保证每个读者都在产生结果的同一
+  segment 内，没有挂起边；若某结果在另一 zcall 写入共享槽之后仍被读，它就会跨挂起而落入
+  `.frame`。嵌套 zcall 参数中内层结果在外层 callee 终态写之前已作为外层实参读入/拷贝进子帧，
+  互斥分支与循环每次执行也都在下一次写入前完成读回；实现仍应以 `SuspensionGraph`/发射序证明
+  活跃区间不重叠（或对无法证明的站点回退独立槽/ frame），并用门与测试钉住。
+- **对齐与类型：** 共享 alloca 对齐取最大站点结果的 `abiAlignment`，大小取最大 `abiSize`；
+  每站点指针 cast/bitcast 必须使该站点 load/store 的对齐承诺不超过底层 alloca，且不能小于该
+  结果类型所需对齐；不能简单用 align 1 的字节数组充数。不同站点是非重叠编译器临时槽，类型
+  punning 不暴露给源码，也不与 `StackParams`/loop-switch/value-container 槽混合共享。
+- **收益边界：** 共享只减少 entry-zone alloca 数量、栈帧字节与对齐 padding；每个站点的
+  callee store 与读者 load 仍然存在，**不减少动态 store/load**。避免通用 spill 额外 store/load
+  的是选择 `stack`/`frame` 两档本身。放置报告 `call_result_stack` 的站点数与共享槽字节/alloca
+  计数需要区分，相关 placement 门、pin、审计与文档同批更新。
 
-**优先级：待讨论（架构补全与槽缩减；未改代码）。与上一节移除 call-result direct delivery 的方案相关，但不强绑同批。**
+### zcall slot 化后的 ReleaseFast／ReleaseSmall 聚合返回性能验证
+
+**优先级：中（direct 删除落地时或紧随的验收项）。**
+
+**性能回退风险。** direct 被去掉后，out-of-line callee 的大聚合返回、尾 `return zcall`、value
+container 投递与 loop-switch dispatch 都会多出 store/load 或一份拷贝；Debug 也会有可观察的额外
+指令与栈字节。需要在 `-OReleaseFast`／`-OReleaseSmall` 上补一个“大聚合结果返回/写入”定向用例，
+对比 IR 指令、结果字节拷贝数和 `run-coroutine-cost.sh bench-resume` 等读数；标量结果预期影响小，
+但不能只凭直觉。
+
+### 扁平 zfn CFG 块参数：设计定稿与边界确认（待讨论）
+
+**优先级：高（块参数实现前必须拍板的设计前置）。**
+
+实现前需拍板/确认：
+
+- `z_label(T)` 本身定义结果值 ref，还是保留纯 label + 独立 `z_block_arg(T)`；两种都必须让结果
+  为普通值 ref，不建容器槽；
+- LLVM 后端 `WipPhi` 延迟 finish、incoming 预留与块入口 marker 顺序；
+- `z_label(T)`/`z_br` 值的分类（`TagSets`/`isRegisterValue`/`SpillAnalysis`/`PlacementAudit`）、
+  by-ref 聚合 phi、零宽/void label；
+- fallthrough 显式终结符契约与 `hasZLabelFollower` 边界（独立项）；
+- 范围边界：不做通用多参数分支、`repeat` 带参、源 `.loop`/`.repeat` loop header 参数、
+  loop-carried SSA、`alloc` 升格块参数；`value_container` 整体退役；stack params merge 与
+  loop-switch head 为两个独立消费者。
+
+**关联评估：zfn 的 AIR liveness / verify 当前为何关闭**
+
+- 上游 0.15.2 codegen 没有通用 `Air.validate`/AIR verifier 调用；`runCodegenInner` 只在有
+  liveness 且 runtime safety 时跑 `Air.Liveness.Verify`（检查 liveness 自身），fork 的 AIR 结构
+  自检已经在 lowering 内由 `PlanSession.checkPlan`、`AirChecks.checkLowered`、`EmittedBody.check`
+  等执行；因此“AIR verify”若指 liveness verifier，它与 liveness 同开关；若指结构自检，zfn 已经
+  在 lowering 内跑。
+- `codegen.wantsLiveness` 的 `.stage2_llvm => !air.hasZTag()`：lowered zfn 一定带 inserted
+  `z_*` tag，所以 `liveness = null`，LLVM 后端走 deliveness（`fgIsUnused` 永假、
+  `canElideLoad` 永假，全量发射，交给 LLVM DCE/GVN 清理）。这是性能取舍，不是正确性依赖；代价是
+  Debug 下未用的纯指令和可消除的 by-ref load 会多发射。
+- 关闭原因**不是 fallthrough 本身**，而是 `Air.Liveness` 与 `Air/Liveness.Verify` 只建模上游
+  结构化 CFG：`br.block_inst`、`block_scopes`、`block`/`loop` 嵌套 body、`cond_br`/`switch_br`/
+  `try` 的内联 arm body 与 `repeat`/`loop_switch_br` 的递归；所有 z tag 在两个 switch 里统一
+  `unreachable`（故意的 fail-loud）。flat zfn 是单层 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
+  的 label CFG，没有 block scope，所以现有算法不能直接跑。
+- **不做：** 不为 flat zfn 恢复 `Air.Liveness` / `Air.Liveness.Verify`。这是 flat CFG AIR 的设计取舍，不是后续待办（现行判词见 `z-spec.md` §5.6）：zfn 保持 deliveness，全量发射交给 LLVM DCE/GVN；`Air/Liveness` 继续只建模上游结构化 CFG，全部 z tag 保持故意的 fail-loud。即使块参数引入 `z_label(T)`/`z_br(label, value)` 与 label 值/phi，也不推导按 label 的数据流分析；新增 AIR tag 或发射点时按 deliveness 清单逐个复核未使用时的安全性。
+
+### 消除 Emitter 隐式 fallthrough，显式终结符契约
+
+**优先级：中（基础块参数前置准备，可独立验证）。**
+
+**附属事项：消除 Emitter 隐式 fallthrough，强化 flat CFG 契约与后端断言**
+
+当前 `Emitter.emitLabel` 只追加 `z_label`，不要求前一条指令是 terminator；codegen 的 `airZLabel`
+用 `if (!currentBlockTerminated()) { incoming += 1; br(bb); }` 隐式补一条边。现有会在无
+terminator 时直接落进下一条 `z_label` 的位置：
+
+- `emitBody(body_id != 0)` 的子体入口 label：`.block`／`.loop`／`.dbg_inline_block` 由 parent 直线
+  落入子体（cond_br arms、switch cases、try/cleanup body 入口本身由前置 terminator 保护）；
+- `emitSwitch` 的 loop-switch `head_label`：初始 head store（或零宽无 store 路径）后直接落进
+  head label，首次进入循环是 fallthrough；
+- `emitChildCall` 的 `continuation_label`（无 stack params）：setup 序列末尾无 terminator，
+  fallthrough 进 continuation；
+- `emitChildCall` 的 `merge_label`（有 stack params）：resume 路径的 `null_store` 无 terminator，
+  fallthrough 进 merge label（`params_slot_alloc` 改为带值 `z_br` 后自然消失）；
+- `emitTryArm` 的 `emitLabel(try_join)` 紧跟 `emitLabel(cont)`：两个相邻 label，`try_join` 空块
+  fallthrough 进 `cont`；
+- `emitExitTail` 的 `done_label`：主 body 跑出末尾时 fallthrough 进 done（`emitBody(0)` 无 join，
+  不追加 `z_br`；注释明确保留此形状）。
+
+其余 `emitLabel` 点（guard label 前 `z_cond_br`、yield continuation 前 `z_br yield_label`、
+`flushYieldEdges` 各 edge 前 `ret`/`z_br`、容器 join 前子体末尾 `z_br(join)` 等）已有显式
+terminator。
+
+处理方式：
+
+- Emitter 保证**每个 `z_label` 之前必须是显式 terminator**，且不允许相邻 `z_label`；对 void
+  label 的 fallthrough 点显式补对应 `z_br(label)`（等价于 `airZLabel` 现在隐式补的边）；对带参
+  `z_label(T)` 只能由显式 `z_br(label, value)` 到达，缺参/缺边直接内部断言失败；
+- `airZLabel` 的隐式补边改为断言：进入 `z_label` 时当前 LLVM block 必须已 terminated，不再
+  修改 `incoming`、不再自动发 `br`；
+- `EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支退役/改为拒绝：发射后的每个 block
+  必须以 terminator 结束；`SuspensionGraph`/`EmissionOrder` 中描述 source body 末尾 fall-off
+  到 join/loop head 的结构边仍保留（Emitter 改为显式 `z_br` 实现）；
+- 这使 label 入边与函数调用实参检查同构：所有前驱边都来自显式 `z_br`（或后续扩展的带参
+  `z_cond_br`/`z_switch_br`），值/类型一个不能省略；后端的 incoming 计数完全来自显式边，不再有
+  无 branch 的隐式前驱。
+
+**`hasZLabelFollower` 的退役边界：** 该函数当前做两件事：
+
+1. 在 flat main body 中，terminator 发射后若后一条是同 body `z_label` 则 `continue`，继续扫描
+   线性 AIR；否则上游 `genBody` 会 `return` 截断后续 block；
+2. 若 terminator 后不是 `z_label` 则 panic 报 lowering 契约破裂。
+
+消除 fallthrough 后，第 2 项可提升为 Emitter／`EmittedBody` 的一次性形状不变量（每个 block 以
+terminator 结尾、非末尾 terminator 后紧跟 `z_label`、label 前必为 terminator），每个
+terminator arm 里的 `hasZLabelFollower` 调用与 follower panic 可退役；但第 1 项仍需要：flat
+main body 的线性列表中 terminator 后仍然跟着下一 block 的 `z_label`，`genBody` 必须按
+`isFlatMainBody(body)` 继续走，不能用 `is_zfn` 代替（`Air.Legalize` 之后可能追加普通嵌套
+source body，它们仍走上游“terminator 结束 body”规则）。需要同步 `check-terminator-arms.py` 与
+`src/codegen/llvm.zig` 注释。
+
+### 扁平 zfn CFG 基础块参数：`z_label(T)` + `z_br(label, value)`（实现主项）
+
+**优先级：高（架构补全与槽缩减；设计定稿后实施；与 direct 删除相关但不强绑同批，建议在其后落地）。**
 
 **背景：** 上游 Zig 的 block 结果沿 `.br` 边传递：`.br` 的 `block_inst` 是目标 `.block`
 指令，`operand` 是该边送来的结果；`.block` 有结果类型。`.cond_br`/`.switch_br`/`.loop` 本身
@@ -359,26 +465,16 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
      局部提升成块参数，均不属于本方案职责；本方案只把 Sema 已经发出的结构化 `.block(T)` +
      `.br(block_inst, value)` 结果投递在 flat CFG 上原样表达，`.loop`/`.repeat` 与现有 `alloc`
      放置逻辑保持不变。入口 dispatch 的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽）。
-   - **同机制的第二个消费者（独立后续步骤）：loop-switch head 参数。** `loop_switch_br` 的
-     dispatch key 本质上是一个每次重入都显式给出新值的循环头参数：首次进入由父 block 的
-     `z_br(head_label, initial_operand)` 给出，`switch_dispatch` 改成 `z_br(head_label,
-     next_operand)`，head `z_label(T)`（`T` = 现有 `z_switch_br` 的操作数/条件类型）的值直接作为
-     `z_switch_br` 的 operand，消除 head store/load、dispatch store 与 lowering 自建的
-     `SlotLayout.loop_switch_stack` entry-zone alloca（`placeLoopSwitchOperands`）。零宽/折叠 switch
-     不建参数、不建槽；若 source AIR 因 by-ref capture 存在 `operand_alloc`，那是 capture 地址
-     语义的源码槽，不属于本项删除对象。与 `loop_switch_delivery`（call 结果 direct 写 loop-switch
-     槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：统一 slot 后 `switch_dispatch`
-     只是普通 call-result reader，`serveCallResultReads` 会把它的 `.br.operand` 重指到结果槽的
-     `load`（或已有值），`emitSwitchDispatch` 直接把该普通 value ref 作为 `z_br(head, value)` 的
-     入参，不需要为“zcall 结果作为 next operand”另造形状；`loop_switch_delivery`/`store_filled`
-     dispatch 半/`ResultReader.loop_switch` 等特殊分支随之删除，结果放置仍由
-     `zInstResultStaysInSegment` 决定 stack/frame。需同步 `loop-switch-placement` 事件、
-     `loop-switch-stack-placement` 等语料、placement 门与 z-spec 水线；因它依赖同一
-     `z_label(T)`/`z_br(value)` 能力，可作为基础落地后的独立提交。
+   - 显式 fallthrough 终结符契约单列，见 `消除 Emitter 隐式 fallthrough，显式终结符契约`。
+
 4. **隐式 fallthrough 的边界。** 当前扁平 body 里没有 terminator 的直落是同一 block 的延续，不
    构成带值边；若某条 `z_label(T)` 之前发生 fallthrough 进入一个非 void label，必须视为非法
    （或由 lowering 显式插入带值 `z_br`），不能让 LLVM backend 在无 incoming 的情况下建 phi。
    无任何前驱边的非 void `z_label(T)` 同样应拒绝。
+
+**独立消费者：** stack params merge（见 `stack params merge_label 改为块参数（块参数首个消费者）`）与
+loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）`）分列；本节覆盖基础块参数与
+`value_container` 退役。
 
 **验证与 codegen 分工：**
 
@@ -407,92 +503,6 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
 - **by-ref 聚合**：沿用 `airBlock`/`lowerBlock` 的规则：若 AIR 结果类型 `isByRef`，phi 类型用
   `.ptr`（或对应的 lowerType 规则），各 incoming value 必须是同类型指针；不要直接对 by-ref
   聚合做值 phi。
-
-**附属事项：消除 Emitter 隐式 fallthrough，强化 flat CFG 契约与后端断言**
-
-当前 `Emitter.emitLabel` 只追加 `z_label`，不要求前一条指令是 terminator；codegen 的 `airZLabel`
-用 `if (!currentBlockTerminated()) { incoming += 1; br(bb); }` 隐式补一条边。现有会在无
-terminator 时直接落进下一条 `z_label` 的位置：
-
-- `emitBody(body_id != 0)` 的子体入口 label：`.block`／`.loop`／`.dbg_inline_block` 由 parent 直线
-  落入子体（cond_br arms、switch cases、try/cleanup body 入口本身由前置 terminator 保护）；
-- `emitSwitch` 的 loop-switch `head_label`：初始 head store（或零宽无 store 路径）后直接落进
-  head label，首次进入循环是 fallthrough；
-- `emitChildCall` 的 `continuation_label`（无 stack params）：setup 序列末尾无 terminator，
-  fallthrough 进 continuation；
-- `emitChildCall` 的 `merge_label`（有 stack params）：resume 路径的 `null_store` 无 terminator，
-  fallthrough 进 merge label（`params_slot_alloc` 改为带值 `z_br` 后自然消失）；
-- `emitTryArm` 的 `emitLabel(try_join)` 紧跟 `emitLabel(cont)`：两个相邻 label，`try_join` 空块
-  fallthrough 进 `cont`；
-- `emitExitTail` 的 `done_label`：主 body 跑出末尾时 fallthrough 进 done（`emitBody(0)` 无 join，
-  不追加 `z_br`；注释明确保留此形状）。
-
-其余 `emitLabel` 点（guard label 前 `z_cond_br`、yield continuation 前 `z_br yield_label`、
-`flushYieldEdges` 各 edge 前 `ret`/`z_br`、容器 join 前子体末尾 `z_br(join)` 等）已有显式
-terminator。
-
-处理方式：
-
-- Emitter 保证**每个 `z_label` 之前必须是显式 terminator**，且不允许相邻 `z_label`；对 void
-  label 的 fallthrough 点显式补对应 `z_br(label)`（等价于 `airZLabel` 现在隐式补的边）；对带参
-  `z_label(T)` 只能由显式 `z_br(label, value)` 到达，缺参/缺边直接内部断言失败；
-- `airZLabel` 的隐式补边改为断言：进入 `z_label` 时当前 LLVM block 必须已 terminated，不再
-  修改 `incoming`、不再自动发 `br`；
-- `EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支退役/改为拒绝：发射后的每个 block
-  必须以 terminator 结束；`SuspensionGraph`/`EmissionOrder` 中描述 source body 末尾 fall-off
-  到 join/loop head 的结构边仍保留（Emitter 改为显式 `z_br` 实现）；
-- 这使 label 入边与函数调用实参检查同构：所有前驱边都来自显式 `z_br`（或后续扩展的带参
-  `z_cond_br`/`z_switch_br`），值/类型一个不能省略；后端的 incoming 计数完全来自显式边，不再有
-  无 branch 的隐式前驱。
-
-**`hasZLabelFollower` 的退役边界：** 该函数当前做两件事：
-
-1. 在 flat main body 中，terminator 发射后若后一条是同 body `z_label` 则 `continue`，继续扫描
-   线性 AIR；否则上游 `genBody` 会 `return` 截断后续 block；
-2. 若 terminator 后不是 `z_label` 则 panic 报 lowering 契约破裂。
-
-消除 fallthrough 后，第 2 项可提升为 Emitter／`EmittedBody` 的一次性形状不变量（每个 block 以
-terminator 结尾、非末尾 terminator 后紧跟 `z_label`、label 前必为 terminator），每个
-terminator arm 里的 `hasZLabelFollower` 调用与 follower panic 可退役；但第 1 项仍需要：flat
-main body 的线性列表中 terminator 后仍然跟着下一 block 的 `z_label`，`genBody` 必须按
-`isFlatMainBody(body)` 继续走，不能用 `is_zfn` 代替（`Air.Legalize` 之后可能追加普通嵌套
-source body，它们仍走上游“terminator 结束 body”规则）。需要同步 `check-terminator-arms.py` 与
-`src/codegen/llvm.zig` 注释。
-
-**关联评估：zfn 的 AIR liveness / verify 当前为何关闭**
-
-- 上游 0.15.2 codegen 没有通用 `Air.validate`/AIR verifier 调用；`runCodegenInner` 只在有
-  liveness 且 runtime safety 时跑 `Air.Liveness.Verify`（检查 liveness 自身），fork 的 AIR 结构
-  自检已经在 lowering 内由 `PlanSession.checkPlan`、`AirChecks.checkLowered`、`EmittedBody.check`
-  等执行；因此“AIR verify”若指 liveness verifier，它与 liveness 同开关；若指结构自检，zfn 已经
-  在 lowering 内跑。
-- `codegen.wantsLiveness` 的 `.stage2_llvm => !air.hasZTag()`：lowered zfn 一定带 inserted
-  `z_*` tag，所以 `liveness = null`，LLVM 后端走 deliveness（`fgIsUnused` 永假、
-  `canElideLoad` 永假，全量发射，交给 LLVM DCE/GVN 清理）。这是性能取舍，不是正确性依赖；代价是
-  Debug 下未用的纯指令和可消除的 by-ref load 会多发射。
-- 关闭原因**不是 fallthrough 本身**，而是 `Air.Liveness` 与 `Air/Liveness.Verify` 只建模上游
-  结构化 CFG：`br.block_inst`、`block_scopes`、`block`/`loop` 嵌套 body、`cond_br`/`switch_br`/
-  `try` 的内联 arm body 与 `repeat`/`loop_switch_br` 的递归；所有 z tag 在两个 switch 里统一
-  `unreachable`（故意的 fail-loud）。flat zfn 是单层 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
-  的 label CFG，没有 block scope，所以现有算法不能直接跑。
-- **不做：** 不为 flat zfn 恢复 `Air.Liveness` / `Air.Liveness.Verify`。这是 flat CFG AIR 的设计取舍，不是后续待办（现行判词见 `z-spec.md` §5.6）：zfn 保持 deliveness，全量发射交给 LLVM DCE/GVN；`Air/Liveness` 继续只建模上游结构化 CFG，全部 z tag 保持故意的 fail-loud。即使块参数引入 `z_label(T)`/`z_br(label, value)` 与 label 值/phi，也不推导按 label 的数据流分析；新增 AIR tag 或发射点时按 deliveness 清单逐个复核未使用时的安全性。
-
-**落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
-entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
-resume 路径向同一槽写 `null` 后落入 `merge_label`，merge 处以 `load` 得到 `params_arg` 再发 call。
-block arguments 落地后，这个槽就是纯粹的假 phi：
-
-- setup 路径改为 `z_br(merge_label, tuple_opt)`；
-- resume 路径改为 `z_br(merge_label, null_opt_const_anyopaque_ref)`；
-- `merge_label` 变成带参 `z_label(?*const anyopaque)`，其值直接作为 call 的 `params_arg`；
-- 删除 `params_slot_alloc` 及其 alloca（`SlotLayout.ZcallStackParams`／`placeZcallStackParams`）、
-  两条 store 与 merge 处的 load；
-- 共享 `StackParams.storage_alloc` 仍保留（tuple 字节存储需要放在 entry zone 供 setup 写、跨 drive 重发）；
-  空 tuple 路径仍然直接传 typed null、不建 merge label，行为不变。
-
-这条现有代码路径是该机制的首个现成验收点：非空 stack params 的 zcall 在 LLVM IR 里不再有 params
-pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_label` 参数；同步
-`z-spec.md` §4／stack-param 讨论档与 `check-param-stack.py` 等相关门与语料。
 
 **收益：**
 
@@ -562,180 +572,139 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
   新增 spill/phi 门同步，`value-container-*` 门退役；所有新增/变化的 pin 与 `docs/` 活文档同批
   更新，最后在本文件移除该条目。
 
-### frame.locals 最终四类 slot source（参考基线；多数已实现）
+### stack params merge_label 改为块参数（块参数首个消费者）
 
-**优先级：参考条目（无新增正确性缺口；多数机制已存在，少数依赖前面的待实施项）。**
+**优先级：中（基础块参数落地后独立提交）。**
 
-最终 `frame.locals` 的 slot source 只有四类：
+**落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
+entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
+resume 路径向同一槽写 `null` 后落入 `merge_label`，merge 处以 `load` 得到 `params_arg` 再发 call。
+block arguments 落地后，这个槽就是纯粹的假 phi：
 
-1. **`alloc`**：`AllocStorage` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
-2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
-3. **`call_result`**：当前仍有 `direct`/`stack`/`frame`；按首条移除 direct 后只剩 `stack`/`frame`，判据是任一 reader crossing。无 crossing 用 entry-zone `.stack` 槽，任一 crossing 用 `.frame` 槽。callee 写结果槽，caller 所有 reader 都从槽读回并按 `SlotLoads` 分组；无 reader 的站点仍必须分配 `.stack` 槽并传合法对齐的结果指针（ABI 契约），只是不装 load。当前每站点独立槽；跨站点 `.stack` 共享 union 仍是首条里的候选优化。
-4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见下一条 `resume value 保持独立放置`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveYieldReads`/`serveDirectYieldReads`/`serveGroupedYieldReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不 materialize，但当前仍会发 dead state/payload 指针材料，清理项见下一条。
+- setup 路径改为 `z_br(merge_label, tuple_opt)`；
+- resume 路径改为 `z_br(merge_label, null_opt_const_anyopaque_ref)`；
+- `merge_label` 变成带参 `z_label(?*const anyopaque)`，其值直接作为 call 的 `params_arg`；
+- 删除 `params_slot_alloc` 及其 alloca（`SlotLayout.ZcallStackParams`／`placeZcallStackParams`）、
+  两条 store 与 merge 处的 load；
+- 共享 `StackParams.storage_alloc` 仍保留（tuple 字节存储需要放在 entry zone 供 setup 写、跨 drive 重发）；
+  空 tuple 路径仍然直接传 typed null、不建 merge label，行为不变。
 
-**边界与现状：**
+这条现有代码路径是该机制的首个现成验收点：非空 stack params 的 zcall 在 LLVM IR 里不再有 params
+pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_label` 参数；同步
+`z-spec.md` §4／stack-param 讨论档与 `check-param-stack.py` 等相关门与语料。
 
-- `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
-- `loop_switch_stack` 是 entry-zone stack，不在帧里；其在块参数 head 参数化落地后删除，见块参数条目的第二消费者。
-- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；当前 `call_result` 仍含 `direct`，待首条实施后删除。
-- `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
-- `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
+### loop-switch head 参数化（块参数第二消费者）
 
-**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的槽内 load 分组（仅 direct 删除是后续事项）。
+**优先级：中（基础块参数落地后独立提交；依赖 direct 删除后的 switch_dispatch 形状）。**
 
-**优化候选（不改变四类 source）：**
+**同机制的第二个消费者（独立后续步骤）：loop-switch head 参数。** `loop_switch_br` 的
+  dispatch key 本质上是一个每次重入都显式给出新值的循环头参数：首次进入由父 block 的
+  `z_br(head_label, initial_operand)` 给出，`switch_dispatch` 改成 `z_br(head_label,
+  next_operand)`，head `z_label(T)`（`T` = 现有 `z_switch_br` 的操作数/条件类型）的值直接作为
+  `z_switch_br` 的 operand，消除 head store/load、dispatch store 与 lowering 自建的
+  `SlotLayout.loop_switch_stack` entry-zone alloca（`placeLoopSwitchOperands`）。零宽/折叠 switch
+  不建参数、不建槽；若 source AIR 因 by-ref capture 存在 `operand_alloc`，那是 capture 地址
+  语义的源码槽，不属于本项删除对象。与 `loop_switch_delivery`（call 结果 direct 写 loop-switch
+  槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：统一 slot 后 `switch_dispatch`
+  只是普通 call-result reader，`serveCallResultReads` 会把它的 `.br.operand` 重指到结果槽的
+  `load`（或已有值），`emitSwitchDispatch` 直接把该普通 value ref 作为 `z_br(head, value)` 的
+  入参，不需要为“zcall 结果作为 next operand”另造形状；`loop_switch_delivery`/`store_filled`
+  dispatch 半/`ResultReader.loop_switch` 等特殊分支随之删除，结果放置仍由
+  `zInstResultStaysInSegment` 决定 stack/frame。需同步 `loop-switch-placement` 事件、
+  `loop-switch-stack-placement` 等语料、placement 门与 z-spec 水线；因它依赖同一
+  `z_label(T)`/`z_br(value)` 能力，可作为基础落地后的独立提交。
 
-- 无 reader 的有运行期位 yield 跳过 state/payload 指针材料：已记入下一条 resume value 条目。
-- `call_result` 的 `.stack` 跨站点共享一个 entry-zone alloca：已记入首条 direct 删除条目，需不重叠证明。
-- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
+- loop-switch 第二消费者（独立步骤）：head `z_label(T)` 接受初入/`switch_dispatch` 的 `z_br`
+  值，初入边显式带值；`loop_switch_stack` 与 head/dispatch store/load 删除，零宽/折叠路径不变，
+  source `operand_alloc` 保留；相关 placement 事件/门/语料同步。
 
-**命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
+### AllocStorage：以首次初始化写作为本地存储生命周期锚点（候选优化）
 
-### resume value 保持独立放置：无 reader / 全非 crossing / 任一 crossing 三档（设计固化＋死材料清理）
+**现状：** `var x: T = zcall f();` 的源 AIR 顺序是 `%x = .alloc`、`.z_call`、`.store %x, %result`。
+`AllocStorage.Flow` 以 `.alloc` 的定义点作为存储建立点，对 `.store`/后续使用问
+`liveAcrossSuspend`；`.z_call` 位于 `.alloc` 与 `.store` 之间，于是判 `.crosses_suspend` 并提升进
+`frame.locals`。但 `%x` 在 store 之前未初始化、没有任何可观察的读写或地址逃逸；只要初始化 store
+及其后的全部使用都在同一 done segment（无后续挂起、无逃逸），entry-zone stack alloca 每次 drive
+重新建立即可，不需要跨 drive 保留，提升到 frame 浪费帧槽。
 
-**优先级：低（当前三档语义已基本成立；无 reader 会发无用 payload/state 指针材料；防止后续
-误并入 register_value）。**
+**候选方案：** 不物理移动 `.alloc` 指令（会牵动 body member 顺序、EmissionOrder/UsersIndex 与
+AIR 索引的相位），而在 `AllocStorage` 里选择逻辑锚点：对每个 `.alloc`，若它在首个 laid-down
+初始化写之前没有任何 access/observe/escape/派生使用（debug records 等 silent 记录可忽略），且该
+首个使用是直接写该 alloc 的初始化 `.store`/`.store_safe`（如 `var x = zcall f()` 的
+`.bin_op.lhs == alloc` 的 store），则把该 store 作为 `liveAcrossSuspend` 的比较锚点，再正常走原有
+派生/使用角色分类：所有后续使用同段且不逃逸 → `.stack`，任一使用跨后续挂起或逃逸（地址取出、
+普通调用实参、return、asm/atomic、后续 zcall 等）→ `.frame`。
 
-**结论：** `resume_value` 保持为独立的放置路径与 `FrameSlotSource.resume_value`（仅 frame 档
-占槽），不并入通用 `register_value` spill；两者只共享 `SlotLoads` 的分组/合并/preheader/
-branch/delivery 引擎与 `FrameLayout` 的槽分配机械。理由是 `@yield` 结果不是 caller 侧 SSA def：
-其存储来自 task `.resuming` payload，无 crossing 时应把 load 推迟到 reader 分组处，无 reader 时
-完全不 materialize；通用 register-value 的“continuation 处先 materialize load 成 def，再按
-crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这两档的惰性收益。
+**注意：** “`.alloc` 紧邻在 `.z_call` 前且中间无 AIR”既非充分也非必要：参数求值 AIR、debug 记录
+可位于两者之间；但若 store 之前存在写/读/派生/逃逸，或首个 store 不支配其他使用（分支/多初始化
+路径），则不能只换锚点，应保守留 `.frame`。还必须验证取消路径 cleanup 不会读到这个尚未初始化的
+变量（词法上通常不可能；若存在跨 cleanup 的读，按原有使用分类会因 cancel edge/挂起跨段进 frame）。
+该优化实现前需补正反例：`var x = zcall f(); return x;` 期待 `alloc-placement` stack；
+`var x = zcall f(); _ = zcall g(); return x;`、`return &x`、`&x` 逃逸进调用等必须仍为 frame；
+并同步 placement gate/pin、frame-bytes 读数与 `docs/maintenance.md`。
 
-**三档模型（按 emitted reader）：**
+**与 AstGen 重排方案的取舍（未采用无条件重排）：** 另一个想法是在 AstGen 先求值 RHS、再发
+`.alloc x`、再 `.store x, value`，让lowering 自动看到 alloc 不跨挂起。但无条件重排会破坏 pointer
+RL：`var x: T = .{...}` / 匿名 init / 控制流 provider 当前依赖先有 alloc 才能把 `&x` 作为 `.ptr`
+RL 传入并逐字段直写（部分写、volatile/packed、零临时语义都在文档中钉住）；先求值 RHS 就没有目标
+槽，只能造临时值再 store，改变语义/性能。若要做，必须先让 `AstRlAnnotate` 对 varDecl 返回并记录
+“init 是否消费 pointer RL”，消费时保留现有 alloc-first 路径，不消费时才 value-first + alloc +
+store（typed/inferred alloc、comptime var、`dbg_var_ptr` 顺序与 Sema 推断 alloc 解析都要同步）。
+这个通用判据成立是因为：init 不消费 pointer RL 时 `alloc` 的唯一初始用途是外层初始化 store，
+alloc 本身无运行期副作用，先求值 init 值、再 alloc/store 与现有顺序语义等价；不必只特判
+`.call`/`.z_call`（它们只是最常见的非消费子集，特判会漏掉 `@as`/包装/控制流 value provider）。
+但 value-first 路径必须用值语义的 result info（typed 显式类型 coercion；inferred 走
+`alloc_inferred`+`store_to_inferred_ptr` 并验证 Sema 推断解析）而不是简单 `.none`，否则字面量/匿名
+类型推断与 coercion 行为可能变化。这仍然是跨全 Zig 前端的上游行为改动，port/回归面大。相对而言
+lowering 内的 `AllocStorage` 逻辑锚点只影响 zfn 放置、不改 AIR 顺序与 RL，优先推荐。
+若比较“事后重排已生成的 ZIR/AIR 指令”则更棘手：ZIR/AIR 的 `Inst.Ref`/索引编码进指令与
+`extra`、body slice、call/zcall 参数表、debug records 及各相位表，交换/插入指令要重映射所有引用并
+重建支配/发射序，且 `z_lowering` 的快照—追加边界不允许改写旧索引；在 AstGen 源头决定“先发谁”
+只是改变新指令的追加顺序，不需要任何 remap；或连顺序都不动、在 lowering 里换逻辑锚点。
 
-**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `zero_width_yields`，无任何 payload 材料。
+### source-ast 桥把函数签名里的 `if` 归给函数，客户端校验拒绝整份记录
 
-1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不应发只为
-   materialize 服务的 state/payload 指针材料。当前 `serveYieldReads` 在 `yield_direct` 非空时
-   会先发 `payloadStatePointer` 与每 yield 的 `emitResumingPayloadPtr`，再在
-   `serveDirectYieldReads` 发现 0 reader 返回；这些死指针在 Debug 下存在（无内存读/语义影响，
-   Release 可 DCE）。清理方向：先确认有 emitted reader 再发对应材料，全部无 reader 时连 state
-   access 都不发。
-2. **有 reader 且全部非 crossing**：`.direct`；不在 continuation 发 load。每个
-   `SlotLoads.groupReaders` 组从 `.resuming` payload 发自己的 load（现有 `serveDirectYieldReads`
-   → `groupReaders`/`installGroupedLoads`），循环/分支/preheader 共享规则不变。
-3. **任一 reader crossing**：分配 `frame.locals` 槽（`FrameSlotSource.resume_value`）；
-   continuation 立即 `%v = load %task.payload; store %frame.locals[i], %v`（同 register-value
-   def-store：不能推迟到下一 segment，每次 drive 重新进入函数，SSA/寄存器 ref 不跨 drive 存活）。
-   然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
-   （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
-   `serveGroupedYieldReads` 分 `yield_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
-   `slot_readers`（分组 slot load），`emitYieldResumeSave` 发 `%v` 与 store。
+**优先级：稍低（源码索引桥的边界盲区，不影响编译器产物；但会让按 `src/` 批量索引的工具在
+读文件阶段失败）。**
 
-同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`
-查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；
-`resume-value-load` 日志与 `resume-value-placement` 的 `direct`/`frame` 计数继续分别记录读者 load
-数与放置，frame 槽计入 `locals-placement`。
+**当前状态：** `work/source-ast/run.sh src/dev.zig` 与 `work/source-ast/run.sh src/link.zig`
+都能产出事实，但 `zig_source_ast_client.load_file` 在读取时抛出
+`SourceAstError: ...: a conditional names a function whose body does not hold it`。
+`src/dev.zig:358`、`:364`、`:373` 的 `check`/`checkAny`/`checkAll` 返回值是
+`if (env.supports(...)) ... else noreturn`，`src/link.zig:566` 的 `File.cast` 返回值是
+`if (dev.env.supports(...)) ?*tag.Type() else ?noreturn`；这些 `if` 都位于函数签名的返回类型里，
+在声明范围内、在函数体 `{...}` 之前。
 
-**不做：** 不把 yield 并入 `SpillAnalysis` 的 `register_value`；不把 `.z_yield` 塞进
-`isRegisterValue`；不在无 reader/全非 crossing 时提前 load；不改 `zcall_result`（其跨函数结果槽
-与 `resume_value` 是不同来源，仅共享 `SlotLoads` 分组）。
+**触发边界：** `if` 表达式出现在函数签名／类型位置（至少包括返回类型）而不在函数体内。
+源码索引桥生成 conditional 事实时，`containingFunction` 按函数的整个 `span`（含参数表、返回类型）
+判断包含关系，于是把签名里的 `if` 归到该函数；客户端校验要求 conditional 的 span 落在该函数
+`body_span` 内，因而拒绝整份文件。没有该边界的语法正常文件（如 `src/z_lowering/ParamFact.zig`）
+可以加载。
 
-**验收：**
+**机理：** `work/source-ast/zig_source_ast_index.zig` 的 conditional 构造用
+`containingFunction(index.functions.items, span, ...)`（约 `:539-545`），该 helper 比较
+`candidate.span`（`:1120-1133`）；`zig_source_ast_client.py` 的 conditional 校验（`:249-255`）
+要求 `owner.body_span` 包含它。对 `pub fn check(...) if (...) A else B { ... }`，`if` span
+（`src/dev.zig` 的 `check` 为 11139..11184）落在 `FunctionFact.span`（含签名）内但早于
+`body_span`（11185..11337）。同样的 `containingFunction(span)` 也服务 switch／loop／return
+事实，需在同一修法里确认签名位置的 switch 是否同形，避免下一个类型位边界再次让整份记录不可读。
 
-- 新增/补充无 reader 的有运行期位 `_ = @yield()` 用例：`resume-value-placement` 记 `direct`、无
-  `resume-value-load` 行、IR 无 payload load/state-payload 指针材料（或至少无 load/store）、无帧
-  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `zero_width_yields`，无任何 payload
-  材料。
-- 全非 crossing 多组（分支/循环/preheader）用例保持每组 load 从 payload、continuation 无提前
-  load；`resume-value-load` 的 `direct` pin 不变。
-- crossing 用例保持 continuation `%v` + frame store；同段 reader 直接引用 `%v`，仅 crossing 组
-  发 frame slot load；`resume-value-placement` `frame` 计数、`FrameSlotSource.resume_value`、
-  `locals-placement`、`frame-bytes`、`placement-reach`/`resume-value-load` 门与 pin 同步；现有
-  `tests/zfn-resume-value-load-*`、`tests/resume-value-placement.zig` 保持覆盖。
-- 文档同步：`docs/maintenance.md`（`serveYieldReads` 三档、无 reader 规则）、`docs/glossary.md`
-  （resume value 行）、`docs/discussions/2026-11-04-placement-family.md` 与结果位置讨论档；全量
-  `run-tests`/`run-reject`/`run-unit`/`gates` 绿，移除本条目时写明实现位置与读数。
-
-### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
-
-**优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
-
-**当前状态：** `docs/z-spec.md` §6.4 的结果位置段落仍写“把源写下的纯投影、单写单元的 `load` 与
-`runtime_nav_ptr` 在续点之后重发”，并保留“到底部是 `load` 的 place 只在可证明不变时重发”的详细
-判据；但 `Delivery.compileDeliveryPlace` 现在拒绝所有以 `load` 为底的 place，
-`docs/maintenance.md` 的 place 代数与 `docs/glossary.md` 的“结果位置”行已经写成拒绝，
-`docs/perf-baseline.md` §2.35 也记录 `delivery_cell` 已退役。`docs/discussions/2026-11-23-z-lowering-architecture.md:293`
-仍把“底部是 load 的单写单元”列为现行分支。
-
-**机理：** `delivery_cell`/`singleWrittenCell`/`PromotionReason.delivery_cell`/`DeliveryStep.load` 的
-删除只同步了部分活文档；规范里保留的旧判据仍声称 `load` 可重放，而实际 lowering 会在
-`compileDeliveryPlace` 处 fail-closed 退回 caller-side slot。`docs/z-spec.md` 是本仓语义优先级最高的
-文档，规范与代码相反会让下一位实现者按规范恢复已退役的机制，或写出错误的 placement 预期。
-
-**候选修法与验收：** 将 `z-spec.md` §6.4 的第四种取得方式改为“只重放纯投影与 `runtime_nav_ptr`；`load`
-是值不是 place，底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律退回 caller-side
-slot”，同时更新讨论档中的现行分支列表；`perf-baseline.md` 的历史行按测量水线保留，不改写旧读数。
-改后跑 `spec-refs`／`source-doc-refs`（及 docs 相关门）并 grep 确认活文档不再有“单写单元”重放
-承诺；若决定恢复该机制，应另立条目并按新的单写证明与帧成本重新裁定，不在本条里默默恢复。
-
-### Delivery 的 place 步骤缺少 `ptr_elem_ptr` 等纯指针投影
-
-**优先级：低（只丢 direct 优化，回退 caller-side slot 语义正确）。**
-
-**当前状态：** 指针参数上的索引写 `p[1] = zcall idx(42)`（`p: [*]u32`）和 `q[2] = zcall idx(43)`
-（`q: *[4]u32`）在 stage3 指纹 `30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上给出
-`call-result-placement total=2 direct=0 stack=2`，尽管两个站点的目标都只是参数根上的 comptime 索引
-投影且写入与 callee 都在同一 segment。`DeliveryStep` 只有 `field_ptr`、`bitcast`、`slice_elem_ptr`；
-`slice_elem_ptr` 分支保留但当前前端的写目的地总先经 Sema 物化的 cell `load`，所以不可达，而实际
-指针索引走的是 `ptr_elem_ptr`（同为 `ty_pl_bin`，`lhs` 基址、`rhs` 索引），没有对应步骤。
-`optional_payload_ptr`、`unwrap_errunion_payload_ptr`、`ptr_slice_ptr_ptr`、`field_parent_ptr` 等
-纯指针投影也一律被拒绝；`optional_payload_ptr_set`/`errunion_payload_ptr_set` 还写 tag，不属于纯
-投影。
-
-**候选修法与验收：** 为 `DeliveryStep` 增加 `ptr_elem_ptr` 步骤（复用 `ElemProjection` 与 comptime
-索引规则；`AirWriter` 加对应 append，`Emitter.replayDeliveryPlace` 重放）；视语料再增补
-`optional_payload_ptr`/`unwrap_errunion_payload_ptr`/`ptr_slice_ptr_ptr`/`field_parent_ptr` 等纯投影，
-每个都保留“索引/偏移必须是 comptime 或当前 drive 可重算”的 fail-closed 规则。验收：上述两个形状翻为
-`direct=2 stack=0`，并加入 placement pin；现有 direct 测试与 `run-unit`/`gates` 绿。另一处低风险
-的指令量优化可在同批评估：`rewriteStorage` 已为每个 promoted local 在入口区派生 slot pointer，而
-`Emitter.emitDeliveryRoot` 的 `.local` 根仍在每个投放点重发一条 `struct_field_ptr`；把该指针记进
-`PlanTables` 后复用，`.param` 根在 `param_field_ptr` 已存在时同理。
-
-### 推断错误集 zcall 结果无法进入 direct target
-
-**优先级：低（纯优化；正确性由 caller-side slot 保证）。**
-
-**当前状态：** `zfn callee() !u32 { @yield(); return 7; }` 与
-`zfn caller() !u32 { return zcall callee(); }` 在 stage3 指纹
-`30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上得到
-`call-result-placement total=1 direct=0 stack=1`，尽管站点只有一个 `ret` reader。
-
-**机理：** `BodyPipeline` 把 caller 的 `result_ty` 经 `TypeFacts.resolveInferredErrorSetUnion` 解析成
-具体错误联合，而 `CallSite.decode` 有意保留 z 指令上的 pre-resolution `callee_result_ty`（只调用
-解析函数确认 memo 存在，不写回）；`PlanTables.targetAcceptsCalleeResult` 的 `.result` 与
-`.value_container` 分支按 interned type identity 做精确比较，因此推断错误集两侧永远不相等，站点落到
-caller-side slot；`.store` 的类型比较在源 AIR 类型一侧是否同样受影响要按具体表达式确认。
-
-**候选修法与验收：** 在 `CallSite` 保存 callee 的已解析结果类型（或让 direct 准入在比较前对两边做同一
-解析），只在解析后类型相等且布局一致时准入，并保持 slot 分配与 AIR 读者使用的原始类型身份不漂移；
-补 `!u32` 的 `return zcall` placement pin 翻 `direct=1`，加一个不同错误集的负例保持 fallback；
-`zfn-inferred-errset-*`、`spawn-result-errset-subset` 与全部矩阵/门绿。
-
-### Delivery 隐藏 `.arg` 根不区分 `params` 角色
-
-**优先级：低（当前源码形状不可达，属防御性硬化）。**
-
-**当前状态：** `Delivery.compileDeliveryPlace` 对不在 `ParamFact` entries 里的 `.arg` 直接返回
-`constant_or_abi_arg` 根；隐藏四参里 `task`/`frame`/`result` 是每次 drive 都有效的参数，而 `params`
-是首驱的 `StackParams` tuple 指针，resume 时调用点传 null。当前用户代码无法直接命名隐藏 `.arg`，
-`@task()` 只投影 `task` 根，`compileStoreDestination` 也拒绝裸隐藏 `.arg` 作为 store 目的地，因此
-当前没有可复现的用户形状；但任何未来前端/pass 生成的“投影自隐藏 `.arg` 的目标”会在后续 drive
-拿 null 作根。
-
-**候选修法与验收：** 把隐藏参数角色（`ZFnAbi.ParamInsts` 或等价标记）传给 Delivery 准入，对
-`params` 的 `.arg`（含其投影）返回拒绝或至少只在首驱的已知上下文放行；补一条单测/形状 pin 钉住
-“隐藏 `params` 不能作为 place 根”，并保持 `task`/`frame`/`result` 与用户 `frame` 参数的现有
-正例不变。此项可与前两条准入修法同批落地，但不阻塞正确性修复。
+**候选修法与验收：** 让 conditional 的 owner 判定使用函数 `body_span`（与
+`insideFunctionBody`／客户端校验的契约一致），签名／类型位置的 `if` 发布为
+`function: null`，不改变它在文件中的 span；或若消费者确实需要“声明级”归属，则在桥与客户端
+同时区分声明归属和 body 归属，而不是让一个 `function` 字段同时承担两种语义。补一个
+source-ast 单测：`fn f() if (cond) A else B { ... }`（以及签名位置的 `switch` 若同受影响）能被
+`load_file` 加载，并断言该 conditional 的 `function` 归属符合选定语义。验收：
+`work/source-ast/run.sh` 自测与 `check-source-ast-bridge.sh` 全绿，`load_file` 对
+`src/dev.zig`/`src/link.zig` 成功，按 `src/` 全量批量扫描不再因该边界 fail-closed；
+`work/gates.sh` 默认全量绿。
 
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
 lowering 的保守漏省，不改变源码判据。**
 
-**优先级：低（纯 lowering 的漏省；不影响正确性，排在 `frame.params` 与 loop switch 两条候选之后）。**
+**优先级：低（纯 lowering 的漏省；阻塞于 direct 删除的 cancel guard 判据重做与块参数落地，届时按新形状重评）。**
 
 **当前状态：** 外层站点内联一个 callee 后，callee body 里若还留下一个未内联的尾 `zcall`，这个内层
 站点的 cancel guard 仍然是保守保留的。临时 probe（指纹 `55c6184e`）用
@@ -808,7 +777,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
 
 ### loop switch re-dispatch 的直接分发（候选）
 
-**优先级：稍低（低于 `frame.params` 两条候选）。** 收益只在 loop switch 的 `continue` 重派发路径；先保留现有 `store_filled`／零位捷径。
+**优先级：低（候选；依赖 direct 删除与 loop-switch head 参数化后的新形状，届时重评/重设计）。** 收益只在 loop switch 的 `continue` 重派发路径；先保留现有 `store_filled`／零位捷径。
 
 **现状：** zfn 的 loop switch 头部用 `z_switch_br` 做初始分发；`continue` 对应的源
 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到 head，
@@ -838,42 +807,91 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 `switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
 `run-unit`/`gates` 全绿；帧版式/行为不变。
 
-### source-ast 桥把函数签名里的 `if` 归给函数，客户端校验拒绝整份记录
+### 参考基线：frame.locals 最终四类 slot source（多数已实现）
 
-**优先级：稍低（源码索引桥的边界盲区，不影响编译器产物；但会让按 `src/` 批量索引的工具在
-读文件阶段失败）。**
+**优先级：参考条目（无新增正确性缺口；多数机制已存在，少数依赖前面的待实施项）。**
 
-**当前状态：** `work/source-ast/run.sh src/dev.zig` 与 `work/source-ast/run.sh src/link.zig`
-都能产出事实，但 `zig_source_ast_client.load_file` 在读取时抛出
-`SourceAstError: ...: a conditional names a function whose body does not hold it`。
-`src/dev.zig:358`、`:364`、`:373` 的 `check`/`checkAny`/`checkAll` 返回值是
-`if (env.supports(...)) ... else noreturn`，`src/link.zig:566` 的 `File.cast` 返回值是
-`if (dev.env.supports(...)) ?*tag.Type() else ?noreturn`；这些 `if` 都位于函数签名的返回类型里，
-在声明范围内、在函数体 `{...}` 之前。
+最终 `frame.locals` 的 slot source 只有四类：
 
-**触发边界：** `if` 表达式出现在函数签名／类型位置（至少包括返回类型）而不在函数体内。
-源码索引桥生成 conditional 事实时，`containingFunction` 按函数的整个 `span`（含参数表、返回类型）
-判断包含关系，于是把签名里的 `if` 归到该函数；客户端校验要求 conditional 的 span 落在该函数
-`body_span` 内，因而拒绝整份文件。没有该边界的语法正常文件（如 `src/z_lowering/ParamFact.zig`）
-可以加载。
+1. **`alloc`**：`AllocStorage` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
+2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
+3. **`call_result`**：当前仍有 `direct`/`stack`/`frame`；按 `移除 zcall call-result direct delivery，统一走 caller-side slot（主项；已裁定）` 移除 direct 后只剩 `stack`/`frame`，判据是任一 reader crossing。无 crossing 用 entry-zone `.stack` 槽，任一 crossing 用 `.frame` 槽。callee 写结果槽，caller 所有 reader 都从槽读回并按 `SlotLoads` 分组；无 reader 的站点仍必须分配 `.stack` 槽并传合法对齐的结果指针（ABI 契约），只是不装 load。当前每站点独立槽；跨站点 `.stack` 共享 union 见 `zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）`。
+4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveYieldReads`/`serveDirectYieldReads`/`serveGroupedYieldReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不 materialize，但当前仍会发 dead state/payload 指针材料，清理项见 `resume value 无 reader 的 state/payload 指针材料清理`。
 
-**机理：** `work/source-ast/zig_source_ast_index.zig` 的 conditional 构造用
-`containingFunction(index.functions.items, span, ...)`（约 `:539-545`），该 helper 比较
-`candidate.span`（`:1120-1133`）；`zig_source_ast_client.py` 的 conditional 校验（`:249-255`）
-要求 `owner.body_span` 包含它。对 `pub fn check(...) if (...) A else B { ... }`，`if` span
-（`src/dev.zig` 的 `check` 为 11139..11184）落在 `FunctionFact.span`（含签名）内但早于
-`body_span`（11185..11337）。同样的 `containingFunction(span)` 也服务 switch／loop／return
-事实，需在同一修法里确认签名位置的 switch 是否同形，避免下一个类型位边界再次让整份记录不可读。
+**边界与现状：**
 
-**候选修法与验收：** 让 conditional 的 owner 判定使用函数 `body_span`（与
-`insideFunctionBody`／客户端校验的契约一致），签名／类型位置的 `if` 发布为
-`function: null`，不改变它在文件中的 span；或若消费者确实需要“声明级”归属，则在桥与客户端
-同时区分声明归属和 body 归属，而不是让一个 `function` 字段同时承担两种语义。补一个
-source-ast 单测：`fn f() if (cond) A else B { ... }`（以及签名位置的 `switch` 若同受影响）能被
-`load_file` 加载，并断言该 conditional 的 `function` 归属符合选定语义。验收：
-`work/source-ast/run.sh` 自测与 `check-source-ast-bridge.sh` 全绿，`load_file` 对
-`src/dev.zig`/`src/link.zig` 成功，按 `src/` 全量批量扫描不再因该边界 fail-closed；
-`work/gates.sh` 默认全量绿。
+- `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
+- `loop_switch_stack` 是 entry-zone stack，不在帧里；其在块参数 head 参数化落地后删除，见 `loop-switch head 参数化（块参数第二消费者）`。
+- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；当前 `call_result` 仍含 `direct`，待 direct 删除主项实施后删除。
+- `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
+- `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
+
+**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的槽内 load 分组（仅 direct 删除是后续事项）。
+
+**优化候选（不改变四类 source）：**
+
+- 无 reader 的有运行期位 yield 跳过 state/payload 指针材料：已记入 `resume value 无 reader 的 state/payload 指针材料清理`。
+- `call_result` 的 `.stack` 跨站点共享一个 entry-zone alloca：已记入 `zcall call-result .stack 跨站点共享 entry-zone alloca（后续优化）`，需不重叠证明。
+- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
+
+**命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
+
+### 参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）
+
+**优先级：参考基线（设计固化；无 reader 清理任务单列在 `resume value 无 reader 的 state/payload 指针材料清理`）。**
+
+**结论：** `resume_value` 保持为独立的放置路径与 `FrameSlotSource.resume_value`（仅 frame 档
+占槽），不并入通用 `register_value` spill；两者只共享 `SlotLoads` 的分组/合并/preheader/
+branch/delivery 引擎与 `FrameLayout` 的槽分配机械。理由是 `@yield` 结果不是 caller 侧 SSA def：
+其存储来自 task `.resuming` payload，无 crossing 时应把 load 推迟到 reader 分组处，无 reader 时
+完全不 materialize；通用 register-value 的“continuation 处先 materialize load 成 def，再按
+crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这两档的惰性收益。
+
+**三档模型（按 emitted reader）：**
+
+**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `zero_width_yields`，无任何 payload 材料。
+
+1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不应发只为
+   materialize 服务的 state/payload 指针材料。当前 `serveYieldReads` 在 `yield_direct` 非空时
+   会先发 `payloadStatePointer` 与每 yield 的 `emitResumingPayloadPtr`，再在
+   `serveDirectYieldReads` 发现 0 reader 返回；这些死指针在 Debug 下存在（无内存读/语义影响，
+   Release 可 DCE）。清理方向：先确认有 emitted reader 再发对应材料，全部无 reader 时连 state
+   access 都不发。
+2. **有 reader 且全部非 crossing**：`.direct`；不在 continuation 发 load。每个
+   `SlotLoads.groupReaders` 组从 `.resuming` payload 发自己的 load（现有 `serveDirectYieldReads`
+   → `groupReaders`/`installGroupedLoads`），循环/分支/preheader 共享规则不变。
+3. **任一 reader crossing**：分配 `frame.locals` 槽（`FrameSlotSource.resume_value`）；
+   continuation 立即 `%v = load %task.payload; store %frame.locals[i], %v`（同 register-value
+   def-store：不能推迟到下一 segment，每次 drive 重新进入函数，SSA/寄存器 ref 不跨 drive 存活）。
+   然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
+   （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
+   `serveGroupedYieldReads` 分 `yield_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
+   `slot_readers`（分组 slot load），`emitYieldResumeSave` 发 `%v` 与 store。
+
+同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`
+查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；
+`resume-value-load` 日志与 `resume-value-placement` 的 `direct`/`frame` 计数继续分别记录读者 load
+数与放置，frame 槽计入 `locals-placement`。
+
+**不做：** 不把 yield 并入 `SpillAnalysis` 的 `register_value`；不把 `.z_yield` 塞进
+`isRegisterValue`；不在无 reader/全非 crossing 时提前 load；不改 `zcall_result`（其跨函数结果槽
+与 `resume_value` 是不同来源，仅共享 `SlotLoads` 分组）。
+
+**验收：**
+
+- 新增/补充无 reader 的有运行期位 `_ = @yield()` 用例：`resume-value-placement` 记 `direct`、无
+  `resume-value-load` 行、IR 无 payload load/state-payload 指针材料（或至少无 load/store）、无帧
+  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `zero_width_yields`，无任何 payload
+  材料。
+- 全非 crossing 多组（分支/循环/preheader）用例保持每组 load 从 payload、continuation 无提前
+  load；`resume-value-load` 的 `direct` pin 不变。
+- crossing 用例保持 continuation `%v` + frame store；同段 reader 直接引用 `%v`，仅 crossing 组
+  发 frame slot load；`resume-value-placement` `frame` 计数、`FrameSlotSource.resume_value`、
+  `locals-placement`、`frame-bytes`、`placement-reach`/`resume-value-load` 门与 pin 同步；现有
+  `tests/zfn-resume-value-load-*`、`tests/resume-value-placement.zig` 保持覆盖。
+- 文档同步：`docs/maintenance.md`（`serveYieldReads` 三档、无 reader 规则）、`docs/glossary.md`
+  （resume value 行）、`docs/discussions/2026-11-04-placement-family.md` 与结果位置讨论档；全量
+  `run-tests`/`run-reject`/`run-unit`/`gates` 绿，移除本条目时写明实现位置与读数。
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
