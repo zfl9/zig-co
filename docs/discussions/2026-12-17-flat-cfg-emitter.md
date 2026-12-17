@@ -158,7 +158,10 @@ occurrence，不能被普通 fallthrough、其他分支或共享 join 复用：
   `BodyTree.BodyKind.isColdLabelTarget`：仅 `.then_body`、`.else_body`、`.try_body`、
   `.cleanup_body`、`.case_body`、`.switch_else_body` 允许作为 cold 目标；`.main`、`.block_body`、
   `.loop_body`、`.inline_body` 被拒绝。Case prong 的多个 item/range 可共享同一 case body label，
-  因为它们属于同一 occurrence，cold 语义一致。
+  因为它们属于同一 occurrence，cold 语义一致。拒绝理由分两类：`.loop_body` 实际有 parent 入口与
+  `repeat` 回边两个静态前驱；`.main`/`.block_body`/`.inline_body` 即使静态入口可能唯一，也属于
+  entry dispatch / parent 正常顺序流入口，而不是分支 arm occurrence，cold 标记应只绑定到分支
+  自己的冷边目标，故白名单保持 fail-closed，不把它们列为 cold 目标。
 - coverage 标记没有独立的 body-kind 断言；它由 Emitter 的构造位置约束：仅源 `cond_br` 的两臂
   （`.then_body`/`.else_body`）复制 `then_cov`/`else_cov`，以及 lowered `try` 的 error arm
   （`.try_body`）带 `.poi`；合成的 `z_cond_br`（cancel guard、zcall 状态比较等）不带 coverage。
