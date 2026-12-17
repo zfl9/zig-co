@@ -7,9 +7,9 @@
 
 ## 1. 当前 open 条目
 
-### 评估移除 zcall call-result direct delivery，统一走 caller-side slot（待讨论裁定）
+### 移除 zcall call-result direct delivery，统一走 caller-side slot（已裁定方案，待实施）
 
-**优先级：待裁定（架构简化与拷贝收益的取舍；未改代码）。**
+**优先级：高（用户已裁定：采用 `.stack`／`.frame` 两档，删除 direct；未改代码）。**
 
 **背景：** 当前 `zcall` 结果有三种放置：`direct`、`stack`、`frame`。`const x = zcall f()`
 这类普通值使用本来就不走 direct：同一 segment 内的读使用 entry-zone alloca（`stack`），跨下一次挂起
@@ -43,33 +43,44 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
   cancel guard 省略判据之间的耦合。
 - 对应的放置门、placement pin、维护文档与讨论档同步面。
 
-**候选方案（推荐方向，待裁定）：**
+**已裁定方案：**
 
-1. 所有有运行期位的 `zcall` 结果统一走 caller-side slot：所有读都在产生它的 segment 内时用
-   entry-zone alloca（`stack`），有读跨挂起时用 `frame` 槽（`frame`）。保留 `zInstResultStaysInSegment`
-   的 stack/frame 判决、zero-width result 的 value 路径、源 AIR 的 store/ret/br，以及 reader 的 load
-   插入；`collectCallResults` 只登记需要槽的站点，不再选择 direct target。
-2. 删除 call-result 的 direct 投递：`call_result_target`、`store_filled`（含 dispatch 那半）、
+1. **保留 `stack`／`frame` 两档。** 所有有运行期位的 `zcall` 结果统一走 caller-side slot：所有读
+   都在产生它的 segment 内时用 entry-zone alloca（`stack`），有读跨挂起（含回边）时用 `frame`
+   槽（`frame`）。保留 `zInstResultStaysInSegment` 的 stack/frame 判决、zero-width result 的 value
+   路径、源 AIR 的 store/ret/br，以及 reader 的 load 插入；`collectCallResults` 只登记需要槽的
+   站点，不再选择 direct target。采用两档而不是“始终 stack + done 路 load + 通用 spill”，是为了
+   避免跨挂起结果多一层立即 load + spill def 点 store：跨挂起结果继续由 callee 直接写 frame 槽。
+2. **删除 call-result 的 direct 投递。** `call_result_target`、`store_filled`（含 dispatch 那半）、
    `loop_switch_delivery`、`Delivery.zig` 的 store-destination 准入与回放、`targetAcceptsCalleeResult`／
    `storeAcceptsCalleeResult`／`loopSwitchAcceptsCalleeResult`，以及 emitter 的 direct 目标分支。
    loop-switch 自己的 entry-zone 操作数槽保留，因为它承载 `continue :sw` 跨回边的操作数，与
-   call-result direct 是两个机制。
-3. 共享一个 entry-zone 结果槽是更后面的可选优化：同一 segment 内的 stack 结果不跨下一个挂起，
-   理论上可按最大 `abiSize`／`abiAlignment` 建一个共享 alloca 并在站点 bitcast。但它需要证明多个
-   结果的活跃区间不重叠、对齐与类型 punning 正确，收益只是减少栈帧槽数；函数调用结果通常很小，
-   不与 stack 参数共享存储捆绑，暂不做。
-4. 如果 ReleaseFast 读数显示大聚合结果或公共尾返回的额外拷贝不可接受，可退到“只保留编译器自有
-   目的地的 direct 子集”（`.result` 返回位置、value container 槽、loop-switch 槽），仍删除任意
-   源 place 的 `.store` direct 及其 place 派生；该子集的指针稳定且不需要 packed/vector/alignment
-   形状判断，复杂度远低于现状。
+   call-result direct 是两个机制；后续 loop-switch head 参数化再单独消除它。
+3. **`.stack` 档的 entry-zone 共享 union 优化（用户要求纳入考虑）。** 同一函数的全部 `.stack`
+   档 call-result 可以共享一个 entry-zone alloca（逻辑 union），按所有这类结果类型的最大
+   `abiSize` 与最大 `abiAlignment` 取大小/对齐，每个 zcall 站点在把结果指针交给 callee 或读回时
+   按自身结果类型取地址/bitcast。零宽结果不参与；`.frame` 档仍占各自 frame locals 槽。
+   - **重叠前提：** `.stack` 档由 `zInstResultStaysInSegment` 保证每个读者都在产生结果的同一
+     segment 内，没有挂起边；若某结果在另一 zcall 写入共享槽之后仍被读，它就会跨挂起而落入
+     `.frame`。嵌套 zcall 参数中内层结果在外层 callee 终态写之前已作为外层实参读入/拷贝进子帧，
+     互斥分支与循环每次执行也都在下一次写入前完成读回；实现仍应以 `SuspensionGraph`/发射序证明
+     活跃区间不重叠（或对无法证明的站点回退独立槽/ frame），并用门与测试钉住。
+   - **对齐与类型：** 共享 alloca 对齐取最大站点结果的 `abiAlignment`，大小取最大 `abiSize`；
+     每站点指针 cast/bitcast 必须使该站点 load/store 的对齐承诺不超过底层 alloca，且不能小于该
+     结果类型所需对齐；不能简单用 align 1 的字节数组充数。不同站点是非重叠编译器临时槽，类型
+     punning 不暴露给源码，也不与 `StackParams`/loop-switch/value-container 槽混合共享。
+   - **收益边界：** 共享只减少 entry-zone alloca 数量、栈帧字节与对齐 padding；每个站点的
+     callee store 与读者 load 仍然存在，**不减少动态 store/load**。避免通用 spill 额外 store/load
+     的是选择 `stack`/`frame` 两档本身。放置报告 `call_result_stack` 的站点数与共享槽字节/alloca
+     计数需要区分，相关 placement 门、pin、审计与文档同批更新。
 
-**候选变体评估：始终 stack 槽 + done 路立即 load + 通用 register-value spill。**
+**不采用的候选：始终 stack 槽 + done 路立即 load + 通用 register-value spill。**
 
-另一个更激进的统一方案是不再分 `stack` / `frame` 两档：每个有运行期位的 `zcall` 站点总是建
-entry-zone stack `.alloc` 作为结果槽，并在 done 路（cancel guard 之后、正常继续处）立即发一条
-`load`，把该 `load` 作普通 AIR value 重指所有结果读者；跨挂起的读者交给通用 `SpillAnalysis`，
-即该 value 在 def 点/挂起前 store 进帧 `locals` 槽，读者再 load。该方案的语义与当前 `.frame` 档
-等价：
+曾评估不再分 `stack` / `frame` 两档：每个有运行期位的 `zcall` 站点总是建 entry-zone stack
+`.alloc` 作为结果槽，并在 done 路（cancel guard 之后、正常继续处）立即发一条 `load`，把该
+`load` 作普通 AIR value 重指所有结果读者；跨挂起的读者交给通用 `SpillAnalysis`，即该 value 在
+def 点/挂起前 store 进帧 `locals` 槽，读者再 load。该方案的正常路径语义与当前 `.frame` 档等价，
+但已裁定不采用：
 
 - 每次 drive 都是 lowered zfn 的一次新调用，caller 的 entry-zone alloca 在该 drive 的栈帧里，
   caller 把它的指针作为隐藏 `result` 参数传给 callee；callee 在收敛的最终 drive 才写该槽
@@ -91,12 +102,10 @@ store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 s
 平面 CFG 中把 done 路 `load` 作为一个新值定义纳入发射序/支配/用户索引/spill/load-sharing，不能让
 它停留在原 `z_call` 结果位置，实现面并不比保留 `stack`/`frame` 两档小。
 
-**建议：** 若目标是收缩 direct 与取消语义统一，先采用上面第 1 项（保留 `stack`/`frame` 两档，
-删除 direct）——它缺少的只是 direct 优化，不额外引入跨挂起拷贝，diff 与风险显著更小；
-`stack` + done 路立即 load + spill 可作为后续若要把 zcall 值彻底普通化的独立实验，用 ReleaseFast/
-Debug 的 IR、栈字节和 store/load 计数证明收益后再决定。注意该变体仍依赖结果指针只在终态写入的
-契约；若 callee 的复合 `ret_ptr` 字段写入可能在挂起前发生，任何 entry-zone stack 结果槽（含现有
-stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成检查/测试或明确禁止形状。
+**已裁定：** 采用 `stack`/`frame` 两档，不采用始终 stack + 通用 spill。无论哪条路线都依赖结果
+指针只在终态写入的契约；若 callee 的复合 `ret_ptr` 字段写入可能在挂起前发生，任何 entry-zone
+stack 结果槽（含现有 stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成
+检查/测试或明确禁止形状。
 
 **LLVM 优化边界（收益分析）：**
 
@@ -127,15 +136,16 @@ stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应�
 
 **风险与必须明确拍板的点：**
 
-- **取消路径的可观察行为改变。** 当前 direct store 测试把“callee 的 `ret` 已写目的地，因此 cancel
-  收不回”钉成期望：`tests/zcall-store-delivery-global-target.zig`、
-  `tests/zcall-store-delivery-param-target.zig`、
-  `tests/zcall-store-delivery-threadlocal-target.zig` 在取消后断言目的地仍为 42；还有
-  `tests/cancel-cleanup-reads-result-location.zig` 等。换成统一 slot 后，写目的地的源 store 在 guard
-  之后执行，会被 cancel 切断，目的地保持旧值。这是一个产品语义选择，必须由用户裁定并同步更新
-  `z-spec.md` §5.5／§6.4、相关测试与注释；不能作为纯重构悄悄改掉。规范目前又把 direct 写成“纯优化”，
-  而取消测试把 direct 与 slot 的可观察差异钉成断言，实施时需要统一成一条可判定的规则（取消路径按
-  caller 尾代码切断，或明确 direct 站点的特例并逐条列出）。
+- **取消路径的可观察行为改变（用户已裁定统一口径）。** 采用纯 slot 后，callee 只写编译器
+  结果临时槽；调用点之后的源 `store`/`ret`/`br` 都在 cancel guard 的正常继续路上，取消时被切断。
+  因此取消时的 cleanup body 永远观察到源码调用前最后一次写入，不会被任何 callee 结果污染，也
+  不会出现“某些投递形状写入、另一些不写”的形状依赖。典型例子：
+  `var x = -1; defer g += x; x = zcall f();` 无论 callee 完成/取消、结果原来是 stack/frame 还是
+  任何站点形状，cancel cleanup 都读 `x == -1`；而当前 direct 各档可能已把 callee 结果写进 x，使
+  cleanup 看到新值。需要同步更新 `z-spec.md` §5.5／§6.4、`tests/zcall-store-delivery-global-target.zig`、
+  `tests/zcall-store-delivery-param-target.zig`、`tests/zcall-store-delivery-threadlocal-target.zig`
+  与 `tests/cancel-cleanup-reads-result-location.zig` 等现有 direct 期望，删除“形状决定 cleanup
+  可见值”的旧断言；此裁定覆盖全部站点，不再保留 direct 特例。
 - **cancel guard 省略判据要重做。** `PlanTables.callTailShape` 与 `collectCallTails` 目前通过
   `call_result_target`（`.result`／`.store`）与 `store_filled` 判断纯尾站点；去掉 direct 后，纯尾站点
   的 continuation 会变成 slot load + 源 ret/store/br。可以另立“只读 slot 后纯返回”的判据，或先保守
