@@ -150,6 +150,31 @@ zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr
   body 不适用该约定，仍按上游“终结指令结束 body”规则处理。当前 `airZLabel` 对未终止的 fallthrough
   仍可补发 `br`；`docs/open-issues.md` 中的 fallthrough 消除项计划将其收紧为断言。
 
+**标记目标 label 的 per-occurrence 约束：** cold-assume 与 coverage point 都挂在目标
+`z_label` 的块入口，作用于该 basic block 的所有入边，因此目标 label 必须只对应一个源控制流
+occurrence，不能被普通 fallthrough、其他分支或共享 join 复用：
+
+- cold 标记由 Emitter 的 `assertColdLabelTarget(body_id)` 约束，底层是
+  `BodyTree.BodyKind.isColdLabelTarget`：仅 `.then_body`、`.else_body`、`.try_body`、
+  `.cleanup_body`、`.case_body`、`.switch_else_body` 允许作为 cold 目标；`.main`、`.block_body`、
+  `.loop_body`、`.inline_body` 被拒绝。Case prong 的多个 item/range 可共享同一 case body label，
+  因为它们属于同一 occurrence，cold 语义一致。
+- coverage 标记没有独立的 body-kind 断言；它由 Emitter 的构造位置约束：仅源 `cond_br` 的两臂
+  （`.then_body`/`.else_body`）复制 `then_cov`/`else_cov`，以及 lowered `try` 的 error arm
+  （`.try_body`）带 `.poi`；合成的 `z_cond_br`（cancel guard、zcall 状态比较等）不带 coverage。
+  后端 `coverage_z_labels` 在函数结束时检查所有记录的 marker 都被 `airZLabel` 消费；fuzz coverage
+  门钉住对应形状（当前没有与 `assertColdLabelTarget` 对称的 coverage body-kind 断言）。
+- 源 body 中 `.then_body`/`.else_body`/`.try_body`/`.cleanup_body`/`.case_body`/
+  `.switch_else_body` 都是 per-occurrence 标签，没有无关入边；`.block_body`/`.inline_body` 只由
+  parent fallthrough 进入；`.main` 只由 entry dispatch 进入。例外是源 `.loop_body`：它同时有
+  parent fallthrough 与 `repeat` 回边两个静态前驱，因此不是 single-entry，不能作为标记目标。
+- lowering 自己插入的 continuation/merge、join、done/yield 出口、loop-switch head 等标签可以
+  有多个前驱（例如 zcall 的 resume continuation 同时由 entry dispatch 与首驱 setup 路径进入，
+  stack-params merge 汇合 setup 与 resume 两侧；loop-switch head 汇合初入与 dispatch 回边），
+  它们从不承载 cold/coverage 标记。后端 `WipFunction` 在最终化时检查每个块的 `incoming` 计数与
+  实际发射的分支数一致，但这只校验前驱计数自洽，不证明 cold/coverage 目标唯一；唯一性目前由
+  Emitter 的构造与上述 cold body-kind 断言维持。
+
 ## 6. 验证边界与工程权衡
 
 flat body 不再具有结构化嵌套提供的隐式约束，因此以下验证构成发布契约的一部分：
