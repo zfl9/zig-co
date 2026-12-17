@@ -11,28 +11,6 @@
 > cancel guard、共享优化、Release 验证）→ 块参数（设计、fallthrough、基础、stack params、
 > loop-switch head）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 
-### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
-
-**优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
-
-**当前状态：** `docs/z-spec.md` §6.4 的结果位置段落仍写“把源写下的纯投影、单写单元的 `load` 与
-`runtime_nav_ptr` 在续点之后重发”，并保留“到底部是 `load` 的 place 只在可证明不变时重发”的详细
-判据；但 `Delivery.compileDeliveryPlace` 现在拒绝所有以 `load` 为底的 place，
-`docs/maintenance.md` 的 place 代数与 `docs/glossary.md` 的“结果位置”行已经写成拒绝，
-`docs/perf-baseline.md` §2.35 也记录 `delivery_cell` 已退役。`docs/discussions/2026-11-23-z-lowering-architecture.md:293`
-仍把“底部是 load 的单写单元”列为现行分支。
-
-**机理：** `delivery_cell`/`singleWrittenCell`/`PromotionReason.delivery_cell`/`DeliveryStep.load` 的
-删除只同步了部分活文档；规范里保留的旧判据仍声称 `load` 可重放，而实际 lowering 会在
-`compileDeliveryPlace` 处 fail-closed 退回 caller-side slot。`docs/z-spec.md` 是本仓语义优先级最高的
-文档，规范与代码相反会让下一位实现者按规范恢复已退役的机制，或写出错误的 placement 预期。
-
-**候选修法与验收：** 将 `z-spec.md` §6.4 的第四种取得方式改为“只重放纯投影与 `runtime_nav_ptr`；`load`
-是值不是 place，底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律退回 caller-side
-slot”，同时更新讨论档中的现行分支列表；`perf-baseline.md` 的历史行按测量水线保留，不改写旧读数。
-改后跑 `spec-refs`／`source-doc-refs`（及 docs 相关门）并 grep 确认活文档不再有“单写单元”重放
-承诺；若决定恢复该机制，应另立条目并按新的单写证明与帧成本重新裁定，不在本条里默默恢复。
-
 ### resume value 无 reader 的 state/payload 指针材料清理
 
 **优先级：低（小改动；独立于 direct 删除，设计与三档模型见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`）。**

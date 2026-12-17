@@ -294,8 +294,9 @@ promotion / spill / placement"五行就是这张表。
 
 `UsersIndex` 只回答"这条指令读不读某个定义"，并把读记在**指令自己的发射位置**上。pass 若在更晚的位置
 才真正读它（`Emitter.callResultLocation` 在续点 label 之后读 store 的目的指针），索引与放置判据
-都会按较早的位置回答 → 跨挂起判据答 `.none`、定义也不被 spill。这条陷阱的三种候选答案
-（`.operand` / `.rederived` / 底部是 load 的单写单元）写在 `maintenance.md` §1.2.3。
+都会按较早的位置回答 → 跨挂起判据答 `.none`、定义也不被 spill。这条陷阱的现行答案
+（`.operand` / `.rederived`）与拒绝形状（底部是 load 的 place 退回 caller-side slot）写在
+`maintenance.md` §1.2.3。
 阅读 `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"读点在哪儿"，不是"读了没有"。
 
 ### 5.4 顺序敏感的"缓存空表"形状

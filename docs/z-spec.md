@@ -774,16 +774,12 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
    帧槽（序言派生的 field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional
    载荷投影）、形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）、
-   以及**投放点上重新派生的 place**（把源写下的纯投影、单写单元的 `load` 与 `runtime_nav_ptr` 在续点之后重发
-   一遍；叶子是帧槽、形参槽、链接期常量或 `runtime_nav_ptr`，所以得到的是本 drive 的地址）。第四种是
-   `threadlocal` 目的地的答案：它的地址按线程稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive
-   的那条线程的实例。
-   底部是 `load` 的 place 只在**该单元可证明不变**时随第四种重发：到该单元的写恰好一条、落在函数体
-   main 段（每个首驱都在任何挂起之前执行它）、并在该单元的每条读之前，且没有任何一条使用把它的地址
-   交给 callee、汇编、原子操作或字节拷贝；该单元因此提升进帧，续点之后重读的是同一份存储。元素视图
-   只在索引是 comptime 常量时重发（运行期索引是首驱算出的值）。写点有多条、底部是 call 结果或运行期
-   算术的 place 退回 caller-side slot：callee 写槽，caller 在 guard 之后拷贝；那条拷贝用的目的地是首驱
-   算出的值，停车在帧里，所以只对地址不随线程与 drive 变化的 place 成立。
+   以及**投放点上重新派生的 place**（只重放纯投影与 `runtime_nav_ptr`：把源写下的字段投影／`bitcast`／
+   comptime 索引元素视图与 `runtime_nav_ptr` 在续点之后重发一遍；叶子是帧槽、形参槽、链接期常量或
+   `runtime_nav_ptr`，所以得到的是本 drive 的地址）。第四种是 `threadlocal` 目的地的答案：它的地址按线程
+   稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive 的那条线程的实例。`load` 是值不是 place，
+   重放会命名首驱算出的结果；底部为 `load`／运行期索引／call 结果／运行期算术的 place 一律不随第四种重发，
+   整条 place 退回 caller-side slot：callee 写槽，caller 在 guard 之后照常执行源 store。
    非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
    地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
    **`direct` 是纯优化**：callee 的 `ret` 必须与被省略的那条 store 写入同一实例、同一时刻。被省略的
