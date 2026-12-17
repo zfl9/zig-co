@@ -63,6 +63,41 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
    源 place 的 `.store` direct 及其 place 派生；该子集的指针稳定且不需要 packed/vector/alignment
    形状判断，复杂度远低于现状。
 
+**候选变体评估：始终 stack 槽 + done 路立即 load + 通用 register-value spill。**
+
+另一个更激进的统一方案是不再分 `stack` / `frame` 两档：每个有运行期位的 `zcall` 站点总是建
+entry-zone stack `.alloc` 作为结果槽，并在 done 路（cancel guard 之后、正常继续处）立即发一条
+`load`，把该 `load` 作普通 AIR value 重指所有结果读者；跨挂起的读者交给通用 `SpillAnalysis`，
+即该 value 在 def 点/挂起前 store 进帧 `locals` 槽，读者再 load。该方案的语义与当前 `.frame` 档
+等价：
+
+- 每次 drive 都是 lowered zfn 的一次新调用，caller 的 entry-zone alloca 在该 drive 的栈帧里，
+  caller 把它的指针作为隐藏 `result` 参数传给 callee；callee 在收敛的最终 drive 才写该槽
+  （“result 仅在终态投递一次”的既有契约），前 N−1 个 yielded drive 不访问旧 drive 的栈槽。
+- 正常完成路径：`load` 只在 done 路（guard 之后）执行，产物是普通值；后续 `const x` 绑定、
+  源 `store`/`ret`/`br` 或 `if`/`switch` 等读者全部透明地重指到该值。
+- 取消路径：`load` 不执行，cleanup body 不会读到未写的槽；写源目的地的源 AIR 代码仍在 guard
+  之后，被取消切断——这与所有去 direct 方案相同，是前述待裁定的取消语义改变。frame-direct 与
+  stack+spill 两档之间在取消路径上没有差别（都把编译器临时槽与源目的地分开）。
+- `const x = zcall f(); const y = zcall f(); const z = x + y;` 中，两个站点各得自己的栈槽和
+  立即 load；`x` 的 load 值跨越第二个 zcall，进入通用 spill（def 点 store 到帧槽、读者 load），
+  `y` 的 load 值在同一段内使用而不 spill。与普通 AIR 值跨挂起的规则一致。
+
+但它把跨挂起结果的内存代价从 1 次 callee store + 读者 load 变成：caller 栈槽 alloca、callee
+store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 store**到帧槽，再加读者 load。
+当前语料中约 19.8% 的 call-result 落在 frame 档（103/520，2026-12-15 读数），这些站点在 Debug
+（不做 mem2reg/SROA）和 out-of-line callee 下会直接多出这组 store/load 与栈字节；只有 callee
+被 LLVM 内联且 alloca 不逃逸时才可能被优化掉，不能作为通用假设。并且这条路线需要在 lowered
+平面 CFG 中把 done 路 `load` 作为一个新值定义纳入发射序/支配/用户索引/spill/load-sharing，不能让
+它停留在原 `z_call` 结果位置，实现面并不比保留 `stack`/`frame` 两档小。
+
+**建议：** 若目标是收缩 direct 与取消语义统一，先采用上面第 1 项（保留 `stack`/`frame` 两档，
+删除 direct）——它缺少的只是 direct 优化，不额外引入跨挂起拷贝，diff 与风险显著更小；
+`stack` + done 路立即 load + spill 可作为后续若要把 zcall 值彻底普通化的独立实验，用 ReleaseFast/
+Debug 的 IR、栈字节和 store/load 计数证明收益后再决定。注意该变体仍依赖结果指针只在终态写入的
+契约；若 callee 的复合 `ret_ptr` 字段写入可能在挂起前发生，任何 entry-zone stack 结果槽（含现有
+stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成检查/测试或明确禁止形状。
+
 **LLVM 优化边界（收益分析）：**
 
 - callee 被 LLVM inline 后，result pointer 成为函数内的普通 alloca 且地址不再逃逸时，SROA／
