@@ -189,11 +189,13 @@ delivery，`.z_br` 只是无值无条件跳转。
      join label 仍用 `z_br(..., value)` 携带值。当前源 lowering 不需要给 `z_cond_br` 的目标
      加参数；它只是控制分裂到 arm 入口。
    - `.loop`（`while`/`for`）：wrapper `.block` 的 break 值同样走 `z_br(..., value)`；`.repeat`
-     回边目前无操作数，loop header 保持 void；循环携带变量仍由源码 `.alloc`/`load`/`store` 表示，
-     不在本方案第一阶段转成循环块参数。
-   - 将来若要把通用 `cond_br`/`switch_br`/`repeat` 也做成“每条边带参数”，再扩展它们的 payload；
-     入口 dispatch 的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽），除非以后专门给
-     dispatch 边也配参数/load。
+     回边无操作数，loop header 保持 void；循环携带变量仍由源码 `.alloc`/`load`/`store` 表示，
+     本方案不将其转成循环块参数。
+   - **不做（范围边界）**：`z_cond_br`/`z_switch_br`/`z_label` 的通用多参数分支形态、`repeat`
+     带参、loop header 参数、loop-carried 变量 SSA 化、以及把 `alloc` 局部提升成块参数，均不属于
+     本方案职责；本方案只把 Sema 已经发出的结构化 `.block(T)` + `.br(block_inst, value)` 结果
+     投递在 flat CFG 上原样表达，`.loop`/`.repeat` 与现有 `alloc` 放置逻辑保持不变。入口 dispatch
+     的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽）。
 4. **隐式 fallthrough 的边界。** 当前扁平 body 里没有 terminator 的直落是同一 block 的延续，不
    构成带值边；若某条 `z_label(T)` 之前发生 fallthrough 进入一个非 void label，必须视为非法
    （或由 lowering 显式插入带值 `z_br`），不能让 LLVM backend 在无 incoming 的情况下建 phi。
@@ -231,8 +233,8 @@ delivery，`.z_br` 只是无值无条件跳转。
   incoming 或给每条边编稳定 predecessor id；branch args 在源块求值，天然符合并行边语义；
 - AIR def-use 保持线性：branch arg 是 branch 处的使用，block 结果 def 在 label 处、读者在其后，
   甚至回边也不需要 AIR 前向引用；这对 `Operands`/`users`/支配自检比“块首 phi 列表回引”更顺；
-- 若以后允许 label 结果作为普通 SSA 定义参与跨挂起 spill，理论上可把 `value_container_frame`
-  也交给现有 spill/load 机制处理（这是后续扩展，不是第一阶段验收项）；
+- 跨挂起值路径保持不变：`value_container_frame`、frame/spill、`alloc`/`load`/`store` 仍按现有放置
+  逻辑处理；本方案只表达 Sema AIR 原有的边值合并，不新增 SSA 提升或优化职责；
 - 与 `call-result direct delivery` 的关系：若 call 结果仍走 direct 写 `value_container` 槽，
   分支边上没有值可携带，block argument 就接不上；因此这个方案更适合在“统一 caller-side slot /
   去掉 value-container direct”之后或同时落地。
@@ -254,8 +256,8 @@ delivery，`.z_br` 只是无值无条件跳转。
   且支配 branch 所在 LLVM block。
 - **跨域边界仍需槽**：call-result 的 ABI 结果指针临时槽（callee 通过 `?*anyopaque` 写）、
   loop-switch 操作数槽、跨挂起 frame/spill 槽、`ret_ptr`/隐藏结果参数、stack params 共享槽
-  都不会因块参数消失；本方案首先替换的是 `value_container_stack`（后续可选把跨挂起容器读
-  接入 spill）。
+  都不会因块参数消失；本方案替换的是同 segment 的 `value_container_stack`，跨挂起容器路径
+  保持 `value_container_frame` 不变。
 - **门与语料**：`value-container-placement` / `value-container-load` / `call-result-load` 的
   装载分组、`placement-reach` 的 `value_container` counts、`SlotLayout.Placement.valueContainer`、
   `BodyPrologue.serveValueContainerReads`、`Emitter.emitBr` 的 store 分支、相关讨论档与
