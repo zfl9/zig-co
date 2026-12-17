@@ -225,6 +225,81 @@ delivery，`.z_br` 只是无值无条件跳转。
   `.ptr`（或对应的 lowerType 规则），各 incoming value 必须是同类型指针；不要直接对 by-ref
   聚合做值 phi。
 
+**附属事项：消除 Emitter 隐式 fallthrough，强化 flat CFG 契约与后端断言**
+
+当前 `Emitter.emitLabel` 只追加 `z_label`，不要求前一条指令是 terminator；codegen 的 `airZLabel`
+用 `if (!currentBlockTerminated()) { incoming += 1; br(bb); }` 隐式补一条边。现有会在无
+terminator 时直接落进下一条 `z_label` 的位置：
+
+- `emitBody(body_id != 0)` 的子体入口 label：`.block`／`.loop`／`.dbg_inline_block` 由 parent 直线
+  落入子体（cond_br arms、switch cases、try/cleanup body 入口本身由前置 terminator 保护）；
+- `emitSwitch` 的 loop-switch `head_label`：初始 head store（或零宽无 store 路径）后直接落进
+  head label，首次进入循环是 fallthrough；
+- `emitChildCall` 的 `continuation_label`（无 stack params）：setup 序列末尾无 terminator，
+  fallthrough 进 continuation；
+- `emitChildCall` 的 `merge_label`（有 stack params）：resume 路径的 `null_store` 无 terminator，
+  fallthrough 进 merge label（`params_slot_alloc` 改为带值 `z_br` 后自然消失）；
+- `emitTryArm` 的 `emitLabel(try_join)` 紧跟 `emitLabel(cont)`：两个相邻 label，`try_join` 空块
+  fallthrough 进 `cont`；
+- `emitExitTail` 的 `done_label`：主 body 跑出末尾时 fallthrough 进 done（`emitBody(0)` 无 join，
+  不追加 `z_br`；注释明确保留此形状）。
+
+其余 `emitLabel` 点（guard label 前 `z_cond_br`、yield continuation 前 `z_br yield_label`、
+`flushYieldEdges` 各 edge 前 `ret`/`z_br`、容器 join 前子体末尾 `z_br(join)` 等）已有显式
+terminator。
+
+处理方式：
+
+- Emitter 保证**每个 `z_label` 之前必须是显式 terminator**，且不允许相邻 `z_label`；对 void
+  label 的 fallthrough 点显式补对应 `z_br(label)`（等价于 `airZLabel` 现在隐式补的边）；对带参
+  `z_label(T)` 只能由显式 `z_br(label, value)` 到达，缺参/缺边直接内部断言失败；
+- `airZLabel` 的隐式补边改为断言：进入 `z_label` 时当前 LLVM block 必须已 terminated，不再
+  修改 `incoming`、不再自动发 `br`；
+- `EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支退役/改为拒绝：发射后的每个 block
+  必须以 terminator 结束；`SuspensionGraph`/`EmissionOrder` 中描述 source body 末尾 fall-off
+  到 join/loop head 的结构边仍保留（Emitter 改为显式 `z_br` 实现）；
+- 这使 label 入边与函数调用实参检查同构：所有前驱边都来自显式 `z_br`（或后续扩展的带参
+  `z_cond_br`/`z_switch_br`），值/类型一个不能省略；后端的 incoming 计数完全来自显式边，不再有
+  无 branch 的隐式前驱。
+
+**`hasZLabelFollower` 的退役边界：** 该函数当前做两件事：
+
+1. 在 flat main body 中，terminator 发射后若后一条是同 body `z_label` 则 `continue`，继续扫描
+   线性 AIR；否则上游 `genBody` 会 `return` 截断后续 block；
+2. 若 terminator 后不是 `z_label` 则 panic 报 lowering 契约破裂。
+
+消除 fallthrough 后，第 2 项可提升为 Emitter／`EmittedBody` 的一次性形状不变量（每个 block 以
+terminator 结尾、非末尾 terminator 后紧跟 `z_label`、label 前必为 terminator），每个
+terminator arm 里的 `hasZLabelFollower` 调用与 follower panic 可退役；但第 1 项仍需要：flat
+main body 的线性列表中 terminator 后仍然跟着下一 block 的 `z_label`，`genBody` 必须按
+`isFlatMainBody(body)` 继续走，不能用 `is_zfn` 代替（`Air.Legalize` 之后可能追加普通嵌套
+source body，它们仍走上游“terminator 结束 body”规则）。需要同步 `check-terminator-arms.py` 与
+`src/codegen/llvm.zig` 注释。
+
+**关联评估：zfn 的 AIR liveness / verify 当前为何关闭**
+
+- 上游 0.15.2 codegen 没有通用 `Air.validate`/AIR verifier 调用；`runCodegenInner` 只在有
+  liveness 且 runtime safety 时跑 `Air.Liveness.Verify`（检查 liveness 自身），fork 的 AIR 结构
+  自检已经在 lowering 内由 `PlanSession.checkPlan`、`AirChecks.checkLowered`、`EmittedBody.check`
+  等执行；因此“AIR verify”若指 liveness verifier，它与 liveness 同开关；若指结构自检，zfn 已经
+  在 lowering 内跑。
+- `codegen.wantsLiveness` 的 `.stage2_llvm => !air.hasZTag()`：lowered zfn 一定带 inserted
+  `z_*` tag，所以 `liveness = null`，LLVM 后端走 deliveness（`fgIsUnused` 永假、
+  `canElideLoad` 永假，全量发射，交给 LLVM DCE/GVN 清理）。这是性能取舍，不是正确性依赖；代价是
+  Debug 下未用的纯指令和可消除的 by-ref load 会多发射。
+- 关闭原因**不是 fallthrough 本身**，而是 `Air.Liveness` 与 `Air/Liveness.Verify` 只建模上游
+  结构化 CFG：`br.block_inst`、`block_scopes`、`block`/`loop` 嵌套 body、`cond_br`/`switch_br`/
+  `try` 的内联 arm body 与 `repeat`/`loop_switch_br` 的递归；所有 z tag 在两个 switch 里统一
+  `unreachable`（故意的 fail-loud）。flat zfn 是单层 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
+  的 label CFG，没有 block scope，所以现有算法不能直接跑。
+- 若要为 zfn 恢复 liveness（可选后续事项，不是 block args 或 fallthrough 的必要条件）：需要给
+  `Air/Liveness.zig` 增加 flat label CFG 路径（从 `z_label` 切块、由三项分支和 `ret`/`unreach`/
+  `trap` 建后继，处理回边/循环活性、tomb/extra/special 表示与 `categorizeOperand`），并同步
+  `Air.Liveness.Verify`；后续有 `z_label(T)`/`z_br(label,value)` 时还要把 branch arg 作为边使用、
+  label 结果作为 phi-like 定义参与活性。消除 fallthrough 会让 CFG 更完整（没有无 branch 的隐式
+  边），但不代替这项改造；收益主要是 Debug/前端 AIR 修剪与显式验证，ReleaseFast 下 LLVM 已有
+  DCE/GVN。
+
 **落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
 entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
 resume 路径向同一槽写 `null` 后落入 `merge_label`，merge 处以 `load` 得到 `params_arg` 再发 call。
