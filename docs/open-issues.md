@@ -99,6 +99,8 @@ callee 在终态写入 caller 的 result location，caller 的 `emitRet` 按“�
 比较（相同才委托，否则回退 `.stack`/`.frame`），避免旧 inferred-error-set direct 漏判，也不要求
 AIR 保留推断错误集语义。
 
+**`ret_load` 边界：** `ret_load` 的 operand 是 `ret_ptr` 指针而不是值 ref，表示结果已写入该指针指向的存储；AstGen 在 return 的 result location 为 `.ptr`（如 `return .{...}`）时发 `ret_load`，Sema 在非 comptime/非内联路径保留该指令。lowering 的 `BodyPrologue.rewriteStorage` 把 `ret_ptr` 重定向到 caller 隐藏 result 位置，`Emitter.emitRet` 对 `ret_load` 不发 store；codegen 在有隐藏 result 指针（zfn ABI）时直接返回，否则按普通 ABI 读指针返回。它本身已是 pointer-based result location 流程，不能以 `z_call` 结果值 ref 作为 operand，也不属于 caller-result 委托准入；`return zcall f()` 仍是 `.ret`/`.ret_safe`。原 `CallTailShape.store_then_ret_load` 是 `.store` direct 把值写入 ret_ptr 根目的地后再 `ret_load` 的形状，随 `.store` direct 删除一并退化，不需要单独的 direct 优化。
+
 **当前实现的复杂度成本：**
 
 - `Delivery.zig` 的 place 派生代数：`DeliveryRoot`（常量／隐藏 `.arg`、提升局部、形参槽、
