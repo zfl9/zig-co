@@ -257,6 +257,45 @@ fn setBreakResultInfo(gz: *GenZir, parent_ri: AstGen.ResultInfo) void {
   来源，两者拿到同一个 `block_ri`。
 - `orelse`/`catch` 同构：RHS 以 `block_ri` 求值，`else` 臂共享它。
 
+### 调用表达式与 RL：ABI 透明、LLVM sret 与 zcall
+
+- **普通调用不消费 pointer RL。** `AstGen.callExpr` 的参数都以 `.coerced_ty` 求值；`AstRlAnnotate`
+  对 `.call`/`.call_one`/`.call_comma` 等返回 `false`（`// TODO: once function calls are passed
+  result locations this will change`）；`callExpr` 结尾是
+  `return rvalue(gz, ri, call_inst, node); // TODO function call with result location`，Sema 的
+  `analyzeCall` 也没有 ResultInfo/RL 参数，只返回 `Air.Inst.Ref`。因此 `p.* = f()` 在 AIR 中是
+  `.call` 结果 ref 加源 `.store p.*, %r`；不取址的 `const x = f()` 绑定同一个 call 结果 ref
+  （取址/强制物化时由变量 `alloc`/`store` 照常处理）。RL 不把 `p.*` 传进 `f()` 的函数体。
+- **LLVM sret 只属于后端 ABI，对前端透明。** `src/codegen/llvm.zig` 的
+  `firstParamSRet(fn_info, zcu, target)` 决定是否把返回降成 `void` + 首参
+  `ptr noalias nonnull sret(%T)`（`.auto` 走 `returnTypeByRef`，C/system 约定按目标 ABI 分类）。
+  启用时：
+  - callee 的 `ret_ptr` 就是首参 sret 指针；`airRet` 写该槽后 `ret void`；源 `ret_ptr` 经
+    `airRetPtr` 直接返回这个 sret 指针；
+  - caller 的 `airCall` 在调用点建一个对齐的临时 alloca，作为首参 `sret` 传入；AIR 结果 ref 在
+    `isByRef(return_type)` 时以该槽指针表示，在 ABI 强制 sret 但类型非 byref 时 load 成 LLVM 值；
+    随后的 AIR `.store p.*, %r` 仍把结果写到目的地。
+  - 未启用 sret 的小标量直接经寄存器返回，再到 `p.*` 的源 store；不是“多一次 callee 临时拷贝”，
+    但仍有一次语义必需的 caller 侧目的地写。
+- **LLVM 优化可以折叠 sret 临时槽，但不是前端保证。** 内联/别名分析可证后，LLVM 的 SROA、
+  `MemCpyOpt` call-slot 等优化可以把 `%tmp` 的 sret 参数改成 `p.*`，让 callee 直接写目的地并吸收
+  caller 拷贝；前提包括无别名冲突、对齐满足 `sret`/nonnull/noalias 承诺、非 volatile、无部分写被
+  其他路径观察等。Debug 或存在别名/volatile/packed/低对齐时通常会保留 `%tmp` + `memcpy`；源 AIR
+  的 `.store` 始终存在，`p.* = f()` 不能依赖后端消除。
+- **`.z_call` 的对照。** `.z_call` 结果在 AIR 同样是 UserRet 值 ref；fork 的 lowering 用显式的
+  编译器结果槽承接它：callee 在终态 `.done` 写槽，caller 在读者处 `load`，槽按
+  `zInstResultStaysInSegment` 分 `.stack`（entry-zone alloca，每次 drive 新一份）或 `.frame`
+  （跨挂起 readers 的 `locals` 槽），源 AIR 的 store/ret/br 形状保留。与普通 sret 的差异：
+  - zfn 隐藏 `result` 参数是普通擦除指针，带 align/dereferenceable 但不是 LLVM `sret`/`noalias`，
+    函数返回 `DriveStatus` 而非 `void`；`.yielded` 返回路径不写结果，零宽结果传 null；
+  - 所有有运行期位的 zcall 结果都走结果槽 store+load，包括小标量（普通标量 call 可纯寄存器返回）；
+    无读者站点仍必须分配 `.stack` 槽并传合法指针，只是不发 load；
+  - 取消 guard 位于源 AIR store 之前，禁止把 `p.*` 直接作为 callee 结果指针提前写，否则取消会
+    改变目的地；无 `sret`/`noalias` 且指针逃逸到 callee 也使 LLVM 通常无法折叠；
+  - 唯一能整体去掉 `.z_call` 的是 Sema 的纯尾站点内联（callee body 替换站点），不依赖 LLVM。
+  当前树仍保留 direct 投递子集；统一 `.stack`/`.frame` 的两档方案是 `docs/open-issues.md` 的
+  已裁定待实施项。大 `UserRet` 的显式 out 参数写法建议见 `z-spec.md` §5.2 与 `docs/open-issues.md`。
+
 ### Sema：三条终局
 
 `src/Sema.zig` 的 `finishStructInit`（struct 与 tuple 共用）把字段初始化收敛到三条路：

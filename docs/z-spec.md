@@ -573,6 +573,20 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
+**大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 需经
+调用者侧结果槽（按读者跨挂起分 `stack`／`frame`）由 callee 终态 store、caller 读者 load，或当前
+direct 投递优化；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
+参数没有 LLVM `sret`／`noalias` 语义、yielded drive 不写结果、取消 guard 位于源 store 之前，因此
+不能依赖后端消除结果槽或目的地拷贝。通常 `UserRet` 是小标量，继续按值返回即可；超过约 32–64
+字节（按目标 ABI 与实测为准，不是语言硬门槛）的聚合/error union 结果，推荐改写成显式 out 指针
+参数，例如 `zfn f(out: *T, ...) void` 或只返回小 error 码/`E!void`：callee 直接写调用者提供的
+目标存储，lowering 保持透明（普通指针参数；返回 `void` 时无 call-result 槽，返回 error 时只保留
+小标量 error 结果；若 `out` 指向 caller 局部且跨挂起，现有地址逃逸/`AllocStorage` 规则会将该局部
+提升进 frame）。取舍：out 写是 callee 的普通 store，不受 caller 站点 cancel guard 的“切断源 store”
+保护，取消时可能已写或部分写，需要 callee 协作检查 `canceling`；调用者承担初始化、对齐、别名及
+生命周期责任；`@spawn` 下 `out` 目标必须比 task 活得久，不能指向创建者的栈临时；小标量/小聚合
+保留值返回，避免额外的指针参数槽与间接访问开销。
+
 **站点的内联（现行形状判据：纯尾）**：上表的 `return zcall f()` 站点在满足 §1.1 的形状判据时，
 **不发射 AIR `z_call`**，而是把 callee 的 body 就地内联进 caller、替换该站点。判据分两半：
 

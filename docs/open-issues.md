@@ -120,23 +120,38 @@ store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 s
 stack 结果槽（含现有 stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成
 检查/测试或明确禁止形状。
 
-**用户性能约定：大 `UserRet` 建议显式 out 指针参数（待写入 `z-spec`）。**
+**用户性能约定：大 `UserRet` 建议显式 out 指针参数（已写入 `z-spec` §5.2）。**
 
-普通 `.call` 与 `.z_call` 在 AIR/初始 LLVM IR 都保留结果值到目的地的 caller 侧 store；`sret`
-只改变返回值的传递方式，直写最终 place 只是 LLVM 后端在可证明安全时（内联、无别名、非 volatile、
-无部分写观察等）的少数优化，语言规范不能依赖。对 `.z_call` 还叠加隐藏参数无 `sret`/`noalias`、
-结果指针逃逸到 callee、cancel guard 在源 store 之前等限制，因此去 direct 后的 result slot store +
-caller load（以及写到源 place 时的 load+store）是 lowering 明确的成本，不能假设 LLVM 消除。
+**值模型对照（普通 `.call` / `.z_call` / LLVM sret）：**
 
-结论不变：小标量 `UserRet` 继续正常按值返回；通常 `UserRet` 都很小。超过约 32–64 字节（按目标
-ABI/寄存器返回能力为参考，不是语言硬门槛）的聚合/error union 结果，`z-spec` 应建议用户改写为显式
+- 普通 `.call` 结果是一个普通 `Air.Inst.Ref`（和算术结果同类）；ABI 是否走 sret 由后端
+  `firstParamSRet`/`isByRef` 决定，对前端透明。`const x = f()` 绑定 call 结果 ref（不取址时不建槽）；
+  走 sret 时 LLVM 才在 caller 建临时 alloca，AIR 结果 ref 在 `isByRef` 类型下以该槽指针表示，否则
+  load 成值；`p.* = f()` 的 AIR 始终是 call 结果 ref + 源 `.store p.*, %r`，非 sret 小标量就是
+  寄存器返回值 + 目的地 store。
+- LLVM 在后端可证明安全时（内联、无别名、非 volatile、对齐/大小满足、无部分写/展开/线程观察等）
+  可把 sret 临时槽改成最终目的地，让 callee 直接写 `p.*` 并吸收源 store；Debug 或别名/volatile/
+  packed/低对齐通常保留临时槽+memcpy。这属于优化边界，不是语言/前端保证。
+- `.z_call` 结果在语义上同样是 UserRet 值 ref；去 direct 后 lowering 显式给一个编译器结果槽
+  （按 `zInstResultStaysInSegment` 分 `.stack`/`.frame`），callee 终态写槽、caller 读者 load，
+  源 AIR store/ret/br 保留。差异在于：所有运行期位结果（含小标量）都有槽 store+load（普通标量
+  `.call` 可纯寄存器）；zfn 隐藏 `result` 参数没有 LLVM `sret`/`noalias`、返回 `DriveStatus`
+  且 yielded drive 不写；结果指针逃逸到 callee；cancel guard 在源 store 之前，禁止把目的地直接交给
+  callee 提前写。因此去 direct 后的 result slot store + caller load（以及写到源 place 时的
+  load+store）是 lowering 明确成本，通常不能由 LLVM 消除；唯一免掉 `.z_call` 的是纯尾站点内联。
+- 无 `p.*` 目的地时（如 `const x = zcall f()`）标量/聚合仍有结果槽往返；无读者站点仍保留 `.stack`
+  槽与合法结果指针，仅不安装 load。
+
+**写法建议：** 小标量 `UserRet` 继续正常按值返回；通常 `UserRet` 都很小。超过约 32–64 字节（按目标
+ABI/寄存器返回能力为参考，不是语言硬门槛）的聚合/error union 结果，`z-spec` 已建议用户改写为显式
 out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error 码/`E!void`），由 callee 直接写
 调用者提供的目标存储。这样 lowering pass 保持透明：它是普通指针参数 + 无大 payload 的 UserRet
 （`void` 时连 call-result slot 都没有；返回 error 时只留小标量 error 结果），不需要新 lowering 模式；
 若 out 指向 caller 局部，地址逃逸/跨挂起会按现有 `AllocStorage` 提升到 frame，生命周期规则不变。
-必须同时写明取舍：out 参数写是 callee 普通 store，取消时不受 caller cancel guard 的“切断源
-store”保护（可能部分写/已写，依赖 callee 协作式检查 `canceling`），也不提供结果槽那种统一的
-"取消不写源目的地"保证；调用者承担初始化、别名、对齐与 `@spawn` 目标生命周期责任。
+取舍：out 参数写是 callee 普通 store，取消时不受 caller cancel guard 的“切断源 store”保护
+（可能部分写/已写，依赖 callee 协作式检查 `canceling`），也不提供结果槽那种统一的“取消不写源
+目的地”保证；调用者承担初始化、别名、对齐与 `@spawn` 目标生命周期责任；小标量不要改（多一个
+指针参数/帧槽和间接访问，通常更差）。
 
 **LLVM 优化边界（收益分析）：**
 
