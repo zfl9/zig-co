@@ -120,6 +120,24 @@ store 到栈槽、done 路**一次额外 load**、spill **一次额外 def 点 s
 stack 结果槽（含现有 stack 档）都会丢失早期字节，而 frame 槽可保留——实现前应把这条契约钉成
 检查/测试或明确禁止形状。
 
+**用户性能约定：大 `UserRet` 建议显式 out 指针参数（待写入 `z-spec`）。**
+
+普通 `.call` 与 `.z_call` 在 AIR/初始 LLVM IR 都保留结果值到目的地的 caller 侧 store；`sret`
+只改变返回值的传递方式，直写最终 place 只是 LLVM 后端在可证明安全时（内联、无别名、非 volatile、
+无部分写观察等）的少数优化，语言规范不能依赖。对 `.z_call` 还叠加密钥隐藏参数无 `sret`/`noalias`、
+结果指针逃逸到 callee、cancel guard 在源 store 之前等限制，因此去 direct 后的 result slot store +
+caller load（以及写到源 place 时的 load+store）是 lowering 明确的成本，不能假设 LLVM 消除。
+
+结论不变：小标量 `UserRet` 继续正常按值返回；通常 `UserRet` 都很小。超过约 32–64 字节（按目标
+ABI/寄存器返回能力为参考，不是语言硬门槛）的聚合/error union 结果，`z-spec` 应建议用户改写为显式
+out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error 码/`E!void`），由 callee 直接写
+调用者提供的目标存储。这样 lowering pass 保持透明：它是普通指针参数 + 无大 payload 的 UserRet
+（`void` 时连 call-result slot 都没有；返回 error 时只留小标量 error 结果），不需要新 lowering 模式；
+若 out 指向 caller 局部，地址逃逸/跨挂起会按现有 `AllocStorage` 提升到 frame，生命周期规则不变。
+必须同时写明取舍：out 参数写是 callee 普通 store，取消时不受 caller cancel guard 的“切断源
+store”保护（可能部分写/已写，依赖 callee 协作式检查 `canceling`），也不提供结果槽那种统一的
+"取消不写源目的地"保证；调用者承担初始化、别名、对齐与 `@spawn` 目标生命周期责任。
+
 **LLVM 优化边界（收益分析）：**
 
 - callee 被 LLVM inline 后，result pointer 成为函数内的普通 alloca 且地址不再逃逸时，SROA／
