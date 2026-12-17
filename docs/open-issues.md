@@ -133,6 +133,130 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
   `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
   `docs/`；更新本条目移除该 open item 并写下最终判词。
 
+### 为扁平 zfn CFG 增加块参数：`z_label(T)` + `z_br(label, value)`（待讨论设计）
+
+**优先级：待讨论（架构补全与槽缩减；未改代码）。与上一节移除 call-result direct delivery 的方案相关，但不强绑同批。**
+
+**背景：** 上游 Zig 的 block 结果沿 `.br` 边传递：`.br` 的 `block_inst` 是目标 `.block`
+指令，`operand` 是该边送来的结果；`.block` 有结果类型。`.cond_br`/`.switch_br`/`.loop` 本身
+都是 `noreturn` 控制分裂，表达式结果仍由各 arm 的 `.br` 送到外层 block 容器，block 结果由
+LLVM codegen 的 `airBlock`/`airBr` 收集 breaks 后合成 `phi`；普通 AIR 不为 block 结果发
+`alloc`/`load`/`store`。只有 RL/取址/显式变量和本仓 zfn 扁平化后的 `value_container` 才发槽。
+
+当前 flat z CFG 已有 `z_label(id)`、`z_br(id)`、`z_cond_br`、`z_switch_br`，以及分支 hints/
+cold/coverage/`ret`/`unreach`/`trap`；缺的正是“边上的值合并”。`value_container` 在同 segment
+用 entry-zone alloca（`value_container_stack`）并在 `br` 投递时 store、读者旁插 load；跨挂起用
+`value_container_frame`。这也和 source `.br`/`.z_br` 的分工对应：source `.br` 带结果
+delivery，`.z_br` 只是无值无条件跳转。
+
+**候选方案（推荐方向，优于字面 `z_phi`）：** 采用 block-argument 形态，把值放在分支边上，
+而不是在块首列 incoming 列表：
+
+1. **label 声明单个结果/入参类型。** `z_label(T)` 声明当前 basic block 的结果类型 `T`（语义上
+   等价于“该 block 接受一个来自前驱边的同类型值”）；`z_label(void)`（或 `z_label()`）表示无值
+   label；零宽结果规范化为无参，不建 phi。实现细节二选一，语义不变：
+   - 让 `z_label(T)` 本身定义结果值（读者引用 label 的 Ref）；
+   - 或保留 `z_label(id)` 纯标记，紧跟一条 `z_block_arg(T)` 定义值（每个参数一条，便于将来多参数，
+     但多一个 tag/生命周期与 placement 处理）。
+2. **`z_br(target_label, value)` 在边上带值。** 目标 label `T` 非 void 时 `z_br` 必须带恰好
+   一个 operand，其类型必须与目标 label 声明的 `T` 精确相等；目标 label 为 void/零宽时不带
+   arg（或等价 `.void_value`）。语义 = 在源块求值 `value`，作为该入边传给目标 `z_label` 的结果；
+   与 LLVM `phi` 的边值等价，且天然是源块上下文求值，不需要在 AIR 里表达 parallel copy。
+3. **先复刻 block + br 的结果投递，不急着泛化所有分支。**
+   - `.block` 结果：每个 break 的 `.br(block, value)` 拍成 `z_br(join_label, value)`，join 的
+     `z_label(T)` 声明结果；读者引用 join 的结果。
+   - `.cond_br` / `.switch_br`：本身仍是 `noreturn`，臂入口 label 保持 void；臂内 `.br` 到外层
+     join label 仍用 `z_br(..., value)` 携带值。当前源 lowering 不需要给 `z_cond_br` 的目标
+     加参数；它只是控制分裂到 arm 入口。
+   - `.loop`（`while`/`for`）：wrapper `.block` 的 break 值同样走 `z_br(..., value)`；`.repeat`
+     回边目前无操作数，loop header 保持 void；循环携带变量仍由源码 `.alloc`/`load`/`store` 表示，
+     不在本方案第一阶段转成循环块参数。
+   - 将来若要把通用 `cond_br`/`switch_br`/`repeat` 也做成“每条边带参数”，再扩展它们的 payload；
+     入口 dispatch 的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽），除非以后专门给
+     dispatch 边也配参数/load。
+4. **隐式 fallthrough 的边界。** 当前扁平 body 里没有 terminator 的直落是同一 block 的延续，不
+   构成带值边；若某条 `z_label(T)` 之前发生 fallthrough 进入一个非 void label，必须视为非法
+   （或由 lowering 显式插入带值 `z_br`），不能让 LLVM backend 在无 incoming 的情况下建 phi。
+   无任何前驱边的非 void `z_label(T)` 同样应拒绝。
+
+**验证与 codegen 分工：**
+
+- **AIR 层先校验，不把合法性全押给 LLVM verifier**：label id 唯一、目标存在且同函数；
+  `z_br` arg 个数与 target `T` 匹配、类型精确相等；所有实际 CFG 入边都带正确 arg（含 entry
+  dispatch/fallthrough 限制）；分支 operand 的 def-use/支配按**源块 branch 点**检查（arg 是
+  `z_br` 处的使用，不是目标 label 处的使用）；void label 不带 arg；重复边（主要为将来
+  `z_switch_br` 多 case 指向同一带参 label）需要 edge split 或逐边 incoming 规则。放在
+  `AirChecks`/`EmittedBody` 或专门的平面 CFG 终检，codegen 只做防御性断言。
+- **LLVM codegen 不能只在 `z_label` 到达时“已经收集完所有前驱”**：前向 `z_br` 在 label 前，
+  但 loop backedge 的 `z_br` 可能在 label 后才出现；单遍顺序扫描在 label 处还看不到回边。
+  可行做法是 lowering 前预扫平面 body 得到每个 label 的入边计数（同时做 AIR 校验），在
+  `z_label` 处创建 LLVM basic block 并设置 `incoming` 数、创建 phi 占位（`WipPhi` 需要预留
+  incoming 槽位）；每个 `z_br` 降级时 resolve arg 并记录 `(当前 LLVM block, value)` 到该 label
+  的 pending 表；函数 body 发完后（`wip.finish` 前）统一调用 `WipPhi.finish(vals, blocks, wip)`
+  填入预留槽。这样 AIR 保持线性 def-before-use（回边的值在 branch 处定义，不在 label 处前向
+  引用），LLVM 层则正确表达回边 phi。若将来采用 `z_block_arg`，等价地延后所有 block_arg 的
+  phi finish。
+- **块首标记顺序**：LLVM 要求 phi 在块首；当前 `airZLabel` 打开块后会立刻发 cold/coverage/
+  `llvm.assume` marker，必须推迟到块首 phi 发完，或把 marker 作为 label 的延迟步骤 emit。
+  否则会产生非法 LLVM IR（phi 前出现 assume/call）。
+- **by-ref 聚合**：沿用 `airBlock`/`lowerBlock` 的规则：若 AIR 结果类型 `isByRef`，phi 类型用
+  `.ptr`（或对应的 lowerType 规则），各 incoming value 必须是同类型指针；不要直接对 by-ref
+  聚合做值 phi。
+
+**收益：**
+
+- 同 segment 的 `value_container` 结果可以完全从 AIR 消掉 `value_container_stack` /
+  `br` 上的 store / 读者旁的 load，Debug 下也直接是 LLVM phi，不依赖 `mem2reg`/SROA；
+- `Emitter` 在拍平 `.br` 时手上正好有 operand，直接在 `z_br` 上带值，不需要在 join 处收集
+  incoming 或给每条边编稳定 predecessor id；branch args 在源块求值，天然符合并行边语义；
+- AIR def-use 保持线性：branch arg 是 branch 处的使用，block 结果 def 在 label 处、读者在其后，
+  甚至回边也不需要 AIR 前向引用；这对 `Operands`/`users`/支配自检比“块首 phi 列表回引”更顺；
+- 若以后允许 label 结果作为普通 SSA 定义参与跨挂起 spill，理论上可把 `value_container_frame`
+  也交给现有 spill/load 机制处理（这是后续扩展，不是第一阶段验收项）；
+- 与 `call-result direct delivery` 的关系：若 call 结果仍走 direct 写 `value_container` 槽，
+  分支边上没有值可携带，block argument 就接不上；因此这个方案更适合在“统一 caller-side slot /
+  去掉 value-container direct”之后或同时落地。
+
+**风险与代价：**
+
+- **AIR payload/schema 改动**：`z_br` 从固定 label id 变成可选 value operand（或后续多参数表）；
+  `z_cond_br`/`z_switch_br`/`repeat` 若泛化还要变长 args 表；`InstSchema`、`InstView`、
+  `Operands`（arg 必须作为用途枚举）、`AirWriter`、`TagSets`、`check-air-data-lockstep`、
+  `walk-lockstep` 等全部同步。
+- **label 成为值定义的影响**：若让 `z_label(T)` 直接定义结果值，`Air.typeOfIndex`、
+  `isRegisterValue` 分类、`InstTable`/`users`、`PlacementAudit`、`SpillAnalysis`、
+  `AirChecks` 都要处理“label/phi 定义”；若用独立 `z_block_arg(T)`，需要额外 tag 并决定它在
+  放置/寄存器值统计里的身份（通常应作为“无显式指令的 def”特殊处理，而不是虚增
+  `register-value-placement`）。
+- **backend 工作**：预扫 predecessor count/验证、`WipPhi` 延迟 finish（需确认 `std.zig.llvm.Builder`
+  的预留槽位在后续追加 extra 后仍可安全回填，必要时改为先收集后创建 phi 或补 Builder API）；
+  marker 延迟顺序；重复前驱边/edge split；by-ref 类型；`arg` 的值必须已经 resolve
+  且支配 branch 所在 LLVM block。
+- **跨域边界仍需槽**：call-result 的 ABI 结果指针临时槽（callee 通过 `?*anyopaque` 写）、
+  loop-switch 操作数槽、跨挂起 frame/spill 槽、`ret_ptr`/隐藏结果参数、stack params 共享槽
+  都不会因块参数消失；本方案首先替换的是 `value_container_stack`（后续可选把跨挂起容器读
+  接入 spill）。
+- **门与语料**：`value-container-placement` / `value-container-load` / `call-result-load` 的
+  装载分组、`placement-reach` 的 `value_container` counts、`SlotLayout.Placement.valueContainer`、
+  `BodyPrologue.serveValueContainerReads`、`Emitter.emitBr` 的 store 分支、相关讨论档与
+  `docs/maintenance.md` 需同步；`tests/zfn-value-container-*`、`tests/block-multi-zcall-result.zig`、
+  嵌套 block/loop break、zero-width、by-ref 聚合、Debug/Release 多模式都要覆盖；可能新增
+  AIR 校验单测（label 类型不匹配、无前驱非 void label、回边参数等，虽然源码层难以构造非法 AIR）。
+
+**候选验收（实施时）：**
+
+- AIR 形状：`z_label(T)` 单结果声明 + `z_br(label, value)` 边值；同 segment `value_container`
+  不再有 `value_container_stack` 槽与对应 `load`/`store`；`z_cond_br`/`z_switch_br`/entry
+  dispatch 目标保持 void；零宽/void 不建 phi；by-ref 聚合按指针 phi。
+- 校验：平面 CFG 终检拒绝目标不存在、arg 个数/类型不匹配、非 void label 无 incoming 或
+  fallthrough/无参 dispatch 进入带参 label、arg 不支配 branch；codegen 防御性检查均命中内部
+  错误而不是 LLVM verifier 崩溃。
+- LLVM IR：前向边与 loop backedge 的 phi incoming 都完整；块首 phi 在 cold/coverage marker 前；
+  `tests/zfn-value-container-*` 的值断言与 IR 检查（无容器 alloca/store/load，含回边形状）；
+  ReleaseFast/ReleaseSmall 定向同样成立。
+- 全量 `run-tests`/`run-reject`/`run-unit`/`gates` 绿；`placement-reach`/`value-container-load`
+  等门同步；所有新增/变化的 pin 与 `docs/` 活文档同批更新，最后在本文件移除该条目。
+
 ### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
 
 **优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
