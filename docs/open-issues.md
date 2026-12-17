@@ -227,6 +227,31 @@ out 指针参数（类似 C：`fn f(out: *T, ...) void` 或只返回小 error �
   `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
   `docs/`；更新本条目移除该 open item 并写下最终判词。
 
+### AllocStorage：以首次初始化写作为本地存储生命周期锚点（候选优化）
+
+**现状：** `var x: T = zcall f();` 的源 AIR 顺序是 `%x = .alloc`、`.z_call`、`.store %x, %result`。
+`AllocStorage.Flow` 以 `.alloc` 的定义点作为存储建立点，对 `.store`/后续使用问
+`liveAcrossSuspend`；`.z_call` 位于 `.alloc` 与 `.store` 之间，于是判 `.crosses_suspend` 并提升进
+`frame.locals`。但 `%x` 在 store 之前未初始化、没有任何可观察的读写或地址逃逸；只要初始化 store
+及其后的全部使用都在同一 done segment（无后续挂起、无逃逸），entry-zone stack alloca 每次 drive
+重新建立即可，不需要跨 drive 保留，提升到 frame 浪费帧槽。
+
+**候选方案：** 不物理移动 `.alloc` 指令（会牵动 body member 顺序、EmissionOrder/UsersIndex 与
+AIR 索引的相位），而在 `AllocStorage` 里选择逻辑锚点：对每个 `.alloc`，若它在首个 laid-down
+初始化写之前没有任何 access/observe/escape/派生使用（debug records 等 silent 记录可忽略），且该
+首个使用是直接写该 alloc 的初始化 `.store`/`.store_safe`（如 `var x = zcall f()` 的
+`.bin_op.lhs == alloc` 的 store），则把该 store 作为 `liveAcrossSuspend` 的比较锚点，再正常走原有
+派生/使用角色分类：所有后续使用同段且不逃逸 → `.stack`，任一使用跨后续挂起或逃逸（地址取出、
+普通调用实参、return、asm/atomic、后续 zcall 等）→ `.frame`。
+
+**注意：** “`.alloc` 紧邻在 `.z_call` 前且中间无 AIR”既非充分也非必要：参数求值 AIR、debug 记录
+可位于两者之间；但若 store 之前存在写/读/派生/逃逸，或首个 store 不支配其他使用（分支/多初始化
+路径），则不能只换锚点，应保守留 `.frame`。还必须验证取消路径 cleanup 不会读到这个尚未初始化的
+变量（词法上通常不可能；若存在跨 cleanup 的读，按原有使用分类会因 cancel edge/挂起跨段进 frame）。
+该优化实现前需补正反例：`var x = zcall f(); return x;` 期待 `alloc-placement` stack；
+`var x = zcall f(); _ = zcall g(); return x;`、`return &x`、`&x` 逃逸进调用等必须仍为 frame；
+并同步 placement gate/pin、frame-bytes 读数与 `docs/maintenance.md`。
+
 ### 为扁平 zfn CFG 增加块参数：`z_label(T)` + `z_br(label, value)`（待讨论设计）
 
 **优先级：待讨论（架构补全与槽缩减；未改代码）。与上一节移除 call-result direct delivery 的方案相关，但不强绑同批。**
