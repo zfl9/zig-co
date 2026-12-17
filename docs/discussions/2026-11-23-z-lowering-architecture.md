@@ -35,6 +35,11 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 "每次读都要重新取视图或按索引"（`conventions.md` §7.1 的 `air_extra` 借用纪律）。
 **阅读一个文件时，先判断它在线的哪一侧。**
 
+扁平 CFG 发射器的完整设计记录——结构化 body 树无法承载任意挂起续点的原因、AIR
+`instructions`/`extra` 与 `main_body` 的索引模型、原地扩展与 `emitted_body` 发布方式，以及
+`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的 LLVM 后端映射——见
+`docs/discussions/2026-12-17-flat-cfg-emitter.md`。
+
 ---
 
 ## 1. 层与依赖
