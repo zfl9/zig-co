@@ -266,6 +266,10 @@ alloc 本身无运行期副作用，先求值 init 值、再 alloc/store 与现�
 `alloc_inferred`+`store_to_inferred_ptr` 并验证 Sema 推断解析）而不是简单 `.none`，否则字面量/匿名
 类型推断与 coercion 行为可能变化。这仍然是跨全 Zig 前端的上游行为改动，port/回归面大。相对而言
 lowering 内的 `AllocStorage` 逻辑锚点只影响 zfn 放置、不改 AIR 顺序与 RL，优先推荐。
+若比较“事后重排已生成的 ZIR/AIR 指令”则更棘手：ZIR/AIR 的 `Inst.Ref`/索引编码进指令与
+`extra`、body slice、call/zcall 参数表、debug records 及各相位表，交换/插入指令要重映射所有引用并
+重建支配/发射序，且 `z_lowering` 的快照—追加边界不允许改写旧索引；在 AstGen 源头决定“先发谁”
+只是改变新指令的追加顺序，不需要任何 remap；或连顺序都不动、在 lowering 里换逻辑锚点。
 
 ### 为扁平 zfn CFG 增加块参数：`z_label(T)` + `z_br(label, value)`（待讨论设计）
 
