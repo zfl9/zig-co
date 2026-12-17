@@ -209,10 +209,14 @@ delivery，`.z_br` 只是无值无条件跳转。
      `SlotLayout.loop_switch_stack` entry-zone alloca（`placeLoopSwitchOperands`）。零宽/折叠 switch
      不建参数、不建槽；若 source AIR 因 by-ref capture 存在 `operand_alloc`，那是 capture 地址
      语义的源码槽，不属于本项删除对象。与 `loop_switch_delivery`（call 结果 direct 写 loop-switch
-     槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：dispatch 从值（call 结果
-     slot load 或直接值）传参。需同步 `loop-switch-placement` 事件、`loop-switch-stack-placement`
-     等语料、placement 门与 z-spec 水线；因它依赖同一 `z_label(T)`/`z_br(value)` 能力，可作为基础
-     落地后的独立提交。
+     槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：统一 slot 后 `switch_dispatch`
+     只是普通 call-result reader，`serveCallResultReads` 会把它的 `.br.operand` 重指到结果槽的
+     `load`（或已有值），`emitSwitchDispatch` 直接把该普通 value ref 作为 `z_br(head, value)` 的
+     入参，不需要为“zcall 结果作为 next operand”另造形状；`loop_switch_delivery`/`store_filled`
+     dispatch 半/`ResultReader.loop_switch` 等特殊分支随之删除，结果放置仍由
+     `zInstResultStaysInSegment` 决定 stack/frame。需同步 `loop-switch-placement` 事件、
+     `loop-switch-stack-placement` 等语料、placement 门与 z-spec 水线；因它依赖同一
+     `z_label(T)`/`z_br(value)` 能力，可作为基础落地后的独立提交。
 4. **隐式 fallthrough 的边界。** 当前扁平 body 里没有 terminator 的直落是同一 block 的延续，不
    构成带值边；若某条 `z_label(T)` 之前发生 fallthrough 进入一个非 void label，必须视为非法
    （或由 lowering 显式插入带值 `z_br`），不能让 LLVM backend 在无 incoming 的情况下建 phi。
