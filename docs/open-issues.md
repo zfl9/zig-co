@@ -575,7 +575,7 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
 最终 `frame.locals` 的 slot source 只有四类：
 
 1. **`alloc`**：`AllocStorage` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
-2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。
+2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
 3. **`call_result`**：当前仍有 `direct`/`stack`/`frame`；按首条移除 direct 后只剩 `stack`/`frame`，判据是任一 reader crossing。无 crossing 用 entry-zone `.stack` 槽，任一 crossing 用 `.frame` 槽。callee 写结果槽，caller 所有 reader 都从槽读回并按 `SlotLoads` 分组；无 reader 的站点仍必须分配 `.stack` 槽并传合法对齐的结果指针（ABI 契约），只是不装 load。当前每站点独立槽；跨站点 `.stack` 共享 union 仍是首条里的候选优化。
 4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见下一条 `resume value 保持独立放置`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveYieldReads`/`serveDirectYieldReads`/`serveGroupedYieldReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不 materialize，但当前仍会发 dead state/payload 指针材料，清理项见下一条。
 
@@ -595,6 +595,8 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
 - `call_result` 的 `.stack` 跨站点共享一个 entry-zone alloca：已记入首条 direct 删除条目，需不重叠证明。
 - 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
 
+**命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
+
 ### resume value 保持独立放置：无 reader / 全非 crossing / 任一 crossing 三档（设计固化＋死材料清理）
 
 **优先级：低（当前三档语义已基本成立；无 reader 会发无用 payload/state 指针材料；防止后续
@@ -608,6 +610,8 @@ branch/delivery 引擎与 `FrameLayout` 的槽分配机械。理由是 `@yield` 
 crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这两档的惰性收益。
 
 **三档模型（按 emitted reader）：**
+
+**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `zero_width_yields`，无任何 payload 材料。
 
 1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不应发只为
    materialize 服务的 state/payload 指针材料。当前 `serveYieldReads` 在 `yield_direct` 非空时
