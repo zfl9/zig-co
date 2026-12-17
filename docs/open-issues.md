@@ -225,6 +225,23 @@ delivery，`.z_br` 只是无值无条件跳转。
   `.ptr`（或对应的 lowerType 规则），各 incoming value 必须是同类型指针；不要直接对 by-ref
   聚合做值 phi。
 
+**落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
+entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
+resume 路径向同一槽写 `null` 后落入 `merge_label`，merge 处以 `load` 得到 `params_arg` 再发 call。
+block arguments 落地后，这个槽就是纯粹的假 phi：
+
+- setup 路径改为 `z_br(merge_label, tuple_opt)`；
+- resume 路径改为 `z_br(merge_label, null_opt_const_anyopaque_ref)`；
+- `merge_label` 变成带参 `z_label(?*const anyopaque)`，其值直接作为 call 的 `params_arg`；
+- 删除 `params_slot_alloc` 及其 alloca（`SlotLayout.ZcallStackParams`／`placeZcallStackParams`）、
+  两条 store 与 merge 处的 load；
+- 共享 `StackParams.storage_alloc` 仍保留（tuple 字节存储需要放在 entry zone 供 setup 写、跨 drive 重发）；
+  空 tuple 路径仍然直接传 typed null、不建 merge label，行为不变。
+
+这条现有代码路径是该机制的首个现成验收点：非空 stack params 的 zcall 在 LLVM IR 里不再有 params
+pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_label` 参数；同步
+`z-spec.md` §4／stack-param 讨论档与 `check-param-stack.py` 等相关门与语料。
+
 **收益：**
 
 - 同 segment 的 `value_container` 结果可以完全从 AIR 消掉 `value_container_stack` /
