@@ -475,13 +475,7 @@ source body，它们仍走上游“terminator 结束 body”规则）。需要�
   `try` 的内联 arm body 与 `repeat`/`loop_switch_br` 的递归；所有 z tag 在两个 switch 里统一
   `unreachable`（故意的 fail-loud）。flat zfn 是单层 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
   的 label CFG，没有 block scope，所以现有算法不能直接跑。
-- 若要为 zfn 恢复 liveness（可选后续事项，不是 block args 或 fallthrough 的必要条件）：需要给
-  `Air/Liveness.zig` 增加 flat label CFG 路径（从 `z_label` 切块、由三项分支和 `ret`/`unreach`/
-  `trap` 建后继，处理回边/循环活性、tomb/extra/special 表示与 `categorizeOperand`），并同步
-  `Air.Liveness.Verify`；后续有 `z_label(T)`/`z_br(label,value)` 时还要把 branch arg 作为边使用、
-  label 结果作为 phi-like 定义参与活性。消除 fallthrough 会让 CFG 更完整（没有无 branch 的隐式
-  边），但不代替这项改造；收益主要是 Debug/前端 AIR 修剪与显式验证，ReleaseFast 下 LLVM 已有
-  DCE/GVN。
+- **不做：** 不为 flat zfn 恢复 `Air.Liveness` / `Air.Liveness.Verify`。这是 flat CFG AIR 的设计取舍，不是后续待办（现行判词见 `z-spec.md` §5.6）：zfn 保持 deliveness，全量发射交给 LLVM DCE/GVN；`Air/Liveness` 继续只建模上游结构化 CFG，全部 z tag 保持故意的 fail-loud。即使块参数引入 `z_label(T)`/`z_br(label, value)` 与 label 值/phi，也不推导按 label 的数据流分析；新增 AIR tag 或发射点时按 deliveness 清单逐个复核未使用时的安全性。
 
 **落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
 entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
