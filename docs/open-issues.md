@@ -55,7 +55,11 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
    `zInstResultStaysInSegment`，对 `EmissionOrder.users` 中每个 laid-down reader（跳过 self 与
    debug records）问 `SuspensionGraph.liveAcrossSuspend`；任一 reader 与结果产生段之间存在
    挂起点（含回边，`unknown` 保守算 crossing）即 `.frame`，否则 `.stack`；与读者数量、投递形状、
-   结果大小无关，零宽结果走 value 路径。**load 安装不改引擎：** 仍由 `serveCallResultReads`
+   结果大小无关，零宽结果走 value 路径。**无 laid-down reader 的结果仍必须建 `.stack` 槽并把
+   合法对齐的结果指针传给 callee，不能因 caller 没有读者省略**：callee 的 lowering 只按自身
+   UserRet 是否有运行期位决定是否执行结果 store（复合返回的 `ret_ptr` 写同理），同一 callee
+   可以有多个形状不同的 caller；对运行期位结果传 null/无效指针会违反调用约定。无读者时只是不
+   安装任何结果 load；后续共享 stack union 仍须为这类站点提供合法共享存储，不能连槽一起省。**load 安装不改引擎：** 仍由 `serveCallResultReads`
    调 `SlotLoads.groupReaders` + `installGroupedLoads`，按 `groupByBody`、循环 preheader、branch、
    delivery point 等通用证明决定锚点，不强制在 cancel guard 后的 done 路开头立即 load；去 direct
    后删除 loop-switch 专用的 `loop_switch_delivery`/`groupByBody(delivered_by)` 分支，stack/frame
