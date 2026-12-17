@@ -357,12 +357,20 @@ const DirectShape = union(enum) {
     loop_switch: Air.Inst.Index,
 };
 
-/// Settle each call result's delivery: when exactly one delivery shape reads the result, the
-/// callee writes that reader's own location; every other site asks for a caller-side slot -- an
-/// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
-/// read crosses a suspension. The question is about laid-down reads, so it runs after
-/// `buildEmissionAnalysis` and reads its users index; the delivery tables are empty until this
-/// point.
+/// Settle each call result's delivery: when exactly one delivery shape reads the result and that
+/// reader runs immediately after the site in the same body, the callee writes that reader's own
+/// location; every other site asks for a caller-side slot -- an entry-zone alloca when every read
+/// stays in the segment that produces it, a frame slot when a read crosses a suspension. The
+/// question is about laid-down reads, so it runs after `buildEmissionAnalysis` and reads its users
+/// index; the delivery tables are empty until this point.
+///
+/// The execution-point requirement is what keeps the callee's write at its `ret` and the skipped
+/// store/ret/br in the same instance at the same time. A single-read count only says no other
+/// reader exists; a reader in a conditional child body, or one after other caller instructions,
+/// would observe the write on a path that never reaches it. The next
+/// laid-down runtime instruction after the site must therefore be the reader itself; records that
+/// lay no runtime instruction down (`.arg`, `.ret_ptr`, debug records) are skipped, and any other
+/// instruction rejects the direct target.
 ///
 /// A `switch_dispatch` reader is a delivery shape that comes with a slot: the loop switch's own
 /// slot holds the result and the loop switch loses the store it would have made. The stack/frame
@@ -393,6 +401,7 @@ pub fn collectCallResults(
         // entry, while a loop switch is a placement settled with the other placements. Two optionals
         // would have spelled "exactly one of these is set" as a fact the reader has to infer.
         var last_delivery_shape: ?DirectShape = null;
+        var last_delivery_reader: ?Air.Inst.Index = null;
         var delivery_reader_count: u32 = 0;
         var all_reader_count: u32 = 0;
         var user_cursor = emission_order.users.cursor(z_inst.*);
@@ -412,6 +421,7 @@ pub fn collectCallResults(
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             delivery_reader_count += 1;
+            last_delivery_reader = user;
             last_delivery_shape = switch (reader_kind) {
                 .value_container => .{ .target = .{ .value_container = InstView.dataAs(sema, user, .br).block_inst } },
                 .ret => .{ .target = .result },
@@ -428,14 +438,24 @@ pub fn collectCallResults(
         // any other reader would keep reading the z instruction, which nothing lays down; a
         // a loop switch does not, because `serveReads` redirects every reader to the same loop-switch slot.
         if (delivery_reader_count == 1) {
-            // A loop-switch-fed result lands in the switch's slot even when ordinary reads of
-            // it exist -- the safety check on a loop-switch operand is one -- because those
-            // reads read that same slot. The type check keeps a result the slot cannot
-            // carry on the caller-side path below.
-            // `delivery_reader_count == 1` was counted while a shape was assigned, so the slot is filled.
+            // `delivery_reader_count == 1` was counted while a shape was assigned, so both the
+            // reader and the shape are filled.
+            const reader = requirePresent(last_delivery_reader, "a delivery use without a reader: inst={d}", .{@intFromEnum(z_inst.*)});
+            // A direct write stands in for the reader's own store/ret/br only when that reader
+            // is the next laid-down runtime instruction after the call site in the same body.
             switch (requirePresent(last_delivery_shape, "a delivery use without a reader shape: inst={d}", .{@intFromEnum(z_inst.*)})) {
+                // A loop-switch-fed result lands in the switch's slot even when ordinary reads of
+                // it exist -- the safety check on a loop-switch operand is one -- because those
+                // reads read that same slot. The type check keeps a result the slot cannot
+                // carry on the caller-side path below. The loop switch's own head store must
+                // already have run before the callee writes, and the dispatch must follow the
+                // site in emission order: a call outside the loop would be overwritten by the
+                // head store before its dispatch re-dispatches, while a call inside the loop's
+                // own body runs after the head store and before its dispatch.
                 .loop_switch => |loop_switch_inst| {
-                    if (loopSwitchAcceptsCalleeResult(pt, sema, loop_switch_inst, site.callee_result_ty)) {
+                    if (loopSwitchDeliveryRunsAtSite(sema, emission_order, z_inst.*, loop_switch_inst, reader) and
+                        loopSwitchAcceptsCalleeResult(pt, sema, loop_switch_inst, site.callee_result_ty))
+                    {
                         try self.loop_switch_delivery.put(gpa, z_inst.*, loop_switch_inst);
                         try self.call_result_frame_requests.append(gpa, z_inst.*);
                         continue;
@@ -443,7 +463,9 @@ pub fn collectCallResults(
                 },
                 .target => |resolved| {
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reader_count == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                    if (readerFollowsCallInBody(sema, emission_order, z_inst.*, reader) and
+                        all_reader_count == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
+                    {
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
@@ -452,6 +474,49 @@ pub fn collectCallResults(
         }
         try self.call_result_frame_requests.append(gpa, z_inst.*);
     }
+}
+
+/// Whether `reader` is the next laid-down runtime instruction after `site` in the same body. The
+/// member chain is the emission order's own body chain (which already follows lowered-try
+/// stand-ins); records that lay no runtime instruction down are skipped by the shared tag
+/// predicate so the walk agrees with the emitter about what separates two runtime instructions.
+/// Reaching another runtime instruction, or the body's end, answers false: a reader in a child
+/// body or behind caller code would observe a callee write that the skipped path never performs.
+fn readerFollowsCallInBody(
+    sema: *const Sema,
+    emission_order: *const EmissionOrder,
+    site: Air.Inst.Index,
+    reader: Air.Inst.Index,
+) bool {
+    var next_node = emission_order.next_in_body.get(site);
+    while (next_node) |node| {
+        const member = emission_order.instAt(node);
+        if (member == reader) return true;
+        if (!TagSets.laysNoRuntimeInstruction(AirView.tagOf(sema, member))) return false;
+        next_node = emission_order.next_in_body.get(member);
+    }
+    return false;
+}
+
+/// Whether a loop-switch delivery's callee write lands after the switch's own head store and
+/// before the dispatch that would have stored it again. The head store stands at the
+/// `loop_switch_br` container; a call in the switch's arm bodies follows it in emission order and
+/// its dispatch follows the site, while a call outside the loop precedes the head store and its
+/// early write would be overwritten. Emission order places a container's bodies before the
+/// members after it, so a call placed after the switch has the dispatch before it and is refused
+/// by the same ordering.
+fn loopSwitchDeliveryRunsAtSite(
+    sema: *const Sema,
+    emission_order: *const EmissionOrder,
+    site: Air.Inst.Index,
+    loop_switch_inst: Air.Inst.Index,
+    reader: Air.Inst.Index,
+) bool {
+    const switch_inst = InstView.dataAs(sema, loop_switch_inst, .br).block_inst;
+    const switch_pos = emission_order.pos_of.get(switch_inst) orelse return false;
+    const site_pos = emission_order.pos_of.get(site) orelse return false;
+    const reader_pos = emission_order.pos_of.get(reader) orelse return false;
+    return switch_pos < site_pos and site_pos < reader_pos;
 }
 
 /// The continuation shape that makes a call site's cancel guard redundant.
@@ -851,6 +916,14 @@ fn compileStoreDestination(
 /// destination must carry exactly the callee's result type, since the callee writes it through
 /// the ABI's `*anyopaque` result pointer. Lifetime is the other half of the admission and is
 /// answered by `compileStoreDestination`.
+///
+/// The target pointer's AIR type must also be one the ABI's natural `*T` write reproduces. The
+/// hidden result pointer is cast by codegen to a plain `*T` with `T`'s natural alignment, so a
+/// packed-field offset (which the ordinary store lowers as a read-modify-write over the host
+/// integer), a vector element index (which the ordinary store lowers as `insertElement`), a
+/// non-single-item pointer, or a pointer whose declared alignment is below `T`'s ABI alignment
+/// would silently drop part of the store's semantics or break the pointer's alignment promise.
+/// Those shapes keep the caller-side slot, where the source store's own lowering sees them.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = AirView.of(sema);
@@ -863,6 +936,10 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     // delivery emits a bitcast; refusing keeps the shape on the caller-side slot, where the store's
     // own pointer type is what the backend sees.
     if (ptr_info.flags.address_space != .generic) return false;
+    if (ptr_info.flags.size != .one) return false;
+    if (ptr_info.flags.vector_index != .none) return false;
+    if (ptr_info.packed_offset.host_size != 0 or ptr_info.packed_offset.bit_offset != 0) return false;
+    if (dest_ty.ptrAlignment(zcu).compare(.lt, callee_result_ty.abiAlignment(zcu))) return false;
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 

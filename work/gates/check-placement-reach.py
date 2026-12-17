@@ -33,35 +33,39 @@ long as every placement is still reached somewhere in the case.
 
 A second group pins exact counts for shapes where the placement is the observable: the dispatch
 delivery (a call result or a resume value whose consumer is a `switch_dispatch` lands in the loop
-switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
-the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
-call result read by the lowered `try` after another suspension must take the frame placement), and the
-sixteen pinned store-delivery shapes (the thirteen `tests/zcall-store-delivery-*` logic shapes plus
-the three thread deliveries below): a store delivery is `direct` when the delivery can name the
+switch's own slot (`direct`) when its callee write runs after the switch head store and before the
+dispatch, and the same shape one suspension later keeps the frame placement, since the slot is an
+entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a call result read
+by the lowered `try` after another suspension must take the frame placement), and the pinned
+store-delivery shapes below: a store delivery is `direct` when the delivery can name the
 destination after the call site's continuation label -- either the prologue already redirected the
 store's operand at a slot pointer it emits above every continuation, or the admission compiled the
 place into steps (`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted
 local's slot, a `runtime_nav_ptr`, and the projections, casts and comptime element views over
 them) and the emitter replays them there -- and it stays on the caller-side slot when the place
-bottoms out in a value, such as a load, which cannot be derived again at the continuation. All
-sixteen store one value through one same-typed
-pointer, so their value assertions cannot tell which answer the rule gave. The value assertions in the pins are not the pin for these placements: a reissued
-stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back
+bottoms out in a value such as a load, when the target pointer's AIR type cannot be reproduced by
+the ABI's natural `*T` write (packed field, vector element, non-single pointer, alignment below the
+result's ABI alignment), or when the reader does not run immediately after the call on its done
+path. The value assertions in the pins are not the pin for these placements: a reissued stack
+alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back
 correctly. The count line is the observable, and each pin is a minimal shape whose counts change
 only when the rule or the test does.
 
-The thirteen logic shapes cover every origin a destination can have and every step kind: an `alloc`
-the prologue redirected (`.operand`), a constant address (`constant_or_abi_arg` root, bare and
-through the interned `field` projection), a parameter's frame slot (`param` root, bare and with a
-`bitcast` step), a promoted local's slot with a field projection (`local` root), and a
-`runtime_nav_ptr` (`nav` root, bare and with a field projection). The four shapes still on the
-caller-side slot all bottom out in a load -- a value rather than a place the delivery can derive
+The store-delivery logic shapes cover every origin a destination can have and every step kind: an
+`alloc` the prologue redirected (`.operand`), a constant address (`constant_or_abi_arg` root, bare
+and through the interned `field` projection), a parameter's frame slot (`param` root, bare and with
+a `bitcast` step), a promoted local's slot with a field projection (`local` root), and a
+`runtime_nav_ptr` (`nav` root, bare and with a field projection). The shapes still on the
+caller-side slot either bottom out in a load -- a value rather than a place the delivery can derive
 again: a field of a parameter through the temporary Sema materialized for it, a comptime element of
 a slice parameter, the same element at a runtime index, and a cell whose pointer local is rewritten
-between the two stores. The `slice_elem_ptr` step's comptime-index rule is outside this group: a
-write destination's slice value reaches that step through the cell Sema materializes for it, and the
-load refusal comes first, so no case can pin the rule. The step stays as the fail-closed answer for
-a frontend that stops materializing the slice.
+between the two stores -- or keep the store because the reader does not follow the call, the
+destination pointer's lowering shape is not a natural `*T` (packed field, vector element, or
+under-aligned pointer), or
+the call result is defined outside the loop whose switch dispatches it. The `slice_elem_ptr` step's
+comptime-index rule is outside this group: a write destination's slice value reaches that step
+through the cell Sema materializes for it, and the load refusal comes first, so no case can pin the
+rule. The step stays as the fail-closed answer for a frontend that stops materializing the slice.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -111,6 +115,7 @@ CASES = (
     "loop-switch-stack-placement",
     "switch-continue-call-result-operand",
     "switch-continue-call-result-operand-cross-suspend",
+    "switch-continue-call-result-operand-outside-loop",
     "switch-continue-resume-value-operand",
     "switch-continue-resume-value-operand-cross-suspend",
     "zcall-try-after-later-call",
@@ -132,6 +137,12 @@ CASES = (
     "zcall-threadlocal-folded-const",
     "zcall-store-delivery-threadlocal-cross-thread",
     "zcall-threadlocal-frozen-arg",
+    "zcall-store-delivery-conditional-store",
+    "zcall-store-delivery-ordered-store",
+    "zcall-store-delivery-packed-field",
+    "zcall-store-delivery-under-aligned-pointer",
+    "zcall-store-delivery-vector-elem",
+    "zcall-result-conditional-return",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -158,6 +169,10 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
     ("switch-continue-call-result-operand-cross-suspend", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "frame": 1}),
+    # A call result defined outside the loop switch: the head store runs after a direct callee
+    # write and would overwrite it before the dispatch re-enters the head.
+    ("switch-continue-call-result-operand-outside-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
     ("switch-continue-resume-value-operand", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
      {"direct": 1, "frame": 0}),
     ("switch-continue-resume-value-operand-cross-suspend", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
@@ -246,6 +261,26 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-threadlocal-frozen-arg", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
+    # A direct target's reader must run immediately after the call on its done path: a store or
+    # return in a conditional child body, or a store behind an intervening caller store, keeps the
+    # caller-side slot. The conditional-return case has two sites: the conditional return falls back
+    # (`stack=1`) while the outer unconditional store delivery stays direct (`direct=1`).
+    ("zcall-store-delivery-conditional-store", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
+    ("zcall-store-delivery-ordered-store", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
+    ("zcall-result-conditional-return", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 1, "frame": 0}),
+    # A packed-field destination, a vector element destination, and a pointer aligned below the
+    # result type's ABI alignment cannot use the natural `*T` write the hidden result pointer
+    # performs, so all keep the caller-side slot and the ordinary store lowering (packed
+    # read-modify-write, element insertion, source alignment).
+    ("zcall-store-delivery-packed-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
+    ("zcall-store-delivery-under-aligned-pointer", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
+    ("zcall-store-delivery-vector-elem", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
 )
 
 

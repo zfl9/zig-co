@@ -317,6 +317,17 @@ pub fn isDebugRecord(tag: Air.Inst.Tag) bool {
     return contains(&debug_record, tag);
 }
 
+/// True for a body member that lays no runtime instruction down on any path. The delivery
+/// admission asks this while walking the member chain after a call site: the parameter record and
+/// the return-location marker are skipped by the emitter, and every debug record is metadata or
+/// dropped, so none of them can stand between a call and its direct reader.
+pub fn laysNoRuntimeInstruction(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .arg, .ret_ptr, .dbg_stmt, .dbg_empty_stmt => true,
+        else => isDebugRecord(tag) or emitsNothing(tag),
+    };
+}
+
 /// True for a debug record the emitter lays down. The emitter asks this to keep the record; the
 /// placement walks ask `isDebugRecord`.
 fn isEmittedDebugRecord(tag: Air.Inst.Tag) bool {
@@ -330,6 +341,18 @@ fn isEmittedDebugRecord(tag: Air.Inst.Tag) bool {
 /// out for the same reason it stays out of `reads_nothing`.
 pub fn readsNothing(tag: Air.Inst.Tag) bool {
     return contains(&reads_nothing, tag);
+}
+
+test "records that lay no runtime instruction down are the markers and debug records" {
+    try std.testing.expect(laysNoRuntimeInstruction(.arg));
+    try std.testing.expect(laysNoRuntimeInstruction(.ret_ptr));
+    try std.testing.expect(laysNoRuntimeInstruction(.dbg_stmt));
+    try std.testing.expect(laysNoRuntimeInstruction(.dbg_empty_stmt));
+    try std.testing.expect(laysNoRuntimeInstruction(.dbg_var_val));
+    try std.testing.expect(laysNoRuntimeInstruction(.dbg_arg_inline));
+    try std.testing.expect(!laysNoRuntimeInstruction(.store));
+    try std.testing.expect(!laysNoRuntimeInstruction(.ret));
+    try std.testing.expect(!laysNoRuntimeInstruction(.z_call));
 }
 
 test "source control names the tags the emitter rewrites" {

@@ -315,7 +315,7 @@ promotion / spill / placement"五行就是这张表。
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
-| 直投 store 目的地 | `placement-reach` | 十六例精确计数（含两例反向对照） |
+| 直投 store 目的地 | `placement-reach` | 精确计数组（形状回退、执行位置与循环覆盖反向对照） |
 | alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
@@ -482,7 +482,7 @@ promotion / spill / placement"五行就是这张表。
 
 #### `PlanTables.zig`（593 行，4 pub，2 test）
 - **职责**：站点与投递策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
-  （唯一消费者 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
+  （唯一消费者且 reader 紧随站点 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
   `collectStorage`，以及消费形状表 `ResultReader`/`resultReaderOf`（哪个操作数带结果、落到哪种目标）。
 - **注意两个时机**：`collectCallResults` 排在相位 5（要 users 索引），`collectCallTails` 排在
   `SlotLayout.init` 的尾部（要已落定的 store 目的地）。**它们不在一起跑**，这是本文件最容易读错的地方。
@@ -496,7 +496,7 @@ promotion / spill / placement"五行就是这张表。
   `compileStoreDestination`/`compileDeliveryPlace`）与
   `targetAcceptsCalleeResult`/`loopSwitchAcceptsCalleeResult`。
 - **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）；记录消费形状（`PlanTables.collectCallResults`）。
-- **牵动**：`placement-reach` 的十六例、`perf-baseline.md` §2.33/§2.34 的读数。
+- **牵动**：`placement-reach` 的精确计数组、`perf-baseline.md` §2.33/§2.34 的读数。
 - **第一处**：`CallResultTarget` 与 `DeliveryPlace` 的两段 doc；`compileStoreDestination` 的
   "三条候选答案"长注释。
 

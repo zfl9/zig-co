@@ -7,65 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### zcall direct delivery 在读者不于调用完成点执行时提前写目标
-
-**优先级：最高（miscompile：正常路径即可错值；已有 exhibit 复现）。**
-
-**当前状态：** 在 stage3 指纹 `30b3d8b472112dafb21f8c6af4fe4424b95b8411a9fcd3d7332a101456fcc943` 上，
-`tests-bug/bug-zcall-store-delivery-conditional-store.zig` 的 `if (cond) p.* = r;` 在 `cond == false`
-时仍把 `p.*` 写成 42（期望 7）；`tests-bug/bug-zcall-store-delivery-ordered-store.zig` 的
-`p.* = 10; p.* = r;` 得到 10（期望 42）；`tests-bug/bug-zcall-result-conditional-return.zig` 的
-`.result` 条件返回使误走分支读到 99（期望 `done == 0`、`x == 0`）。三处站点在
-`call-result-placement` 里都是 `direct=1 stack=0 frame=0`，`./work/run-bug.sh bug-zcall` 报 RUNFAIL。
-
-**机理：** `PlanTables.collectCallResults` 只按 laid-down reader 数量（`delivery_reader_count == 1`、
-`all_reader_count == 1`）与目标形状/类型选择 direct target，没有证明该 reader 会在 zcall 的 done
-路径上执行，也没有证明它紧邻调用完成点。`Emitter.callResultLocation` 在调用点给出目标地址，callee
-在自己的 `ret` 写入该地址；如果 reader 位于条件子体、在调用之后还有 caller 指令、或属于 `.result`
-目标，实际写发生在原 reader 之前，条件跳过时甚至根本不应发生。`z-spec.md` §6.4 要求 direct 的写入与
-被省略 store 是**同一实例、同一时刻**，单读者计数并不蕴含“同一时刻”。`.value_container` 与
-loop-switch 的 `switch_dispatch` 共用同一条 direct 准入；私有槽可能掩盖部分形状，但 loop-switch 的
-head store 可以覆盖早写值，调用位于循环外时尤其明显，必须一起审计。
-
-**候选修法与验收：** 在 `collectCallResults` 的 direct 准入增加执行位置判据：目标 reader 必须是
-zcall 站点之后**同一 body 的下一条 laid-down 指令**（跳过不发射运行期指令的记录，使用与 emitter
-一致的非发射谓词，如 `.arg`、`.ret_ptr` 与 debug records；不要只按位置差 1 猜），否则退回
-`call_result_frame_requests` / caller-side slot。修后现有 direct 正例仍须保持 `direct=1`（尤其
-`zcall-store-delivery-*`、`zcall-result-placement`、`zfn-ret-safe-fill`）；这三份 exhibit 应转为
-正常 `tests/` 用例或保留在 `tests-bug/` 直到转正，并补 conditional-store、ordered-store、
-conditional-return 与“调用在循环外、dispatch 在循环内”的负向 placement pin（`direct=0`）。运行
-`run-bug.sh` 空池、`run-tests.sh`／`run-reject.sh`／`run-unit.sh`、`gates.sh` 与 placement-reach 门。
-
-**边界：** 紧邻 store/ret 的 direct 移植仍保留既有的取消语义（callee `ret` 即写入，cancel 收不回，
-见 §5.5）；取消门的纯尾判据 `callTailShape` 不需要随本条改动。
-
-### store delivery 未准入目标指针的 lowering 形状：packed/vector offset 与低于结果对齐
-
-**优先级：最高（miscompile / UB；packed 形状已有 exhibit，对齐形状有 IR 证据）。**
-
-**当前状态：** `tests-bug/bug-zcall-store-delivery-packed-field.zig` 的 `s.b = zcall idx(5)`（`Pair` 是
-`packed struct { a: u4, b: u4 }`，初值 `0x01`）得到 `0x05`（期望 `0x51`），站点
-`call-result-placement total=1 direct=1`，callee 的 `ret` 经 `*anyopaque` 把 `*u4` 当普通指针写低
-nibble。另一个形状 `zfn f(p: *align(1) u32)` 里的 `p.* = zcall idx(42)` 也是 `direct=1`；IR 中 callee
-的隐藏 result 参数带 `ptr align 4 dereferenceable(4)` 且 `ret` 是 `store i32 ..., align 4`，调用点却传
-`ptr align 1`；x86 上偶然能跑通，但 LLVM 的属性承诺被违反，严格对齐目标或优化器下是 UB。
-
-**机理：** `storeAcceptsCalleeResult` 只检查指针 tag、非 volatile、generic address space 与 child
-类型精确相等，没有检查指针的 `packed_offset`（`host_size`/`bit_offset`）、`flags.vector_index`，也
-没有要求目标指针对齐不低于 `callee_result_ty.abiAlignment`。隐藏 result ABI 是 `?*anyopaque` 加
-codegen 按结果类型写的 `align`/`dereferenceable` 属性，callee 把它 cast 成自然的 `*T` 后直接 store；
-`Delivery` 的 `bitcast` 到 `*anyopaque` 会丢掉 AIR 指针类型里的 packed/vector/alignment 语义。
-packed field 的普通 `.store` 需要 read-modify-write（`store` 的 `packed_offset` 路径），vector index
-需要 `insertElement`，低对齐指针需要低对齐 store；直接投递把三者都变成 natural `*T` 的普通 store。
-
-**候选修法与验收：** 在 `storeAcceptsCalleeResult` 拒绝 `flags.vector_index != .none`、
-`packed_offset.bit_offset != 0 or packed_offset.host_size != 0`，以及
-`dest_ty.ptrAlignment(zcu).compare(.lt, callee_result_ty.abiAlignment(zcu))`（并复核 `size`/地址空间
-是否还有需要保守拒绝的形状）。修后 packed exhibit 应 PASS 并转正到 `tests/`，新增低对齐指针用例的
-placement pin 为 `direct=0`（回退 caller-side slot，IR 里 caller 的 store 保留源对齐、callee 只写
-自然对齐的 slot）；既有正常对齐的 local/global/param/TLS direct 正例保持 `direct=1`。运行
-`run-tests.sh zcall`、`run-bug.sh`、`run-unit.sh`、`gates.sh` 与 placement-reach 门。
-
 ### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
 
 **优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
@@ -352,13 +293,14 @@ source-ast 单测：`fn f() if (cond) A else B { ... }`（以及签名位置的 
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `539fe8975b6fa7a1f8441152a4e649fab1b6e5d71eed0959cd6d2bc8fac59f27`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性：`AstGen.ZHiddenParam` 枚举作为隐藏参数顺序/数量的唯一来源，`z_hidden_param_count` 由它派生，AstGen 生成循环、`TaskAbi.Head.resolve` 校验、`BodyPipeline.splitBodyParamInsts` 与 codegen `addZfnHiddenParamAttrs` 全部按角色 `switch`/驱动。`StackParams` tuple 对每个 zfn 都发布，无 `stack` 参数时为规范空元组 `.empty_tuple_type`（size 0、align 1），`ZFnParamFact.hasStackParams()` 判断是否非空；`stackParamsType()` 返回必有的 `Type`，`ZHiddenAbiTypes.stack_params_ty` 与后端角色 `switch` 无可空分支，lowering 的 `orelse abortCompilation` 全部去掉，存储/alloc/merge label 的物理分支保留。`params` 在 tuple 非空时重述 tuple `align` 与 `dereferenceable_or_null(tuple_size)`，零字段 tuple 保持 `align 1` 且不声明 extent，`check-zfn-abi-attrs` 同时钉零字段与非空两例。其上保留 2026-12-16 参数 load 环判定：`SuspensionGraph.inCycle` 改为纯结构 CFG 环查询并移除 `@yield` 切边，`is_yield` 只保留给 `driveRootsAtOrBefore` 的硬 drive 边界；`SlotLoads.readerInCycle` 以结构环开 preheader 候选，参数源在 `preheaderFor` 被拒时走 entry fallback；`zfn-param-yield-tail`、`zfn-param-switch-dispatch-after-yield` 与新增 `zfn-param-yield-condition` 钉 `entry` 锚点。其上保留 2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
+指纹 `5beeec974d7e05551df6f989895fddcda237fb944c309fbebb9e1625b35f1cfe`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-17 call-result direct 准入要求目标 reader 是 zcall 站点之后同一 body 的下一条 laid-down runtime 指令（跳过 `.arg`、`.ret_ptr` 与 debug records），否则回退 caller-side slot；loop-switch 的 direct 投递要求 switch head 在站点之前、dispatch 在站点之后，避免循环外调用被 head store 覆盖；store 目的地准入同时拒绝非 single-item 指针、`vector_index`、`packed_offset` 以及低于结果类型 ABI alignment 的指针，`tests/` 覆盖点为 `zcall-store-delivery-conditional-store`／`-ordered-store`／`-packed-field`／`-under-aligned-pointer`／`-vector-elem`、`zcall-result-conditional-return` 与 `switch-continue-call-result-operand-outside-loop`，placement-reach 钉住对应 direct/stack 计数。其上保留 2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性：`AstGen.ZHiddenParam` 枚举作为隐藏参数顺序/数量的唯一来源，`z_hidden_param_count` 由它派生，AstGen 生成循环、`TaskAbi.Head.resolve` 校验、`BodyPipeline.splitBodyParamInsts` 与 codegen `addZfnHiddenParamAttrs` 全部按角色 `switch`/驱动。`StackParams` tuple 对每个 zfn 都发布，无 `stack` 参数时为规范空元组 `.empty_tuple_type`（size 0、align 1），`ZFnParamFact.hasStackParams()` 判断是否非空；`stackParamsType()` 返回必有的 `Type`，`ZHiddenAbiTypes.stack_params_ty` 与后端角色 `switch` 无可空分支，lowering 的 `orelse abortCompilation` 全部去掉，存储/alloc/merge label 的物理分支保留。`params` 在 tuple 非空时重述 tuple `align` 与 `dereferenceable_or_null(tuple_size)`，零字段 tuple 保持 `align 1` 且不声明 extent，`check-zfn-abi-attrs` 同时钉零字段与非空两例。其上保留 2026-12-16 参数 load 环判定：`SuspensionGraph.inCycle` 改为纯结构 CFG 环查询并移除 `@yield` 切边，`is_yield` 只保留给 `driveRootsAtOrBefore` 的硬 drive 边界；`SlotLoads.readerInCycle` 以结构环开 preheader 候选，参数源在 `preheaderFor` 被拒时走 entry fallback；`zfn-param-yield-tail`、`zfn-param-switch-dispatch-after-yield` 与新增 `zfn-param-yield-condition` 钉 `entry` 锚点。其上保留 2026-12-15 zfn 分支/`try` 覆盖点：`-ffuzz` 下源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 到目标 `z_label`，在块入口发与普通函数相同的 counter/pc；`z_switch_br` 同上游 `switch_br` 不携带覆盖点；非 `-ffuzz` 构建不创建 fuzz table，不发 counter 或 blockaddress，`-ffuzz` 下 pc 表对非入口块取 `blockaddress`，带覆盖点的 zfn 与普通函数同受 LLVM 永不内联约束。stack 参数传递：zfn 机器签名恒为四参 `(task, frame, result, params)`；每个多值用户参数由 `ParamFact.init` 分为 `stack`／`frame` 并在 `Zcu.zfn_param_facts` 与帧类型同批发布。`frame` 参数继续占 `frame.params` 槽；`stack` 参数打包进 callee 的 `StackParams` tuple 经 `params` 传入，不进任务帧。`zcall` 站点共享一份 entry-zone tuple 存储（最大 `abiSize` 与最大 `abiAlignment` 独立取最大）和一个 `?*const anyopaque` 指针槽，setup 存 tuple 指针、resume 存 null，汇合后只发一条 call；空 tuple 直接传 typed null 且不分配；`@spawn` 每站点自持普通栈 `.alloc`（`SlotLayout.spawn_stack_allocs`）。`stack` 字段 load 走 `SlotLoads.groupReaders` 的无 entry 回退路径，每组在锚点前置片段中派生 `optional_payload`→`bitcast`→`struct_field_ptr`→`load`；`frame` 参数保留 entry 回退与 `param-load` 的 `entry` 锚点。`Delivery` 只把 `frame` 参数当 `.param` 根。调试信息：`frame` 参数保留序言 `dbg_param_ptr`（`arg_no` 按源码参数序），`stack` 参数在每个非 absorbed 组的字段 load 锚点各发 `arg = 0` 的 `dbg_var_val` 值记录，resume 后不可用。机制、取舍与验收钉子见 `docs/discussions/2026-12-15-stack-param-passing.md`、`docs/discussions/2026-12-15-stack-param-passing-implementation.md`、`docs/z-spec.md` 与 `docs/maintenance.md`；覆盖点边界见 `docs/z-spec.md` §4 与门 `zfn-coverage`／`dispatch-shape`）：
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.539fe897...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
-- Debug 全量：`./work/run-tests.sh` **834/834 PASS**（含新增 `zfn-param-yield-condition`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **159/159 PASS**。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.5beeec97...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- Debug 全量：`./work/run-tests.sh` **841/841 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **160/160 PASS**。
 - 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
-- Release 定向：`./work/run-coroutine-cost.sh bench-resume` 的 ReleaseFast z **1,358 ps/resume**（native 1,708）、ReleaseSafe z **1,282 ps/resume**、Debug z 7,297 ps；`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS；全量 Release 测试未在本指纹重跑。
-- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`gates/sweep.sh`、`run-bug.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
+- Release 定向：未在本指纹重跑；上一指纹（539fe897）的 `./work/run-coroutine-cost.sh bench-resume` 读数为 ReleaseFast z **1,358 ps/resume**（native 1,708）、ReleaseSafe z **1,282 ps/resume**、Debug z 7,297 ps，`zfn-param-yield-*` 三例在 ReleaseFast／ReleaseSafe 各 3/3 PASS；全量 Release 测试未重跑。
+- 在账 bug：`./work/run-bug.sh` **crash=4/4**（三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`，仍是 `tests-bug/` 的在账项）；direct delivery 与 packed-field 的 exhibit 已转正到 `tests/`。
+- 本指纹未重取的面：输出一致性对照、ReleaseFast/ReleaseSmall 全量、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`gates/sweep.sh`、`run-probe.sh`、`run-cross-targets.sh`，以及放置仪器的全量汇总（`slot-load-census.py`）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

@@ -448,9 +448,12 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
 - `PlanTables.CallResultTarget` / `PlanTables.targetAcceptsCalleeResult` / `PlanTables.storeAcceptsCalleeResult`
-  （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查；store 还要经过
-  `PlanTables.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch 另记在
-  `PlanTables.loop_switch_delivery`，由 `PlanTables.loopSwitchAcceptsCalleeResult` 查类型。
+  （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查，`collectCallResults` 还要求
+  目标 reader 是站点之后同一 body 的下一条 laid-down runtime 指令（跳过不发射运行期指令的记录）；
+  store 另查指针的 single-item、vector lane、packed offset 与不低于结果 ABI alignment 的形状，
+  并经过 `PlanTables.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch
+  记在 `PlanTables.loop_switch_delivery`，由 `PlanTables.loopSwitchAcceptsCalleeResult` 查类型，
+  `loopSwitchDeliveryRunsAtSite` 要求 switch head 在站点之前、dispatch 在站点之后。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
