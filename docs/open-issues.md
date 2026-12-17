@@ -7,6 +7,132 @@
 
 ## 1. 当前 open 条目
 
+### 评估移除 zcall call-result direct delivery，统一走 caller-side slot（待讨论裁定）
+
+**优先级：待裁定（架构简化与拷贝收益的取舍；未改代码）。**
+
+**背景：** 当前 `zcall` 结果有三种放置：`direct`、`stack`、`frame`。`const x = zcall f()`
+这类普通值使用本来就不走 direct：同一 segment 内的读使用 entry-zone alloca（`stack`），跨下一次挂起
+或循环回边的读使用 `locals` 槽（`frame`）。direct 只接受四种单一投递形状：`ret`／`ret_safe`、
+写进 value container 的 `br`、`.store`／`.store_safe`、`switch_dispatch`，并在
+`PlanTables.collectCallResults` 中通过类型、目标指针形状与执行位置准入后，把目标地址直接交给 callee，
+让 callee 的 `ret` 写消费者目的地。
+
+源 AIR 的 `.store`／`ret`／`br` 已经由 Sema 发出，lowering 在 slot 模式下只需要为这些读者插入从
+结果槽读回的 `load`，不需要再合成消费者 store。以 `place = zcall f()` 为例，direct 做的是跳过这条
+源 store 并把 callee 的结果指针接到目的地；slot fallback 做的是 callee 写临时槽、caller `load` 后照常
+执行源 store。`return zcall f()` 与 `break :blk zcall f()` 同理。
+
+按 2026-12-15 的语料读数，`call-result` 520 项中 direct 89（17.1%）、stack 328（63.1%）、
+frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去掉它不会移除 stack/frame 两档放置，
+也不会改变普通值使用的当前形状。读数来源见
+`docs/discussions/2026-12-15-coroutine-performance-reassessment.md`。
+
+**当前实现的复杂度成本：**
+
+- `Delivery.zig` 的 place 派生代数：`DeliveryRoot`（常量／隐藏 `.arg`、提升局部、形参槽、
+  `runtime_nav_ptr`）、`DeliveryStep`（`field_ptr`、`bitcast`、`slice_elem_ptr`）、
+  `compileDeliveryPlace`／`replayDeliveryPlace`，以及在续点之后重新取得地址所需的全部规则。
+- `storeAcceptsCalleeResult` 的目标指针形状检查：地址空间、volatile、单元素指针、
+  `vector_index`、`packed_offset`、`ptrAlignment >= callee_result_ty.abiAlignment`，以及未来可能新增的
+  其他 lowering 形状。
+- `collectCallResults` 的执行位置准入：reader 必须是站点之后同一 body 的下一条 laid-down runtime
+  指令；loop-switch direct 另有 head store 在站点之前、dispatch 在站点之后的顺序准入。
+- `call_result_target`、`store_filled`、`loop_switch_delivery`、`DestinationOrigin`（`.operand`／
+  `.rederived`）、`Emitter.callResultLocation` 的多个目标分支，以及它们和 `collectCallTails`
+  cancel guard 省略判据之间的耦合。
+- 对应的放置门、placement pin、维护文档与讨论档同步面。
+
+**候选方案（推荐方向，待裁定）：**
+
+1. 所有有运行期位的 `zcall` 结果统一走 caller-side slot：所有读都在产生它的 segment 内时用
+   entry-zone alloca（`stack`），有读跨挂起时用 `frame` 槽（`frame`）。保留 `zInstResultStaysInSegment`
+   的 stack/frame 判决、zero-width result 的 value 路径、源 AIR 的 store/ret/br，以及 reader 的 load
+   插入；`collectCallResults` 只登记需要槽的站点，不再选择 direct target。
+2. 删除 call-result 的 direct 投递：`call_result_target`、`store_filled`（含 dispatch 那半）、
+   `loop_switch_delivery`、`Delivery.zig` 的 store-destination 准入与回放、`targetAcceptsCalleeResult`／
+   `storeAcceptsCalleeResult`／`loopSwitchAcceptsCalleeResult`，以及 emitter 的 direct 目标分支。
+   loop-switch 自己的 entry-zone 操作数槽保留，因为它承载 `continue :sw` 跨回边的操作数，与
+   call-result direct 是两个机制。
+3. 共享一个 entry-zone 结果槽是更后面的可选优化：同一 segment 内的 stack 结果不跨下一个挂起，
+   理论上可按最大 `abiSize`／`abiAlignment` 建一个共享 alloca 并在站点 bitcast。但它需要证明多个
+   结果的活跃区间不重叠、对齐与类型 punning 正确，收益只是减少栈帧槽数；函数调用结果通常很小，
+   不与 stack 参数共享存储捆绑，暂不做。
+4. 如果 ReleaseFast 读数显示大聚合结果或公共尾返回的额外拷贝不可接受，可退到“只保留编译器自有
+   目的地的 direct 子集”（`.result` 返回位置、value container 槽、loop-switch 槽），仍删除任意
+   源 place 的 `.store` direct 及其 place 派生；该子集的指针稳定且不需要 packed/vector/alignment
+   形状判断，复杂度远低于现状。
+
+**LLVM 优化边界（收益分析）：**
+
+- callee 被 LLVM inline 后，result pointer 成为函数内的普通 alloca 且地址不再逃逸时，SROA／
+  mem2reg 有机会把 `store`／`load` 提升成 SSA 值并和消费者 store 合并；但 zfn 是带挂起切分的状态
+  机，Debug 不优化、`-ffuzz` 覆盖点限制内联、大函数也可能不 inline，所以不能假定 LLVM 一定消掉拷贝。
+- callee 不 inline 时跨 call 边界不能做 store→load forwarding：callee 对 result pointer 的 store 与
+  caller 的 load 都必须保留，随后再有源 store 写目的地。标量结果只是 L1 上多一条 store+load；
+  大聚合结果会多一整次拷贝（callee→slot，slot→目的地），这是 direct 真正的收益区间。
+- 在指纹 `5beeec97...` 上用 `-OReleaseFast -femit-llvm-ir` 查看
+  `tests/zcall-store-delivery-packed-field.zig`，`writer` 中仍能看到 `%.sroa.0 = alloca i8`、
+  `store i4 ..., ptr %.sroa.0` 与后续 `load i8, ptr %.sroa.0`；这是单例观察，不是全量测量，
+  说明至少该形状不能依赖优化器自动消除。
+- 直接去掉 direct 不会把 stack 结果送到 frame；同一 segment 内的结果仍然留栈，留栈本身比进帧更省。
+
+**收益：**
+
+- 正确性面缩小：不再把任意源指针经 `*anyopaque` 当作自然 `*T` 写入，packed/vector/低对齐/地址空间
+  等指针形状问题不再进入 call-result 投递；不再需要在续点后重新派生 `runtime_nav_ptr`、参数槽或
+  局部 slot pointer；也不再需要执行位置与 loop-switch head store 的顺序准入，删掉一整类
+  “callee 在 ret 写、reader 却在别处或别时执行”的 miscompile 可能。
+- 取消语义统一：slot 模式下 callee 只写临时槽，写源目的地的是 caller 的普通尾代码；guard 是否切
+  断该 store 与普通 caller 尾代码一致，不再依赖某个站点是否被 direct 准入。
+- 代码与文档同步面显著减少：`Delivery.zig`、目标表、形状守卫、placement pin 与讨论档的耦合都收缩，
+  对上游 Sema/AIR 变更的 port 冲突面也更小。
+- 结果位置 ABI 不变：zfn 仍以 `?*anyopaque` 接收结果指针；CPU 不能因此省略调用约定里的结果指针，
+  但 slot 路径本身就是当前 80% 以上结果使用的路径。
+
+**风险与必须明确拍板的点：**
+
+- **取消路径的可观察行为改变。** 当前 direct store 测试把“callee 的 `ret` 已写目的地，因此 cancel
+  收不回”钉成期望：`tests/zcall-store-delivery-global-target.zig`、
+  `tests/zcall-store-delivery-param-target.zig`、
+  `tests/zcall-store-delivery-threadlocal-target.zig` 在取消后断言目的地仍为 42；还有
+  `tests/cancel-cleanup-reads-result-location.zig` 等。换成统一 slot 后，写目的地的源 store 在 guard
+  之后执行，会被 cancel 切断，目的地保持旧值。这是一个产品语义选择，必须由用户裁定并同步更新
+  `z-spec.md` §5.5／§6.4、相关测试与注释；不能作为纯重构悄悄改掉。规范目前又把 direct 写成“纯优化”，
+  而取消测试把 direct 与 slot 的可观察差异钉成断言，实施时需要统一成一条可判定的规则（取消路径按
+  caller 尾代码切断，或明确 direct 站点的特例并逐条列出）。
+- **cancel guard 省略判据要重做。** `PlanTables.callTailShape` 与 `collectCallTails` 目前通过
+  `call_result_target`（`.result`／`.store`）与 `store_filled` 判断纯尾站点；去掉 direct 后，纯尾站点
+  的 continuation 会变成 slot load + 源 ret/store/br。可以另立“只读 slot 后纯返回”的判据，或先保守
+  保留 guard，再按取消语义决定；需同步 `zcall-tail-cancel`／`zcall-inline` 等门与语料，不应假设 guard
+  数不变。
+- **性能回退风险。** direct 被去掉后，out-of-line callee 的大聚合返回、尾 `return zcall`、value
+  container 投递与 loop-switch dispatch 都会多出 store/load 或一份拷贝；Debug 也会有可观察的额外
+  指令与栈字节。需要在 `-OReleaseFast`／`-OReleaseSmall` 上补一个“大聚合结果返回/写入”定向用例，
+  对比 IR 指令、结果字节拷贝数和 `run-coroutine-cost.sh bench-resume` 等读数；标量结果预期影响小，
+  但不能只凭直觉。
+- **placement/log schema 变化。** 去掉 direct 后 `call-result-placement` 的 `direct` 计数会恒为 0
+  （或需要决定是否退役该字段），`store_filled` 相关 gate 与 `check-placement-reach.py` 的 pin 都要
+  改；`check-log-schema`、`PlacementAudit`、`docs/maintenance.md`、`docs/discussions/**`、
+  `docs/glossary.md` 与 `open-issues` 水线需同批同步，不能只改 lowering。
+- **与后续 loop-switch 候选优化的关系。** `loop-switch re-dispatch` 候选里的 `store_filled` 分支承诺
+  依赖当前 direct dispatch 形状；若先做本删除，`switch_dispatch` 会恢复 store，后续候选需要按新形状
+  重新评估（或只做 direct re-dispatch 的编译器自有槽版本）。
+
+**候选验收（实施时）：**
+
+- 源码：所有有运行期位的 `zcall` 结果只走 caller-side slot 的 `stack`／`frame` 两档；`Delivery.zig`
+  与 call-result direct 相关表/守卫删除或缩到明确的编译器自有子集；源 AIR 的 store/ret/br 保持不动，
+  只由 load 提供值；stack/frame 判据与 zero-width 路径不变；emitter 没有遗留的 direct target 分支。
+- 语料：现有 direct store 正例（`zcall-store-delivery-*`、`zcall-result-placement`、
+  `zfn-ret-safe-fill`、`zcall-store-delivery-conditional-store`／`ordered-store`／`packed-field`／
+  `under-aligned-pointer`／`vector-elem`）转成 stack/frame 计数并更新 placement pin；
+  `switch-continue-call-result-operand` 的 dispatch 恢复 store 路径
+  （`switch-continue-call-result-operand-outside-loop` 仍为回退行为）；取消相关断言按裁定的新语义更新。
+- 全量校验：`run-tests`、`run-reject`、`run-unit`、`gates` 全绿；`placement-reach` 与
+  `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
+  `docs/`；更新本条目移除该 open item 并写下最终判词。
+
 ### `z-spec.md` §6.4 仍描述已退役的单写单元 `load` 重放
 
 **优先级：中（规范与现行代码相反；按文档优先级会误导实现与验收）。**
