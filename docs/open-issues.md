@@ -970,6 +970,55 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
+### root zfn 的 `state.done` payload 与 `.resuming` 载荷共享存储：跨挂起部分写可能被覆盖（待讨论）
+
+**优先级：待讨论（正确性边界；按当前源码与 `z-spec.md` 的 `Task.state` union 布局推导，未改代码）。**
+
+**当前状态：** `Task.state` 是 `union(enum) { spawning, resuming: ResumeArg, yielded, done: Result, canceled }`；
+root zfn 的隐藏 `result` 指针由 `TaskSpawn`/`TaskDrive` 指向 `task.state.done` payload，`.done` 与
+`.resuming` 的 union payload 共享同一段存储（`z-spec.md` §4 也明确写明 root 的 result 就是
+`state.done` 的载荷，与 task 读写的 `.resuming` 载荷是同一段字节）。
+
+**tag 切换本身不擦写：** `TaskSpawn` 初始化只 `set_union_tag(.spawning)`；`TaskAbi.emitTerminalSequence`
+的 `.yielded`／`.done`／`.canceled` 也都只是 `set_union_tag`；`set_union_tag` 写 tag 字节，
+不整体写 tagged union 对象。因此只改 `.yielded`／`.resuming`／`.done`／`.canceled` 的 tag，
+之前写入 payload 的字节不会因该 tag 变化而消失，root 的 `result` 地址也跨 drive 稳定。
+
+**但 `@resume`/`@cancel` 不只改 tag：** `TaskDrive.emitDriveResumeStore` 每次 drive 先
+`set_union_tag(.resuming)`，在 `abiSize(ResumeArg) != 0` 时还会 `struct_field_ptr(state, .resuming)`
+并 `store` 本次 resume 实参到 `.resuming` payload。由于 `.resuming` 与 `.done` 共享同一段 union
+payload 字节，非零宽 `ResumeArg` 的这次写入会覆盖之前 drive 已经写进 `state.done` payload 的部分
+字节；只有 `ResumeArg` 为零宽（`void`／空 struct 等，`need_arg_payload == false`）时，driver 不写
+payload，done payload 的字节才完整保留。
+
+**影响：** root zfn 的 `return .{...}`（或任何经由 `ret_ptr` 重定向后直接写 `result_ptr` 的值返回）
+若在挂起前已写部分字段、挂起后再写剩余字段，早先写入的字节位于 `state.done` payload；下一次
+`@resume`/`@cancel` 写非零宽 `.resuming` 实参时可能把这些部分字节覆盖。它不像 `frame.locals`
+槽那样与 state union 互不相交。当前源码的 `PlanTables.resultLocationWritesTerminal` /
+`BodyPipeline.publishResultWrites`（发布为 `Zcu.zfn_result_writes_terminal` 并由 `CallSite` 读成
+`callee_result_writes_terminal`）只用于 **zcall** 的结果槽选择与 caller-result 委托准入
+（非 terminal 强制 `.frame`、拒绝委托）；root 自己的结果写尚未因此被限制或改道。
+
+**边界：** 若 root 对 `result_ptr` 的所有写都在最后一次挂起之后（`resultLocationWritesTerminal`
+为 true），或者 `ResumeArg` 零宽不写 payload，则不会发生上述覆盖；终态写入后不会再有一次
+resume 去覆写它。若 Result 与 ResumeArg 只有部分字节重叠，仍不能依赖 offsets 来保留结果，
+应按类型/布局通用处理。
+
+**候选处理方向（待讨论）：**
+
+- 要求 root 的结果写也必须 terminal（对非 terminal 的 root 结果写拒绝或明确禁止该形状）；
+- 或给 root 另设持久的索引/结果暂存（例如 root frame 中的专用结果槽）并在终态复制到
+  `state.done`（有额外 copy，但避开 `.resuming` 载荷覆盖；需定义谁在何时复制、零宽/ cancel 路径）；
+- 或改变 `Task.state` 的 ABI/布局，使 `.resuming` 实参与 `.done` payload 不共享可被覆盖的
+  存储（例如将 resume 实参放在独立的 task head 字段，或为 union payload 保留隔离区）；这会牵动
+  `TaskAbi`、`TaskSpawn`/`TaskDrive`、`@Task()` ABI 与 `z-spec.md` §2/§4/§6.5；
+- 无论选哪条，都要同步 `zfn_result_writes_terminal` 的消费者与 `state.done` 结果位置语义。
+
+**验收（实施时）：** 增加 root `return .{ .a = 1, .b = @yield() }`（`ResumeArg` 非零宽）和 compositor
+`return .{ .a = 1, .b = zcall ... }` 的部分写用例，断言挂起前的字段在最终 done 结果中保持；
+覆盖 `ResumeArg` 零宽、Result 与 ResumeArg 大小不同、终态前无挂起、取消路径与 cancel cleanup；
+`run-tests`/`run-reject`/`run-unit`/`gates` 全绿，并同步 `z-spec`、`maintenance` 与相关桥接文档。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `758fc797f515435733dceae19362b93d749fa8d5710c6207293b707ccb87c7b1`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
