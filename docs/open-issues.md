@@ -129,6 +129,9 @@ frame 103（19.8%）；direct 是少数站点上的纯拷贝消除优化，去�
   `under-aligned-pointer`／`vector-elem`）转成 stack/frame 计数并更新 placement pin；
   `switch-continue-call-result-operand` 的 dispatch 恢复 store 路径
   （`switch-continue-call-result-operand-outside-loop` 仍为回退行为）；取消相关断言按裁定的新语义更新。
+- loop-switch 第二消费者（独立步骤）：head `z_label(T)` 接受初入/`switch_dispatch` 的 `z_br`
+  值，初入边显式带值；`loop_switch_stack` 与 head/dispatch store/load 删除，零宽/折叠路径不变，
+  source `operand_alloc` 保留；相关 placement 事件/门/语料同步。
 - 全量校验：`run-tests`、`run-reject`、`run-unit`、`gates` 全绿；`placement-reach` 与
   `call-result-load` 等门同步；ReleaseFast／ReleaseSmall 定向用例与聚合返回性能读数记录到
   `docs/`；更新本条目移除该 open item 并写下最终判词。
@@ -191,11 +194,25 @@ delivery，`.z_br` 只是无值无条件跳转。
    - `.loop`（`while`/`for`）：wrapper `.block` 的 break 值同样走 `z_br(..., value)`；`.repeat`
      回边无操作数，loop header 保持 void；循环携带变量仍由源码 `.alloc`/`load`/`store` 表示，
      本方案不将其转成循环块参数。
+   - `.dbg_inline_block`（带 debug scope 的 inline block）：结果投递与 `.block` 同形，走
+     `z_label(T)` + break 的 `z_br(join, value)`；debug 记录/scope 的现有处理不改。
    - **不做（范围边界）**：`z_cond_br`/`z_switch_br`/`z_label` 的通用多参数分支形态、`repeat`
-     带参、loop header 参数、loop-carried 变量 SSA 化、以及把 `alloc` 局部提升成块参数，均不属于
-     本方案职责；本方案只把 Sema 已经发出的结构化 `.block(T)` + `.br(block_inst, value)` 结果
-     投递在 flat CFG 上原样表达，`.loop`/`.repeat` 与现有 `alloc` 放置逻辑保持不变。入口 dispatch
-     的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽）。
+     带参、source `.loop`/`.repeat` 的 loop header 参数、loop-carried 变量 SSA 化、以及把 `alloc`
+     局部提升成块参数，均不属于本方案职责；本方案只把 Sema 已经发出的结构化 `.block(T)` +
+     `.br(block_inst, value)` 结果投递在 flat CFG 上原样表达，`.loop`/`.repeat` 与现有 `alloc`
+     放置逻辑保持不变。入口 dispatch 的 `z_switch_br` 目标 label 仍应是 void（续点值走 frame 槽）。
+   - **同机制的第二个消费者（独立后续步骤）：loop-switch head 参数。** `loop_switch_br` 的
+     dispatch key 本质上是一个每次重入都显式给出新值的循环头参数：首次进入由父 block 的
+     `z_br(head_label, initial_operand)` 给出，`switch_dispatch` 改成 `z_br(head_label,
+     next_operand)`，head `z_label(T)`（`T` = 现有 `z_switch_br` 的操作数/条件类型）的值直接作为
+     `z_switch_br` 的 operand，消除 head store/load、dispatch store 与 lowering 自建的
+     `SlotLayout.loop_switch_stack` entry-zone alloca（`placeLoopSwitchOperands`）。零宽/折叠 switch
+     不建参数、不建槽；若 source AIR 因 by-ref capture 存在 `operand_alloc`，那是 capture 地址
+     语义的源码槽，不属于本项删除对象。与 `loop_switch_delivery`（call 结果 direct 写 loop-switch
+     槽）的冲突按“统一 caller-side slot / 去 direct”的结论处理：dispatch 从值（call 结果
+     slot load 或直接值）传参。需同步 `loop-switch-placement` 事件、`loop-switch-stack-placement`
+     等语料、placement 门与 z-spec 水线；因它依赖同一 `z_label(T)`/`z_br(value)` 能力，可作为基础
+     落地后的独立提交。
 4. **隐式 fallthrough 的边界。** 当前扁平 body 里没有 terminator 的直落是同一 block 的延续，不
    构成带值边；若某条 `z_label(T)` 之前发生 fallthrough 进入一个非 void label，必须视为非法
    （或由 lowering 显式插入带值 `z_br`），不能让 LLVM backend 在无 incoming 的情况下建 phi。
@@ -347,9 +364,10 @@ pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_
   marker 延迟顺序；重复前驱边/edge split；by-ref 类型；`arg` 的值必须已经 resolve
   且支配 branch 所在 LLVM block。
 - **跨域边界仍需槽**：call-result 的 ABI 结果指针临时槽（callee 通过 `?*anyopaque` 写）、
-  loop-switch 操作数槽、跨挂起 frame/spill 槽、`ret_ptr`/隐藏结果参数、stack params 共享槽
-  都不会因块参数消失；本方案替换的是同 segment 的 `value_container_stack`，跨挂起容器路径
-  保持 `value_container_frame` 不变。
+  跨挂起 frame/spill 槽、`ret_ptr`/隐藏结果参数、stack params 共享槽不会因块参数消失；本方案
+  替换的是同 segment 的 `value_container_stack`，跨挂起容器路径保持 `value_container_frame`
+  不变；loop-switch 的 lowering 自建操作数槽可由上述第二消费者一并消除（source `operand_alloc`
+  例外保留）。
 - **门与语料**：`value-container-placement` / `value-container-load` / `call-result-load` 的
   装载分组、`placement-reach` 的 `value_container` counts、`SlotLayout.Placement.valueContainer`、
   `BodyPrologue.serveValueContainerReads`、`Emitter.emitBr` 的 store 分支、相关讨论档与
