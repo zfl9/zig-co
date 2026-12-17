@@ -38,7 +38,7 @@
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：消费者的最终位置（dispatch 时是 loop-switch 的 entry-zone 槽）；`stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
-| `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload；`frame`：`locals` 槽 |
+| `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca（无条件发，所以 `frame` 恒 0）；`frame` 是从 `total - stack` 推导的防回退读数，不是硬编码值，也不对应任何帧槽来源 |
 | `locals-placement` | 六个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
 | `register-value-placement` | 有运行期位的寄存器值定义 | `direct` / `frame` | `direct`：读者直接读产生它的指令；`frame`：`locals` 组的槽 |
@@ -263,6 +263,15 @@ zfn yield_crossing() u32 {
 所以准确说法是：**`@yield()` 的读者跨过了“下一次”挂起**才进 frame，不是跨过 `@yield()` 本身。
 它没有 stack 放置。`tests/resume-value-placement.zig` 的 `yield_same_segment` / `yield_crossing`
 是钉例；同一文件还覆盖了循环里“本次迭代的第二次挂起”使值进帧的形状。
+
+### 无 reader
+
+没有 emitted reader 的 `@yield()`（例如 `_ = @yield();`）仍按空 reader 集归 `direct`，但既没有
+slot 也没有 load，并且连只为读回服务的 state access 与 `.resuming` payload 指针都不发：
+`BodyPrologue.serveYieldReads` 先收集 emitted reader，0 reader 的 yield 直接跳过，全部 yield 都
+无 reader 时不调用 `payloadStatePointer`。`ResumeArg = void` 进 `zero_width_yields`，同样无任何
+payload 材料、也不进入 `resume-value-placement`。钉子：`tests/zfn-resume-value-no-reader.zig`、
+`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门的 pre-opt IR 检查。
 
 ## 7. `loop-switch`：loop switch 的 switch 操作数
 

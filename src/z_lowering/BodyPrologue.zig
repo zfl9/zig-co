@@ -971,17 +971,30 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// the readers repeat inside one drive, reads this dispatch's value. The same `resume-value-load`
 /// event reports both gears: the gear decides the storage and the unshared anchor kind
 /// (`continuation` for the frame save, `def_reader` for the payload), not the event name.
+///
+/// A yield with no emitted reader has nothing to read back: it emits no state access, no payload or
+/// slot pointer and no load, and its placement still stays in `yield_direct` because an empty reader
+/// set crosses no suspension. The yield instruction itself still parks through the emitter.
 pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
-    const direct_state_ptr = try self.payloadStatePointer(task_arg);
+    const engine = self.slotLoads();
+    var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.tables.yield_frame_requests.items) |inst| {
+        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer readers.deinit(self.gpa);
+        try engine.collectEmittedReaders(inst, &readers);
+        if (readers.items.len == 0) continue;
         const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-        const storage_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
-            // The access pointer was issued only when some yield reads straight from the payload;
-            // this branch is that set, so a null here is `payloadStatePointer` disagreeing with
-            // `yield_direct` rather than a yield without a value.
+        const is_direct = self.layout.yield_direct.contains(inst);
+        const storage_ptr: Air.Inst.Index = if (is_direct) payload_slot: {
+            // Issue the task/state access only once some direct yield has an emitted reader; a body
+            // whose yields are all discarded reaches this branch zero times and emits no state
+            // access material at all. The payload pointer itself is per yield. A null here after the
+            // lazy emit is `payloadStatePointer` disagreeing with itself rather than a yield without
+            // a value.
+            if (direct_state_ptr == null) direct_state_ptr = try self.payloadStatePointer(task_arg);
             const payload_ptr = try TaskAbi.emitResumingPayloadPtr(
                 self.writer,
                 requirePresent(
@@ -1006,11 +1019,11 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             try self.emitted_body.append(self.gpa, field_ptr);
             break :frame_slot field_ptr;
         };
-        if (self.layout.yield_direct.contains(inst)) {
-            try self.serveDirectYieldReads(inst, yield_ty, storage_ptr, entry_root);
+        if (is_direct) {
+            try self.serveDirectYieldReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
             continue;
         }
-        try self.serveGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root);
+        try self.serveGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
     }
 }
 
@@ -1023,12 +1036,9 @@ fn serveGroupedYieldReads(
     yield_ty: Type,
     slot_ptr: Air.Inst.Index,
     entry_root: u32,
+    readers: []const Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer readers.deinit(self.gpa);
-    try engine.collectEmittedReaders(inst, &readers);
-    if (readers.items.len == 0) return;
     // A reader the save reaches without another suspension still finds this drive's value in the
     // `.resuming` payload, so it takes the save's payload load instead of a slot load. The emitter
     // points it there when it lays the save down; a reader already emitted before that point cannot
@@ -1039,7 +1049,7 @@ fn serveGroupedYieldReads(
     defer save_readers.deinit(self.gpa);
     var slot_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer slot_readers.deinit(self.gpa);
-    for (readers.items) |reader| {
+    for (readers) |reader| {
         const reader_node = self.emission_order.pos_of.get(reader) orelse
             return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-reader-node", "inst={d}", .{@intFromEnum(reader)}));
         if (reader_node > yield_node and self.graph.resumeSaveReachesReader(&self.emission_order.pos_of, inst, reader)) {
@@ -1066,7 +1076,7 @@ fn serveGroupedYieldReads(
     // assert is where it would surface: a silent return would drop the definition's
     // `resume-value-load` line and under-report the frame gear.
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} readers={d}", .{
-        @intFromEnum(inst), readers.items.len,
+        @intFromEnum(inst), readers.len,
     });
     // The grouping is the ordinary one: this dialect does not let a body mix `zcall` with `@yield`
     // (`rej-mix-yield-zcall`), so a cleanup clone never holds a resume reader.
@@ -1075,7 +1085,7 @@ fn serveGroupedYieldReads(
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
-    summary.reader_count = @intCast(readers.items.len);
+    summary.reader_count = @intCast(readers.len);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
@@ -1096,8 +1106,9 @@ fn serveGroupedYieldReads(
 /// share: the payload is rewritten on every dispatch, so a load in front of the container would read
 /// the previous dispatch's value.
 ///
-/// `storage_ptr` is the payload pointer, issued once per body (`payloadStatePointer`), not a frame
-/// field: every direct value in the body reads through the same pointer.
+/// `storage_ptr` is the payload pointer, issued once per body (`payloadStatePointer`) for the first
+/// direct yield that has emitted readers, not a frame field: every direct value in the body reads
+/// through the same state pointer.
 ///
 /// The `resume-value-load` line reports which shape a definition took: `loads` against `readers`, one
 /// line per definition that lays at least one load (an absent line is zero, like the placement
@@ -1109,13 +1120,10 @@ fn serveDirectYieldReads(
     yield_ty: Type,
     storage_ptr: Air.Inst.Index,
     entry_root: u32,
+    readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer readers.deinit(self.gpa);
-    try engine.collectEmittedReaders(inst, &readers);
-    if (readers.items.len == 0) return;
-    var groups = try engine.groupReaders(.{ .at = inst }, readers.items, .def_reader, entry_root);
+    var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1153,10 +1161,11 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     }
 }
 
-/// Issue the task's resume-payload pointer, once, when some yield reads its value straight from
-/// the payload instead of going through a frame slot (the resume value save fills that slot).
-fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
-    if (self.layout.yield_direct.count() == 0) return null;
+/// Issue the task's resume-payload pointer, once, when some yield with an emitted reader reads its
+/// value straight from the payload instead of going through a frame slot (the resume value save
+/// fills that slot). A body whose yields all have zero readers never calls this helper, so it emits
+/// no task/state access material at all.
+fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
     const task_ty: Type = requirePresent(
         self.tables.task_ty,
         "a yield payload read without a task type",

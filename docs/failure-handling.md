@@ -411,7 +411,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `resume-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个 `@yield` resume
   value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
   **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
-  字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。未共享的帧放置报
+  字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。无 emitted reader 的
+  `@yield` 不发任何 task/state 或 payload 指针材料，也不发这一行；`ResumeArg = void` 走
+  `zero_width_yields`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
+  `tests/zfn-resume-value-void.zig` 与门钉住）。未共享的帧放置报
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `cycle_container`（环 preheader，通过 drive-root 与同段证明的结构环组）也都在
@@ -425,7 +428,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `readers > loads`，而
   `readers == loads` 仍是每 reader 一条槽 load 的形态。
   `check-resume-value-load.py`（门 `resume-value-load`）同时读 frame 与 direct 两半；同一个
-  `@yield` 只会出现在其中一行。
+  `@yield` 只会出现在其中一行。门另读两个无 reader pin（`tests/zfn-resume-value-no-reader.zig`
+  与 `tests/zfn-resume-value-void.zig`）的 pre-opt IR：无 task-field／payload 指针、无 load 行、
+  `frame-bytes locals=0`，有运行期位者仍记 `direct` 且 `frame=0`，void 不进 placement 事件。
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
@@ -506,6 +511,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
   承载的类型的字节和（`work/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
+  无 emitted reader 的有运行期位 `@yield` 仍计入 `resume-value-placement` 的 `direct`（空 reader 集跨不过
+  挂起），但不占槽、不发 load 或指针材料；`ResumeArg = void` 不进入该事件。
   调用结果的 `direct` 是“消费者自己的位置”：结果位置、容器槽、store 的目的地，以及 loop switch 的
   dispatch 槽 —— 最后一种就是一个 entry-zone alloca，所以 `direct` 不等于“不占栈”。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；

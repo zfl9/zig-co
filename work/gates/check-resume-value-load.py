@@ -16,8 +16,8 @@ on separate paths, so each arm keeps its own load). For a framed value an unshar
 `continuation` rather than `def_reader`: the slot's only write is the yield's continuation. For a
 direct value the per-reader shape is not an error -- it is the shape the grouping refuses to share.
 
-This gate reads the pre-optimization IR of eight corpus cases plus the `resume-value-load` lines of
-their compile logs. The five direct cases:
+This gate reads the pre-optimization IR of eight corpus cases plus two no-reader controls
+plus the `resume-value-load` lines of their compile logs. The five direct cases:
 
   * two readers in one segment: one payload load for both, at the earlier reader;
   * two readers in the two arms of an `if`: one load per arm, each in the arm's block. A shared
@@ -31,6 +31,12 @@ their compile logs. The five direct cases:
     anchor would run it on the path that does not read the value;
   * one reader inside a loop body: the load is hoisted to the loop's preheader, one per loop entry
     instead of once per iteration.
+
+The two no-reader controls are `zfn-resume-value-no-reader` (runtime-bit `_ = @yield()`, counted
+`direct` by `resume-value-placement` with no frame slot or bytes) and `zfn-resume-value-void`
+(`ResumeArg = void`, kept in `zero_width_yields` and absent from `resume-value-placement`). Neither
+prints a `resume-value-load` line, and both bodies must carry no task-field pointer (the state
+access) and no `.resuming` payload pointer at all.
 
 The three framed cases repeat the shared shapes on a slot: the same-body group, the
 two-readers-across-a-yield shape, and the loop preheader. The anchor must stay behind the
@@ -92,10 +98,20 @@ CASES = (
     ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
     ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"cycle_container"}, "preheader"),
 )
+# No-reader pins: (case, kind). The valued yield still has runtime bits and is counted direct; the
+# void one is zero-width and never enters `resume-value-placement`.
+NO_READER_CASES = (
+    ("zfn-resume-value-no-reader", "valued"),
+    ("zfn-resume-value-void", "void"),
+)
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "delivery"}
 EVENT = re.compile(
     r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
+PLACEMENT = re.compile(
+    r"resume-value-placement: total=(\d+) direct=(\d+) frame=(\d+) direct_bytes=(\d+) frame_bytes=(\d+)"
+)
+FRAME_BYTES = re.compile(r"frame-bytes: pc=\d+ params=\d+ locals=(\d+) child=\d+ total=\d+ align=\d+")
 VALUE = r"%[-A-Za-z$._0-9]+"
 GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds (.*?), ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
@@ -140,6 +156,16 @@ def payload_pointers(body: str) -> set[str]:
         if owner is None or TASK.match(owner[0].strip()) is None:
             continue
         found.add(result)
+    return found
+
+
+def task_field_pointers(body: str) -> set[str]:
+    """The values that point at a field of the task head (state, canceling, ...)."""
+    found: set[str] = set()
+    for line in body.splitlines():
+        fact = GEP.match(line)
+        if fact is not None and TASK.match(fact.group(2).strip()) is not None:
+            found.add(fact.group(1))
     return found
 
 
@@ -254,7 +280,11 @@ def main(argv: list[str]) -> int:
         if not run_dir.is_dir():
             sys.exit(f"{run_dir}: not a run directory")
     else:
-        pins = run_pins(tuple(case for case, *_ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins = run_pins(
+            tuple(case for case, *_ in CASES) + tuple(case for case, _ in NO_READER_CASES),
+            RUN_ROOT,
+            extra_env={"ZIG_CO_IR": "pre"},
+        )
         pins.require_pass()
         run_dir = pins.run_dir
     for case, gear, expected, anchor_kinds, shape in CASES:
@@ -426,6 +456,42 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: the load in block {blocks[0]} is not a loop preheader")
         if shape == "reader" and preheader:
             sys.exit(f"{case}: the load in block {blocks[0]} is a loop preheader, expected a reader position")
+    for case, kind in NO_READER_CASES:
+        ir_path = run_dir / f"t_{case}.pre.ll"
+        if not ir_path.is_file():
+            sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
+        log_path = run_dir / f"t_{case}.c.log"
+        if not log_path.is_file():
+            sys.exit(f"missing {log_path}: the engine kept no compile log for {case}")
+        ir = ir_path.read_text(errors="replace")
+        log = log_path.read_text(errors="replace")
+        symbol = f"{case}.worker"
+        body = function_body(ir, symbol)
+        if body is None:
+            sys.exit(f"missing the {symbol} definition in {ir_path}: the case shape changed")
+        if "resume-value-load:" in log:
+            sys.exit(f"{case}: a no-reader yield printed a resume-value-load line")
+        pointers = sorted(payload_pointers(body))
+        if pointers:
+            sys.exit(f"{case}: payload pointer(s) {pointers} exist for a yield with no reader")
+        fields = sorted(task_field_pointers(body))
+        if fields:
+            sys.exit(f"{case}: task-field pointer(s) {fields} exist for a yield with no reader")
+        frame = FRAME_BYTES.findall(log)
+        if len(frame) != 1:
+            sys.exit(f"{case}: {len(frame)} frame-bytes line(s), expected 1")
+        if frame[0] != "0":
+            sys.exit(f"{case}: frame-bytes locals={frame[0]}, expected 0: a no-reader yield owns no slot")
+        placements = PLACEMENT.findall(log)
+        if kind == "valued":
+            if placements != [("1", "1", "0", "4", "0")]:
+                sys.exit(
+                    f"{case}: resume-value-placement {placements}, expected one direct runtime-bit "
+                    "yield with no frame placement or bytes: (1, 1, 0, 4, 0)"
+                )
+        elif placements:
+            sys.exit(f"{case}: a zero-width yield entered resume-value-placement: {placements}")
+        print(f"{case}: no_reader kind={kind} payload_pointers=0 task_fields=0 frame_locals=0")
     return 0
 
 
