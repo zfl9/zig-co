@@ -161,17 +161,15 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
 
 ## 4. 值得回看的点
 
-- **本实现的终态契约与并行新增的 root 方案存在边界重叠。** 本次按原任务实现了
-  `PlanTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 作为 zcall 结果槽
-  与委托准入的前置契约；同时 `docs/open-issues.md` 新增的“root zfn 的 `state.done` 载荷与
-  `.resuming` 载荷共享存储”条目选择了“callee result location 条件性进 frame + 终态复制”的
-  后续方向（该方向计划删除 `zfn_result_writes_terminal` 并统一 spawn/resume/zcall 的结果交付）。
-  两者并不冲突，但后续实现该 root 方向时，请把本文件的 §1.2、`CallSite.callee_result_writes_terminal`
-  与 `docs/z-spec.md` 对 `zfn_result_writes_terminal` 的说明一并重审，避免双层语义并存。
-- **终态检查是 body 内保守 taint。** 它沿 `ret_ptr` 的指针派生 tag 检查 `store`/`set_union_tag`/
-  payload-set，缺节点按可到达挂起处理；但它不跨嵌套 `zcall` 的参数逃逸传播，也不做单独单测，
-  正确性依赖 Sema 不在源码层暴露 `ret_ptr` 与语料/门（`zcall-result-early-write*`）。若未来 AIR
-  出现把 `ret_ptr` 派生指针交给子调用或存入内存的形状，需要先扩展该检查或保持 fail-closed。
+- **终态契约已由用户裁定（2026-12-18）改为迁移到选定的 root 方案。** 本文件 §1.2 的
+  `PlanTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
+  `CallSite.callee_result_writes_terminal` 是待移除的过渡实现；实施采用 `docs/open-issues.md`
+  的“callee result location 条件性进 frame + 终态复制”，由 `AllocStorage` 抽出的共享指针派生模块
+  判定 `ret_ptr` 的跨挂起访问/逃逸，并统一 spawn/resume/cancel/zcall 的结果交付。
+- **当前终态 taint 已确认存在漏判。** 它在 `BodyPrologue.rewriteStorage` 之后读 live 操作数，
+  以 `lhs == def` 判定 `.store`/`.set_union_tag`，会漏掉直写 `ret_ptr` 的形状；又只看 write，
+  不覆盖 `ret_ptr` 派生指针的跨挂起访问/逃逸（字段指针在 yield 前派生、后使用会被误判 terminal）。
+  两个形状都能复现 caller 后续 drive 使用失效 `.stack` 槽指针；由新方案和语料牙齿一并消除。
 - **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
   共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
   `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数门。
@@ -185,5 +183,7 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
   投影链由 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace` 重发，非纯 place 或普通值仍走
   原 spill 路径。若后续调整 `SpillAnalysis` 分类，需同时看 `zcall-threadlocal-*`、
   `zcall-store-delivery-threadlocal-*` 与 `SpillRecord.resetPreservingSlots` 的字段清理。
+  其职责边界、缺失的元素投影（如 `arr[i]` 的 place 链）与是否并入共享派生模块，见
+  `docs/open-issues.md` 的待评估条目。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

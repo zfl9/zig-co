@@ -669,9 +669,9 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### root zfn 的 `state.done` payload 与 `.resuming` 载荷共享存储：callee result location 条件性进 frame + 终态复制（已定方向，待实施）
+### root zfn 的 `state.done` payload 与 `.resuming` 载荷共享存储：callee result location 条件性进 frame + 终态复制（已裁定，待实施）
 
-**优先级：高（正确性边界；方向已定，未改代码）。**
+**优先级：高（正确性边界；用户裁定，2026-12-18；未改代码）。**
 
 **当前状态：** `Task.state` 是 `union(enum) { spawning, resuming: ResumeArg, yielded, done: Result, canceled }`；
 root zfn 的隐藏 `result` 指针由 `TaskSpawn`/`TaskDrive` 指向 `task.state.done` payload，`.done` 与
@@ -733,10 +733,20 @@ resume 去覆写它。若 Result 与 ResumeArg 只有部分字节重叠，仍不
   emission 后；需前移并在 spawn expansion 的 `FrameSignature` rebuild 中保持同一结果槽决定），
   且检测的是 `ret_ptr` 派生指针的**访问/逃逸与挂起可达性**，不能只看 write。
 
-**指针派生分析复用 `AllocStorage`：** 复用现有 `AllocStorage.Flow`/`UseRole`/派生闭包，
-而不是再造一套 taint：把指针来源泛化为两个根——`.alloc` 与 `.ret_ptr` 占位（同一个函数内可能
-有多个 `.ret_ptr`，它们都指向同一个函数结果位置，需合并为一个共享根/同一结果槽）；两者只在
-“根来源”和放置结果上不同：
+**已确认的当前实现缺陷（必须用新方案消除，并留回归牙齿）：** 当前
+`PlanTables.resultLocationWritesTerminal` 运行在 `BodyPrologue.rewriteStorage` 把 `ret_ptr` 使用
+改指 `result_ptr.ref` 之后，却以 live AIR 的 `lhs == def` 判定 `.store`/`.set_union_tag`，直接写
+`ret_ptr` 的形状（例如 tagged union 返回字面量在 yield 前的 `set_union_tag`）被静默漏判；它又只检查
+write，不检查 `ret_ptr` 派生指针的跨挂起访问/逃逸（例如 `return .{ .a = blk: { const r = @yield();
+break :blk r + v; }, .b = 2 }` 的字段指针在 yield 前派生、yield 后使用），callee 因此被误标为
+terminal，caller 选 `.stack` 或委托后在后续 drive 使用已失效的 caller 栈槽指针，可观察到错值/崩溃。
+这两类形状都须成为语料钉子，且不得以“保守 false 兜底”名义跳过：逃逸与跨挂起访问都要 fail-closed。
+
+**指针派生分析复用 `AllocStorage`（用户裁定，2026-12-18）：** 复用现有
+`AllocStorage.Flow`/`UseRole`/派生闭包，并把其中可复用的指针派生/使用角色逻辑抽成独立模块，
+由 `AllocStorage` 与 `ret_ptr` 结果位置分析共用同一份根/投影/逃逸定义；不要在每个消费者里再造一套
+taint。把指针来源泛化为两个根——`.alloc` 与 `.ret_ptr` 占位（同一个函数内可能有多个 `.ret_ptr`，
+它们都指向同一个函数结果位置，需合并为一个共享根/同一结果槽）；两者只在“根来源”和放置结果上不同：
 
 - `.alloc` 根：不跨挂起/不逃逸 → `.stack`（原 alloca），跨挂起/逃逸/地址观察 → `.frame`
   `alloc` 槽；
@@ -744,6 +754,30 @@ resume 去覆写它。若 Result 与 ResumeArg 只有部分字节重叠，仍不
   跨挂起/逃逸 → callee `frame.locals` 的结果位置槽（无 `.stack` 档），终态由 `.ret_load`
   复制到 hidden `result`；`ret_load` 只是终态返回标记，其 operand 的 placeholder 使用不应被算成
   访问或 crossing 触发。
+
+**实施裁定（用户裁定，2026-12-18）：** 按上述方案实施，删除
+`PlanTables.resultLocationWritesTerminal` / `BodyPipeline.publishResultWrites` /
+`Zcu.zfn_result_writes_terminal` / `CallSite.callee_result_writes_terminal` 以及
+`collectCallResults`/`SlotLayout.callResult` 的 terminal 特判，不保留过渡双轨语义。该方案同时覆盖
+root zfn 的 `state.done`/`.resuming` 共享载荷与嵌套 `zcall`，`spawn`/`resume`/`cancel`/`zcall`
+共用同一套结果交付规则；`remat_defs` 的 place 链分类也改为引用抽出的共享指针派生模块（其语义边界与
+覆盖范围见下一条待评估项）。
+
+**文档与门清理清单（用户裁定，2026-12-18 处理）：**
+- 同步活文档：`docs/discussions/2026-11-04-placement-family.md` §4 删除旧的 `switch_dispatch`
+  direct 特例段；`docs/failure-handling.md` 与 `docs/maintenance.md` 统一 `call-result-load` 的
+  “第几个存储”措辞；`docs/perf-baseline.md` §2.63 去掉已删除 `Delivery` 的机制引用；
+  `work/README.md` 的 `call-result-load`／`zcall-tail-cancel` 行、`check-zcall-tail-cancel.py`
+  docstring 与 `tests/zcall-tail-cancel-pure.zig` 头注释按现行两形状更新；`SlotLayout.Placement`
+  的旧 dispatch 注释清理；`tests/zcall-result-early-write-internal.zig` 的 “caller-result delivery”
+  注释改为非 terminal callee 强制 `.frame`；`docs/open-issues.md` 排序把高优先级 root 条目移回两侧
+  最低优先级上游 bug 之前。
+- 门健壮性：`check-call-result-load.py` 的 no-reader pin 不硬编码 LLVM 结果参数 `%3`，按函数
+  签名/存储定位结果指针；`check-param-stack.py` 统计 `stack_alloca_count` 时限定到被测函数，
+  不拿整份 compile log 与单个函数体的 alloca 比；`check-placement-reach.py` 的 `alloca_faults`
+  校验 `stack_alloca_align` 等于站点最大 `abiAlignment`。
+- 需确认 `tests/zfn-inline-ret-safe.zig` 删除后的处置：保留替代钉子或确认删除，并在 spec／讨论档
+  指向当前判据。
 
 **验收（实施时）：** 增加 root `return .{ .a = 1, .b = @yield() }`（`ResumeArg` 非零宽）和 compositor
 `return .{ .a = 1, .b = zcall ... }` 的部分写用例，断言挂起前的字段在最终 done 结果中保持；
@@ -756,6 +790,35 @@ read-only access 强制 frame、zero-width 不建槽；`run-tests`/`run-reject`/
 **未采用/备选方向（若上述方案否决再议）：** 仅要求 root 结果写 terminal；给 root 单独设结果暂存；
 或改变 `Task.state` ABI/布局隔离 `.resuming` 与 `.done` 载荷（牵动 `TaskAbi`/`TaskSpawn`/`TaskDrive`
 与 `z-spec` §2/§4/§6.5）。
+
+### `SpillRecord.remat_defs` 的职责边界与 place 链覆盖（待评估）
+
+**优先级：中（设计边界；语义有 spec 依据，但当前实现范围与归属待裁定）。**
+
+**作用与原理：** `SpillAnalysis.analyze` 对跨挂起的纯 `runtime_nav_ptr` 派生链
+（`isRematerializablePlace`）不分配帧槽，而记入 `SpillRecord.remat_defs`；
+`BodyPrologue.emitSpills` 对每个 crossing reader 调用 `emitRematPlace` 在 reader 前克隆整条链
+（经 `loads_before`）并用 `redirectRead` 改指。它替代了删除 `Delivery` 后 store 目的地 place 的
+重放，使 `threadlocal` 目的地在完成 drive 的线程上重新派生地址。
+
+**依据：** `z-spec.md` §6.9 已承诺 place 在施加操作的 drive 派生、折进使用点的 `const` 以使用点为
+取样点；删除前的 `Delivery` `.rederived` 对纯投影 + `runtime_nav_ptr` 也有等价重放。因此语义需求
+本身不是新增，但“任意纯 TLS 链的每个 crossing reader 都重发”的范围大于仅 place 目的地，需要在
+§6.9 明确其适用边界。
+
+**已确认的问题：**
+- 可重发 tag 白名单不完整：`slice_elem_ptr`／`ptr_elem_ptr`／`field_parent_ptr` 等纯投影不在
+  `isRematerializablePlace` 中（旧 `Delivery` 支持 comptime `slice_elem_ptr`），
+  `const p = &arr[1]; p.* = zcall idx(42)` 仍把指针作为值跨挂起冻结，跨线程写在首驱线程实例上
+  （`main=42, worker=0`），与 §6.9 的 folded-const place 口径相反。
+- 分类与克隆各有一份 tag switch（`SpillAnalysis.isRematerializablePlace` 与
+  `BodyPrologue.emitRematPlace`），多一个 tag 只改一边会落入 `abortCompilation`；
+  `FrameSignature` 也不对账 `remat_defs`。
+- 把语义性的 place 重发挂在 spill 记录/分析上，与“寄存器值是否跨挂起”这个放置问题混在一起；
+  应按 `AllocStorage` 抽出的共享指针派生模块统一分类与投影集合，再由独立放置/重发步骤消费。
+
+**待裁定：** 保留为独立的 place 重发机制并补全投影覆盖，还是并入共享指针派生模块的显式 place
+模型；无论哪种，都需覆盖数组元素等元素投影并在 `FrameSignature`／门／语料里留牙齿。
 
 ## 2. 当前水线（唯一基准）
 
