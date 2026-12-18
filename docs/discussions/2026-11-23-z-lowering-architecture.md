@@ -558,7 +558,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `AirWriter.zig`（458 行，29 pub，3 test）
 - **职责**：AIR append 原语工厂：`appendInst` 及一族具名 append（`appendStore`/`appendCall`/
-  `appendSwitchBr`/`appendZCondBr`/...）、`setMainBody`、`StoreContext`/`logAllocStore`。
+  `appendSwitchBr`/`appendZCondBr`/...）、`setMainBody`。
 - **不做**：决策与顺序。它只保证"一次 append 的载荷写全"。
 - **第一处**：`appendSwitchBr` 与 `SwitchCasePlan`——switch 载荷是全 pass 手写字节最多的地方
   （三个单测就在钉它）。

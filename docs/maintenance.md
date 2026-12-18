@@ -316,9 +316,6 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 必须同步：
 
 - 新 reason 不得为了日志方便而增加；先证明现有两条无法表达，再改 `log-schema`、门与所有读日志的工具。
-- `store-of-alloc` 的 `context` 是闭集（`StoreContext`）；spawn 参数槽不是其中一员：它的存入值是
-  参数元组的 `struct_field_val`，不是 `alloc` 本身，检查没有可报的地址。加新 context 前先确认插入点
-  存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
 - `alloc-promotion:` 的字段、首行 `reason=` / 后续行 `also_reason=` 主次约定与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifyCrossing` 的
   `.back_edge` 且 `reachable`；锚点根本到不了的读不进这一行）。`kind=z_value` 指一条 z 指令

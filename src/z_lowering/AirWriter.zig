@@ -9,7 +9,6 @@ const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
-const log = FailureChannel.log;
 
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
@@ -658,35 +657,6 @@ pub fn setZCallCleanup(
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, replacement.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
     Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
-}
-
-/// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
-/// declared here instead of appearing as a free string in one log line.
-pub const StoreContext = enum {
-    call_param,
-    block_value,
-    ret_store,
-    spill_def,
-
-    pub fn token(self: StoreContext) []const u8 {
-        return switch (self) {
-            .call_param => "call-param",
-            .block_value => "block-value",
-            .ret_store => "ret-store",
-            .spill_def => "spill-def",
-        };
-    }
-};
-
-/// Name the context when a store the pass inserts hands an `alloc` address to a slot. A local's
-/// address is frame storage in its own right, so the redirect never touches the `alloc` itself;
-/// storing that address again would keep an operand the body never lays down.
-pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
-    const idx = rhs.toIndex() orelse return;
-    if (AirView.tagOf(sema, idx) != .alloc) return;
-    log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
-        context.token(), @intFromEnum(idx), sema.air_instructions.len,
-    });
 }
 
 test "switch payload word count pins each case span" {

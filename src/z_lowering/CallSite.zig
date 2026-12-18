@@ -13,7 +13,6 @@ const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const StoreContext = AirWriter.StoreContext;
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
@@ -211,13 +210,6 @@ const ParamSection = enum {
 /// the selected section has no slot in it and must not shift the ones behind it. The frame section
 /// maps its cursor through `FrameLayout.paramSlotFieldAt`; the stack section uses the cursor as the
 /// tuple field index directly.
-///
-/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent.
-/// `logAllocStore` checks the stored value (`arg.ref`), not the destination pointer. Sema unpacks
-/// `@spawn` arguments from their tuple in `Sema.tupleFieldValByIndex`, so that value is a
-/// `struct_field_val` rather than an `alloc` and no context could make the log fire there; the
-/// spawn path therefore passes null. The emitter passes `.call_param` for sites whose argument can
-/// still be an `alloc`.
 pub fn appendUserParamStores(
     writer: *AirWriter,
     pt: Zcu.PerThread,
@@ -225,7 +217,6 @@ pub fn appendUserParamStores(
     base_ptr_ref: Air.Inst.Ref,
     user_args: []const CallArg,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    log_context: ?StoreContext,
 ) Zcu.SemaError!usize {
     const gpa = pt.zcu.gpa;
     var written: usize = 0;
@@ -246,7 +237,6 @@ pub fn appendUserParamStores(
             field_idx,
         );
         const field_store = try writer.appendStore(field_ptr.toRef(), arg.ref);
-        if (log_context) |context| AirWriter.logAllocStore(writer.sema, arg.ref, context);
         try out.appendSlice(gpa, &.{ field_ptr, field_store });
         written += 1;
     }

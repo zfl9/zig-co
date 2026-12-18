@@ -1100,7 +1100,7 @@ x.right = try gpa.alloc(...);
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
-`log*` 只写调试 transcript（`store-of-alloc`、`self-check`），删掉它不改变任何消费者。
+`log*` 只写调试 transcript（如 `self-check`），删掉它不改变任何消费者。
 `note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
 - **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.refuse(failure)`；编译器自检走 `check*` + 回滚，

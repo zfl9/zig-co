@@ -491,7 +491,6 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             setup_child_typed.toRef(),
             site.user_args.items,
             self.emitted_body,
-            .call_param,
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         if (zcall_stack) |stack_slots| {
@@ -505,7 +504,6 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
                 setup_tuple_ptr.toRef(),
                 site.user_args.items,
                 self.emitted_body,
-                .call_param,
             );
             FrameLayout.assertStackParamFieldsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
             const tuple_const_ptr = try self.writer.appendBitcast(self.base_refs.const_anyopaque_ptr_ty_ref, setup_tuple_ptr.toRef());
@@ -1172,7 +1170,6 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         // its load or one value by the prologue, so the operand here is a value in hand.
         const slot = try self.valueContainerPtr(target_block);
         const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
-        AirWriter.logAllocStore(self.sema, br_data.operand, .block_value);
         if (slot.needs_append) {
             try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
         } else {
@@ -1251,7 +1248,6 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             .ret_safe => try self.writer.appendStoreSafe(result_ptr.ref, operand),
             else => abortCompilation("a return that stores carries tag={s}", .{@tagName(source_tag)}),
         };
-        AirWriter.logAllocStore(self.sema, operand, .ret_store);
         try self.emitted_body.append(self.gpa, store);
     }
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));

@@ -760,7 +760,6 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         try self.emitted_body.append(self.gpa, slot_ptr);
         try self.tables.spill_slot_ptr.put(self.gpa, def, slot_ptr);
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
-        AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
         try self.store_by_def.set(self.gpa, def, store);
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);

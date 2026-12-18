@@ -863,7 +863,6 @@ fn emitSpawnFrame(
         frame_typed_ptr_inst.toRef(),
         site.user_args.items,
         out,
-        null,
     );
     return .{
         .typed_ptr = frame_typed_ptr_inst,
@@ -897,7 +896,6 @@ fn emitSpawnParams(
         alloc_inst.toRef(),
         site.user_args.items,
         out,
-        null,
     );
     FrameLayout.assertStackParamFieldsWritten(writer.sema, out.items, alloc_inst.toRef(), tuple_ty, field_count, "spawn");
     const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));

@@ -77,7 +77,6 @@ EVENTS = {
     "debug-drop",
     "spill-rewrite",
     "spawn-refusal",
-    "store-of-alloc",
     "body-tree",
     "value-container-load",
     "value-container-placement",
