@@ -346,7 +346,7 @@ fn collectSites(
         _ = try TaskAbi.Head.resolve(pt, task_ty);
     }
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
-        return sink.refuse(FailureChannel.decodeAirFailure("task-ty"));
+        return sink.refuse(.decodeAir("task-ty"));
     }
     // The sites with runtime bits are settled later, when the emission order can answer who
     // reads them (`collectCallResults`); the ones without bits take the value path here.
@@ -588,7 +588,7 @@ fn collectStorage(
     // same real Task layout the cancel guard reads; without the registry entry there is no field
     // to read.
     if (self.yield_frame_requests.items.len != 0 and self.task_ty == null) {
-        return sink.refuse(FailureChannel.decodeAirFailure("yield-task-ty"));
+        return sink.refuse(.decodeAir("yield-task-ty"));
     }
 }
 

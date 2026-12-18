@@ -140,17 +140,20 @@ ICE 报文不属于 log schema：`abortCompilation` 的 94 个调用点是崩溃
 
 - `check.emitted_body`／`check.body_tree_audit`：`the <artifact> failed \`<token>\``；
 - `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
-  （`unlowered-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
+  （`lowered-z-inst-remaining`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
   一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
   this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
 
 token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`BodyTree.Audit.token()`／原样
-origin 拼写。`LoweredAirViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
-不动量本名），所以 `grep unlowered-z-inst` 同时命中日志行、ICE note 与 `unlowered:` 的
-`failure_detail=`。唯一不带该前缀的是 `unlowered-z-inst`：不动量名自己已经说了指令的状态，再叠
-`lowered-` 会读成 `lowered-unlowered-…`；`lowered-` 只用来分组，不该压过不动量名。
+origin 拼写。`LoweredAirViolation` 的八个 token 与 `air-check:` 行**同一个字符串**（统一带 `lowered-`
+族前缀 + 不动量本名，包括 `lowered-z-inst-remaining`），所以 `grep lowered-z-inst-remaining` 同时命中日志行、
+ICE note 与 `unlowered:` 的 `failure_detail=`。八条都带 `lowered-` 是因为 `Failure.debugDetail()`／
+`failure_detail=` 只携带 token 本身，不带 check 成员名，去掉后日志 transcript 会丢失族别；该成员原名
+`unlowered_z_inst` 若机械加前缀会读成双重否定 `lowered-unlowered-z-inst`，因此改为 `z_inst_remaining`
+（“lowered AIR 中仍有 z 指令残留”）。顶层 `Failure.Internal.unlowered_z_inst` 不变：它是失败类别/
+fallback 证据，不是 `LoweredAirViolation` 的 token，`debugDetail()` 返回具体 tag 名。
 
 三条族前缀的词数不同（`emit-verify-` 与 `body-tree-` 两词，`lowered-` 一词）不是笔误，也不为“每条前缀
 词数一致”而改名：前缀点名的是**哪份产出或哪个审计**（发射期的体检查／提交后的整份 AIR／输入体树），
@@ -186,22 +189,24 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `decodeAirFailure` | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
-| `decodeAirFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
-| `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
-| `operandWalkFailure` | `internal.check.operand_walk{tag}` | 原点能点名指令时，ICE note 用 tag；origin 只进日志 |
-| `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
+| `Failure.decodeAir`（调用点 `.decodeAir(...)`） | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
+| `Failure.decodeAirFmt`（调用点 `.decodeAirFmt(...)`） | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `Failure.decodeCallee`（调用点 `.decodeCallee(...)`） | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
+| `Failure.operandWalk`（调用点 `.operandWalk(...)`） | `internal.check.operand_walk{tag}` | 原点能点名指令时，ICE note 用 tag；origin 只进日志 |
+| `Failure.decodeDrive`（调用点 `.decodeDrive(...)`） | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
+| `Failure.emittedBody`（调用点 `.emittedBody(...)`） | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.refuse` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
-上表的 `origin` 形参全部是 `comptime`（`decodeAirFailure`、`decodeAirFailureFmt`、`decodeCalleeFailure`、
-`operandWalkFailure`、`decodeDriveFailure`、`spawnRefusal`）：日志记录与 `Failure` 载荷取自同一个静态
-串，运行时拼出的 origin 编译不过。`emittedBodyFailure` 不接 origin，它的 token 来自 `violation`。
+表中的六个声明属于 `Failure` 命名空间，按 §7.6 的 decl literal 规则在期望类型为 `Failure` 的
+位置书写（`sink.refuse(.decodeAir("..."))`）；需要完整命名空间时写 `Failure.decodeAir(...)`。
+上表的 `origin` 形参全部是 `comptime`（`.decodeAir`、`.decodeAirFmt`、`.decodeCallee`、
+`.operandWalk`、`.decodeDrive`、`spawnRefusal`）：日志记录与 `Failure` 载荷取自同一个静态
+串，运行时拼出的 origin 编译不过。`.emittedBody` 不接 origin，它的 token 来自 `violation`。
 
-`decodeAirFailure` 的 origin 可以是阶段级：`decode` 的多个守卫都记 `decode`，可观测性
+`decodeAir` 的 origin 可以是阶段级：`decode` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 
-操作数走查的调用点直接使用 `operandWalkFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
+操作数走查的调用点直接使用 `.operandWalk("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
 第一个失败的记账只有一处：body 边界的 `FailureSink`。`sink.refuse(failure)` 是它唯一的写入者，并且
 只在槽空时写（sticky），所以最早那次拒绝胜出；`TaskDrive.expand`/`TaskSpawn.expand` 这两个 expansion
@@ -285,7 +290,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `operand-walk:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
   `spawn-refusal: alignment-too-large`、`abi-size-fail: drive-arg-size err=...`、
-  `self-check: unlowered-z-inst tag=...`。subject 是单个
+  `air-check: lowered-z-inst-remaining tag=...`。subject 是单个
   kebab token；其余事件直接进 `key=value`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
@@ -313,18 +318,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
   `Failure`，所以不属于 `failure:` 家族；subject 由 `TaskAbi.SizeSite` 枚举给出。
-- `self-check: <violation> ...` —— lowered 体的八条不动量自检失败。只有不变量真的破了才打。
-  `violation` 是封闭 token：`LoweredAirViolation` 的八个 token（七个 `lowered-*` 加
-  `unlowered-z-inst`）——由 `logLoweredAirViolation` 一个助手写出并原样返回
+- `air-check: <violation> ...` —— lowered 体的八条不动量自检失败。只有不变量真的破了才打。
+  `violation` 是封闭 token：`LoweredAirViolation` 的八个 token（统一带 `lowered-*` 族前缀）——由
+  `AirChecks.logViolation` 一个助手写出并原样返回
   `LoweredAirViolation`，调用方再把它放进 `Failure`；所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、
-  `lowered-structural-ref-absent`、`unlowered-z-inst`、`lowered-operand-walk-missed-ref`、
+  `lowered-structural-ref-absent`、`lowered-z-inst-remaining`、`lowered-operand-walk-missed-ref`、
   `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`lowered-operand-walk-missed-ref` 另带
   `target_inst=`／`payload_kind=`／`payload_offset=`（来自 `Operands.scanMissedRefs` 的记录）。
 - `operand-walk: <violation> inst=...` —— 操作数走查自身的不变量检查：`dangling-operand`（`check`
   可见性作用域不包含该操作数）与 `replace-on-read-only-walker`（没有可写槽却收到替换）。它和 lowered
-  AIR 的 `self-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
+  AIR 的 `air-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
 - `rollback: func=...` —— `AirChecks.checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `AirChecks.checkLowered` 的失败路径写一行；`EmittedBody.check`／
   `EmittedBody.checkSlotAlign`／`PlanSession.checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
@@ -561,9 +566,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 处无尺寸调用（29 个不同 origin）、`decodeDriveFailure` 的 3 个、
-  `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAirFailure` /
-  `decodeAirFailureFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
+- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 处无尺寸调用（29 个不同 origin）、`decodeDrive` 的 3 个、
+  `decodeCallee` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAir` /
+  `decodeAirFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 45 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的四参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在

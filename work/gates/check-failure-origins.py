@@ -42,12 +42,12 @@ from zig_source_ast_client import SourceAstError  # noqa: E402
 # decision, so it lands here with its family rather than by accident. The family text is the one
 # `docs/failure-handling.md` documents: a helper's return is what decides who is told to act.
 FAILURE_HELPERS = {
-    "decodeAirFailure": "internal.decode.air, a read of the body did not hold",
-    "decodeAirFailureFmt": "internal.decode.air, log carries fields of this origin",
-    "decodeCalleeFailure": "internal.decode.callee, the callee a zcall names could not be read",
-    "operandWalkFailure": "internal.check.operand_walk, with the tag the message names",
-    "decodeDriveFailure": "internal.decode.drive, the @resume/@cancel family",
-    "emittedBodyFailure": "internal.check.emitted_body, an emitted-body verification failure",
+    "decodeAir": "internal.decode.air, a read of the body did not hold",
+    "decodeAirFmt": "internal.decode.air, log carries fields of this origin",
+    "decodeCallee": "internal.decode.callee, the callee a zcall names could not be read",
+    "operandWalk": "internal.check.operand_walk, with the tag the message names",
+    "decodeDrive": "internal.decode.drive, the @resume/@cancel family",
+    "emittedBody": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
 # The spawn refusal is its own log spelling because one refusal carries the structured size the

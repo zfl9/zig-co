@@ -221,7 +221,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
 | 问某次 pre-opt IR 里帧字段／alloca 的 load 与 reader 数（container、alloc 等没有放置事件读写回 load 的来源） | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`：按 `frame[N]`／`alloca` 解析直接 load、非 debug use 与 store；cast/GEP 跟随，其余指针形状报 `other`；只读，不改编译器，也不替代逐例门 |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
-| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达），所以红行是真实余量；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
+| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达）；decl literal 调用 `.name(args...)`（§7.6）的期望类型不在表达式事实里，空的接收者 call fact 对已暴露容器上的同名静态函数保留 `pub`，非调用的 `.name` 字面量不产生证据。红行是真实余量；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
 | 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tidy-zig-layout.py --unused-decls`（门 `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
 | 问某条声明是否还用 typed literal 写（`var layout = SlotLayout{};` 而非 `var layout: SlotLayout = .{};`） | `python3 work/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
 | 问内部模块的单测是否仍会被 `test-unit` 注册 | 门 `test-registration`（`python3 work/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从门面 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
@@ -260,7 +260,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 不是某个当时够用的数字。该门的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
-lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
+lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
 看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 
@@ -974,6 +974,77 @@ x.right = try gpa.alloc(...);
 - 仅持有无所有权值（interned index/ref、纯值、arena 内指针、参数 tuple）的复合表达式可以继续
   按字面量初始化；判据是所有权，不是命中形状本身。
 
+### 7.6 Decl literal（声明字面量）
+
+**定义**：decl literal 是 Zig 按**期望类型**解析命名空间的字面量写法。期望类型为具名容器类型
+`T`（struct／union／enum）时，`.name` 引用 `T` 命名空间中的声明 `T.name`，`.name(args...)`
+调用 `T.name(args...)`；结果类型仍由期望类型 `T` 决定。它只省略已经由类型确定的作用域前缀，
+不改变声明的可见性、所有权或运行期行为。
+
+与相近写法区分：
+
+- enum literal `.member` 从期望类型（enum）的成员集合中取值；decl literal 把同一套“期望类型
+  提供命名空间”的规则推广到类型的**声明命名空间**（函数、常量等）。枚举成员本身也是声明，
+  因此 `.member` 与 `.fn_name(...)` 共享同一条按期望类型解析的原则。
+- 匿名复合字面量 `.{ .field = ... }` 由字段名构造值，不查找声明，不属于 decl literal。
+- 没有期望类型的上下文里 `.name` 无法解析，必须写完整的 `T.name`。
+
+**规则**：
+
+1. **构造器与归属明确的 helper 收进返回类型的命名空间。** 返回具名类型 `T` 的构造函数与
+   分类 helper（例如产生 `Failure` 的函数）声明在 `T` 内；调用点在期望类型为 `T` 的位置写
+   `.name(args...)`。不再把它写成文件级自由函数，再由调用点重复类型名或重复已经由命名空间
+   表达的限定词（例如 `Failure` 词根）。例如 `sink.refuse(...)` 的形参类型是 `Failure`，因此：
+
+   ```zig
+   pub const Failure = union(enum) {
+       // ...
+       pub fn decodeAir(comptime origin: []const u8) Failure { ... }
+   };
+
+   return sink.refuse(.decodeAir("body-walk-br-join"));
+   ```
+
+   不写成 `return sink.refuse(Failure.decodeAir("body-walk-br-join"));`：期望类型已经给出
+   `Failure` 命名空间，调用点不必重复 `Failure.`，声明名也不再带 `Failure` 词根。
+
+2. **命名空间承担类型名，声明名只表达动作或分类。** `T.name` 的 `name` 不重复 `T` 的名字或
+   其词根；确有不同参数形态时保留实际的区分后缀（如 `decodeAir` 与 `decodeAirFmt`），不为
+   缩短名称牺牲可读性。
+
+3. **只在期望类型明确时使用 `.name`。** 调用点必须能从函数参数、返回类型、显式局部量标注或
+   `@as` 等位置唯一读出期望类型；契约处的显式类型标注应当保留（如
+   `const failure: Failure = .decodeAir("...");`）。期望类型不存在或不明显时写 `T.name(...)`；
+   `anytype` 参数、无标注的 `const x = ...`、需要把函数声明本身作为值转交等位置不提供期望类型，
+   不得靠删除类型标注或改宽参数类型来强推 decl literal。
+
+4. **只收真正属于该类型命名空间的声明。** 判据是声明负责构造、分类或操作该类型；不要把无关
+   工具函数塞进 `T` 只为缩短调用。跨文件调用要求 `T.name` 是 `pub`；decl literal 不扩大可见性，
+   也不绕过 `pub` 要求（`pub-visibility` 门把 `.name(...)` 调用视为对应 `T.name` 的使用）。
+
+5. **可读性优先。** 省略前缀后，读者必须能就近看出 `.name` 属于哪个类型；若期望类型只能靠远处
+   的控制流或调用链推断，写完整 `T.name(...)`。不要为了让 decl literal 成立而把清楚的原生类型
+   契约改成 `anytype`，也不要用它隐藏跨模块归属。
+
+**判据**：调用点能否只读“期望类型 + `.name(args...)`”就唯一确定被调声明，并让声明名不再重复
+类型名或重复词根？两者都成立才用；否则保留显式 `T.name` 或在声明处说明归属。
+
+### 7.7 深层嵌套类型路径的本地别名
+
+类型路径层级过深且在同一文件反复出现时，在文件头或使用处附近建立私有类型别名，避免函数签名
+与实现被长限定链淹没：
+
+```zig
+const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
+```
+
+- 判据是**可读性与重复次数**：路径跨越三个及以上层段（如
+  `Failure.Internal.Check.LoweredAirViolation`）或在同一文件多次出现时，使用本地别名；单次出现、
+  短路径（如 `PlanTables.RetLocation`）保持完整限定。
+- 别名只服务本文件，默认不写 `pub`；若它本身是跨文件契约的一部分才公开。别名名使用路径末段的
+  完整语义名，不做进一步缩写；出现同名冲突时保留完整路径或加真实区分词，不为缩短而改名。
+- 别名右侧保留完整路径作为唯一来源，让读者能直接回到定义；不得用别名隐藏跨模块归属或制造第二个概念名。
+
 ## 8. 命名规范（术语 · 表示法 · 失败通道）
 
 **判据**：名字是读者唯一的接口说明——只读名字就要能选对类型、选对分支、知道失败走哪条路。
@@ -1096,12 +1167,12 @@ x.right = try gpa.alloc(...);
 | `note*` | 把一次观察记入分析状态（判定表/理由表） | 不写用户可见诊断、不改 AIR、无返回值 |
 | `place<值>` | 决定并记录一个值的放置（`placeCallResults` 等） | 不写诊断；放置决定进表 |
 | `serve<reader>Reads` | 把每个 reader 接到它该读的值上：铺 load，或（zero-width）指向类型唯一值 | 不写诊断；`insertSlotLoads` 是其中的共享插入，不产生 load 的回退也用此动词 |
-| `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`logLoweredAirViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
-| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `operandWalkFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个直接返回 `Failure`，`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag；第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`operandWalkFailure` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
+| `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`AirChecks.logViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
+| `.decodeAir` / `.decodeAirFmt` / `.decodeCallee` / `.operandWalk` / `.decodeDrive` / `.emittedBody` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个是 `Failure` 命名空间内的 `pub` 声明，调用点在期望类型为 `Failure` 处按 decl literal 写成 `sink.refuse(.decodeAir(...))`（§7.6），直接返回 `Failure`；`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag。第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`.decodeCallee` 写 `.decode.callee`，`.operandWalk` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
-`log*` 只写调试 transcript（如 `self-check`），删掉它不改变任何消费者。
+`log*` 只写调试 transcript（如 `air-check`），删掉它不改变任何消费者。
 `note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
 - **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.refuse(failure)`；编译器自检走 `check*` + 回滚，
@@ -1185,7 +1256,7 @@ x.right = try gpa.alloc(...);
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`BodyTree.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词（§8.4）；`verify*` 不再开新名字。 |
-| 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeAirFailure` 写 `internal.decode.air`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；它现在携带两种 head-field 上限（`frame_too_large`／`alignment_too_large`），但仍是同一个 class switch（head 字段装不下 ⇒ shape，否则 decode），所以不按 payload 拆。若哪天出现不是 head-field 上限的第二种 shape 原因，才应改成按类拆。 |
+| 同一件事两种命名方式 | 失败助手大多按**类**命名（`Failure.decodeAir` 写 `internal.decode.air`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；它现在携带两种 head-field 上限（`frame_too_large`／`alignment_too_large`），但仍是同一个 class switch（head 字段装不下 ⇒ shape，否则 decode），所以不按 payload 拆。若哪天出现不是 head-field 上限的第二种 shape 原因，才应改成按类拆。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`TaskSpawn.isExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateBody`、`call_result_delegated`/`Placement.callResult`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |

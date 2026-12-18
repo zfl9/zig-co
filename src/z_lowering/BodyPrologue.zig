@@ -259,7 +259,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // in the body instead of in what the rewrites themselves append.
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
     const entry_root = self.emission_order.bodyEntry(0) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(.decodeAir("prologue-body-entry"));
     for (self.param_fact.entries) |entry| {
         switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
@@ -686,10 +686,10 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
         });
         if (!outcome.ok) {
             log.debug("rewrite-unmodeled: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
-            return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
+            return self.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+            return self.failures.refuse(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                 @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
             }));
         }
@@ -713,10 +713,10 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         if (!self.emission_order.pos_of.contains(user) or !engine.isEmittedRead(old, user)) continue;
         const outcome = try Operands.walk(&walker, user, .{ .find = old });
         if (!outcome.ok) {
-            return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
+            return self.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (outcome.found) {
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
+            return self.failures.refuse(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
                 @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old),
             }));
         }
@@ -741,7 +741,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
 /// sink; an allocation failure keeps travelling unchanged.
 pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     const entry_root = self.emission_order.bodyEntry(0) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
@@ -888,7 +888,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // refused for a missing one; the lookup still happens once per body, not once per definition.
     if (self.tables.call_result_frame_requests.items.len == 0) return;
     const entry_root = self.emission_order.bodyEntry(0) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
     for (self.tables.call_result_frame_requests.items) |z_inst| {
         const site: CallSite = requirePresent(
@@ -962,7 +962,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
     const engine = self.slotLoads();
     var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(.decodeAir("prologue-body-entry"));
     for (self.tables.yield_frame_requests.items) |inst| {
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
@@ -1027,14 +1027,14 @@ fn serveGroupedYieldReads(
     // points it there when it lays the save down; a reader already emitted before that point cannot
     // be redirected, so only a reader laid down after the yield is eligible.
     const yield_node = self.emission_order.pos_of.get(inst) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-yield-node", "inst={d}", .{@intFromEnum(inst)}));
+        return self.failures.refuse(.decodeAirFmt("prologue-yield-node", "inst={d}", .{@intFromEnum(inst)}));
     var save_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer save_readers.deinit(self.gpa);
     var slot_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer slot_readers.deinit(self.gpa);
     for (readers) |reader| {
         const reader_node = self.emission_order.pos_of.get(reader) orelse
-            return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-reader-node", "inst={d}", .{@intFromEnum(reader)}));
+            return self.failures.refuse(.decodeAirFmt("prologue-reader-node", "inst={d}", .{@intFromEnum(reader)}));
         if (reader_node > yield_node and self.graph.resumeSaveReachesReader(&self.emission_order.pos_of, inst, reader)) {
             try save_readers.append(self.gpa, reader);
         } else {

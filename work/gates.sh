@@ -704,7 +704,7 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # counted rather than reviewed (work/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
 # The debug transcript keeps one vocabulary: every `log.*` line starts with a known kebab-case
-# event, failure/self-check events put one kebab subject after the colon, and every field key is
+# event, failure/air-check events put one kebab subject after the colon, and every field key is
 # snake_case and declared. It also fails if a `getenv`/`ZIG_CO_*` switch grows back
 # (work/gates/check-log-schema.py).
 gate log-schema python3 "$G/check-log-schema.py"

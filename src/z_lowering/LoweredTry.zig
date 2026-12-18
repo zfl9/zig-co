@@ -49,7 +49,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
     defer tries.deinit(gpa);
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
+            return session.failures.refuse(.decodeAir("try-lower"));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (AirView.tagOf(sema, inst)) {
@@ -99,7 +99,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         collected.clearRetainingCapacity();
         const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!collected_outcome.ok) {
-            return session.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(sema, user)));
+            return session.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
         }
         for (collected.items) |operand| {
             if (operand == user) continue; // a self-reference is not a use the rewrite could drop
@@ -108,7 +108,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
                 .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
             });
             if (!outcome.ok) {
-                return session.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(sema, user)));
+                return session.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
             }
             // The collect walk just reported this operand, so the replace walk has to find it: the
             // two walks share one arm list, and an answer that differed would send the rewrite to a
@@ -128,7 +128,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
         const hit = (try Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items)) orelse continue;
-        return session.failures.refuse(FailureChannel.decodeAirFailureFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+        return session.failures.refuse(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
             @tagName(AirView.tagOf(sema, user)), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
         }));
     }

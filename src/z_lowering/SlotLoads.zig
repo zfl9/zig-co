@@ -1267,7 +1267,7 @@ fn redirectRead(
     replacement: Air.Inst.Ref,
 ) FailureChannel.Error!void {
     const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
-    if (!outcome.ok) return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
+    if (!outcome.ok) return self.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
     alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
     if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
 }
@@ -1304,8 +1304,8 @@ pub fn serveReads(
             // Pick the literal here: the enum value is runtime, but both tokens are static and the
             // origin helper takes a comptime token so its log record and Failure cannot drift.
             return switch (origin) {
-                .value_container => self.failures.refuse(FailureChannel.decodeAirFailure("value-container-reads")),
-                .z_inst => self.failures.refuse(FailureChannel.decodeAirFailure("zero-width-reads")),
+                .value_container => self.failures.refuse(.decodeAir("value-container-reads")),
+                .z_inst => self.failures.refuse(.decodeAir("zero-width-reads")),
             };
         },
     };
@@ -1396,7 +1396,7 @@ pub fn serveSlotReads(
     if (readers.items.len == 0 or writes.len == 0) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
 
     const entry_root = self.emission_order.bodyEntry(0) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(.decodeAir("prologue-body-entry"));
     const write: SlotWrite = .{ .deliveries = .{ .container = def, .writes = writes } };
     var groups = try self.groupReaders(write, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);

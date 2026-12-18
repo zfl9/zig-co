@@ -112,7 +112,7 @@ fn splitBodyParamInsts(
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
     }
     if (arg_count < ZFnAbi.z_hidden_param_count) {
-        return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
+        return sink.refuse(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
     // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
@@ -275,16 +275,16 @@ fn lowerZFnBodyInner(
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-        return sink.refuse(FailureChannel.decodeAirFailure("plan-drive-status-missing"));
+        return sink.refuse(.decodeAir("plan-drive-status-missing"));
     const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
-        return sink.refuse(FailureChannel.decodeAirFailure("no-ret-ty")));
+        return sink.refuse(.decodeAir("no-ret-ty")));
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and fail loudly while it is still open.
     if (try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
-        return sink.refuse(FailureChannel.decodeAirFailure("plan-ies-unresolved"));
+        return sink.refuse(.decodeAir("plan-ies-unresolved"));
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
@@ -298,7 +298,7 @@ fn lowerZFnBodyInner(
     try main_owned.appendSlice(gpa, AirView.mainBodyRef(sema).get());
     const main = main_owned.items;
     if (main.len == 0) {
-        return sink.refuse(FailureChannel.decodeAirFailure("empty-main"));
+        return sink.refuse(.decodeAir("empty-main"));
     }
     var param_insts = try splitBodyParamInsts(sema, main, gpa, sink);
     defer param_insts.deinit(gpa);

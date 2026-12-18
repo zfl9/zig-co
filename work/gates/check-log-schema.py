@@ -7,20 +7,20 @@ event header or the field spelling changes per author, so this gate pins the lex
 
   * every `log.debug` line starts with a known kebab-case event and a colon; any other log level
     is rejected;
-  * the failure and self-check events put one kebab subject (or `{s}` placeholder) after the colon;
+  * the failure and air-check events put one kebab subject (or `{s}` placeholder) after the colon;
   * every field key is lower snake_case and comes from the declared vocabulary;
   * the promotion vocabulary is closed: `PointerFlow.PromotionReason` members, the `.note` producers and
     `PROMOTION_REASONS` are one set;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
 The gate reads the format-string literals through the AST bridge, including the `fmt` argument of the
-failure and self-check helpers (`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`,
-`logLoweredAirViolation`). A key that appears only in a helper's own body is checked there
-(`operandWalkFailure` writes `tag=`). Both directions are checked: a declared event or key must still
+failure and air-check helpers (`decodeAirFmt`, `decodeDrive`, `emittedBody`,
+`logViolation`). A key that appears only in a helper's own body is checked there
+(`operandWalk` writes `tag=`). Both directions are checked: a declared event or key must still
 be printed, and `docs/failure-handling.md` must name exactly the events in `EVENTS`.
 
 The call's own `span` is what bounds the read, not a window of following lines. Reading a window
-counted a neighbouring call's format string as this one's: `emittedBodyFailure(.exit_pair,
+counted a neighbouring call's format string as this one's: `emittedBody(.exit_pair,
 "native_ret={d}", ...)` ends in `});` rather than `);`, so the old window ran on through the two
 calls below it and reported 62 helper fields where there are 53. The extra keys were duplicates, so
 the vocabulary check could not see the difference -- but a key that only ever appears in the call
@@ -68,7 +68,7 @@ EVENTS = {
     "unlowered",
     "rewrite-unmodeled",
     "rollback",
-    "self-check",
+    "air-check",
     "loop-switch-placement",
     "register-value-placement",
     "register-value-load",
@@ -85,10 +85,10 @@ EVENTS = {
     "resume-value-placement",
     "z-inst-counts",
 }
-# These events put their subject before the fields: `failure: decode`, `self-check: unlowered-z-inst`.
+# These events put their subject before the fields: `failure: decode`, `air-check: lowered-z-inst-remaining`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
-SUBJECT_EVENTS = {"abi-size-fail", "failure", "operand-walk", "self-check", "spawn-refusal"}
+SUBJECT_EVENTS = {"abi-size-fail", "failure", "operand-walk", "air-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
@@ -131,7 +131,7 @@ FIELD_KEYS = {
     "body_len",
     "depth",
     "cap",
-    # failure / self-check
+    # failure / air-check
     "reason",
     "name",
     "failure_class",
@@ -195,14 +195,14 @@ FIELD_KEYS = {
     "ret_pos",
     "ret_tag",
 }
-# The failure and self-check helpers whose `fmt` argument reaches a log line. The key check has to
+# The failure and air-check helpers whose `fmt` argument reaches a log line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
 #
 # Every one of them takes `(subject, fmt, args)`: the first argument is the origin string or the
 # violation enum, and the format is the second. A call site is therefore read at argument index 1,
-# never at "the first literal", because `logLoweredAirViolation(.x, "a={d}", ...)` and
-# `emittedBodyFailure(.y, "b={d}", ...)` both put an enum first.
-FMT_HELPERS = ("decodeAirFailureFmt", "decodeDriveFailure", "emittedBodyFailure", "logLoweredAirViolation")
+# never at "the first literal", because `logViolation(.x, "a={d}", ...)` and
+# `emittedBody(.y, "b={d}", ...)` both put an enum first.
+FMT_HELPERS = ("decodeAirFmt", "decodeDrive", "emittedBody", "logViolation")
 FMT_ARGUMENT = 1
 LOG_CALLEES = ("debug",)
 OTHER_LOG_CALLEES = ("err", "info", "warn")
@@ -321,7 +321,7 @@ def check_events(record, source, problems):
 
 
 def check_helper_formats(record, source, problems):
-    """Read the format argument of every failure/self-check helper call site."""
+    """Read the format argument of every failure/air-check helper call site."""
     checked = 0
     seen_keys = set()
     for fact in call_facts(record):

@@ -53,7 +53,7 @@ A nested declaration is held to the same rule as a file-root one. Zig's grammar 
 kind is reached: a static function, a container, and a `const`/`var` member are spelled
 `Namespace.name` at any depth, so their receiver is a type the resolver knows -- including the
 namespace a builder's `return struct` introduces (`pub const Exposed = Builder(void)` makes
-`Exposed.visit()` name that literal's `visit`). Exactly three shapes stay conservative:
+`Exposed.visit()` name that literal's `visit`). Exactly four shapes stay conservative:
 
   * a **method** reached through an instance (`instance.method(...)` becomes
     `method(instance, ...)`, so only the callee's name is left to go on);
@@ -63,7 +63,11 @@ namespace a builder's `return struct` introduces (`pub const Exposed = Builder(v
   * any **member fact through a namespace-level `const`/`var`** whose declared type the facts
     cannot resolve (`const value = load();` then `value.method()`, or a field chain off such a
     value). The value may be an instance of the audited container or a namespace alias, so the
-    name is kept; a resolvable type is classified strictly instead.
+    name is kept; a resolvable type is classified strictly instead;
+  * a **decl literal call** (`.name(args...)`), whose expected type selects the namespace and is
+    not inferred here: its empty-receiver call fact keeps a same-named static function on an
+    exposed container; non-call `.name` literals stay ignored because enum literals and struct
+    designators resolve no declaration.
 
 The owner-exposure check still bounds what a nested `pub` can expose: the container must leave the
 file through a public signature, field, or root alias.
@@ -1266,7 +1270,11 @@ def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Pa
       * any **member fact through a namespace-level `const`/`var`** whose declared type is not in
         the facts -- the value may be an instance of this declaration's container or a namespace
         alias. When the declared type resolves, the fact is classified strictly like a
-        `Namespace.member` receiver, so a same-named member of another container is not evidence.
+        `Namespace.member` receiver, so a same-named member of another container is not evidence;
+      * a **decl literal call** -- `.name(args...)` selects `name` from the expected type's
+        namespace, which these facts do not carry. A call fact whose member has an empty receiver
+        keeps a same-named static function on an exposed container; a member read without a call
+        stays ignored because an enum literal or struct designator resolves no declaration.
 
     Every other shape is spelled `Namespace.name` by the language and must resolve. In particular a
     **static function** is never callable through an instance (`instance.staticFn()` does not
@@ -1284,6 +1292,11 @@ def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Pa
                 # An unqualified call of this name resolves through scope, never through a
                 # namespace, so it can only name a local or this same file. Not evidence.
                 continue
+            # A decl literal call `.name(args...)` has an empty member receiver: the expected type
+            # names the namespace, which these facts do not infer. Count it only for a static
+            # function on an exposed container; the caller has already filtered unexposed owners.
+            if not nonempty_span(member.get("base")) and decl.kind == "fn" and decl.owner:
+                return True
             probe = member
             # `other.add()` emits both a call fact and its receiver's member fact. The member
             # alone is not a read: the call is what makes the receiver a value, and only a method

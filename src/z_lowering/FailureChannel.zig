@@ -1,8 +1,9 @@
 //! Failure channel in the lowering pass.
 //!
 //! Owns the failure vocabulary (`Failure`, `Error`), the body's first-failure ledger
-//! (`FailureSink`), the always-on assertion primitives, and the origin helpers that write one
-//! debug record and return the classified reason from the same place.
+//! (`FailureSink`), the always-on assertion primitives, and the `Failure` declarations that write
+//! one debug record and return the classified reason from the same place. Those declarations are
+//! called as decl literals (`.decodeAir(...)`) wherever the expected type is `Failure`.
 //!
 //! It does not word the user diagnostic (`Diagnostics`), roll back AIR (`AirChecks`), or decide a
 //! spawn refusal (`TaskSpawn`). Those modules consume the vocabulary here; the leaf owns only what
@@ -153,7 +154,9 @@ pub const Failure = union(enum) {
                 exit_pair,
 
                 /// The stable name the debug log records and the ICE note prints. Spelled out because
-                /// `@tagName` gives underscores where the log contract uses hyphens.
+                /// `@tagName` gives underscores where the log contract uses hyphens; the `emit-verify-`
+                /// prefix stays because `Failure.emittedBody` writes the token directly as the
+                /// `failure:` log subject and `debugDetail()`/`failure_detail=` print it alone.
                 pub fn token(self: EmittedBodyViolation) []const u8 {
                     return switch (self) {
                         .duplicate => "emit-verify-duplicate",
@@ -184,16 +187,17 @@ pub const Failure = union(enum) {
                 /// The walk went deeper than the cap its own emitter stops at.
                 nesting_beyond_cap,
                 /// A reachable body still holds a z instruction.
-                unlowered_z_inst,
+                z_inst_remaining,
                 /// The operand walk did not report a reference the instruction carries.
                 operand_walk_missed_ref,
                 /// A use is listed before the definition it reads.
                 dangling_or_out_of_order_use,
 
                 /// The word this violation is recorded and reported under. The `lowered-` prefix
-                /// marks this family, alongside the `emit-verify-*` and `body-tree-*` families, while
-                /// the rest is the invariant's own name, so a reader greps one string in the
-                /// `self-check:` line, the ICE note and `failure_detail=` and finds all three.
+                /// marks the family alongside `emit-verify-*` and `body-tree-*`; `Failure.debugDetail`
+                /// and `failure_detail=` print the token without a check-kind field, so the prefix
+                /// remains the only family marker on that channel, and a reader greps one string in
+                /// the `air-check:` line, the ICE note and `failure_detail=`.
                 pub fn token(self: LoweredAirViolation) []const u8 {
                     return switch (self) {
                         .main_body_unreadable => "lowered-main-body-unreadable",
@@ -201,7 +205,7 @@ pub const Failure = union(enum) {
                         .nested_body_unreadable => "lowered-nested-body-unreadable",
                         .structural_ref_absent => "lowered-structural-ref-absent",
                         .nesting_beyond_cap => "lowered-nesting-beyond-cap",
-                        .unlowered_z_inst => "unlowered-z-inst",
+                        .z_inst_remaining => "lowered-z-inst-remaining",
                         .operand_walk_missed_ref => "lowered-operand-walk-missed-ref",
                         .dangling_or_out_of_order_use => "lowered-dangling-or-out-of-order-use",
                     };
@@ -282,6 +286,65 @@ pub const Failure = union(enum) {
             },
         };
     }
+
+    // Constructors for the `.internal` refusals live in `Failure`'s namespace so call sites pass
+    // them as decl literals: `sink.refuse(.decodeAir("body-walk"))`, with the expected `Failure`
+    // parameter selecting the declaration. Every `failure:` line in this file is written by one of
+    // these helpers: the log keeps the origin for the debug transcript, the returned `Failure`
+    // carries it as debug detail and chooses the wording, and one writer per channel keeps the two
+    // from drifting apart (`check-failure-origins.py` checks that shape).
+
+    /// Record that a step could not read the body it was handed.
+    pub fn decodeAir(comptime origin: []const u8) Failure {
+        log.debug("failure: {s}", .{origin});
+        return .{ .internal = .{ .decode = .{ .air = origin } } };
+    }
+
+    /// Record a failed read whose origin line also carries fields for the debug transcript. The
+    /// fields do not enter the `Failure`: the result is still a `.decode.air` with the origin. The
+    /// helper owns the separator, so call sites pass only the field text.
+    pub fn decodeAirFmt(comptime origin: []const u8, comptime fmt: []const u8, args: anytype) Failure {
+        log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
+        return .{ .internal = .{ .decode = .{ .air = origin } } };
+    }
+
+    /// Record that the callee a `zcall` names could not be read. Sema checked that callee and
+    /// emitted the call, so a step that cannot get to its body or its inferred error set has
+    /// misread what it was handed -- `.decode.callee`, not a shape the program could avoid.
+    pub fn decodeCallee(comptime origin: []const u8) Failure {
+        log.debug("failure: {s}", .{origin});
+        return .{ .internal = .{ .decode = .{ .callee = origin } } };
+    }
+
+    /// Record that the operand walk could not model an instruction: the tag travels into the
+    /// `Failure` so the note can name the instruction instead of the origin. Every tag has a schema
+    /// form, so this is the walk's coverage check failing -- `internal.check`, not a shape a
+    /// program could avoid.
+    pub fn operandWalk(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
+        log.debug("failure: {s} tag={s}", .{ origin, @tagName(tag) });
+        return .{ .internal = .{ .check = .{ .operand_walk = tag } } };
+    }
+
+    /// Record that a `@resume`/`@cancel` step could not read the parts Sema emitted for the drive.
+    /// The origin names the pass's own stage in the debug transcript; the note says what could not
+    /// be read.
+    pub fn decodeDrive(comptime origin: []const u8, comptime fmt: []const u8, args: anytype) Failure {
+        log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
+        return .{ .internal = .{ .decode = .{ .drive = origin } } };
+    }
+
+    /// Record an emission-stage body-check failure: the log line and the failure come from one
+    /// place, so the token the log records cannot drift from the token the note prints. `fmt`/`args`
+    /// are the fields the check wants on the record (its tag, position or block); the helper owns
+    /// the separator.
+    pub fn emittedBody(
+        violation: Internal.Check.EmittedBodyViolation,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) Failure {
+        log.debug("failure: {s} " ++ fmt, .{violation.token()} ++ args);
+        return .{ .internal = .{ .check = .{ .emitted_body = violation } } };
+    }
 };
 
 /// The pass's internal error set: `Zcu.SemaError` plus the tag a refusal travels on.
@@ -313,8 +376,8 @@ pub const FailureSink = struct {
     /// Record `failure` and yield the tag that returns it through the error union. The parameter is
     /// not optional: a refusal without a reason cannot be spelled, so no site can write its origin
     /// in the debug log and forget the payload. The result is an error *set* value, which is what
-    /// lets a call site write `return sink.refuse(failure)` and keep the reason and the tag on one
-    /// line.
+    /// lets a call site write `return sink.refuse(.decodeAir("body-walk"))` and keep the reason
+    /// and the tag on one line.
     pub fn refuse(self: *FailureSink, failure: Failure) Error {
         if (self.first == null) self.first = failure;
         return error.ZLoweringFail;
@@ -334,80 +397,6 @@ pub const FailureSink = struct {
         }
     }
 };
-
-/// Record that a step could not read the body it was handed. Every `failure:` line in this file is
-/// written by one of the failure helpers (`decodeAirFailure`, `decodeAirFailureFmt`,
-/// `decodeCalleeFailure`, `operandWalkFailure`, `decodeDriveFailure`, `emittedBodyFailure`): the log
-/// keeps the origin for the debug transcript, the failure carries it as debug detail while `Failure`
-/// chooses the wording, and one writer per channel keeps the two from drifting apart
-/// (`check-failure-origins.py` checks that shape).
-pub fn decodeAirFailure(comptime origin: []const u8) Failure {
-    log.debug("failure: {s}", .{origin});
-    return .{ .internal = .{ .decode = .{ .air = origin } } };
-}
-
-/// Record a failed read whose origin line also carries fields for the debug transcript. The fields
-/// do not enter the Failure: the result is still a `.decode.air` with the origin. The helper owns
-/// the separator, so call sites pass only the field text.
-pub fn decodeAirFailureFmt(
-    comptime origin: []const u8,
-    comptime fmt: []const u8,
-    args: anytype,
-) Failure {
-    log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
-    return .{ .internal = .{ .decode = .{ .air = origin } } };
-}
-
-/// Record that the callee a `zcall` names could not be read. Sema checked that callee and emitted
-/// the call, so a step that cannot get to its body or its inferred error set has misread what it
-/// was handed -- `.decode.callee`, not a shape the program could avoid.
-pub fn decodeCalleeFailure(comptime origin: []const u8) Failure {
-    log.debug("failure: {s}", .{origin});
-    return .{ .internal = .{ .decode = .{ .callee = origin } } };
-}
-
-/// Record that the operand walk could not model an instruction: the tag travels into the failure so
-/// the note can name the instruction instead of the origin. Every tag has a schema form, so this is
-/// the walk's coverage check failing -- `internal.check`, not a shape a program could avoid.
-pub fn operandWalkFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
-    log.debug("failure: {s} tag={s}", .{ origin, @tagName(tag) });
-    return .{ .internal = .{ .check = .{ .operand_walk = tag } } };
-}
-
-/// Record that a `@resume`/`@cancel` step could not read the parts Sema emitted for the drive. The
-/// origin names the pass's own stage in the debug transcript; the note says what could not be read.
-pub fn decodeDriveFailure(
-    comptime origin: []const u8,
-    comptime fmt: []const u8,
-    args: anytype,
-) Failure {
-    log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
-    return .{ .internal = .{ .decode = .{ .drive = origin } } };
-}
-
-/// Record an emission-stage body-check failure: the log line and the failure come from one place,
-/// so the token the log records cannot drift from the token the note prints. `fmt`/`args` are the
-/// fields the check wants on the record (its tag, position or block); the helper owns the separator.
-pub fn emittedBodyFailure(
-    violation: Failure.Internal.Check.EmittedBodyViolation,
-    comptime fmt: []const u8,
-    args: anytype,
-) Failure {
-    log.debug("failure: {s} " ++ fmt, .{violation.token()} ++ args);
-    return .{ .internal = .{ .check = .{ .emitted_body = violation } } };
-}
-
-/// Log a lowered-AIR invariant failure and hand the verdict back, so the `self-check:` line a
-/// reader greps and the token the ICE note prints come from one place: the helper owns the log,
-/// the returned value carries the same token.
-pub fn logLoweredAirViolation(
-    violation: Failure.Internal.Check.LoweredAirViolation,
-    comptime fmt: []const u8,
-    args: anytype,
-) Failure.Internal.Check.LoweredAirViolation {
-    log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
-    return violation;
-}
 
 // The value-position primitive: a present optional answers its payload; the absent side aborts,
 // which a test cannot provoke (and should not), so the success path is what a unit test pins.
@@ -435,7 +424,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
         .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
         .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
-        .{ .internal = .{ .check = .{ .lowered_air = .unlowered_z_inst } } },
+        .{ .internal = .{ .check = .{ .lowered_air = .z_inst_remaining } } },
         .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
         .{ .internal = .{ .check = .{ .body_tree_audit = "body-tree-yield-table" } } },
         .{ .internal = .{ .check = .{ .operand_walk = .wasm_memory_size } } },
@@ -471,25 +460,17 @@ test "the failure model keeps shapes and internal failures on their own side" {
     );
 }
 
-// The ICE note prints the token the `self-check:` line recorded, so the two must be one string per
-// invariant: a member whose token repeats another, loses the family prefix, or never reaches the
+// The ICE note prints the token the `air-check:` line recorded, so the two must be one string per
+// invariant: a member whose token repeats another, loses its kebab spelling, or never reaches the
 // note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
 // because a program cannot make the pass reach any of them.
-//
-// One token is deliberately outside the `lowered-` family: `unlowered-z-inst` names an instruction
-// state, and prefixing it would spell `lowered-unlowered-...`. The exception is pinned rather than
-// assumed, so a later rename has to decide it again.
-test "every lowered AIR invariant has its own family token" {
+test "every lowered AIR invariant has its own token" {
     const violations = comptime std.enums.values(Failure.Internal.Check.LoweredAirViolation);
     var tokens: [violations.len][]const u8 = undefined;
     var count: usize = 0;
     for (violations) |violation| {
         const token = violation.token();
-        if (violation == .unlowered_z_inst) {
-            try std.testing.expectEqualStrings("unlowered-z-inst", token);
-        } else {
-            try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
-        }
+        try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
         try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
         try std.testing.expectEqualStrings(
             token,
@@ -504,7 +485,7 @@ test "every lowered AIR invariant has its own family token" {
 }
 
 // The commit gate's verdicts reach the user through the same token the `failure:` line records:
-// `emittedBodyFailure` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
+// `emittedBody` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
 // `debugDetail()` carries it into the failure transcript. Pinning the set keeps a member from
 // being added with a spelling no line contains.
 test "every emitted-body verdict has its own family token" {

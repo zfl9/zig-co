@@ -20,7 +20,7 @@ resolver follows an alias to what it binds, including the namespace a builder's 
 introduces, so `pub const Exposed = Builder(void)` makes `Exposed.visit()` a use of that literal's
 `visit`.
 
-Three shapes stay conservative. The first two are function-local bindings the index cannot type.
+Four shapes stay conservative. The first two are function-local bindings the index cannot type.
 The first parameter type decides whether a function is a method: a pointer or value of its own
 namespace (or `anytype`, which method call syntax still type-checks) keeps the name-only fallback
 because a method-call receiver such as `writer.appendInst(...)` has no inferred local type. A member
@@ -29,7 +29,10 @@ alias or a `comptime` type parameter and may name the declaration. The third is 
 `const`/`var` -- at the file root or directly in a container, both ordinary namespace scopes to Zig
 -- whose declared type the index cannot resolve (a call initializer, a relative alias, a type
 outside the indexed set): `value.method(...)` through it may name this declaration, so the fact is
-kept by name. When the declared type resolves (the annotation, or the initializer of an inferred
+kept by name. The fourth is a decl literal call (`.name(args...)`), whose expected type selects the
+namespace and is not in these facts: its empty-receiver call fact keeps a same-named static function
+on an exposed container; non-call `.name` literals stay ignored because enum literals and struct
+designators resolve no declaration. When the declared type resolves (the annotation, or the initializer of an inferred
 declaration, read in the file that declares the value), the member is classified strictly like a
 `Namespace.member` receiver. A nested `pub`
 is additionally kept only when the owner container can leave the file through a public signature,

@@ -448,7 +448,7 @@ fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
     if (scan.duplicate_label) |id| {
         // The scan found the contradiction; the channel that reports it is this gate's.
         scan.deinit(self.gpa);
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}));
+        return self.failures.refuse(.emittedBody(.label_id_duplicate, "label_id={d}", .{id}));
     }
     return scan.blocks;
 }
@@ -515,7 +515,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
             // verbatim -- the same mis-emission as a third return. Refuse on sight instead of
             // counting a tag the exit pair can never accept.
             .ret_safe, .ret_load => {
-                return self.failures.refuse(FailureChannel.emittedBodyFailure(
+                return self.failures.refuse(.emittedBody(
                     .exit_pair,
                     "native_ret={d} ret_pos={d} ret_tag={s}",
                     .{ native_ret_count, pos, @tagName(tag) },
@@ -530,24 +530,24 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
         }
     }
     if (native_ret_count != 2) {
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}));
+        return self.failures.refuse(.emittedBody(.exit_pair, "native_ret={d}", .{native_ret_count}));
     }
     const done_at = done_pos orelse
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}));
+        return self.failures.refuse(.emittedBody(.exit_pair, "done_label={d} absent", .{self.done_label}));
     const yield_at = yield_pos orelse
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}));
+        return self.failures.refuse(.emittedBody(.exit_pair, "yield_label={d} absent", .{self.yield_label}));
     // The equality tests below index the instruction after each terminal label. State the bounds
     // first so the index is proved safe before the structural comparison reads it; a label at the
     // end of the body is a malformed emitted body, not a reason to trust the following test.
     if (done_at + 1 >= self.body.len or yield_at + 1 >= self.body.len) {
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(
+        return self.failures.refuse(.emittedBody(
             .exit_pair,
             "done_label={d} yield_label={d} body_len={d}",
             .{ done_at, yield_at, self.body.len },
         ));
     }
     if (native_ret_positions[0] != done_at + 1 or native_ret_positions[1] != yield_at + 1) {
-        return self.failures.refuse(FailureChannel.emittedBodyFailure(
+        return self.failures.refuse(.emittedBody(
             .exit_pair,
             "done_label={d} yield_label={d} ret_pos={d},{d}",
             .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
@@ -564,7 +564,7 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
     try pos_of.reset(self.gpa, @intCast(self.sema.air_instructions.len));
     for (self.body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
+            return self.failures.refuse(.emittedBody(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
         }
         pos_of.set(inst, @intCast(pos), "pos_of");
     }
@@ -613,7 +613,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < self.missed_refs.len) {
                 if (self.missed_refs[inst_idx]) |miss| {
-                    return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                    return self.failures.refuse(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                         @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                     }));
                 }
@@ -671,7 +671,7 @@ fn explainInvisibleOperand(
             .store, .store_safe => {
                 const bin = InstView.dataAs(self.sema, inst, .bin_op);
 
-                return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
+                return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
                     "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d} " ++
                     "inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
                     @tagName(use_tag),                                                                 pos,                                                                               block,
@@ -682,7 +682,7 @@ fn explainInvisibleOperand(
             },
             else => {},
         }
-        return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
+        return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
             "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
             @tagName(use_tag),        pos,                                            block,
             @intFromEnum(found.inst), @tagName(AirView.tagOf(self.sema, found.inst)), found.def_pos,
@@ -690,7 +690,7 @@ fn explainInvisibleOperand(
         });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
-    return FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, inst));
+    return .operandWalk("operand-walk", AirView.tagOf(self.sema, inst));
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
@@ -922,7 +922,7 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
+            return self.failures.refuse(.emittedBody(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
         }
     }
 }

@@ -11,8 +11,18 @@ const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const Failure = FailureChannel.Failure;
+const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
+
+/// Log a lowered-AIR invariant and hand the verdict back, so the `air-check:` line a reader
+/// greps and the token the ICE note prints come from one place: this helper owns the log and the
+/// returned value carries the same token.
+fn logViolation(violation: LoweredAirViolation, comptime fmt: []const u8, args: anytype) LoweredAirViolation {
+    log.debug("air-check: {s} " ++ fmt, .{violation.token()} ++ args);
+    return violation;
+}
 
 /// One queued body and the nesting depth at which it was reached. Depth travels with the body so
 /// the collection pass can refuse a malformed cyclic self-description instead of appending the same
@@ -26,9 +36,9 @@ const QueuedBody = struct {
 /// Return the shared nesting-cap violation when `depth` exceeds what the body tree admits. The
 /// collection pass and the emission-order walk ask the same question, so they cannot drift into
 /// accepting a cycle one of them would refuse.
-fn checkBodyDepth(depth: u32) ?Failure.Internal.Check.LoweredAirViolation {
+fn checkBodyDepth(depth: u32) ?LoweredAirViolation {
     if (depth > BodyTree.max_body_nesting) {
-        return FailureChannel.logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, BodyTree.max_body_nesting });
+        return logViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, BodyTree.max_body_nesting });
     }
     return null;
 }
@@ -41,7 +51,7 @@ fn enqueueBody(
     bodies: *std.ArrayListUnmanaged(QueuedBody),
     body: []const Air.Inst.Index,
     depth: u32,
-) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+) Zcu.SemaError!?LoweredAirViolation {
     if (checkBodyDepth(depth)) |violation| return violation;
     try bodies.append(gpa, .{ .body = body, .depth = depth });
     return null;
@@ -56,7 +66,7 @@ fn enqueueSwitchArms(
     bodies: *std.ArrayListUnmanaged(QueuedBody),
     switch_inst: Air.Inst.Index,
     depth: u32,
-) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+) Zcu.SemaError!?LoweredAirViolation {
     const switch_payload = InstView.payloadAs(sema, switch_inst, .pl_op_switch);
     var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {
@@ -97,23 +107,23 @@ fn decodeMainBody(extra: []const u32) MainBodyDecode {
 /// to the LLVM verifier. A non-null answer names the invariant that broke, and the caller rolls the
 /// body back and rejects it: this is a judgement about the body, not an assertion about the pass,
 /// which is why the name says `checkLowered`.
-pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+pub fn checkLowered(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
     const main_body = switch (decodeMainBody(extra_items)) {
         .body => |body| body,
-        .main_header_absent => return FailureChannel.logLoweredAirViolation(
+        .main_header_absent => return logViolation(
             .main_body_unreadable,
             "air_len={d}",
             .{extra_items.len},
         ),
-        .payload_offset_out_of_range => |main_idx| return FailureChannel.logLoweredAirViolation(
+        .payload_offset_out_of_range => |main_idx| return logViolation(
             .main_body_unreadable,
             "payload_offset={d} air_len={d}",
             .{ main_idx, extra_items.len },
         ),
-        .body_len_overrun => |overrun| return FailureChannel.logLoweredAirViolation(
+        .body_len_overrun => |overrun| return logViolation(
             .main_body_unreadable,
             "payload_offset={d} body_len={d} air_len={d}",
             .{ overrun.main_idx, overrun.body_len, extra_items.len },
@@ -131,7 +141,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
         const queued = bodies.items[body_idx];
         for (queued.body) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+                return logViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childBodies`' fixed slots cannot hold multiple arms).
@@ -142,7 +152,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             }
             switch (InstView.childBodies(sema, inst)) {
                 .none => {},
-                .malformed => |bad_tag| return FailureChannel.logLoweredAirViolation(
+                .malformed => |bad_tag| return logViolation(
                     .nested_body_unreadable,
                     "tag={s} inst={d}",
                     .{ @tagName(bad_tag), @intFromEnum(inst) },
@@ -196,7 +206,7 @@ fn checkEmitOrder(
     walker: *ReadOnlyWalker,
     missed_refs: []const ?Operands.MissedRef,
     depth: u32,
-) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+) Zcu.SemaError!?LoweredAirViolation {
     // Same nesting limit as the collection pass, the z instruction DFS and the emitter's walker:
     // a tighter cap here refuses shapes the emitter is willing to lay down, which reads as a
     // membership gap rather than the shape check this is meant to be.
@@ -205,16 +215,16 @@ fn checkEmitOrder(
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
-            return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
+            return logViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
         if (Air.isZFrontendTag(tag)) {
-            return FailureChannel.logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+            return logViolation(.z_inst_remaining, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         if (TagSets.isStructuralRefTag(tag)) {
             const target = structuralRefTarget(sema, inst, tag);
             if (!body_members.contains(target)) {
-                return FailureChannel.logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
+                return logViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
             }
@@ -223,14 +233,14 @@ fn checkEmitOrder(
         // runs on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len) {
             if (missed_refs[inst_idx]) |miss| {
-                return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                return logViolation(.operand_walk_missed_ref, "tag={s} inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                 });
             }
         }
         const outcome = try walker.visitOwnPayload(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            return FailureChannel.logLoweredAirViolation(
+            return logViolation(
                 .dangling_or_out_of_order_use,
                 "tag={s} inst={d}",
                 .{ @tagName(tag), inst_idx },
@@ -254,7 +264,7 @@ fn checkEmitOrder(
         }
         switch (InstView.childBodies(sema, inst)) {
             .none => {},
-            .malformed => |bad_tag| return FailureChannel.logLoweredAirViolation(
+            .malformed => |bad_tag| return logViolation(
                 .nested_body_unreadable,
                 "tag={s} inst={d}",
                 .{ @tagName(bad_tag), inst_idx },

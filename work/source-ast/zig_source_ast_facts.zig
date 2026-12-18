@@ -429,7 +429,7 @@ fn splitTopLevel(
 ///
 /// This is the shape a format string arrives in. `log.debug("a: {s}", .{x})` passes a whole
 /// literal, `log.debug("a: " ++ fmt, .{x})` passes a literal head and then a value the bridge
-/// cannot evaluate, and a call site that names its helper (`emittedBodyFailure(.x, "tag={s} ")`)
+/// cannot evaluate, and a call site that names its helper (`Failure.emittedBody(.x, "tag={s} ")`)
 /// passes the same thing one level down. A consumer that read these off lines instead would have
 /// to know where the call's arguments end, and a `)` or a `,` inside the format text ends them
 /// early.

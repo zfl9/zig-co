@@ -348,12 +348,12 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 ### 基础层（叶子）
 
-#### `FailureChannel.zig`（556 行，13 pub，4 test）
+#### `FailureChannel.zig`（534 行，7 pub，4 test）
 - **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
-  `requirePresent`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
-  `operandWalkFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
-  把值原样返回）。
-  `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件。
+  `requirePresent`）、日志 scope（`log`）、六个 `Failure` 命名空间内的声明（`.decodeAir`/`.decodeAirFmt`/
+  `.decodeCallee`/`.operandWalk`/`.decodeDrive`/`.emittedBody`，调用点按 decl literal 书写）。
+  `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件；
+  `logViolation` 归 `AirChecks.zig`。
 - **上游**：`Air.zig`、`Zcu.zig`。
 - **下游**：全 pass（29 个文件）。
 - **不做**：诊断成文（`Diagnostics`）、回滚（`AirChecks`）、分类决策。
@@ -634,7 +634,8 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `AirChecks.zig`（3 pub，2 test）
 - **职责**：`checkLowered`（引用完整性 ＋ 零未降 z 指令）、
-  `assertLowered`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS）。
+  `assertLowered`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS），以及
+  `logViolation`（写 `air-check:` 行并把 `LoweredAirViolation` 原样返回）。
 - **不做**：`EmittedBody` 的语义检查（那是发射后自检）。
 - **第一处**：`assertLowered` 的 doc——写"为什么每模式都跑"。回滚由 `BodyPipeline` 的 `AirSnapshot` 拥有。
 
@@ -720,7 +721,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
 | `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `BodyPipeline`） |
 | `Diagnostics.zig` | `reportFailure` 的两族措辞 ＋ `operand_walk` 的 ICE note | 给新 tag 随手加一句措辞（tag 目录已退役，没有可加的措辞） |
-| `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 origin helper ＋ `logLoweredAirViolation` | 把 `spawnRefusal` 拆成按 payload（它不在本文件） |
+| `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 `Failure` 声明 | 把 `spawnRefusal` 拆成按 payload（它不在本文件）；把 `AirChecks.logViolation` 搬回来 |
 | `AirView.zig` | `of` 与 `BodyRef` | 以为 `BodyRef.get()` 可以绑定后跨 append |
 | `AirWriter.zig` | `appendSwitchBr` ＋ `setBlockBody`／`setMainBody` 与三个 switch 单测 | 以为 `AirView` 也能原地写 AIR |
 | `TypeFacts.zig` | `singleValueRef` 的"零位 vs 一值" | 把两者当一个谓词 |
