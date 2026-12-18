@@ -586,7 +586,7 @@ pub fn resumeOf(self: *const SuspensionGraph, node: u32) u32 {
     return self.resume_of[node];
 }
 
-/// Whether any suspend point is reachable from `inst` in the emission CFG. The result-location
+/// Whether any suspend point is reachable from `inst` in the emission CFG. The ret-location
 /// contract asks this of every write through a zfn's result pointer: a write that can reach a
 /// suspension can be separated from the terminal return by a drive boundary, so its bytes would
 /// be lost in an entry-zone stack slot or a reissued caller result location. A miss in `pos_of`

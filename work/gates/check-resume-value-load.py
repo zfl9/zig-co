@@ -31,7 +31,7 @@ plus the `resume-value-load` lines of their compile logs. The six direct cases:
     anchor would run it on the path that does not read the value;
   * one reader inside a loop body: the load is hoisted to the loop's preheader, one per loop entry
     instead of once per iteration;
-  * a composite direct result-location zfn: the resume value is snapshotted at the yield's
+  * a composite direct ret-location zfn: the resume value is snapshotted at the yield's
     continuation before result field writes can clobber the shared `.resuming` payload.
 
 The two no-reader controls are `zfn-resume-value-no-reader` (runtime-bit `_ = @yield()`, counted
@@ -90,7 +90,7 @@ RUN_ROOT = "work/log/gate-resume-value-load"
 # name, and the placement shape the IR also pins. `direct` shapes: `shared` (one load for several
 # readers), `per_arm` (one load per arm block), `one_reader` (the load lives in the reader's arm),
 # `loop` (the load is hoisted to the loop's preheader), `snapshot` (one continuation load for a
-# direct result-location zfn). `frame` shapes: `reader` or `preheader`.
+# direct ret-location zfn). `frame` shapes: `reader` or `preheader`.
 CASES = (
     ("zfn-resume-value-load-direct-same-segment", "direct", ((2, 1),), {"body_first"}, "shared"),
     ("zfn-resume-value-load-direct-if-arms", "direct", ((2, 2),), {"def_reader"}, "per_arm"),

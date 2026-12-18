@@ -111,10 +111,10 @@ pub const FrameSlotSource = enum {
     /// A value-carrying container (`block`/`loop`/`inline_block`) whose delivery and reads do not
     /// share one segment.
     value_container,
-    /// A zfn's own composite `ret_ptr` result location: the placeholder's derived accesses cross a
-    /// suspension or the pointer escapes, so all `ret_ptr` uses point at this frame slot and the
+    /// The `.ret_ptr`/`ret_load` mechanism's frame slot: the placeholder's derived accesses cross
+    /// a suspension or the pointer escapes, so all `ret_ptr` uses point at this frame slot and the
     /// terminal `ret_load` copies it to the caller-supplied hidden result location.
-    result_location,
+    ret_slot,
     /// A register value whose definition and a read are separated by a suspension, so it parks in
     /// its slot where it is defined and is read back through it. The reads share a load per body
     /// segment, and a loop whose repetitions share one drive entry and one container is served from

@@ -1122,8 +1122,8 @@ pub fn installGroupedLoads(
 }
 
 /// Lay down one snapshot load at a suspend point's continuation and point every reader at it.
-/// Used for a directly placed resume value when the body's result-location decision is `.direct`:
-/// writes through `ret_ptr` then target the caller's hidden result location, which for a root zfn
+/// Used for a directly placed resume value when the `.ret_ptr`/`.ret_load` ret-location decision
+/// is `.direct`: writes through `ret_ptr` then target the caller's hidden result location, which for a root zfn
 /// is the task's `.done` payload sharing bytes with `.resuming`, so a result field write in the
 /// resumed drive can clobber the resume value before a later reader loads it. The load runs after
 /// the continuation label and before any body instruction of that drive. Direct placement

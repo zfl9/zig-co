@@ -6,8 +6,8 @@ writes the caller's hidden result location; no slot, load or store is allocated 
 `stack` is a typed pointer into the single shared entry-zone alloca for `.stack` sites, and `frame`
 is a locals slot for a read crossing a suspension. Every runtime-bit non-delegated site is counted,
 including a site with no laid-down reader (it still owns a stack/frame result pointer). The callee's
-own `ret_ptr` result location is counted by `result-location-placement`: `direct` redirects every
-use to the hidden result location, `frame` reserves one `result_location` locals slot and copies it
+own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redirects every
+use to the hidden result location, `frame` reserves one `ret_slot` locals slot and copies it
 at terminal `ret_load`.
 
 A value container takes `stack` or `frame` with no direct placement; a yield resume value takes
@@ -18,10 +18,10 @@ result types; `call-result-placement` additionally reports `stack_alloca_count`,
 distinguishable from the per-site byte sum.
 
 The exact pins cover the cases whose placement counts changed with the caller-result convergence
-and result-location split: conditional return, store-target shapes, loop-switch dispatch operands,
+and ret-location split: conditional return, store-target shapes, loop-switch dispatch operands,
 thread-local destinations, early-writing callees with their own frame result slots, a two-site
 shared stack alloca, and a no-reader site whose slot is still allocated for its aligned result
-pointer. A second pin group covers the callee-side result-location decision: framed early writes
+pointer. A second pin group covers the callee-side ret-location decision: framed early writes
 (plain, tagged union, field pointer, cancel before copy) and direct terminal-only returns.
 
 Blind spots, by construction:
@@ -115,8 +115,8 @@ CALL_RESULT_LINE = re.compile(
     r" direct_bytes=(\d+) stack_bytes=(\d+) frame_bytes=(\d+)"
     r" stack_alloca_count=(\d+) stack_alloca_bytes=(\d+) stack_alloca_align=(\d+)"
 )
-RESULT_LOCATION_LINE = re.compile(
-    r"result-location-placement: total=\d+ direct=(\d+) frame=(\d+)"
+RET_LOCATION_LINE = re.compile(
+    r"ret-location-placement: total=\d+ direct=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) frame_bytes=(\d+)"
 )
 CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
@@ -206,8 +206,8 @@ EXACT_SHAPES = (
      {"direct": 0, "stack": 1, "frame": 0, "stack_bytes": 8, "stack_alloca_count": 1,
       "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
 )
-RESULT_LOCATION_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
-RESULT_LOCATION_SHAPES = (
+RET_LOCATION_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
+RET_LOCATION_SHAPES = (
     ("zcall-result-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("zcall-result-early-write-internal", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("zcall-result-early-write-internal-compositor", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
@@ -385,13 +385,13 @@ def main() -> int:
         for name, expected in want.items():
             if got[name] != expected:
                 faults.append(f"{case}: {name}={got[name]}, want {expected}")
-    for case, want in RESULT_LOCATION_SHAPES:
-        totals = count_totals(pins, case, RESULT_LOCATION_LINE, len(RESULT_LOCATION_FIELDS))
-        got = dict(zip(RESULT_LOCATION_FIELDS, totals))
-        print(f"{case}: result-location " + " ".join(f"{name}={got[name]}" for name in RESULT_LOCATION_FIELDS))
+    for case, want in RET_LOCATION_SHAPES:
+        totals = count_totals(pins, case, RET_LOCATION_LINE, len(RET_LOCATION_FIELDS))
+        got = dict(zip(RET_LOCATION_FIELDS, totals))
+        print(f"{case}: ret-location " + " ".join(f"{name}={got[name]}" for name in RET_LOCATION_FIELDS))
         for name, expected in want.items():
             if got[name] != expected:
-                faults.append(f"{case}: result-location {name}={got[name]}, want {expected}")
+                faults.append(f"{case}: ret-location {name}={got[name]}, want {expected}")
     for case in CASES:
         faults += alloca_faults(pins, case)
     pointer_events = pins.text("zfor-pointer-operand-cross-suspend").count(

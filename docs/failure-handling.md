@@ -405,7 +405,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `zero_width_yields`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
   `tests/zfn-resume-value-void.zig` 与门钉住）。未共享的帧放置报
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；当 zfn 的
-  `result_location` 是 `.direct` 时，直投半边在 yield 续点先发一条 payload 快照 load（同样报
+  `ret_location` 是 `.direct` 时，直投半边在 yield 续点先发一条 payload 快照 load（同样报
   `continuation`，不占帧槽），再重定向全部 reader，避免 root 的 `.done`/`.resuming` 共享载荷被结果字段
   写提前覆盖。非快照路径的两种放置共用 `groupReaders`／`preheaderFor` 的分组，所以 `body_first`
   （覆盖全组的最早 anchor，同 body 或它支配的 block/父体 reader）与 `cycle_container`（环 preheader，
@@ -452,10 +452,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   拿它和 pre-opt IR 对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
-  `result-location`、`resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
+  `ret-location`、`resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
   发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
   "带该事件的体"而不是"所有体"。每个 body 的打印顺序固定为 `alloc` → `call-result` →
-  `result-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
+  `ret-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
   `frame-bytes` → `frame-padding`；这是 `PlacementAudit.report` 的打印顺序，不由 `FrameSlotSource`
   的成员序推导，`locals` 是聚合，排在所有成员事件之后。
 - placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
@@ -495,7 +495,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
 - `call-result-placement: total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
   frame_bytes=... stack_alloca_count=... stack_alloca_bytes=... stack_alloca_align=...` /
-  `result-location-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
+  `ret-location-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
   `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
@@ -505,9 +505,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   调用结果的 `direct` 只计 caller-result 委托（写 caller 隐藏结果位置，0 槽 0 load 0 store）；
   `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`stack_alloca_count`
   （0/1）、`stack_alloca_bytes`、`stack_alloca_align` 描述那一个物理共享槽，与逐站点字节和
-  `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`result-location-placement` 记一个
+  `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`ret-location-placement` 记一个
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
-  `frame` 是 `frame.locals` 的 `result_location` 槽加终态 `ret_load` 复制；没有 runtime-bit
+  `frame` 是 `frame.locals` 的 `ret_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
   `ret_ptr` 的体不进入该事件。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a

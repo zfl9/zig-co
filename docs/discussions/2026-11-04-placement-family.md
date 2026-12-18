@@ -5,7 +5,7 @@
 > 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
 > `docs/discussions/2026-11-09-cfg-suspend-crossing.md` §4–§6，扩展步骤见 `docs/maintenance.md` §1。
 > **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
-> 否则按 reader 一条；`result_location == .direct` 的 zfn 先在 yield 续点做一次 direct resume
+> 否则按 reader 一条；`ret_location == .direct` 的 zfn 先在 yield 续点做一次 direct resume
 > 快照 load，再重定向全部 reader（不占帧槽）；见 `docs/discussions/2026-11-28-load-sharing.md` 与
 > `docs/maintenance.md` §1.2.9。
 > 本文描述放置家族、计数与零宽边界；判据正文见 `docs/z-spec.md` §3.1，未实现和待裁定项见
@@ -24,13 +24,13 @@
 `placement` 回答的是“一个值在生产者与消费者之间放在哪”，判据是**取能覆盖这个值 live range
 的最小存储**。lowering 用七个逐类日志事件报告 placement，外加 `locals-placement` 聚合行：
 
-- 七类值由 `locals-placement` 聚合：`alloc`、`call-result`、`result-location`、`value-container`、
+- 七类值由 `locals-placement` 聚合：`alloc`、`call-result`、`ret-location`、`value-container`、
   `resume-value`、`loop-switch`、`register-value`。
 - `register-value-placement` 与其余六类同级，形状与 `resume-value-placement` 一致（`direct` / `frame`，
   没有 `stack`）：一个寄存器值要么被读者直接读产生它的那条指令（`direct`，不额外分配存储），要么
   跨挂起时停车在帧槽（`frame`）。后者的槽**就在** `FrameLayout` 的 `locals` 组里，与提升进来的
   `alloc` 同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
-- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— `alloc`、`call_result`、`result_location`、
+- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— `alloc`、`call_result`、`ret_slot`、
   `resume_value`、`value_container`、`register_value` 六类来源的 `frame` 成员；`loop-switch` 的
   `stack` 在 entry zone，不在该组，`direct` 也不产槽。因此 `locals-placement.frame` **就是**帧组大小，
   没有第二个字段去说同一件事。
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：caller-result 委托（写 caller 隐藏结果位置，不建槽）；`stack`：共享 entry-zone alloca 中的站点指针；`frame`：`locals` 槽 |
-| `result-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `result_location` 槽，终态 `ret_load` 复制到隐藏结果 |
+| `ret-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `ret_slot` 槽，终态 `ret_load` 复制到隐藏结果 |
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca（无条件发，所以 `frame` 恒 0）；`frame` 是从 `total - stack` 推导的防回退读数，不是硬编码值，也不对应任何帧槽来源 |
@@ -373,7 +373,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 `FrameSlotSource`），计数事件从这张表而不是各自再数一遍，所以组内不可能藏一个没有名字的槽。
 
 这张词汇表**只有真正会产帧槽的判决**：`alloc` / `call_result` / `resume_value` /
-`value_container` / `result_location` / `register_value`。loop-switch 操作数不在其中 —— 它的槽是
+`value_container` / `ret_slot` / `register_value`。loop-switch 操作数不在其中 —— 它的槽是
 entry-zone alloca，
 按定义就是 `stack` 放置，永不进帧；给它留一个成员只会让“组内字段数 = 各来源之和”多一个恒为 0 的
 项，而那正是 `off_frame` 的错误形状。同理，`direct` 与 `stack` 也不是来源：它们不产帧字段。
@@ -390,7 +390,7 @@ entry-zone alloca，
 locals-placement.total
   = alloc-placement.total
   + call-result-placement.total
-  + result-location-placement.total
+  + ret-location-placement.total
   + resume-value-placement.total
   + value-container-placement.total
   + loop-switch-placement.total
@@ -401,18 +401,18 @@ locals-placement.total
 
 ```text
 locals-placement.direct = call-result.direct
-                        + result-location.direct
+                        + ret-location.direct
                         + resume-value.direct
                         + register-value.direct
 locals-placement.stack  = alloc.stack + call-result.stack
                         + value-container.stack + loop-switch.stack
 locals-placement.frame  = alloc.frame + call-result.frame
-                        + result-location.frame + resume-value.frame
+                        + ret-location.frame + resume-value.frame
                         + value-container.frame + loop-switch.frame
                         + register-value.frame
 ```
 
-每个类别只拥有其子集：`alloc` 没有 direct，`result-location`、`resume-value` 与 `register-value`
+每个类别只拥有其子集：`alloc` 没有 direct，`ret-location`、`resume-value` 与 `register-value`
 没有 stack，`value-container` 没有 direct，`loop-switch` 只有 stack。
 
 `register-value` 把大量本来就是 direct 的寄存器值补进了聚合：截至 2026-11-14 的读数（语料 685 例、
@@ -442,7 +442,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 零宽值没有可写的位，通常不建容器、不建调用结果槽，也不建 spill 槽；读者直接取该类型的唯一值。
 
 - 零宽 `zcall` 结果不进入 `call-result-placement`；零宽 `@yield` 不进入 `resume-value-placement`；
-  没有运行期位 `ret_ptr` 的 zfn 不进入 `result-location-placement`；零宽容器不建槽；零宽
+  没有运行期位 `ret_ptr` 的 zfn 不进入 `ret-location-placement`；零宽容器不建槽；零宽
   `loop-switch` 操作数不计数。
 - 零宽寄存器值定义不进 `register-value-placement.total`：它永远拿不到槽，总是 direct，算进分母
   只会让这一档虚高。
@@ -463,7 +463,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
   / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
-  `result_location` 槽 + 终态复制，`result-location-placement` 报告其 direct/frame 决定；
+  `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
   `PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
 - `SlotLayout.promoteLocals` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的

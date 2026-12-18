@@ -48,8 +48,8 @@ const log = FailureChannel.log;
 ///    storage and the `params` pointer slot) when any site has a non-empty stack tuple.
 /// 4. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
 /// 5. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
-/// 6. `placeResultLocation`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
-///    or escape; this is a `frame.locals` slot with source `result_location`.
+/// 6. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
+///    or escape; this is a `frame.locals` slot with source `ret_slot`.
 /// 7. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set) and the body-tree continuation; it
 ///    runs before emission, and its tables are already final after `collectCallResults`.
@@ -110,10 +110,10 @@ loop_switch_bytes: u64 = 0,
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// Locals-group slot holding this zfn's own composite result when `ret_ptr` accesses cross a
+/// Locals-group slot for the `.ret_ptr`/`ret_load` mechanism when `ret_ptr` accesses cross a
 /// suspension or escape; null when all `ret_ptr` uses redirect straight to the hidden result
-/// location (or the result has no runtime bits).
-result_location_slot: ?u32 = null,
+/// location (or the result has no runtime bits). Only the `.frame` arm fills it.
+ret_slot: ?u32 = null,
 
 /// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
 /// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
@@ -369,23 +369,21 @@ const LayoutBuild = struct {
         }
     }
 
-    /// Reserve the zfn's own result-location slot when the pre-layout `ret_ptr` analysis found a
-    /// crossing access or escape. The slot type is the resolved user result type; the prologue
-    /// redirects `ret_ptr` uses at its field pointer and the emitter copies it at terminal
-    /// `ret_load`.
-    fn placeResultLocation(self: *LayoutBuild) Zcu.SemaError!void {
-        if (self.tables.result_location != .frame) return;
-        const result_ty = requirePresent(
-            self.tables.result_location_ty,
-            "a framed result location without a result type",
-            .{},
-        );
+    /// Reserve the frame slot for the `.ret_ptr`/`ret_load` mechanism when the pre-layout
+    /// `ret_ptr` analysis found a crossing access or escape. The slot type is the resolved user
+    /// result type; the prologue redirects `ret_ptr` uses at its field pointer and the emitter
+    /// copies it at terminal `ret_load`.
+    fn placeRetSlot(self: *LayoutBuild) Zcu.SemaError!void {
+        const ret_frame = switch (self.tables.ret_location) {
+            .frame => |frame| frame,
+            else => return,
+        };
         const slot = try self.layout.frame.appendLocalSlot(
             self.sema.gpa,
-            result_ty.toIntern(),
-            .result_location,
+            ret_frame.ty.toIntern(),
+            .ret_slot,
         );
-        self.layout.result_location_slot = slot;
+        self.layout.ret_slot = slot;
     }
 
     /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
@@ -524,7 +522,7 @@ pub fn init(
     try build.placeZcallStackParams();
     try build.placeValueContainers();
     try build.promoteLocals();
-    try build.placeResultLocation();
+    try build.placeRetSlot();
     try build.collectCancelTails();
     try build.placeCallResults();
     try build.placeResumeValues();
@@ -589,7 +587,7 @@ const Placement = union(enum) {
     /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
     /// segment that produces the result; a read crossing a suspension takes the frame slot.
     /// Caller-result delegation is already excluded from the request list, so this question has
-    /// only the two storage gears. The callee's own result-location contract guarantees its hidden
+    /// only the two storage gears. The callee's own ret-location contract guarantees its hidden
     /// result pointer is written only at the terminal return.
     fn callResult(
         session: *PlanSession,

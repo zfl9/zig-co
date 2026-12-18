@@ -350,10 +350,10 @@ fn lowerZFnBodyInner(
         &session.graph,
     );
     defer param_fact.deinit(gpa);
-    // The callee's own result-location decision reads the raw AIR, before prologue rewriting and
+    // The callee's own ret-location decision reads the raw AIR, before prologue rewriting and
     // before the frame is laid out: a `ret_ptr` whose access can reach a suspension (or escapes)
     // takes one frame locals slot and copies to the hidden result at terminal `ret_load`.
-    try tables.decideResultLocation(pt, sema, &session.emission_order, &session.graph, result_ty);
+    try tables.decideRetLocation(pt, sema, &session.emission_order, &session.graph, result_ty);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);

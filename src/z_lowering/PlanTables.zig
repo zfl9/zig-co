@@ -25,7 +25,7 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 /// the values that need a delivery slot, and the function-level storage the prologue rewires.
 ///
 /// They fill in four steps: `build` collects sites and storage from the planned bodies,
-/// `decideResultLocation` analyzes the function's `ret_ptr` result-location root before the frame
+/// `decideRetLocation` analyzes the function's `ret_ptr` ret-location root before the frame
 /// is laid out, `collectCallResults` asks the emission order's users index who reads each result
 /// and records the caller-result delegation, and `SlotLayout.init` turns the remaining requests
 /// into slots and decides the cancel tails. The tables are allocated before the frame because the
@@ -37,10 +37,10 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `yield_frame_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
-/// | `decideResultLocation` | `BodyPipeline` | `result_location`, `result_location_ty` | the frame slot index |
+/// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type) | the frame slot index and `ret_location.frame.slot_ptr` |
 /// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_frame_requests` | the stack/frame slot choice |
-/// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `result_location_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `result_location_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
+/// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
+/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `ret_location.frame.slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
 /// The invariants that make the phase split checkable:
@@ -69,7 +69,7 @@ task_ty: ?Type = null,
 /// Call sites whose unique laid-down reader is a `.ret`/`.ret_safe` naming the site immediately
 /// and whose resolved result type matches the caller's resolved result type: the callee writes
 /// the caller's hidden result location directly and the caller lays down no slot, load or store.
-/// The marker is the `direct` source of the result-location policy; every other runtime-bit site
+/// The marker is the `direct` source of the call-result policy; every other runtime-bit site
 /// is in `call_result_frame_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
@@ -132,14 +132,14 @@ alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// only after the all-uses rewrite has replaced every reference, so a dropped load can never remain
 /// an operand.
 alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
+/// return-result mechanism; `decideRetLocation` analyzes them before `rewriteStorage` redirects
+/// their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-result_location: ResultLocation = .none,
-/// The resolved runtime result type when `result_location` is `direct` or `frame`; the frame slot
-/// and terminal copy use it. Null for scalar ret bodies and zero-width returns.
-result_location_ty: ?Type = null,
-/// Prologue field pointer to the frame result-location slot, built by `rewriteStorage` when
-/// `result_location` is `.frame`; the emitter's `.ret_load` copy loads through it.
-result_location_ptr: ?Air.Inst.Index = null,
+/// The `.ret_ptr`/`ret_load` mechanism's decision for this zfn. Its payload carries what only
+/// that arm needs: `.direct` carries the resolved return value type, `.frame` carries that type
+/// and the prologue-built frame slot pointer, and `.none` carries nothing.
+ret_location: RetLocation = .none,
 /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
 /// resume value save, and a call whose result has none needs no delivery location. So both take
 /// the value path instead -- every reader names the type's one value (see `serveZeroWidthReads`).
@@ -161,14 +161,54 @@ yield_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// translates a set flag to `.canceled`. See `collectCallTails`.
 cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
-/// The function's own result-location decision for `ret_ptr`: `.direct` redirects every use to
-/// the caller-supplied hidden result location, `.frame` reserves one `frame.locals` slot of
-/// `result_location_ty` and copies it to the hidden location at terminal `ret_load`. `.none` means
-/// the body has no runtime-bit composite return placeholder to place.
-pub const ResultLocation = enum {
+/// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
+///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
+///   * `.direct: Type` redirects every `ret_ptr` use to the caller-supplied hidden result location,
+///     carrying the resolved return value type used for byte accounting;
+///   * `.frame: Frame` reserves one `frame.locals` slot of the payload's type and copies it to the
+///     hidden location at terminal `.ret_load`; `rewriteStorage` fills the slot pointer at the
+///     prologue and the emitter loads through it in `emitRet`.
+pub const RetLocation = union(enum) {
     none,
-    direct,
-    frame,
+    direct: Type,
+    frame: Frame,
+
+    /// The `.frame` arm's payload: the return value type plus the frame field pointer
+    /// `rewriteStorage` builds for the `.ret_ptr`/`.ret_load` mechanism. `slot_ptr` is null from
+    /// the decision (made before `SlotLayout`) until the prologue builds that pointer; `emitRet`
+    /// requires it present, and `FrameSignature` compares only tag and type.
+    const Frame = struct {
+        ty: Type,
+        slot_ptr: ?Air.Inst.Index = null,
+    };
+
+    /// The return value type carried by `.direct` and `.frame`; null for `.none`.
+    pub fn valueType(self: RetLocation) ?Type {
+        return switch (self) {
+            .none => null,
+            .direct => |ty| ty,
+            .frame => |frame| frame.ty,
+        };
+    }
+
+    /// Compare two decisions by tag and value type, ignoring the prologue slot pointer that is
+    /// filled after `SlotLayout` and is not part of the decision `FrameSignature` proves.
+    pub fn sameDecision(self: RetLocation, other: RetLocation) bool {
+        return switch (self) {
+            .none => switch (other) {
+                .none => true,
+                else => false,
+            },
+            .direct => |ty| switch (other) {
+                .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
+                else => false,
+            },
+            .frame => |frame| switch (other) {
+                .frame => |other_frame| frame.ty.toIntern() == other_frame.ty.toIntern(),
+                else => false,
+            },
+        };
+    }
 };
 
 /// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
@@ -552,12 +592,13 @@ fn collectStorage(
     }
 }
 
-/// Analyze the function's merged `ret_ptr` result-location root. The analysis runs before
-/// `SlotLayout.init` and before `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema AIR:
-/// every access/observe/derive that can reach a suspension, and every pointer escape, requires the
-/// callee's own frame result slot and terminal copy. A body with no runtime-bit `ret_ptr` returns
-/// `.none`; a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
-pub fn decideResultLocation(
+/// Analyze the function's merged `.ret_ptr` ret-location root for the `ret_ptr`/`ret_load`
+/// mechanism. The analysis runs before `SlotLayout.init` and before `rewriteStorage` mutates
+/// `ret_ptr` uses, over the raw Sema AIR: every access/observe/derive that can reach a suspension,
+/// and every pointer escape, requires the callee's own frame result slot and terminal `.ret_load`
+/// copy. A body with no runtime-bit `ret_ptr` returns `.none`; a runtime-bit body whose uses stay
+/// in the terminal segment with no escape is `.direct`.
+pub fn decideRetLocation(
     self: *PlanTables,
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -567,12 +608,10 @@ pub fn decideResultLocation(
 ) Zcu.SemaError!void {
     const subject = result_ty.hasRuntimeBits(pt.zcu) and self.ret_ptr_insts.items.len != 0;
     if (!subject) {
-        self.result_location = .none;
-        self.result_location_ty = null;
+        self.ret_location = .none;
         return;
     }
-    self.result_location_ty = result_ty;
-    self.result_location = try resultLocationDecision(
+    self.ret_location = try retLocationDecision(
         pt,
         sema,
         emission_order,
@@ -582,17 +621,17 @@ pub fn decideResultLocation(
     );
 }
 
-/// Pure recomputation entry shared with `FrameSignature`: rerun the same `ret_ptr` flow over a
-/// rebuilt emission order and return the placement it asks for. `null` means the body carries no
-/// runtime-bit `ret_ptr` subject.
-pub fn resultLocationDecision(
+/// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
+/// rebuilt emission order and return the `ret_ptr`/`ret_load` ret-location it asks for. `null`
+/// means the body carries no runtime-bit `ret_ptr` subject.
+pub fn retLocationDecision(
     pt: Zcu.PerThread,
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     ret_ptr_insts: []const Air.Inst.Index,
     result_ty: ?Type,
-) Zcu.SemaError!ResultLocation {
+) Zcu.SemaError!RetLocation {
     const ty = result_ty orelse return .none;
     if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
     const gpa = sema.gpa;
@@ -610,8 +649,8 @@ pub fn resultLocationDecision(
     });
     defer result.deinit(gpa);
     return switch (result.placement) {
-        .stack => .direct,
-        .frame => .frame,
+        .stack => .{ .direct = ty },
+        .frame => .{ .frame = .{ .ty = ty } },
     };
 }
 

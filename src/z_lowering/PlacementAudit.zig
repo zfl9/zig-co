@@ -107,7 +107,8 @@ const FrameSourceTallies = struct {
     call_result: PlacementTally = .{},
     resume_value: PlacementTally = .{},
     value_container: PlacementTally = .{},
-    result_location: PlacementTally = .{},
+    /// Frame slots owned by the `.ret_ptr`/`ret_load` mechanism (`FrameSlotSource.ret_slot`).
+    ret_slot: PlacementTally = .{},
     register_value: PlacementTally = .{},
 
     fn tallyPtr(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
@@ -116,7 +117,7 @@ const FrameSourceTallies = struct {
             .call_result => &self.call_result,
             .resume_value => &self.resume_value,
             .value_container => &self.value_container,
-            .result_location => &self.result_location,
+            .ret_slot => &self.ret_slot,
             .register_value => &self.register_value,
         };
     }
@@ -304,66 +305,66 @@ fn callResult(
     return .{ .covered = call_total, .placed = call };
 }
 
-/// Result-location placement: a zfn with a runtime-bit composite return placeholder either writes
-/// the caller's hidden result location directly (`direct`, no slot, no copy) or owns one
-/// `frame.locals` slot (`frame`) whose contents are copied at terminal `ret_load`. The event
-/// covers that one function-level decision per body; a scalar body has no `ret_ptr` subject and
-/// reports zero.
-fn resultLocation(
+/// Ret-location placement for the `.ret_ptr`/`.ret_load` mechanism: a zfn with a runtime-bit
+/// composite return placeholder either writes the caller's hidden result location directly
+/// (`direct`, no slot, no copy) or owns one `frame.locals` slot (`frame`) whose contents are copied
+/// at terminal `ret_load`. The event covers that one function-level decision per body; a scalar
+/// body has no `ret_ptr` subject and reports zero.
+fn retLocation(
     pt: Zcu.PerThread,
     tables: *const PlanTables,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    var result_location: Placed = .{ .frame = frame.result_location };
-    const ty = tables.result_location_ty orelse {
+    var ret_location: Placed = .{ .frame = frame.ret_slot };
+    const ty = tables.ret_location.valueType() orelse {
         alwaysAssert(
-            frame.result_location.count == 0 and frame.result_location.bytes == 0,
-            "result-location frame slot exists without a decision: count={d} bytes={d}",
-            .{ frame.result_location.count, frame.result_location.bytes },
+            frame.ret_slot.count == 0 and frame.ret_slot.bytes == 0,
+            "ret-location frame slot exists without a decision: count={d} bytes={d}",
+            .{ frame.ret_slot.count, frame.ret_slot.bytes },
         );
-        return .{ .covered = 0, .placed = result_location };
+        return .{ .covered = 0, .placed = ret_location };
     };
     const bytes = try ty.abiSizeSema(pt);
     const total: usize = 1;
-    switch (tables.result_location) {
-        .none => abortCompilation("a result-location type exists without a placement decision", .{}),
-        .direct => {
-            const tally = result_location.tallyPtr(.direct);
+    const expected_frame: usize = switch (tables.ret_location) {
+        .none => abortCompilation("a ret-location value type exists without a placement decision", .{}),
+        .direct => blk: {
+            const tally = ret_location.tallyPtr(.direct);
             tally.count += 1;
             tally.bytes += bytes;
+            break :blk 0;
         },
-        .frame => {},
-    }
-    const expected_frame = @intFromBool(tables.result_location == .frame);
+        .frame => 1,
+    };
     alwaysAssert(
-        result_location.frame.count == expected_frame and
-            result_location.frame.bytes == if (expected_frame == 1) bytes else 0,
-        "result-location frame tally disagrees with the decision: count={d}/{d} bytes={d}/{d}",
+        ret_location.frame.count == expected_frame and
+            ret_location.frame.bytes == if (expected_frame == 1) bytes else 0,
+        "ret-location frame tally disagrees with the decision: count={d}/{d} bytes={d}/{d}",
         .{
-            result_location.frame.count,
+            ret_location.frame.count,
             expected_frame,
-            result_location.frame.bytes,
+            ret_location.frame.bytes,
             if (expected_frame == 1) bytes else 0,
         },
     );
     alwaysAssert(
-        total == result_location.total().count,
-        "result-location placements do not partition the decision: total={d} direct={d} frame={d}",
-        .{ total, result_location.direct.count, result_location.frame.count },
+        total == ret_location.total().count,
+        "ret-location placements do not partition the decision: total={d} direct={d} frame={d}",
+        .{ total, ret_location.direct.count, ret_location.frame.count },
     );
     alwaysAssert(
-        result_location.direct.bytes + result_location.frame.bytes == bytes,
-        "result-location bytes disagree with the result type: placed={d} type={d}",
-        .{ result_location.direct.bytes + result_location.frame.bytes, bytes },
+        ret_location.direct.bytes + ret_location.frame.bytes == bytes,
+        "ret-location bytes disagree with the result type: placed={d} type={d}",
+        .{ ret_location.direct.bytes + ret_location.frame.bytes, bytes },
     );
-    log.debug("result-location-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+    log.debug("ret-location-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
         total,
-        result_location.direct.count,
-        result_location.frame.count,
-        result_location.direct.bytes,
-        result_location.frame.bytes,
+        ret_location.direct.count,
+        ret_location.frame.count,
+        ret_location.direct.bytes,
+        ret_location.frame.bytes,
     });
-    return .{ .covered = total, .placed = result_location };
+    return .{ .covered = total, .placed = ret_location };
 }
 
 /// Resume-value placement: the driver writes the argument into the `.resuming` payload before
@@ -606,7 +607,7 @@ pub fn report(
     const alloc_event = try alloc(pt, sema, tables, layout, frame_sources.by_source);
 
     const call_event = try callResult(pt, tables, layout, frame_sources.by_source);
-    const result_location_event = try resultLocation(pt, tables, frame_sources.by_source);
+    const ret_location_event = try retLocation(pt, tables, frame_sources.by_source);
     const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source);
     const container_event = try valueContainer(pt, sema, tables, layout, frame_sources.by_source);
 
@@ -619,14 +620,14 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.covered + call_event.covered + result_location_event.covered + resume_value_event.covered + container_event.covered + loop_switch_event.covered + register_value_event.covered;
+    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + container_event.covered + loop_switch_event.covered + register_value_event.covered;
     // The members are summed here once rather than by hand seven times: the alloc event and the
     // loop switch have no direct placement, a container has no direct one, and `register_value_event`
     // has no stack one, so each event's empty members add nothing. `register_value_event.direct` is
     // the remainder its helper computed from the spill record's two readings, so it is already a
     // member of `placed`.
     var locals: Placed = .{};
-    inline for (.{ alloc_event.placed, call_event.placed, result_location_event.placed, resume_value_event.placed, container_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
+    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, container_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             locals.tallyPtr(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
         }

@@ -530,11 +530,11 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     const child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
     const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
-    const result_location = try self.callResultLocation(z_inst);
+    const call_result_location = try self.callResultLocation(z_inst);
     // A result with no runtime bits reaches the callee as a null pointer (see
     // `callResultLocation`), so it stores nothing; the rest of the delivery material only exists
     // when there is a location to fill.
-    const result_erased: ?Air.Inst.Index = if (result_location) |ptr|
+    const result_erased: ?Air.Inst.Index = if (call_result_location) |ptr|
         try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, ptr)
     else
         null;
@@ -1203,26 +1203,24 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // the writes through `ret_ptr` already targeted the caller's hidden result location and the
     // terminal copy is skipped.
     if (source_tag == .ret_load) {
-        if (self.tables.result_location == .frame) {
-            const result_ptr = self.result_ptr orelse
-                return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-ret-result"));
-            const slot_ptr = requirePresent(
-                self.tables.result_location_ptr,
-                "a framed result location has no slot pointer",
-                .{},
-            );
-            const value_ty = requirePresent(
-                self.tables.result_location_ty,
-                "a framed result location has no result type",
-                .{},
-            );
-            const loaded = try self.writer.appendLoad(
-                Air.internedToRef(value_ty.toIntern()),
-                slot_ptr.toRef(),
-            );
-            try self.emitted_body.append(self.gpa, loaded);
-            const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
-            try self.emitted_body.append(self.gpa, store);
+        switch (self.tables.ret_location) {
+            .frame => |frame| {
+                const result_ptr = self.result_ptr orelse
+                    return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-ret-result"));
+                const slot_ptr = requirePresent(
+                    frame.slot_ptr,
+                    "a framed ret location has no slot pointer",
+                    .{},
+                );
+                const loaded = try self.writer.appendLoad(
+                    Air.internedToRef(frame.ty.toIntern()),
+                    slot_ptr.toRef(),
+                );
+                try self.emitted_body.append(self.gpa, loaded);
+                const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
+                try self.emitted_body.append(self.gpa, store);
+            },
+            else => {},
         }
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
         return;

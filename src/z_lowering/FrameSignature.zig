@@ -49,7 +49,9 @@ air_len: u32,
 pc_ty: Type,
 suspend_points: []Air.Inst.Index,
 spill_defs: []Air.Inst.Index,
-result_location: PlanTables.ResultLocation,
+/// The `.ret_ptr`/`ret_load` ret-location decision the published frame was sized for; rebuild
+/// recomputes it through `PlanTables.retLocationDecision`.
+ret_location: PlanTables.RetLocation,
 
 /// Named because `plan`, `spill`, `emission_order` and `graph` must all describe the rebuilt
 /// body while `layout` describes the published frame; mixing one side would make the proof answer
@@ -123,7 +125,7 @@ pub fn capture(
         .pc_ty = session.plan.pc_ty,
         .suspend_points = &.{},
         .spill_defs = &.{},
-        .result_location = tables.result_location,
+        .ret_location = tables.ret_location,
     };
     errdefer signature.deinit(gpa);
     signature.suspend_points = try gpa.dupe(Air.Inst.Index, session.plan.suspend_points.items);
@@ -158,16 +160,16 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
-    const rebuilt_result_location = try PlanTables.resultLocationDecision(
+    const rebuilt_ret_location = try PlanTables.retLocationDecision(
         session.pt,
         sema,
         emission_order,
         &session.graph,
         input.tables.ret_ptr_insts.items,
-        input.tables.result_location_ty,
+        input.tables.ret_location.valueType(),
     );
-    if (rebuilt_result_location != self.result_location) {
-        abortCompilation("spawn expansion changed the result-location placement the published frame was sized for", .{});
+    if (!rebuilt_ret_location.sameDecision(self.ret_location)) {
+        abortCompilation("spawn expansion changed the ret-location placement the published frame was sized for", .{});
     }
 
     const live_air_len: u32 = @intCast(sema.air_instructions.len);

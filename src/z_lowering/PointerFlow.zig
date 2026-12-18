@@ -1,7 +1,7 @@
 //! Pointer derivation and use-role flow in the lowering pass.
 //!
 //! One closure answers where a tracked pointer root may live: the root is either a source `.alloc`
-//! local or the function's merged `ret_ptr` result-location placeholder, projections and carriers
+//! local or the function's merged `ret_ptr` placeholder, projections and carriers
 //! propagate through `State`, and every use is classified once by `UseRole`. The flow merges states,
 //! records the rules that fired and hands callers a placement plus the ordered events for their own
 //! logging. `SlotLayout.promoteLocals` consumes the `.alloc` root and `PlanTables` consumes the
@@ -339,7 +339,8 @@ pub fn escapesByTagAlone(tag: Air.Inst.Tag) bool {
 }
 
 /// The two pointer roots the closure understands. An `.alloc` root is storage established at an
-/// allocation instruction; a `.ret_ptr` root is the function's merged return-result placeholder.
+/// allocation instruction; a `.ret_ptr` root is the function's merged return-result placeholder
+/// for the `.ret_ptr`/`.ret_load` mechanism.
 const RootKind = enum {
     alloc,
     ret_ptr,

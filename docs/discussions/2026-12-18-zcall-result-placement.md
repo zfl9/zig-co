@@ -20,7 +20,7 @@
 2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内且 callee 终态写结果
    指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
 3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数
-   `result_location` 槽与终态复制处理，不再改变调用站点档位。
+   `ret_slot` 槽与终态复制处理，不再改变调用站点档位。
 
 `.store`/`.store_safe` 目的地、`.value_container`（`br` 进入容器）与 `.switch_dispatch`
 （loop-switch 操作数槽）三种 direct 投递全部删除；源 AIR 的 store/ret/br 都是普通 reader。
@@ -37,7 +37,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 ### 1.2 终态写入契约（`zfn_result_writes_terminal`，已删除的过渡实现记录）
 
 > 用户裁定（2026-12-18）：改为 callee result location 条件性进 frame + 终态复制；本节只记录
-> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `PlanTables.ResultLocation`）。
+> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `PlanTables.RetLocation`）。
 
 `ret_ptr` 是 return 结果位置的指针占位。`PlanTables.resultLocationWritesTerminal` 从所有
 `ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload
@@ -170,7 +170,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **终态契约已由用户裁定（2026-12-18）迁移到 root 方案并实施。** 本文件 §1.2 的
   `PlanTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
   `CallSite.callee_result_writes_terminal` 已删除；现行方案由 `PointerFlow` 共享指针派生闭包
-  判定 `ret_ptr` 的跨挂起访问/逃逸，`result_location` 槽 + 终态复制统一 spawn/resume/cancel/zcall
+  判定 `ret_ptr` 的跨挂起访问/逃逸，`ret_slot` 槽 + 终态复制统一 spawn/resume/cancel/zcall
   的结果交付。
 - **终态 taint 的两个漏判形状已由新方案和回归牙齿消除。** 旧检查在 `rewriteStorage` 之后读 live
   操作数，会漏掉直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生字段指针；新方案在 prologue 前
@@ -188,12 +188,12 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6.9 的冻结值语义
   更新；用户裁定（2026-12-18）已删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
   所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
-- **direct resume value 的续点快照。** `result_location == .direct` 时 `ret_ptr` 写直接落到隐藏
+- **direct resume value 的续点快照。** `ret_location == .direct` 时 `ret_ptr` 写直接落到隐藏
   result；root 的隐藏 result 是 `state.done` 载荷，与 `.resuming` 共用 union 字节，resume drive 里先写
   结果字段会覆盖尚未读取的 resume 参数。direct resume value 在该条件下于 yield 续点先发一条 payload
   load 并重定向全部 reader（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），
   仍然不建 frame slot；`tests/result-location-direct-resume-snapshot.zig` 与
   `tests/result-location-delegated-resume-snapshot.zig` 钉住 root 与委托 zcall 链两形状，
-  `check-placement-reach.py` 钉住 `result-location direct=1 frame=0`。
+  `check-placement-reach.py` 钉住 `ret-location direct=1 frame=0`。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

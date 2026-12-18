@@ -309,21 +309,21 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
-    if (self.layout.result_location_slot) |slot| {
-        const result_ty = requirePresent(
-            self.tables.result_location_ty,
-            "a framed result location without a result type",
-            .{},
-        );
-        const slot_ptr = try self.writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, result_ty)).toIntern()),
-            self.frame_ptr_inst.toRef(),
-            slot,
-        );
-        try self.emitted_body.append(self.gpa, slot_ptr);
-        self.tables.result_location_ptr = slot_ptr;
-        for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
-            try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
+    if (self.layout.ret_slot) |slot| {
+        switch (self.tables.ret_location) {
+            .frame => |*frame| {
+                const slot_ptr = try self.writer.appendStructFieldPtr(
+                    Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, frame.ty)).toIntern()),
+                    self.frame_ptr_inst.toRef(),
+                    slot,
+                );
+                try self.emitted_body.append(self.gpa, slot_ptr);
+                frame.slot_ptr = slot_ptr;
+                for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+                    try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
+                }
+            },
+            else => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
         }
     } else if (self.result_ptr) |result_ptr| {
         for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
@@ -1096,8 +1096,9 @@ fn serveGroupedYieldReads(
 /// family). The two numbers are equal for the per-reader fallback and the gap is the sharing that
 /// happened.
 ///
-/// When the body's result location is `.direct`, `ret_ptr` writes target the caller's hidden result
-/// location; for a root zfn that is `task.state.done`, whose payload shares bytes with `.resuming`.
+/// When the body's `.ret_ptr`/`.ret_load` ret location is `.direct`, `ret_ptr` writes target the
+/// caller's hidden result location; for a root zfn that is `task.state.done`, whose payload shares
+/// bytes with `.resuming`.
 /// A result field write in the resumed drive can therefore clobber the resume value before a later
 /// reader loads it. Snapshot the payload once at the yield's continuation (after the continuation
 /// label, before any body instruction of that drive) instead of grouping loads at readers; direct
@@ -1112,17 +1113,20 @@ fn serveDirectYieldReads(
     readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    if (self.tables.result_location == .direct) {
-        if (try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers)) |summary| {
-            log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-                @intFromEnum(inst),
-                @intFromEnum(summary.anchor),
-                summary.kind.token(),
-                summary.reader_count,
-                summary.load_count,
-            });
-            return;
-        }
+    switch (self.tables.ret_location) {
+        .direct => {
+            if (try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers)) |summary| {
+                log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                    @intFromEnum(inst),
+                    @intFromEnum(summary.anchor),
+                    summary.kind.token(),
+                    summary.reader_count,
+                    summary.load_count,
+                });
+                return;
+            }
+        },
+        else => {},
     }
     var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);

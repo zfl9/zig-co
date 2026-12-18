@@ -73,7 +73,7 @@ EVENTS = {
     "register-value-placement",
     "register-value-load",
     "resume-value-load",
-    "result-location-placement",
+    "ret-location-placement",
     "call-result-load",
     "debug-drop",
     "spill-rewrite",
