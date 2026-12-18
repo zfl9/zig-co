@@ -892,7 +892,7 @@ defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原
 
 **边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered zfn 必带 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留 z 指令的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（z 指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
 
-**平坦控制是 pass 边界**：`Air.Legalize` 在 codegen 阶段、pass 之后运行，它的 `expand_*` feature 会把一条指令改写成嵌套 source body（LLVM 后端只开 `int_from_float_safe` 两条；别的后端开别的 `expand_*` 时同一规则适用），所以 codegen 收到的 AIR 可以带 source container。`EmittedBody.assertZFnFlatControl` 只对 pass 输出成立；codegen 侧的 z 终止符规则以 `Air.getMainBody()` 的 body 身份为界，legalize 造的嵌套 body 走上游 return。legalize 的 `cond_br` 由 `CondBr.finish` 放在子 body 末尾，所以当前形状不触发 follower 检查是上游性质，不是本仓的不变量。
+**平坦控制是 pass 边界**：`Air.Legalize` 在 codegen 阶段、pass 之后运行，它的 `expand_*` feature 会把一条指令改写成嵌套 source body（LLVM 后端只开 `int_from_float_safe` 两条；别的后端开别的 `expand_*` 时同一规则适用），所以 codegen 收到的 AIR 可以带 source container。`EmittedBody.assertZFnFlatControl` 只对 pass 输出成立。平坦主 body 满足显式终结符契约：每个 block 以 terminator 结束，非末尾 terminator 后紧跟下一 block 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止块的 cursor，未终止即契约破裂。codegen 侧的续行规则以 `isFlatMainBody(body)`（`is_zfn` 加该函数 `Air.getMainBody()` 的 body 身份）为界，普通函数与 legalize 造的嵌套 body 走上游 return。legalize 的 `cond_br` 由 `CondBr.finish` 放在子 body 末尾，所以当前形状不触发续行检查是上游性质，不是本仓的不变量。
 
 **审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
 - `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路；旧剪枝下此指令恒 dead）

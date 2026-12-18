@@ -145,10 +145,11 @@ zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr
   label；`airZLabel` 在块入口发出 counter 与 pc（pc 表使用该基本块地址 `blockaddress`）。
   非 `-ffuzz` 构建不生成覆盖点，也不产生相关 `blockaddress`；`z_switch_br` 与上游 `switch_br`
   一致，不携带覆盖点。
-- **终结指令后继约定**：`hasZLabelFollower` 仅在 `isFlatMainBody` 识别为 lowering 发布的 flat
-  main body 时生效，要求终结指令后紧跟同一 body 的 `z_label`；`Air.Legalize` 后续追加的普通嵌套
-  body 不适用该约定，仍按上游“终结指令结束 body”规则处理。当前 `airZLabel` 对未终止的 fallthrough
-  仍可补发 `br`；`docs/open-issues.md` 中的 fallthrough 消除项计划将其收紧为断言。
+- **显式终结符约定**：Emitter 为每个原先直落的入口补显式 `z_br`，每个 flat block 以 terminator 结束、
+  非末尾 terminator 后紧跟同一 body 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止
+  块的 cursor，未终止直接报 z lowering 契约破裂，不再隐式补发 `br`。`genBody` 的 no-return 臂只在
+  `isFlatMainBody(body)`（定义内含 `is_zfn` 守卫）时继续扫描下一 block；`Air.Legalize` 后续追加的普通嵌套 body
+  不适用该约定，仍按上游“终结指令结束 body”规则处理。
 
 **标记目标 label 的 per-occurrence 约束：** cold-assume 与 coverage point 都挂在目标
 `z_label` 的块入口，作用于该 basic block 的所有入边，因此目标 label 必须只对应一个源控制流

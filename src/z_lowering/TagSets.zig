@@ -282,6 +282,17 @@ pub fn isSourceControl(tag: Air.Inst.Tag) bool {
     return isBodyContainer(tag) or isStructuralRefTag(tag);
 }
 
+/// True for the terminator tags a lowered flat body may end a block with: the three inserted
+/// jumps, the shared exit pair's native `ret`, and the two no-successor exits. The emitter's
+/// explicit-fallthrough contract makes every flat block end with one of these; source control is
+/// refused before the shape check, and `checkExitPair` refuses the source return spellings.
+pub fn isFlatTerminator(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .z_br, .z_cond_br, .z_switch_br, .ret, .trap, .unreach => true,
+        else => false,
+    };
+}
+
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside
 /// `container` and `non_register`.
 ///

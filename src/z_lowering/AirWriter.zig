@@ -631,9 +631,9 @@ pub fn setInlineBlockBody(
 }
 
 /// Write the list codegen walks as the function's main body. This is the window
-/// `Air.getMainBody` returns and the one the backend's z follower rule keys on, so for a zfn the
-/// pass has to be its last writer: re-pointing the slot after `Air.Legalize` would change the
-/// identity that rule tests without changing the rule.
+/// `Air.getMainBody` returns and the one the backend's z terminator-continuation rule keys on, so
+/// for a zfn the pass has to be its last writer: re-pointing the slot after `Air.Legalize` would
+/// change the identity that rule tests without changing the rule.
 pub fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
     const sema = writer.sema;
     const main_index = @intFromEnum(Air.ExtraIndex.main_block);

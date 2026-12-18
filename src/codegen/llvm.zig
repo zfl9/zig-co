@@ -41,7 +41,7 @@ const Error = error{ OutOfMemory, CodegenFail };
 /// z-dialect: an `expand_*` feature here rewrites one instruction into a `block`. For a lowered
 /// zfn the pass has already run, so that `block` lands in the flat main body and codegen walks a
 /// nested source body it did not lay down. Those bodies keep upstream's terminator rule;
-/// `hasZLabelFollower` keys on the main body, not on `is_zfn`. The two
+/// `isFlatMainBody` keys on a zfn main body, not on `is_zfn` alone. The two
 /// `int_from_float_safe` entries are the whole set today; a new entry adds the same shape.
 pub fn legalizeFeatures(_: *const std.Target) ?*const Air.Legalize.Features {
     return comptime &.initMany(&.{
@@ -5412,59 +5412,56 @@ pub const FuncGen = struct {
                 // Instructions that are known to always be `noreturn` based on their tag.
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
-                // z-dialect: one of the three no-return arms that skip `hasZLabelFollower`,
-                // the other two being `br` and `repeat`. The pass rewrites all three out of a
-                // lowered body: `emitBr`/`emitRepeat` lay a `z_br`, and `emitSwitchDispatch` lays its
-                // store plus a `z_br` back to the loop-switch head, which re-dispatches with
-                // `z_switch_br`. This arm therefore reaches only an ordinary function (where the
-                // upstream silent stop is correct) or a failed body, whose compile has already
-                // failed.
+                // z-dialect: one of the three no-return arms that skip the flat-main-body
+                // continuation check, the other two being `br` and `repeat`. The pass rewrites all
+                // three out of a lowered body: `emitBr`/`emitRepeat` lay a `z_br`, and
+                // `emitSwitchDispatch` lays its store plus a `z_br` back to the loop-switch head,
+                // which re-dispatches with `z_switch_br`. This arm therefore reaches only an
+                // ordinary function (where the upstream silent stop is correct) or a failed body,
+                // whose compile has already failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
                     // z-dialect: a source `cond_br` cannot stand in the flat main body -- the
                     // emitter rewrites it into `z_cond_br` -- so this arm only sees a body
                     // `Air.Legalize` created after the pass (the `@intFromFloat` bounds check, for
-                    // example) or an ordinary function. Both are upstream-shaped: the terminator
-                    // ends the list and returning is the answer, which is what the follower check
-                    // reports for a non-main body.
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    // example) or an ordinary function. Those bodies are upstream-shaped: the
+                    // terminator ends the list and returning is the answer.
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 // z-dialect: the three source containers below are rewritten out of the flat main
                 // body (the emitter lays a `z_switch_br` or labels instead), and `Air.Legalize`
-                // does not create them, so the follower check is inert here: it answers false for
-                // an ordinary body and for a legalizer-added nested body alike.
+                // does not create them, so the continuation check is inert here.
                 .switch_br       => {
                     try self.airSwitchBr(inst, false);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .loop_switch_br  => {
                     try self.airSwitchBr(inst, true);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .loop            => {
                     try self.airLoop(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
-                // z-dialect inserted label: a terminator in the flat main body may be followed by
-                // a same-body z_label, which must continue (an upstream-style return would exit
-                // genBody skipping everything, leaving the follower label blocks empty -> broken
-                // module). With no followers, return (the block is already terminated). In that
-                // body nothing but a label the pass inserts may follow, which is what
-                // hasZLabelFollower asserts; a legalizer-added nested body is outside
-                // that rule and returns upstream-style.
+                // z-dialect inserted label: the flat main body is a linear list of terminated
+                // blocks, so a terminator is followed by the next block's `z_label`. Continuing
+                // walks into that label; returning would exit genBody and leave the remaining
+                // blocks empty (a broken module). `EmittedBody.assertFlatBlockShape` has already
+                // refused any flat body whose terminator is not followed by a label; a legalizer
+                // nested body is outside this rule and returns upstream-style.
                 .z_br             => {
                     try self.airZBr(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .z_cond_br        => {
                     try self.airZCondBr(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 // z-dialect inserted multi-way jump: every arm target is a label the pass already
@@ -5472,42 +5469,43 @@ pub const FuncGen = struct {
                 // is the miss label (or, in a user switch, another arm's label).
                 .z_switch_br      => {
                     try self.airZSwitchBr(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .ret             => {
                     try self.airRet(inst, false);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .ret_safe        => {
                     try self.airRet(inst, true);
                     // z-dialect: not a flat-main-body tag (the pass delivers a zfn's result through
-                    // its own exit pair, whose exits are the native `ret`s above), so the follower
-                    // check is inert for the ordinary and legalizer-added bodies that carry it.
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    // its own exit pair, whose exits are the native `ret`s above), so the
+                    // continuation check is inert for the ordinary and legalizer-added bodies that
+                    // carry it.
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .ret_load        => {
                     try self.airRetLoad(inst);
                     // Same as `ret_safe` above.
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
 
                 // z-dialect inserted label: a divergent tail (`@panic` / `unreachable` / `@trap`) can
                 // close the user's body while the unified exit tail (z_label + ret) still
-                // follows it in the same body, so followers must continue. Upstream returned
-                // here, which left every follower z_label block unterminated (broken module).
-                // Same criterion as ret above: the flat main body only.
+                // follows it in the same body, so the next block's label must be visited. Upstream
+                // returned here, which left every follower z_label block unterminated (broken
+                // module). Same criterion as ret above: the flat main body only.
                 .trap => {
                     try self.airTrap(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
                 .unreach => {
                     try self.airUnreach(inst);
-                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
+                    if (self.isFlatMainBody(body)) continue;
                     return;
                 },
 
@@ -5551,6 +5549,10 @@ pub const FuncGen = struct {
             };
             if (val != .none) try self.func_inst_table.putNoClobber(self.gpa, inst.toRef(), val);
         }
+        // A flat zfn main body continues past every terminator, so the final exit tail's `ret`
+        // ends the walk normally here; ordinary and legalizer-created bodies leave through the
+        // arm's own `return`.
+        if (self.isFlatMainBody(body)) return;
         unreachable;
     }
 
@@ -6418,30 +6420,33 @@ pub const FuncGen = struct {
         return bb;
     }
 
-    /// Whether this instruction list is the flat main body the lowering pass laid down, as opposed
-    /// to a nested body a later AIR transformation created inside it.
+    /// Whether this instruction list is the flat main body the lowering pass laid down for a zfn,
+    /// as opposed to an ordinary function's main body or a nested body a later AIR transformation
+    /// created inside the zfn. The `is_zfn` guard is part of the predicate: an ordinary function's
+    /// main body is upstream-shaped and must not take the flat-body terminator rule, and a
+    /// legalizer-created nested body is not the main body.
     ///
     /// The main body's identity survives `Air.Legalize`: the pass writes it through
     /// `AirWriter.setMainBody`, and the legalizer replaces instructions in place and appends their
     /// new children, so the same window in `air.extra` still names it. The identity also rests on
     /// legalize being the only AIR writer after the pass; a later stage that re-pointed
-    /// `ExtraIndex.main_block` would make this test follow the new list, and the follower layout
-    /// it is asking about would no longer be the pass's.
+    /// `ExtraIndex.main_block` would make this test follow the new list, and the terminated-block
+    /// layout it is asking about would no longer be the pass's.
     fn isFlatMainBody(self: *FuncGen, body: []const Air.Inst.Index) bool {
+        if (!self.is_zfn) return false;
         const main_body = self.air.getMainBody();
         return body.ptr == main_body.ptr and body.len == main_body.len;
     }
 
-    /// Whether a no-return arm must keep walking the same list: true when the pass inserted a
-    /// `z_label` behind this terminator in the flat main body.
-    ///
-    /// z-dialect terminator contract, enforced for the pass's flat main body alone. Upstream
-    /// returns the moment a terminator is emitted; the pass lays its own work down behind
-    /// `z_label` blocks, so a terminator in that body may be followed by a same-body `z_label` and
-    /// `genBody` must continue past it. An ordinary function never receives that layout, so it
-    /// keeps upstream's silent stop and is not inspected at all; in the flat main body, any other
-    /// follower is a lowering bug and aborts the build rather than dropping the instructions
-    /// behind it (a dropped label would otherwise surface only as an unterminated basic block).
+    /// z-dialect flat-body terminator contract. The emitter lays the flat main body down as a
+    /// linear list of blocks, each ending in an explicit terminator and each terminator followed
+    /// by the next block's `z_label` (there is no implicit fallthrough into a label; the emitter
+    /// spells every edge with a `z_br`). Upstream returns the moment a terminator is emitted,
+    /// which in this body would drop every block behind it, so the no-return arms in `genBody`
+    /// continue when `isFlatMainBody(body)` says this is the pass's flat zfn main body; the
+    /// predicate includes the `is_zfn` guard, an ordinary function's main body is not the pass's
+    /// flat layout and must keep upstream's return, and a zfn's legalizer-created nested body has
+    /// `is_zfn` true but is not the main body.
     ///
     /// The rule belongs to the list the lowering pass laid down, and that list is the main body
     /// `Air.getMainBody` names. `Air.Legalize` runs after the pass at the codegen boundary, and
@@ -6449,7 +6454,7 @@ pub const FuncGen = struct {
     /// `int_from_float_safe` does; `tests/zcall-f64-result-combine-cross.zig` and
     /// `tests/zfn-anytype-two-params-cross.zig` pin the shape). A body the legalizer creates is
     /// upstream-shaped source control: its terminator is the last instruction of the list and the
-    /// caller resumes, so this check must not apply there. `is_zfn` cannot draw that line -- it
+    /// caller resumes, so this rule must not apply there. `is_zfn` cannot draw that line -- it
     /// stays true while codegen descends into the nested body -- so body identity does.
     ///
     /// Twelve arms in `genBody` consult this, each with the same two lines -- `if (...) continue;`
@@ -6458,55 +6463,34 @@ pub const FuncGen = struct {
     /// tags the flat main body can carry -- the three inserted jumps, the exit pair's native
     /// `ret`, `trap` and the dispatch miss's `unreach` -- and those are the six whose answer
     /// decides between continuing and stopping. The other six are source control or exits a
-    /// lowered body does not contain; their calls are inert (body identity or `is_zfn` answers
-    /// false), and the pass's flat-control assert is what keeps them out of the main body. Three
-    /// no-return arms deliberately skip the call -- `br`, `repeat` and `switch_dispatch` -- each
-    /// with its reason written beside the arm. The count is stated here because
-    /// `work/gates/check-terminator-arms.py` counts it back against the source: an arm added
-    /// without the call would leave the pass's followers unemitted, and the result is a truncated
-    /// body rather than a rejection.
-    fn hasZLabelFollower(
-        self: *FuncGen,
-        tags: []const Air.Inst.Tag,
-        body: []const Air.Inst.Index,
-        i: usize,
-    ) bool {
-        if (!self.is_zfn) return false;
-        if (!self.isFlatMainBody(body)) return false;
-        if (i + 1 >= body.len) return false;
-        const follower = tags[@intFromEnum(body[i + 1])];
-        if (follower == .z_label) return true;
-        // `abortCompilation` belongs to `z lowering`, which owns the failure log scope; this file
-        // has no such machinery, so the contract break reports itself. The message carries the
-        // pass's name because the layout it describes is the pass's decision, not the backend's.
-        std.debug.panic(
-            "z lowering contract violation: terminator followed by .{s} (expected .z_label)",
-            .{@tagName(follower)},
-        );
-    }
-
+    /// lowered body does not contain; their calls are inert, and the pass's flat-control assert
+    /// is what keeps them out of the main body. Three no-return arms deliberately skip the call
+    /// -- `br`, `repeat` and `switch_dispatch` -- each with its reason written beside the arm.
+    /// The count is stated here because `work/gates/check-terminator-arms.py` counts it back
+    /// against the source: an arm added without the check would leave the pass's followers
+    /// unemitted, and the result is a truncated body rather than a rejection.
     fn currentBlockTerminated(self: *FuncGen) bool {
         const blk = self.wip.cursor.block.ptrConst(&self.wip);
         if (blk.instructions.items.len == 0) return false;
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-dialect: `z_label(id)` lowering. Pure labeling: on a fall-through block, branch
-    /// into the label block; the following instructions land in the new block. On an
-    /// already-terminated block, only move the cursor (the label marks the target the
-    /// preceding static jump names, so no extra branch is emitted). No idempotence
-    /// special case: a re-emitted label simply becomes the cursor again. The per-label
-    /// markers `airZCondBr` recorded -- the cold marker and, in `-ffuzz`, the coverage
-    /// point -- are emitted here and consumed, and the end-of-body checks in `updateFunc`
-    /// refuse any entry the lowering never reached.
+    /// z-dialect: `z_label(id)` lowering. The label opens a block that a preceding explicit
+    /// branch (or a terminator after which the pass laid the block down) already targets, so the
+    /// current LLVM block must already be terminated and the label only moves the cursor. An
+    /// implicit fallthrough here would be an edge the AIR carries no branch for; the lowering
+    /// pass enforces the explicit-terminator contract in `EmittedBody.assertFlatBlockShape` and this
+    /// is the backend's defensive assertion. The per-label markers `airZCondBr` recorded -- the
+    /// cold marker and, in `-ffuzz`, the coverage point -- are emitted here and consumed, and the
+    /// end-of-body checks in `updateFunc` refuse any entry the lowering never reached.
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
         const bb = try self.getZLabelBlock(extra.id);
-        if (!self.currentBlockTerminated()) {
-            bb.ptr(&self.wip).incoming += 1;
-            _ = try self.wip.br(bb);
-        }
+        if (!self.currentBlockTerminated()) std.debug.panic(
+            "z lowering contract violation: z_label {d} entered without a terminator",
+            .{extra.id},
+        );
         self.wip.cursor = .{ .block = bb };
         // A cold prong records its target when the jump is lowered; the target's `z_label` opens
         // the block later (the emitter places child bodies after their branch), so the marker

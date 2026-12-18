@@ -4494,8 +4494,8 @@ fn runCodegenInner(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air) e
 
     // z-dialect: legalize is the only AIR rewrite after the lowering pass. It replaces
     // instructions in place and appends their children, so a lowered zfn's main body window --
-    // and the follower layout the backend reads from it -- survives. A stage added here that
-    // re-points the main body would need the backend's z rule re-decided.
+    // and the terminated-block layout the backend reads from it -- survives. A stage added here
+    // that re-points the main body would need the backend's z rule re-decided.
     if (codegen.legalizeFeatures(pt, nav)) |features| {
         try air.legalize(pt, features);
     }

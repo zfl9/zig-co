@@ -120,7 +120,7 @@ stores_laid: u32 = 0,
 /// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
 /// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
 /// frame slot would put the store back on the done path). Collecting the edges and laying them down
-/// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
+/// after every body keeps the done path's explicit branch and leaves the yield/done pair as the only
 /// native returns.
 const PendingYieldEdge = struct {
     label: u32,
@@ -211,18 +211,28 @@ fn markFraming(self: *Emitter) Zcu.SemaError!void {
     try self.mark(OriginMarks.no_origin);
 }
 
+/// Open a label block. The flat CFG contract requires the previous block to have ended in an
+/// explicit terminator; an implicit fallthrough into the label would give LLVM an edge the AIR
+/// carries no branch for. Every caller lays its branch (or returns from a terminator arm) before
+/// arriving here, so a miss is an emitter bug rather than a program shape.
 fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
+    const previous = self.emitted_body.items;
+    if (previous.len == 0) abortCompilation("z_label {d} emitted without a preceding instruction", .{id});
+    const previous_tag = AirView.tagOf(self.sema, previous[previous.len - 1]);
+    alwaysAssert(TagSets.isFlatTerminator(previous_tag), "z_label {d} preceded by non-terminator {s}", .{
+        id, @tagName(previous_tag),
+    });
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
 }
 
 /// Close the flat body with its two native returns and the per-site yielded edges. The exit
-/// pair goes down first so a body that runs off its end falls through into the done label rather
-/// than into an edge block. Keeping both steps in one call makes that order a property of the
+/// pair goes down first so the main body's explicit `z_br done` lands on the done label rather
+/// than on an edge block. Keeping both steps in one call makes that order a property of the
 /// emitter instead of a sequence the caller has to remember.
 fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
-    // The tail implements no member: a body that runs off its end continues into the done label,
-    // and the per-site edges below are the emitter's own framing. Marking that here keeps the last
-    // member from being credited with a branch its arm never wrote.
+    // The tail implements no member: the main body's own fall-through branch enters the done
+    // label, and the per-site edges below are the emitter's own framing. Marking that here keeps
+    // the last member from being credited with a branch its arm never wrote.
     try self.markFraming();
     try self.emitted_body.appendSlice(self.gpa, &.{
         try self.writer.appendZLabel(self.done_label),
@@ -508,6 +518,10 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             const slot_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), tuple_opt.toRef());
             const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}));
             try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, slot_store, setup_jump });
+        } else {
+            // Without a stack tuple the setup falls through to the continuation. Spell the edge
+            // explicitly: the continuation label may only be entered by a terminated block.
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(continuation_label));
         }
     }
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
@@ -519,7 +533,9 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     if (zcall_stack) |stack_slots| {
         const null_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), self.base_refs.null_opt_const_anyopaque_ref);
         try self.emitted_body.append(self.gpa, null_store);
-        try self.emitLabel(merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{}));
+        const merge = merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{});
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge));
+        try self.emitLabel(merge);
         const params_load = try self.writer.appendLoad(self.base_refs.opt_const_anyopaque_ty_ref, stack_slots.params_slot_alloc.toRef());
         try self.emitted_body.append(self.gpa, params_load);
         params_arg = params_load.toRef();
@@ -566,7 +582,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
     // laid down after the body walk (`emitExitTail`), behind the exit pair, where it keeps
-    // the done path's fallthrough and leaves the exit pair as the body's only native returns.
+    // the done path's explicit branch and leaves the exit pair as the body's only native returns.
     const yield_edge_label = self.next_label;
     self.next_label += 1;
     try self.pending_yield_edges.append(self.gpa, .{
@@ -687,6 +703,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
             const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
             try self.emitted_body.append(self.gpa, head);
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
             try self.emitLabel(head_label);
             const loaded = try self.writer.appendLoad(
                 Air.internedToRef(operand_ty.toIntern()),
@@ -696,7 +713,9 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
             switch_operand = loaded.toRef();
         } else {
             // A zero-width operand took no slot, so the head holds no store and no load; the
-            // fold above decides the case its branch goes to.
+            // fold above decides the case its branch goes to. The initial entry still needs an
+            // explicit edge into the head label.
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
             try self.emitLabel(head_label);
         }
     }
@@ -799,6 +818,10 @@ fn emitChild(
     const join = self.plan.join_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
     const falls_to = if (body_kind == .loop_body) self.bodyLabel(child_id) else join;
+    // Entering a container's child body is a control transfer even though the source AIR nests it
+    // inline; branch to its entry label so the label opens a terminated block. The branch belongs
+    // to the container's run, which is the transfer the suspension graph derives for this node.
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id)));
     try self.emitBody(child_id, falls_to);
     try self.markFraming();
     try self.emitLabel(join);
@@ -969,9 +992,10 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
         }
     }
     // A child body hands control back to its join, which the caller names. The function body
-    // has none: a fall-through there simply continues into the tail the caller appends right
-    // after the body, so nothing needs to be branched to.
-    const target = join orelse return;
+    // has none: its fall-through enters the shared done label the exit tail appends right after
+    // the body, and arms inside it inherit the same target. The branch is always explicit so
+    // every block the emitter lays down ends in a terminator.
+    const target = join orelse self.done_label;
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
 }
 
@@ -1077,6 +1101,9 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     try self.emitBody(try_body_id, try_join);
     try self.markFraming();
     try self.emitLabel(try_join);
+    // The error arm's join continues into the success continuation; the label pair cannot be
+    // adjacent, so spell the edge between them.
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(cont));
     try self.emitLabel(cont);
     // The payload read stands at the head of the continuation, behind the branch: the error arm
     // has no consumer for it, and the pay for a value only the success path takes should not fall

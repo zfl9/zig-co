@@ -697,10 +697,11 @@ gate role-coverage python3 "$G/check-role-coverage.py"
 # backend; a fork z instruction arriving unexpanded is the shape that catches. Without the
 # second, an arm is a decision nobody wrote down (work/gates/check-tag-placement.py).
 gate tag-placement python3 "$G/check-tag-placement.py"
-# Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass inserts
-# `z_label` work behind terminators -- so an arm that returns without asking leaves the pass's
-# followers unemitted. The body still compiles and the label block is simply never filled, which is
-# the quiet shape this gate exists for. Eleven arms consult the check and three skip it on purpose
+# Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass lays the
+# flat main body down as terminated blocks followed by the next block's `z_label` -- so an arm that
+# returns without asking leaves the following blocks unemitted. The body still compiles and the
+# label blocks are simply never filled, which is the quiet shape this gate exists for. Twelve arms
+# consult `isFlatMainBody(body)` (which includes the `is_zfn` guard) and three skip it on purpose
 # (each says why beside the arm); a new no-return arm compiles fine in either half, so the split is
 # counted rather than reviewed (work/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"

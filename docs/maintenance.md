@@ -157,15 +157,20 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   解码全部 tag，所以参考集就是上游 tag 集），新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
-  `check-terminator-arms.py` 管 no-return 臂是否补了 follower label。12 个 consult 里只有平坦主 body
-  能携带的六个（`z_br`/`z_cond_br`/`z_switch_br`/`ret`/`trap`/`unreach`）真正决定继续或停；另六个
+  `check-terminator-arms.py` 管 no-return 臂是否补了平坦主 body 的续行检查。12 个 consult 里只有平坦主
+  body 能携带的六个（`z_br`/`z_cond_br`/`z_switch_br`/`ret`/`trap`/`unreach`）真正决定继续或停；另六个
   （`cond_br`/`switch_br`/`loop_switch_br`/`loop`/`ret_safe`/`ret_load`）是 source control 或 lowered
-  body 不携带的出口，调用是惰性的。判据是 `Air.getMainBody()` 的 body 身份，不是 `is_zfn`：`Air.Legalize`
-  在 pass 之后可能追加嵌套 source body（`expand_*` feature），那些 body 走上游 return 规则。
+  body 不携带的出口，调用是惰性的。判据是 `isFlatMainBody(body)`（其定义内含 `is_zfn` 守卫）：普通函数的主 body 不是
+  pass 的平坦布局，`Air.Legalize` 在 pass 之后追加的嵌套 source body 有 `is_zfn` 但不是主 body，二者都
+  走上游 return 规则；平坦主 body 自己每个 block 以显式 terminator 结束、terminator 后紧跟下一 block 的
+  `z_label`，循环走完后正常 `return`。形状不变量归 `EmittedBody.assertFlatBlockShape`，后端 `airZLabel`
+  只作已终止断言，不再隐式补边。
 - emitter 的 origin mark：新臂只要 append 一个**转移**（`z_br`/`z_cond_br`/`z_switch_br`）就必须让那个位置
-  归属到写出它的 AIR 指令。成员循环与 `emitTryArm` 的 stand-in 各自开 run；body 标签与 join 标签是
-  framing（`markFraming`），因为它们的前驱是“哪条臂跳进来”加 drive 的 dispatch，不是发射在它们前面的那条
-  run。归属错了不会静默：`assertGraphEdges` 会把那条转移配到错的派生边上而 ICE。
+  归属到写出它的 AIR 指令。成员循环、容器入口分支与 `emitTryArm` 的 stand-in 各自开 run；body 标签与
+  join 标签是 framing（`markFraming`），因为它们的前驱是“哪条臂跳进来”加 drive 的 dispatch，不是发射在
+  它们前面的那条 run。`.block`/`.loop`/`.dbg_inline_block` 的入口显式分支归容器节点（图对容器节点派生
+  “进入子体”边）；降低后的 try 容器没有 run，由替身节点承载边。归属错了不会静默：`assertGraphEdges`
+  会把那条转移配到错的派生边上而 ICE。
 - `Emitter.finish` 是发射入口：`emitBody(0, null)` 与 `emitExitTail()` 的顺序由它绑定，调用方不再分两步。
   新增发射面 tag/边形状时同步 `tag-placement`/`body-containers` 与语料；`emitBody` fallback 里的重复
   `AirView.tagOf` 是 `check-tag-placement.py` 的文本锚点，不当冗余删。

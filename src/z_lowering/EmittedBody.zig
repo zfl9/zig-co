@@ -46,14 +46,15 @@ gpa: std.mem.Allocator,
 failure_sink: *FailureChannel.FailureSink,
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
-/// `z_cond_br`, every case and else label of a `z_switch_br`, or simply the next block when the
-/// block runs off its end.
+/// `z_cond_br`, every case and else label of a `z_switch_br`. Every block ends in an explicit
+/// terminator, so a block that runs off its list without one is rejected rather than given an
+/// implicit edge to the next label.
 ///
 /// The scan never meets a source control form, because the emitter rewrites every one of them: a
 /// `br` and a `repeat` become a `z_br` at emission, a `cond_br` a `z_cond_br`, a
 /// `switch_br`/`loop_switch_br` a `z_switch_br`, and a `switch_dispatch` a store plus a jump. One
-/// arriving here is refused below, because the fallthrough is the only other answer the scan gives
-/// -- which is what makes that rewrite a precondition rather than an optimisation.
+/// arriving here is refused below, because the explicit terminator is the only answer the scan
+/// gives -- which is what makes that rewrite a precondition rather than an optimisation.
 fn collectBlockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -65,15 +66,13 @@ fn collectBlockTargets(
 ) !void {
     const lo: usize = starts[block];
     const hi: usize = if (block + 1 < starts.len) starts[block + 1] else body.len;
-    // No terminator: control runs into the block that follows. The last block runs off the end of
-    // the function body, so it has no successor of its own.
-    const fallthrough_block: ?u32 = if (block + 1 < starts.len) block + 1 else null;
-    return collectBodyTargets(sema, body[lo..hi], label_block, gpa, out, fallthrough_block);
+    return collectBodyTargets(sema, body[lo..hi], label_block, gpa, out);
 }
 
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
-/// `z_cond_br`, the case and else labels of a `z_switch_br`, or `fallthrough_block` when the list
-/// runs off its end without a terminator.
+/// `z_cond_br`, or the case and else labels of a `z_switch_br`. The list must end in one of those
+/// terminators (or a return/trap/unreach); reaching its end without one is an internal shape
+/// violation, not an implicit fallthrough.
 ///
 /// The list is the flat body's own members. Every source arm is a label in that body by the time
 /// this runs, so there is no second list to walk; the switches this scan reads are the inserted z
@@ -84,7 +83,6 @@ fn collectBodyTargets(
     label_block: *const std.AutoHashMapUnmanaged(u32, u32),
     gpa: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u32),
-    fallthrough_block: ?u32,
 ) !void {
     for (members) |inst| {
         const tag = AirView.tagOf(sema, inst);
@@ -110,17 +108,16 @@ fn collectBodyTargets(
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
             // The emitter rewrites every source control form into the label graph (see the doc
             // comment above). One surviving here means the emitted body does not match what this
-            // graph assumes, and the fallthrough would answer for it with an edge the body does
-            // not have. The boundary assert asks the same question of the same tags, so ask its
-            // predicate: a tag added to that set is refused here too, with no second list to keep
-            // in step.
+            // graph assumes, and the block scan cannot answer for it. The boundary assert asks the
+            // same question of the same tags, so ask its predicate: a tag added to that set is
+            // refused here too, with no second list to keep in step.
             else => if (TagSets.isSourceControl(tag)) abortCompilation(
                 "an emitted body still carries the source control instruction {s}",
                 .{@tagName(tag)},
             ),
         }
     }
-    if (fallthrough_block) |next_block| try out.append(gpa, next_block);
+    abortCompilation("an emitted flat block has no explicit terminator", .{});
 }
 
 /// The block-level control flow of the flat body in compressed form: block `b` hands control to
@@ -429,12 +426,49 @@ const Blocks = struct {
     }
 };
 
+/// Assert that every flat block ends in an explicit terminator and that no terminator stands in
+/// the middle of a block. Labels split the body into blocks, so this is also the "no implicit
+/// fallthrough into a label" rule: the block before every label (including the first body label)
+/// must terminate, an adjacent label pair leaves its first block unterminated, and an instruction
+/// after a terminator before the next label is dead code the emitter must never lay down. The
+/// emitter's own `emitLabel` guard catches the construction site early; this check covers the
+/// finished body the backend will receive.
+fn assertFlatBlockShape(sema: *const Sema, body: []const Air.Inst.Index) void {
+    if (body.len == 0) abortCompilation("the lowered flat body is empty", .{});
+    var start: usize = 0;
+    for (body, 0..) |inst, pos| {
+        if (pos != 0 and AirView.tagOf(sema, inst) == .z_label) {
+            assertFlatBlock(sema, body[start..pos], start);
+            start = pos;
+        }
+    }
+    assertFlatBlock(sema, body[start..], start);
+}
+
+fn assertFlatBlock(sema: *const Sema, members: []const Air.Inst.Index, start: usize) void {
+    const last_tag = AirView.tagOf(sema, members[members.len - 1]);
+    if (!TagSets.isFlatTerminator(last_tag)) {
+        abortCompilation("an emitted flat block ends in non-terminator {s}: pos={d}", .{
+            @tagName(last_tag), start + members.len - 1,
+        });
+    }
+    for (members[0 .. members.len - 1], 0..) |inst, offset| {
+        const tag = AirView.tagOf(sema, inst);
+        if (TagSets.isFlatTerminator(tag)) {
+            abortCompilation("an emitted flat terminator {s} is followed by another instruction in the same block: pos={d}", .{
+                @tagName(tag), start + offset,
+            });
+        }
+    }
+}
+
 fn verify(self: *const EmittedBody) FailureChannel.Error!void {
     // The exit pair is the premise every scan below relies on, so check it first. For an empty body
     // that is also the only check that can fail without reading the AIR: an empty body is
     // malformed, not a fast path, and it leaves here with `native_ret=0` instead of passing the
     // commit gate silently.
     try self.checkExitPair();
+    assertFlatBlockShape(self.sema, self.body);
     var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
     var pos_of = try self.buildDefinitions();
@@ -1012,12 +1046,13 @@ const no_position: u32 = std.math.maxInt(u32);
 /// the emitter's origin marks answer which instruction's arm laid each transfer down. Rebuilding
 /// that answer from a plan label table would compare the emitter's input with the branch it emitted.
 ///
-/// Instructions are not the unit of comparison, runs are. A container's head, a source branch and a
-/// lowered try have no instruction of their own in the flat body -- the emitter replaces them with a
-/// label, a `z_br` or a stand-in pair -- so the derived edges are compressed through them to the
-/// next instruction that does have a run, and one transfer answers for the whole chain. That is also
-/// why the check is silent about which tags the emitter elides: elision changes the compression, not
-/// the answer.
+/// Instructions are not the unit of comparison, runs are. A source branch, a container entry
+/// branch, a lowered try stand-in and an explicit terminator run may belong to an AIR node that has
+/// no instruction of its own in the flat body -- the emitter replaces the source form with a label,
+/// a `z_br` or a stand-in pair. The derived edges are compressed through nodes the emitter gave no
+/// run to (elided members, a lowered-try container) to the next node that has one, and one transfer
+/// answers for the whole chain. That is also why the check is silent about which tags the emitter
+/// elides: elision changes the compression, not the answer.
 ///
 /// A new edge shape is proven by the corpus, not by a unit test: this comparison needs a shape that
 /// actually emits the transfer. Add the corpus case and let this assertion see it before relying on
@@ -1144,8 +1179,9 @@ const EdgeCheck = struct {
     graph: *const SuspensionGraph,
     origins: *const OriginMarks.Table,
     /// The nodes some run of the body belongs to. Both directions iterate these, and the compression
-    /// below stops at them: a source branch and a suspend point open a run without having an
-    /// instruction in the body, and a container opens none at all.
+    /// below stops at them: a source branch, a container entry branch and a suspend point open a
+    /// run without having an instruction of their own in the body; a lowered-try container and an
+    /// elided member open none.
     attributed: *const std.DynamicBitSetUnmanaged,
     first_pos: []const u32,
     /// The last position each node's run reaches. A suspend point's continuation label opens a
@@ -1326,9 +1362,9 @@ const EdgeCheck = struct {
     /// the emitter gave no run of their own, and stop at the first node that has one.
     ///
     /// Two kinds of node are passed. A member the emitter elides (`arg`, `ret_ptr`, a container's
-    /// head) opens no run at all, and a container opens none either: the label that starts its child
-    /// body is framing, because the body is entered by whichever arm branches into it. Both are what
-    /// the flat body compresses away, so the transfer that was emitted stands for the whole chain.
+    /// head) opens no run at all, and a lowered-try container opens none either: its stand-in pair
+    /// carries the edges without an instruction of the container's own. Both are what the flat body
+    /// compresses away, so the transfer that was emitted stands for the whole chain.
     fn collectTargets(self: *EdgeCheck, node: u32) Zcu.SemaError!void {
         self.targets.clearRetainingCapacity();
         self.nextGeneration();
@@ -1503,6 +1539,6 @@ test "the z switch edge walk adds every case and else label" {
 
     var out: std.ArrayListUnmanaged(u32) = .empty;
     defer out.deinit(gpa);
-    try collectBodyTargets(&sema, &body, &label_block, gpa, &out, null);
+    try collectBodyTargets(&sema, &body, &label_block, gpa, &out);
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, out.items);
 }

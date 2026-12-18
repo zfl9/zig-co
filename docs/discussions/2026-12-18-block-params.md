@@ -647,3 +647,86 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   store/load 与 dispatch store，head 的块参数值直接作为 `z_switch_br` 的操作数。零宽/
   折叠 switch 不建参数不建槽；source `operand_alloc` 仍保留；同步 `loop-switch-*` 事件、
   placement 门与语料。该形状天然提供后向边回到 `z_label(T)` 的 LLVM phi 验证面。
+
+## 11. 显式 fallthrough 契约落地记录与待确认项
+
+> 状态：先决项已落地并纳入当前实现；基础块参数（`z_label(T)`/`z_br(label, arg)` 与
+> `value_container` 退役）仍待用户授权后开工。本节记录已落地的不变量、实施中的取舍与需要
+> 用户过目的点；完整的语义方案仍以 §1–§10 与 `docs/z-spec.md` 为准。
+
+### 11.1 当前不变量
+
+- **发射器每个 label 前必须是显式 terminator。** `Emitter.emitLabel` 在追加 `z_label` 前断言上一条
+  已发指令满足 `TagSets.isFlatTerminator`（flat body 允许的六种：`z_br`/`z_cond_br`/`z_switch_br`/
+  `ret`/`trap`/`unreach`；源码返回的 `ret_safe`/`ret_load` 已由 `emitRet` 改写成显式 `z_br(done_label)`，
+  若残留则由 `checkExitPair` 以 `exit_pair` 拒绝，不进入 flat terminator 集合）；
+  原先隐式落入的六处直落点都补了显式 `z_br`：
+  1. `emitChild` 进入 `.block`/`.loop`/`.dbg_inline_block` 子体入口；
+  2. `emitSwitch` 的 loop-switch `head_label` 首次进入（有/无 slot 两条路径）；
+  3. `emitChildCall` 无 stack params 的 setup -> `continuation_label`；
+  4. `emitChildCall` 有 stack params 的 resume 路径 `null_store` -> `merge_label`；
+  5. `emitTryArm` 的 `try_join` -> `cont` 相邻 label；
+  6. `emitBody` 的子体/主 body 末尾 -> join 或 `done_label`（主 body 无 join 时也显式进入 done）。
+- **提交门形状检查。** `EmittedBody.assertFlatBlockShape` 在 `EmittedBody.check` 里检查每个 flat block
+  以 terminator 结束、块内 terminator 之后没有下一条指令（因此不允许相邻 label）；违规是 pass 自身
+  不变量破裂，走 `abortCompilation`，不新增 `Failure.EmittedBodyViolation` token。`collectBodyTargets`
+  删除 `fallthrough_block` 参数，块跑完没有 terminator 时直接 ICE；`checkVisibility` 与
+  `assertGraphEdges` 的块边只来自显式转移。
+- **后端断言。** `airZLabel` 不再在未终止块上补 `incoming += 1` 与 `br`，改为要求当前 LLVM 块已
+  terminated，否则 panic 报 z lowering 契约破裂；所有 label 入边计数都只来自显式的
+  `z_br`/`z_cond_br`/`z_switch_br`。
+- **`genBody` 的续行规则。** 退役 `hasZLabelFollower` 及其 follower panic；12 个 no-return 臂改为
+  `if (self.isFlatMainBody(body)) continue; return;`（`isFlatMainBody` 的定义同时检查 `is_zfn` 与
+  `Air.getMainBody()` 的 body 身份），最后 terminator 之后循环正常退出时显式 `return`（原先函数尾部
+  `unreachable` 只对普通函数成立）。`is_zfn` 与主 body 身份两个条件都不能省：普通函数的主 body 不是
+  pass 的平坦布局，`Air.Legalize` 追加的嵌套 body 有 `is_zfn` 但不是主 body。
+  `check-terminator-arms.py` 同步新调用形状，并拒绝旧函数名残留。
+
+### 11.2 取舍与实现理由
+
+- **容器入口分支归属容器节点。** 这里的“origin”是 Emitter 给每条已发 AIR 指令记的发射归属
+  （`OriginMarks` 的 mark）：成员循环 `mark(inst)` 之后发出的指令都归属该 AIR 指令，标签/退出尾等
+  合成位置用 `markFraming()`（无 origin）。`assertGraphEdges` 用它把发射体的真实转移配到
+  `SuspensionGraph` 派生的边。以 parent body 中的 `.block` 为例，源图节点与边是
+  `前一条 parent 成员 -> container(.block) -> child 首成员`：容器指令本身不复制进 flat body，
+  以前没有显式指令，靠旧 fallthrough 扫描把 parent 直接连到 child，容器节点是“无 run、被压缩穿过”
+  的透明节点。现在改发显式 `z_br(child_entry)`；如果把它记成 framing（无 origin），边检查会在
+  `sourceNode == none` 处跳过它，而 `collectTargets` 仍要求 `parent -> child` 的见证，于是没有转移
+  能证明这条边。把这条 `z_br` 留在当前容器的 `mark(inst)` 下（不插 `markFraming`），容器节点就有一条
+  真实 run：块内先见证 `前一条 parent 成员 -> container`，终止 `z_br` 再见证 `container -> child
+  首成员`，与图的两条边一一对应。收益是边检查仍坚持“图边必须由真实发射转移见证”；代价是
+  `.block`/`.loop`/`.dbg_inline_block` 从无 run 变为有 run，`EmittedBody` 的压缩注释与
+  `maintenance.md` 已同步。降低后的 try 容器仍无 run（它没有自己的 AIR 发射指令，边由 flag/payload
+  替身节点承载）。
+- **`try_join` -> `cont` 保留空 join label。** 补 `z_br(cont)` 而不删除 `try_join`：`try_join` 是源
+  `try` 容器的计划 join，try body 的 break/fall-off 目标由它命名；删除需要改 plan 与图，收益只是省一个
+  空块，留待块参数消费者若有实际形状需要再评估。
+- **分支实参与零宽值推迟到基础块参数提交。** 当前 `z_br` 的 schema 仍是 `ty_pl` + 空操作数，六处
+  显式分支都只写 `z_br(id)` 的 void 形式；基础块参数提交把 `z_label(T)`/`z_br(label, arg)` 改成
+  `pl_op` 携带分支实参时，这些直落点必须按目标容器结果类型 `T` 传 `.void_value`（void）或唯一值常量
+  （零宽），这在本次没有提前改 schema，以免在同一提交里混入两套形状。
+- **`emitBody` 的末尾默认目标。** `emitBody(body_id != 0)` 仍以下一成员/调用者的 join 为目标，
+  `emitBody(0)` 与 join 为 null 的 arm 统一显式 `z_br(done_label)`；这样退出尾部之前的最后一块总是
+  已终止，`emitExitTail` 不需要再判断是否直落。
+
+### 11.3 需要用户过目的点
+
+1. **形状违规的失败通道**：`assertFlatBlockShape` 与 `emitLabel` 断言保持 `abortCompilation`（编译器
+   内部不变量），不新增可回滚的 `emittedBody` violation/token。若希望这类形状也能以带 token 的
+   `Failure` 回报并回滚，需要新增 violation 成员并同步 `failure-handling.md` 与 schema 门。
+2. **容器入口归因**：接受 `.block`/`.loop`/`.dbg_inline_block` 在边检查中由“无 run 的压缩节点”变为
+   “有入口 `z_br` run 的节点”吗？这保持图边与发射转移一一对应；替代方案是在 `assertGraphEdges`
+   为无 run 容器的子体入口写专用见证，复杂且放松“用真实转移证明图边”的判据。
+3. **零宽/void 分支实参的下一步衔接**：本次六处显式直落全部是当前 void `z_br(id)`。下一步改
+   `z_label(T)`/`z_br(label, arg)` 时，我建议按方案同步把 `emitChild`/`emitBody` 的 join 目标类型
+   接入分支实参（void 写 `.void_value`，零宽写唯一值常量），不在中间保留第二套无操作数写法；请确认
+   这一步与基础块参数一起落。
+4. **`genBody` 的续行谓词**：已按用户意见把 `is_zfn` 守卫收进 `isFlatMainBody(body)`，12 处调用
+   与循环尾的正常返回都只问这一个谓词；门计数与文档同步。
+
+### 11.4 验证读数（2026-12-19）
+
+指纹 `4498fab1f9d9c1a626fe96ed031138c5334ae836f0e2242b9c8748ccb1a46982`：Debug 全量
+`run-tests.sh` **862/862 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
+`gates.sh` **pass=65 red=0 skip=0**。Release 定向（`-OReleaseFast`/`-OReleaseSmall`）本轮未重跑，
+不隐含通过。

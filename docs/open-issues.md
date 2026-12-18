@@ -7,8 +7,8 @@
 
 ## 1. 当前 open 条目
 
-> **落地顺序：** 块参数（fallthrough、基础、stack params、loop-switch head）→ 独立优化与延后
-> 候选 → 参考基线条目 → 两个最低优先级上游 bug。
+> **落地顺序：** 块参数（显式 fallthrough 契约已落地，余下：基础、stack params、loop-switch
+> head）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 > 已落地的 call-result 收敛（仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据）、
 > callee `ret_ptr` 条件性 `ret_slot` 槽与终态复制（共享 `PointerFlow` 指针派生闭包）、
 > 跨挂起 TLS 冻结值语义与 `remat_defs` 删除见 `docs/discussions/2026-12-18-zcall-result-placement.md`
@@ -33,7 +33,7 @@
 - 块参数独立记账：`block-param-placement`／`block-param-load` 与
   `FrameSlotSource.block_param` 替换 `value-container-*`，不并入 `register-value-placement`；
   跨挂起复用 `SpillAnalysis`/`SlotLoads`；
-- 显式 fallthrough 契约作为前置独立提交；
+- 显式 fallthrough 契约已落地（显式终结符契约、`airZLabel` 已终止断言、`collectBodyTargets` 拒绝无终结符块；实施取舍与待确认项见讨论档 §11）；
 - 范围边界：不做通用多参数分支、`repeat` 带参、源 `.loop`/`.repeat` loop header 参数、
   loop-carried SSA、`alloc` 升格块参数；`value_container` 整体退役；stack params merge 与
   loop-switch head 为两个独立消费者（见下文）。
@@ -55,62 +55,6 @@
   `unreachable`（故意的 fail-loud）。flat zfn 是单层 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
   的 label CFG，没有 block scope，所以现有算法不能直接跑。
 - **不做：** 不为 flat zfn 恢复 `Air.Liveness` / `Air.Liveness.Verify`。这是 flat CFG AIR 的设计取舍，不是后续待办（现行判词见 `z-spec.md` §5.6）：zfn 保持 deliveness，全量发射交给 LLVM DCE/GVN；`Air/Liveness` 继续只建模上游结构化 CFG，全部 z tag 保持故意的 fail-loud。即使块参数引入 `z_label(T)`/`z_br(label, value)` 与块参数值/phi，也不推导按 label 的数据流分析；新增 AIR tag 或发射点时按 deliveness 清单逐个复核未使用时的安全性。
-
-### 消除 Emitter 隐式 fallthrough，显式终结符契约
-
-**优先级：中（基础块参数前置准备，可独立验证）。**
-
-**附属事项：消除 Emitter 隐式 fallthrough，强化 flat CFG 契约与后端断言**
-
-当前 `Emitter.emitLabel` 只追加 `z_label`，不要求前一条指令是 terminator；codegen 的 `airZLabel`
-用 `if (!currentBlockTerminated()) { incoming += 1; br(bb); }` 隐式补一条边。现有会在无
-terminator 时直接落进下一条 `z_label` 的位置：
-
-- `emitBody(body_id != 0)` 的子体入口 label：`.block`／`.loop`／`.dbg_inline_block` 由 parent 直线
-  落入子体（cond_br arms、switch cases、try/cleanup body 入口本身由前置 terminator 保护）；
-- `emitSwitch` 的 loop-switch `head_label`：初始 head store（或零宽无 store 路径）后直接落进
-  head label，首次进入循环是 fallthrough；
-- `emitChildCall` 的 `continuation_label`（无 stack params）：setup 序列末尾无 terminator，
-  fallthrough 进 continuation；
-- `emitChildCall` 的 `merge_label`（有 stack params）：resume 路径的 `null_store` 无 terminator，
-  fallthrough 进 merge label（`params_slot_alloc` 改为带分支实参的 `z_br` 后自然消失）；
-- `emitTryArm` 的 `emitLabel(try_join)` 紧跟 `emitLabel(cont)`：两个相邻 label，`try_join` 空块
-  fallthrough 进 `cont`；
-- `emitExitTail` 的 `done_label`：主 body 跑出末尾时 fallthrough 进 done（`emitBody(0)` 无 join，
-  不追加 `z_br`；注释明确保留此形状）。
-
-其余 `emitLabel` 点（guard label 前 `z_cond_br`、yield continuation 前 `z_br yield_label`、
-`flushYieldEdges` 各 edge 前 `ret`/`z_br`、容器 join 前子体末尾 `z_br(join)` 等）已有显式
-terminator。
-
-处理方式：
-
-- Emitter 保证**每个 `z_label` 之前必须是显式 terminator**，且不允许相邻 `z_label`；对 void
-  label 的 fallthrough 点显式补 `z_br(label, .void_value)`（等价于 `airZLabel` 现在隐式补的边）；
-  零宽结果 label 的 fallthrough 点显式补带唯一值常量的 `z_br(label, arg)`；对 `z_label(T)`
-  只能由显式 `z_br(label, arg)` 到达，缺 operand/类型不匹配/缺边直接内部断言失败；
-- `airZLabel` 的隐式补边改为断言：进入 `z_label` 时当前 LLVM block 必须已 terminated，不再
-  修改 `incoming`、不再自动发 `br`；
-- `EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支退役/改为拒绝：发射后的每个 block
-  必须以 terminator 结束；`SuspensionGraph`/`EmissionOrder` 中描述 source body 末尾 fall-off
-  到 join/loop head 的结构边仍保留（Emitter 改为显式 `z_br` 实现）；
-- 这使 label 入边与函数调用实参检查同构：所有前驱边都来自显式 `z_br`（或后续扩展的带参
-  `z_cond_br`/`z_switch_br`），值/类型一个不能省略；后端的 incoming 计数完全来自显式边，不再有
-  无 branch 的隐式前驱。
-
-**`hasZLabelFollower` 的退役边界：** 该函数当前做两件事：
-
-1. 在 flat main body 中，terminator 发射后若后一条是同 body `z_label` 则 `continue`，继续扫描
-   线性 AIR；否则上游 `genBody` 会 `return` 截断后续 block；
-2. 若 terminator 后不是 `z_label` 则 panic 报 lowering 契约破裂。
-
-消除 fallthrough 后，第 2 项可提升为 Emitter／`EmittedBody` 的一次性形状不变量（每个 block 以
-terminator 结尾、非末尾 terminator 后紧跟 `z_label`、label 前必为 terminator），每个
-terminator arm 里的 `hasZLabelFollower` 调用与 follower panic 可退役；但第 1 项仍需要：flat
-main body 的线性列表中 terminator 后仍然跟着下一 block 的 `z_label`，`genBody` 必须按
-`isFlatMainBody(body)` 继续走，不能用 `is_zfn` 代替（`Air.Legalize` 之后可能追加普通嵌套
-source body，它们仍走上游“terminator 结束 body”规则）。需要同步 `check-terminator-arms.py` 与
-`src/codegen/llvm.zig` 注释。
 
 ### 扁平 zfn CFG 基础块参数：`z_label(T)` + `z_br(label, branch arg)`（实现主项）
 
@@ -679,13 +623,13 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `057d2f67e7be574e12290edaff3a47915472be23ec810adb06ed9a2c603f9661`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-18 ret-location 命名、指针派生、TLS 语义与 direct resume 快照收口：`RetLocation`/`ret_location` 为 tagged union（`.none` / `.direct: Type` / `.frame: Type`；frame 布局槽 `SlotLayout.ret_slot`，prologue 字段指针 `SlotLayout.ret_slot_ptr`，来源 `FrameSlotSource.ret_slot`，日志事件 `ret-location-placement`），`result_ptr`/`ResultPointer`/`callResultLocation` 继续表示 ABI 隐藏结果与 zcall 结果；`ret_location == .direct` 的 zfn 在 yield 续点先做一次 direct resume 快照 load（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），避免 root `state.done`/`.resuming` 共享载荷被结果字段写提前覆盖，仍保持 `ret-location-placement direct=1 frame=0`；失败构造器收进 `Failure` 命名空间并按 decl literal 调用（`sink.fail(.decodeAir(...))`）；`FailureSink.fail` 取代旧写入口，per-body 对象字段统一为 `failure_sink`、局部量与参数统一为 `sink`；`AirChecks` 持有 `logViolation` 与 `air-check` 事件，`LoweredAirViolation` token 统一 `lowered-*` 族前缀（`z_inst_remaining` -> `lowered-z-inst-remaining`）；decl literal 与深层类型路径别名的风格规则见 `docs/conventions.md` §7.6–§7.7；其余同上。抽出 `PointerFlow` 共享指针派生闭包（`State`/`UseRole`/`Flow`/`FlowInput`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`.alloc` 判决与全部 alloc 日志集中到 `SlotLayout.promoteLocals`，统一 `alloc-promotion: func=... inst=... reason=...` 首行与 `alloc-promotion: func=... inst=... also_reason=...` 后续行；结构体封装的输入统一为单数 `input: XxxInput`（`FlowInput`/`SlotLayoutInput`/`BodyEmissionInput`/`MatchInput`/`DriveInput`，规则见 `docs/conventions.md` §7）；`PlanTables.decideRetLocation`/`retLocationDecision` 在 `SlotLayout.init` 和 prologue 改写前决策，无跨挂起访问/逃逸且全部访问在 terminal 段时 `ret_ptr` uses 直指 caller 隐藏结果位置，否则 `SlotLayout` 开 `FrameSlotSource.ret_slot` 槽、`BodyPrologue.rewriteStorage` 重定向全部 `ret_ptr` 派生指针、`Emitter.emitRet` 在 `.ret_load` 复制到隐藏 `result`；删除 `resultLocationWritesTerminal`/`publishResultWrites`/`zfn_result_writes_terminal`/`callee_result_writes_terminal` 与 collectCallResults/callResult 的 terminal 特判，`FrameSignature` 在 spawn rebuild 重算并核对结果位置决定；`PlacementAudit` 新增 `ret-location-placement` 事件；删除 `SpillAnalysis.isRematerializablePlace`/`SpillRecord.remat_defs`/`BodyPrologue.emitRematPlace` 与 remat 循环，`SlotLoads.redirectRead` 收回私有，跨挂起 TLS 指针按普通 spill value 冻结并在恢复 drive 读回；`tests-bug` 的三颗 root `state.done`/`.resuming` 重叠 exhibit 转正为 `tests/ret-location-root-done-payload-{yield,zcall,small}.zig`，新增 tagged-union 早写、字段指针跨挂起、terminal-only direct、混合 ret、取消前复制、实时 TLS 与投影冻结钉子；门清理 `check-call-result-load` 按签名定位结果指针、`check-param-stack` 按 `func=` 直接汇总 worker 的 placement 行、`check-placement-reach` 增加结果位置事件引脚并以 pre-opt IR 校验共享 alloca 对齐；`RetLocation.frame` 只携带返回类型，布局槽与 prologue 字段指针分别归 `SlotLayout.ret_slot`／`ret_slot_ptr`，`PlanTables` 决策保持不可变；`installContinuationSnapshot` 缺少续点、锚点不在挂起之后、锚点不支配 reader 或跨段时直接 abort（fail-closed，不再回退旧分组）；逐 zfn 的 placement／load／frame／alloc 日志首字段统一为 `func=`，结果位置测试前缀统一为 `tests/ret-location-*`，门 `alloc-placement-reach` 按其观测属性命名；其上保留 2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性、2026-12-16 参数 load 环判定、2026-12-15 分支/try 覆盖点与 stack 参数传递、2026-12-15 zcall 结果放置收敛与 `call-result-placement` 尾附 `stack_alloca_count/bytes/align`；机制与取舍见 `docs/discussions/2026-12-18-zcall-result-placement.md`、`docs/z-spec.md` 与 `docs/maintenance.md`）：
+指纹 `4498fab1f9d9c1a626fe96ed031138c5334ae836f0e2242b9c8748ccb1a46982`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（显式 fallthrough 契约落地：Emitter 每个 `z_label` 前显式 terminator，`emitChild`/`emitChildCall`/`emitSwitch`/`emitTryArm`/`emitBody` 六处直落点补 `z_br`，`EmittedBody.assertFlatBlockShape` 检查每个 flat block 以 terminator 收尾且无块内后继指令，`airZLabel` 改为已终止断言、`genBody` 续行谓词为 `isFlatMainBody(body)`（定义内含 `is_zfn` 守卫）；其上保留 2026-12-18 ret-location 命名、指针派生、TLS 语义与 direct resume 快照收口：`RetLocation`/`ret_location` 为 tagged union（`.none` / `.direct: Type` / `.frame: Type`；frame 布局槽 `SlotLayout.ret_slot`，prologue 字段指针 `SlotLayout.ret_slot_ptr`，来源 `FrameSlotSource.ret_slot`，日志事件 `ret-location-placement`），`result_ptr`/`ResultPointer`/`callResultLocation` 继续表示 ABI 隐藏结果与 zcall 结果；`ret_location == .direct` 的 zfn 在 yield 续点先做一次 direct resume 快照 load（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），避免 root `state.done`/`.resuming` 共享载荷被结果字段写提前覆盖，仍保持 `ret-location-placement direct=1 frame=0`；失败构造器收进 `Failure` 命名空间并按 decl literal 调用（`sink.fail(.decodeAir(...))`）；`FailureSink.fail` 取代旧写入口，per-body 对象字段统一为 `failure_sink`、局部量与参数统一为 `sink`；`AirChecks` 持有 `logViolation` 与 `air-check` 事件，`LoweredAirViolation` token 统一 `lowered-*` 族前缀（`z_inst_remaining` -> `lowered-z-inst-remaining`）；decl literal 与深层类型路径别名的风格规则见 `docs/conventions.md` §7.6–§7.7；其余同上。抽出 `PointerFlow` 共享指针派生闭包（`State`/`UseRole`/`Flow`/`FlowInput`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`.alloc` 判决与全部 alloc 日志集中到 `SlotLayout.promoteLocals`，统一 `alloc-promotion: func=... inst=... reason=...` 首行与 `alloc-promotion: func=... inst=... also_reason=...` 后续行；结构体封装的输入统一为单数 `input: XxxInput`（`FlowInput`/`SlotLayoutInput`/`BodyEmissionInput`/`MatchInput`/`DriveInput`，规则见 `docs/conventions.md` §7）；`PlanTables.decideRetLocation`/`retLocationDecision` 在 `SlotLayout.init` 和 prologue 改写前决策，无跨挂起访问/逃逸且全部访问在 terminal 段时 `ret_ptr` uses 直指 caller 隐藏结果位置，否则 `SlotLayout` 开 `FrameSlotSource.ret_slot` 槽、`BodyPrologue.rewriteStorage` 重定向全部 `ret_ptr` 派生指针、`Emitter.emitRet` 在 `.ret_load` 复制到隐藏 `result`；删除 `resultLocationWritesTerminal`/`publishResultWrites`/`zfn_result_writes_terminal`/`callee_result_writes_terminal` 与 collectCallResults/callResult 的 terminal 特判，`FrameSignature` 在 spawn rebuild 重算并核对结果位置决定；`PlacementAudit` 新增 `ret-location-placement` 事件；删除 `SpillAnalysis.isRematerializablePlace`/`SpillRecord.remat_defs`/`BodyPrologue.emitRematPlace` 与 remat 循环，`SlotLoads.redirectRead` 收回私有，跨挂起 TLS 指针按普通 spill value 冻结并在恢复 drive 读回；`tests-bug` 的三颗 root `state.done`/`.resuming` 重叠 exhibit 转正为 `tests/ret-location-root-done-payload-{yield,zcall,small}.zig`，新增 tagged-union 早写、字段指针跨挂起、terminal-only direct、混合 ret、取消前复制、实时 TLS 与投影冻结钉子；门清理 `check-call-result-load` 按签名定位结果指针、`check-param-stack` 按 `func=` 直接汇总 worker 的 placement 行、`check-placement-reach` 增加结果位置事件引脚并以 pre-opt IR 校验共享 alloca 对齐；`RetLocation.frame` 只携带返回类型，布局槽与 prologue 字段指针分别归 `SlotLayout.ret_slot`／`ret_slot_ptr`，`PlanTables` 决策保持不可变；`installContinuationSnapshot` 缺少续点、锚点不在挂起之后、锚点不支配 reader 或跨段时直接 abort（fail-closed，不再回退旧分组）；逐 zfn 的 placement／load／frame／alloc 日志首字段统一为 `func=`，结果位置测试前缀统一为 `tests/ret-location-*`，门 `alloc-placement-reach` 按其观测属性命名；其上保留 2026-12-16 隐藏参数角色收敛、空 tuple 元数据与 `params` 属性、2026-12-16 参数 load 环判定、2026-12-15 分支/try 覆盖点与 stack 参数传递、2026-12-15 zcall 结果放置收敛与 `call-result-placement` 尾附 `stack_alloca_count/bytes/align`；机制与取舍见 `docs/discussions/2026-12-18-zcall-result-placement.md`、`docs/z-spec.md` 与 `docs/maintenance.md`）：
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.057d2f67...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **862/862 PASS**（新增 `ret-location-direct-resume-snapshot`、`ret-location-delegated-resume-snapshot`）；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
 - 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
-- Release 定向：`ZIG_CO_ZFLAGS=-OReleaseFast` 与 `-OReleaseSmall` 的 `ret-location` 关键词各 **10/10 PASS**（三例 safety-only 被 `mode-scope` 排除）；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、`run-bug.sh`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 本轮未重跑；上一指纹（06a26d69）的 Release 53/53 与 bench-resume 读数仅作历史参考。
+- Release 定向：本轮（显式 fallthrough 契约）未重跑 Release；上一水线的 `-OReleaseFast`/`-OReleaseSmall` `ret-location` 各 **10/10 PASS** 仅作历史参考；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、`run-bug.sh`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
 - 在账 bug：`tests-bug/` 保留三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`（`run-bug.sh` 本轮未重跑，既有 crash=4/4 记录）。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Keep the no-return arms of `genBody` in step with the terminator contract.
+"""Keep the no-return arms of `genBody` in step with the flat-body terminator contract.
 
-The pass inserts `z_label` blocks behind terminators, so an arm that emits one and returns straight
-away leaves the instructions the pass placed after it unemitted. That is a truncated body, not a
-rejection: the function still compiles and the follower label block is simply never filled, which is
-why the rule needs a gate instead of a review habit.
+The pass lays its flat main body down as a linear list of terminated blocks, so a terminator in
+that body is followed by the next block's `z_label`. An arm that emits a terminator and returns
+straight away leaves every block behind it unemitted. That is a truncated body, not a rejection:
+the function still compiles and the follower label blocks are simply never filled, which is why the
+rule needs a gate instead of a review habit.
 
-Twelve arms consult `hasZLabelFollower` and return only when it says no. Only six of the
-consulting tags can stand in the flat main body -- `z_br`, `z_cond_br`, `z_switch_br`, `ret`,
-`trap` and `unreach` -- and those are the six whose answer decides between continuing and stopping.
-The other six (`cond_br`, `switch_br`, `loop_switch_br`, `loop`, `ret_safe`, `ret_load`) are source
-control or exits a lowered body does not carry; their calls are inert, because the check asks for
-the pass's flat main body rather than for `is_zfn`. Three arms do not consult at all, each with its
+Twelve arms ask `isFlatMainBody(body)` and return only when it says no. Only six of the consulting
+tags can stand in the flat main body -- `z_br`, `z_cond_br`, `z_switch_br`, `ret`, `trap` and
+`unreach` -- and those are the six whose answer decides between continuing and stopping. The other
+six (`cond_br`, `switch_br`, `loop_switch_br`, `loop`, `ret_safe`, `ret_load`) are source control
+or exits a lowered body does not carry; their checks are inert, because the predicate asks for the
+pass's flat main body inside a zfn. The predicate itself includes the `is_zfn` guard: an ordinary
+function's main body is not the flat layout, and a legalizer-created nested body is not the main
+body. Three arms do not consult at all, each with its
 reason written beside it: `br` and `repeat` carry no same-body followers in the shapes the pass
 produces, and `switch_dispatch` is rewritten away in every body that could still carry one. The
-split is a rule the compiler does not enforce -- a new no-return arm compiles fine with the wrong
-half of it, and the wrong half is the quiet one.
+old follower lookup and its panic are retired: `EmittedBody.assertFlatBlockShape` owns the
+terminator-followed-by-label shape once, and `airZLabel` asserts the backend's half. The split is
+still a rule the compiler does not enforce -- a new no-return arm compiles fine with the wrong half
+of it, and the wrong half is the quiet one.
 
 So the gate counts both halves and refuses a count it was not written for. Adding an arm means
 deciding which half it belongs to and updating the numbers here, which is the moment to read the
@@ -46,7 +51,7 @@ from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa:
 FUNCTION = "genBody"
 DIRECT_ARM = re.compile(r"^ {16}\.(\w+)\s+=>\s+return self\.air\w+\(inst\),$")
 BARE_RETURN = re.compile(r"^\s+return;$")
-CALLSITE = "hasZLabelFollower(air_tags, body, i)"
+CALLSITE = "if (self.isFlatMainBody(body)) continue;"
 
 # The arms that emit a terminator and return without asking whether the pass inserted a label
 # behind it. Each one's justification is written beside the arm itself.
@@ -93,6 +98,9 @@ def main() -> int:
     if bare != callsites:
         problems.append(f"{callsites} arms consult the terminator check but {bare} end in a bare "
                         f"`return;`: an arm that consults it then returns unconditionally guards nothing")
+    if "hasZLabelFollower" in body:
+        problems.append("the retired follower lookup still appears in genBody; the shape check "
+                        "belongs to EmittedBody and the backend assertion lives in airZLabel")
 
     if problems:
         print("check-terminator-arms: FAIL", file=sys.stderr)
