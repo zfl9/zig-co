@@ -1245,14 +1245,22 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // absent location would be the zero-width write the backend cannot lower. A delegated call
     // site's callee wrote the caller's hidden result location directly and its `.ret` reads the
     // site itself, so the store is skipped; a non-delegated call result was redirected to its slot
-    // load and stores like any other value. What is left is a value in hand -- a definition from an
-    // earlier segment, a loaded call result, or a container's own result -- and that has to be
-    // stored.
+    // load and stores like any other value. A yield result is materialized by the prologue's
+    // reader rewrite before the return runs, so the operand never names `.z_yield` here; what is
+    // left is a value in hand -- a definition from an earlier segment, a loaded call result, or a
+    // container's own result -- and that has to be stored.
+    const operand_inst = operand.toIndexAllowNone();
+    if (operand_inst) |index| {
+        alwaysAssert(
+            AirView.tagOf(self.sema, index) != .z_yield,
+            "a return still names a z_yield result: ret_inst={d} operand={d}",
+            .{ @intFromEnum(inst), @intFromEnum(index) },
+        );
+    }
     const needs_store = blk: {
         if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
-        const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
-        break :blk !self.tables.call_result_delegated.contains(operand_inst) and
-            AirView.tagOf(self.sema, operand_inst) != .z_yield;
+        const index = operand_inst orelse break :blk true;
+        break :blk !self.tables.call_result_delegated.contains(index);
     };
     if (needs_store) {
         const result_ptr = self.result_ptr orelse

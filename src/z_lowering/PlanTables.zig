@@ -36,25 +36,25 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 ///
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `yield_frame_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
+/// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
 /// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type; final and not rewritten after layout) | the frame slot index in `SlotLayout.ret_slot` and its prologue-built pointer in `SlotLayout.ret_slot_ptr` |
-/// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_frame_requests` | the stack/frame slot choice |
+/// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
 /// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
 /// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `SlotLayout.ret_slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
 /// The invariants that make the phase split checkable:
-///   * `zero_width_calls` and `call_result_frame_requests` are disjoint: a result with no runtime
+///   * `zero_width_calls` and `call_result_requests` are disjoint: a result with no runtime
 ///     bits takes the value path and never asks for a slot.
-///   * `call_result_delegated` and `call_result_frame_requests` are disjoint: a delegated result
+///   * `call_result_delegated` and `call_result_requests` are disjoint: a delegated result
 ///     writes the caller's hidden result location and owns no caller-side slot; every other
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
-///   * `call_result_frame_requests` is a request log, not a final placement: each entry ends in
+///   * `call_result_requests` is a request log, not a final placement: each entry ends in
 ///     `SlotLayout.call_result_stack` or `SlotLayout.call_result_frame`.
 ///   * `value_container_frame` plus `SlotLayout.value_container_stack` covers every runtime-valued
 ///     container in `value_containers` (a zero-width container owns no slot); `alloc_frame` plus
 ///     `alloc_stack` partitions `alloc_insts`; `yield_frame` plus `yield_direct` partitions
-///     `yield_frame_requests`.
+///     `resume_value_requests`.
 const PlanTables = @This();
 
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
@@ -70,12 +70,12 @@ task_ty: ?Type = null,
 /// and whose resolved result type matches the caller's resolved result type: the callee writes
 /// the caller's hidden result location directly and the caller lays down no slot, load or store.
 /// The marker is the `direct` source of the call-result policy; every other runtime-bit site
-/// is in `call_result_frame_requests`.
+/// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
 /// every reader reads it back through the shared load engine.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
 /// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
 /// pointer just to name it, so its formal parameter record is skipped.
@@ -145,7 +145,7 @@ ret_location: RetLocation = .none,
 /// the value path instead -- every reader names the type's one value (see `serveZeroWidthReads`).
 zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-yield_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
 /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
 /// is what outlives it.
@@ -219,7 +219,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.value_container_frame.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
     self.call_result_frame.deinit(gpa);
-    self.call_result_frame_requests.deinit(gpa);
+    self.call_result_requests.deinit(gpa);
     self.param_field_ptr.deinit(gpa);
     var stack_sites_it = self.param_stack_loads.valueIterator();
     while (stack_sites_it.next()) |sites| sites.deinit(gpa);
@@ -232,7 +232,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.ret_ptr_insts.deinit(gpa);
     self.zero_width_yields.deinit(gpa);
     self.zero_width_calls.deinit(gpa);
-    self.yield_frame_requests.deinit(gpa);
+    self.resume_value_requests.deinit(gpa);
     self.yield_frame.deinit(gpa);
     var save_readers_it = self.yield_save_readers.valueIterator();
     while (save_readers_it.next()) |readers| readers.deinit(gpa);
@@ -414,7 +414,7 @@ pub fn collectCallResults(
                 }
             }
         }
-        try self.call_result_frame_requests.append(gpa, z_inst.*);
+        try self.call_result_requests.append(gpa, z_inst.*);
     }
 }
 
@@ -566,7 +566,7 @@ fn collectStorage(
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
                     if (InstView.dataAs(sema, inst, .ty_op).ty.toType().hasRuntimeBits(zcu)) {
-                        try self.yield_frame_requests.append(gpa, inst);
+                        try self.resume_value_requests.append(gpa, inst);
                     } else {
                         try self.zero_width_yields.put(gpa, inst, {});
                     }
@@ -578,7 +578,7 @@ fn collectStorage(
     // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
     // same real Task layout the cancel guard reads; without the registry entry there is no field
     // to read.
-    if (self.yield_frame_requests.items.len != 0 and self.task_ty == null) {
+    if (self.resume_value_requests.items.len != 0 and self.task_ty == null) {
         return sink.fail(.decodeAir("yield-task-ty"));
     }
 }
@@ -686,6 +686,6 @@ test "call tail shape follows the delegation and zero-width markers" {
     // A runtime-bit site that was not delegated owns a slot and is not a pure tail, even when
     // its only source reader is a `.ret`; the guard stays.
     const requested_site: Air.Inst.Index = @enumFromInt(9);
-    try tables.call_result_frame_requests.append(gpa, requested_site);
+    try tables.call_result_requests.append(gpa, requested_site);
     try std.testing.expect(callTailShape(&tables, requested_site) == null);
 }

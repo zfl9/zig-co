@@ -248,7 +248,7 @@ fn callResult(
     }
     var stack_max_bytes: u64 = 0;
     var stack_max_align: InternPool.Alignment = .none;
-    for (tables.call_result_frame_requests.items) |z_inst| {
+    for (tables.call_result_requests.items) |z_inst| {
         const site: CallSite = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
@@ -260,7 +260,7 @@ fn callResult(
             tally.bytes += result_bytes;
         }
     }
-    const call_total = tables.call_result_delegated.count() + tables.call_result_frame_requests.items.len;
+    const call_total = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
     alwaysAssert(
         call_total == call.total().count,
         "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
@@ -386,7 +386,7 @@ fn resumeValue(
 ) Zcu.SemaError!Event {
     var resume_value: Placed = .{ .frame = frame.resume_value };
     var requested_bytes: u64 = 0;
-    for (tables.yield_frame_requests.items) |inst| {
+    for (tables.resume_value_requests.items) |inst| {
         const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
         requested_bytes += value_bytes;
         if (!layout.yield_direct.contains(inst)) continue;
@@ -394,7 +394,7 @@ fn resumeValue(
         tally.count += 1;
         tally.bytes += value_bytes;
     }
-    const resume_total = tables.yield_frame_requests.items.len;
+    const resume_total = tables.resume_value_requests.items.len;
     alwaysAssert(
         resume_total == resume_value.total().count,
         "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",

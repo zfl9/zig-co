@@ -412,9 +412,10 @@ const LayoutBuild = struct {
         defer stack_sites.deinit(gpa);
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
-        for (self.tables.call_result_frame_requests.items) |z_inst| {
+        for (self.tables.call_result_requests.items) |z_inst| {
             const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             switch (Placement.callResult(self.session, z_inst)) {
+                .direct => abortCompilation("a call result reported a direct placement", .{}),
                 .stack => {
                     try stack_sites.append(gpa, z_inst);
                     const size = try site.callee_result_ty.abiSizeSema(pt);
@@ -463,7 +464,7 @@ const LayoutBuild = struct {
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot
         // in the frame that the resume value save fills, because only a save outlives the payload.
-        for (self.tables.yield_frame_requests.items) |inst| {
+        for (self.tables.resume_value_requests.items) |inst| {
             const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
             switch (Placement.resumeValue(self.session, inst)) {
                 .direct => try self.layout.yield_direct.put(gpa, inst, {}),
@@ -585,23 +586,15 @@ const Placement = union(enum) {
     stack,
     frame: FrameSlotSource,
 
-    /// The two storage gears a non-delegated call result can take. Caller-result delegation is
-    /// decided in `PlanTables` and never reaches the slot layout, so this question has no direct
-    /// arm.
-    const CallResultPlacement = union(enum) {
-        stack,
-        frame: FrameSlotSource,
-    };
-
     /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
     /// segment that produces the result; a read crossing a suspension takes the frame slot.
-    /// Caller-result delegation is already excluded from the request list, so this question has
-    /// only the two storage gears. The callee's own ret-location contract guarantees its hidden
+    /// Caller-result delegation is already excluded from the request list, so this constructor
+    /// never answers `.direct`. The callee's own ret-location contract guarantees its hidden
     /// result pointer is written only at the terminal return.
     fn callResult(
         session: *PlanSession,
         z_inst: Air.Inst.Index,
-    ) CallResultPlacement {
+    ) Placement {
         if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
             return .stack;
         }
@@ -652,8 +645,8 @@ const Placement = union(enum) {
         graph: *SuspensionGraph,
         z_inst: Air.Inst.Index,
     ) bool {
-        // Both callers hand in an instruction their own body-tree scans produced (`call_result_frame_requests`
-        // and `yield_frame_requests`), and a successful recording covers every member of every body it
+        // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
+        // and `resume_value_requests`), and a successful recording covers every member of every body it
         // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
         // `false` would put the value in a frame slot the correct answer may not need, and would leave the
         // inconsistency that produced it silently in place.

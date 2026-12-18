@@ -893,11 +893,11 @@ fn collectValueContainerWrites(
 pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
     // refused for a missing one; the lookup still happens once per body, not once per definition.
-    if (self.tables.call_result_frame_requests.items.len == 0) return;
+    if (self.tables.call_result_requests.items.len == 0) return;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
-    for (self.tables.call_result_frame_requests.items) |z_inst| {
+    for (self.tables.call_result_requests.items) |z_inst| {
         const site: CallSite = requirePresent(
             self.tables.call_site_of.get(z_inst),
             "a call-result request without a call-site record: inst={d}",
@@ -971,7 +971,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
     var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
-    for (self.tables.yield_frame_requests.items) |inst| {
+    for (self.tables.resume_value_requests.items) |inst| {
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
         try engine.collectEmittedReaders(inst, &readers);

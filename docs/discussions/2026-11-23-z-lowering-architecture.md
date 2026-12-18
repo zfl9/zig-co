@@ -486,7 +486,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 #### `PlanTables.zig`
 - **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + caller 有运行期结果位置 →
-  `call_result_delegated`；其余 runtime-bit 站点进入 `call_result_frame_requests`，包括无 reader 站点）、
+  `call_result_delegated`；其余 runtime-bit 站点进入 `call_result_requests`，包括无 reader 站点）、
   `collectCallTails`（cancel guard 是否冗余）、`collectStorage`、`decideRetLocation` /
   `retLocationDecision`（`ret_ptr` 条件性 `ret_slot` 槽或 direct）。
 - **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），

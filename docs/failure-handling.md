@@ -431,7 +431,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
 - `call-result-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
-  runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_frame_requests` 全体；
+  runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_requests` 全体；
   委托站点没有我们的 load，见 `PlanTables.collectCallResults`/`call_result_delegated`），
   字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
   不装 load。存储由 callee 终态写：它在 `ret` 处通过调用时传入的结果指针落值，而这次写发生在
