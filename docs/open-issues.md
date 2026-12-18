@@ -21,10 +21,12 @@
 
 确定的边界与决策：
 
-- 采用分支实参形态：`z_label(T)` 自身定义块参数值 ref（读者引用 `z_label` 指令 index；
-  `payload.id` 仍是分支目标 id），`T` 原样保留（含 `void`/零宽类型），不新增独立的块参数
-  指令；`z_br(label, arg)` 的 `pl_op.operand` 总是携带与目标 `T` 精确相等的分支实参
-  （`void` 为 `.void_value`，零宽为唯一值常量）；LLVM 只为有运行期位/`fn` 表示的 `T` 建 phi；
+- 采用分支实参形态：统一心智模型是每条 CFG 边按目标 label 的类型 `T` 传递一个分支实参，
+  `z_br` 显式携带它，`z_cond_br`/`z_switch_br` 隐式视为 `.void_value`（目标必须精确 `T=void`）；
+  `z_label(T)` 自身定义块参数值 ref（读者引用 `z_label` 指令 index；`payload.id` 仍是分支目标 id），
+  `T` 原样保留（含 `void`/零宽类型），不新增独立的块参数指令；`z_br(label, arg)` 的
+  `pl_op.operand` 总是携带与目标 `T` 精确相等的分支实参（`void` 为 `.void_value`，零宽为
+  唯一值常量）；LLVM 只为有运行期位/`fn` 表示的 `T` 建 phi；
 - LLVM 后端预扫 flat main body 的 `z_label(T)` 与 `z_br`，按显式入边计数预留 `WipPhi` 并延迟
   finish，块首 phi 先于 cold/coverage marker；`z_label(T)`/`z_br` 的相对指令 index 与发射顺序
   不影响 CFG 语义（前向边与回边都合法），但分支实参自身受分支点 def-before-use 约束；

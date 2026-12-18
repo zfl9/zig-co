@@ -144,6 +144,12 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参；基础范围内它们的目标必须是精确
   `T=void` label（按精确类型判断，不是 `!hasRuntimeBits`：`Empty` 等零宽类型也算非 void，
   必须走 `z_br` 带分支实参，不能被 `z_cond_br`/`z_switch_br` 指向）。
+
+统一心智模型：每条 CFG 边都按目标 label 的类型 `T` 传递一个分支实参；`z_br` 显式携带
+`operand`，而 `z_cond_br`/`z_switch_br`（以及 entry dispatch 等合成控制边）视为隐式传递
+`.void_value`，所以它们的目标必须精确 `T=void`。因此只有 `z_br` 能指向非 void 的 `z_label(T)`，
+非 void label 的每条入边都必须来自携带同类型实参的 `z_br`；`repeat` 在 source AIR 中最终也
+降为带 `.void_value` 的 `z_br(loop_header, ...)`，loop header 保持 `T=void`。
 - `Air.typeOfIndex(.z_br)` 仍是 `noreturn`；`types_resolved` 增加对 `pl_op.operand`
   的引用检查。
 
