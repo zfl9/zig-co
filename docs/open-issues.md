@@ -22,8 +22,9 @@
 确定的边界与决策：
 
 - 采用分支实参形态：`z_label(T)` 自身定义块参数值 ref（读者引用 `z_label` 指令 index；
-  `payload.id` 仍是分支目标 id），不新增独立的块参数指令；`z_br(label, value)` 的 `pl_op.operand`
-  携带分支实参，void/零宽 label 的边写 `.void_value`；
+  `payload.id` 仍是分支目标 id），`T` 原样保留（含 `void`/零宽类型），不新增独立的块参数
+  指令；`z_br(label, arg)` 的 `pl_op.operand` 总是携带与目标 `T` 精确相等的分支实参
+  （`void` 为 `.void_value`，零宽为唯一值常量）；LLVM 只为有运行期位/`fn` 表示的 `T` 建 phi；
 - LLVM 后端预扫 flat main body 的 `z_label(T)` 与 `z_br`，按显式入边计数预留 `WipPhi` 并延迟
   finish，块首 phi 先于 cold/coverage marker；`z_label(T)`/`z_br` 的相对指令 index 与发射顺序
   不影响 CFG 语义（前向边与回边都合法），但分支实参自身受分支点 def-before-use 约束；
@@ -125,8 +126,8 @@ cold/coverage/`ret`/`unreach`/`trap`；缺的正是“边上的值合并”。�
 插 load；跨挂起用 `value_container_frame`。**引入块参数后 `value_container` 这个概念整体退役**：
 块参数值就是 `z_label(T)` 定义的普通值 ref，不存在容器槽，也没有“同 segment 才走值、
 跨挂起另走容器”的分档；若该值跨挂起，走现有 `SpillAnalysis`（def 处 store 到帧，use 按
-`SlotLoads` 分组按需发 load）。source `.br` 的值交付映射为带分支实参的 `z_br`，无值 `z_br`
-仍只是无条件跳转。
+`SlotLoads` 分组按需发 load）。source `.br` 的值交付映射为带分支实参的 `z_br`；目标是 void
+  label 的 `z_br` 仍带 `.void_value`，语义只是无条件跳转；T 原样保留（含 void/零宽）。
 
 **源码语义对应：** Zig 语法层 `if` / `switch` / `while` / `for` 都可以作为有结果的表达式，
 但在 AIR 层，运行时结果都归约成“merge `.block(T)` + 各路径 `.br(block_inst, value)`”：
@@ -168,31 +169,35 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
 
 **设计定稿（详见 `docs/discussions/2026-12-18-block-params.md`）：** 采用分支实参形态，把值放在分支边上，而不是在块首列 incoming 列表：
 
-1. **`z_label(T)` 自身定义块参数值 ref。** `ty_pl.ty` 存块参数类型 `T`（void/零宽规范化为
-   `.void_type`，不建 `phi`）；`payload` 仍为 `Air.ZLabel{ id }`，`id` 只是分支目标；
+1. **`z_label(T)` 自身定义块参数值 ref。** `ty_pl.ty` 原样存源 `.block(T)` 的类型 `T`
+   （包括 `void`/零宽类型，不规范化）；`payload` 仍为 `Air.ZLabel{ id }`，`id` 只是分支目标；
    块参数值 ref 就是该 `z_label` 指令的 index，不经过容器槽，不新增独立的块参数指令。
+   LLVM 只在 `T.isFnOrHasRuntimeBitsIgnoreComptime(zcu)` 为真时建 `phi`；`noreturn` 容器沿用
+   无结果 join 处理，不物化块参数。
 2. **`z_br` 用 `pl_op.operand` 携带分支实参。** 目标由 `pl_op.payload` 的 `Air.ZBr{ id }` 指定；
-   目标有块参数时 operand 必须是与 `T` 精确相等的 ref，void label 必须写 `.void_value`；
-   schema 为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`，复用现有 `pl_op` 走查。
+   `operand` 总是存在且类型与目标 `T` 精确相等：void 写 `.void_value`，零宽写唯一值常量，
+   有运行期位/fn 写同类型常量或指令 ref；schema 为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`。
+   `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参且基础范围内只指向 `T=void` label。
 3. **只复刻 block + br 的合并投递，不泛化其他分支。** `.block`/`.dbg_inline_block`/wrapper `.loop`
    的 break 值拍成 `z_br(join_label, value)` 与 `z_label(T)`；`z_cond_br`/`z_switch_br` 目标与
    loop header/`.repeat` 保持 void；循环携带变量仍用源码 `.alloc`/`.load`/`.store`；出口随
    既有显式 fallthrough 契约处理。**不做：** 通用多参数分支、`repeat` 带参、source `.loop`/`.repeat`
    loop header 参数、loop-carried SSA、`alloc` 升格块参数；入口 dispatch 的 `z_switch_br` 目标仍为 void。
-4. **join 定义预物化。** 在 lowering 变异阶段为有运行期位块参数的容器追加 `z_label(T)`（id 取
-   `plan.join_label_of[container]`，spawn 重建后同步刷新），重指容器值读者（含 call-site
-   `user_args`/`callee_ref` 与 debug 记录），并在 `EmissionOrder`/`SuspensionGraph` 中把 join
-   label 记为 child body 之后的 parent body 节点；`PointerFlow` 的 `.br` derive 目标指向该
-   label。无运行期位/void 容器仍走零宽单值替换。
+4. **join 定义预物化。** 在 lowering 变异阶段对源结果不是 `noreturn` 的容器追加 `z_label(T)`
+   （`T` 原样保留，含 void/零宽；id 取 `plan.join_label_of[container]`，spawn 重建后同步刷新），
+   重指容器值读者（含 call-site `user_args`/`callee_ref` 与 debug 记录），并在
+   `EmissionOrder`/`SuspensionGraph` 中把 join label 记为 child body 之后的 parent body 节点；
+   `PointerFlow` 的 `.br` derive 目标指向该 label。零宽/void 容器同样 1:1 映射为 `z_label(T)`，
+   没有单独零宽列表/单值替换。
 5. **放置与账目。** `z_label(T)` 定义的块参数值作为普通值进入 `SpillAnalysis`/`SlotLoads`
    （def 在 label、跨挂起存帧并按需 load），但使用独立的 `block-param-placement`/
    `block-param-load` 与 `FrameSlotSource.block_param`；不并入 `register-value-placement`。
-6. **显式 fallthrough 边界。** 无 terminator 的直落不得进入有块参数的 label（也不得省略
-   分支实参）；无前驱的有块参数 `z_label` 拒绝。Sema 探针（2026-12-18）确认：`void` 结果块
-   被 Sema 消掉、零宽结果块保留 `.block` 但按零宽单值规范化、`unreachable`/comptime-false
-   break 的值块折叠为 void/常量/无 block，不存在运行期位有值 `.block` 零入边的合法形状；
-   物化阶段不做额外兼容，校验器保留拒绝作为防御。完整校验在 AIR/发射体校验层完成（见
-   `docs/discussions/2026-12-18-block-params.md` §6）。
+6. **显式 fallthrough 边界。** 无 terminator 的直落不得进入任何 label（也不得省略分支实参）；
+   无前驱的物化 `z_label` 拒绝。Sema 探针（2026-12-18）确认：`void` 结果块被 Sema 消掉、
+   零宽结果块保留 `.block(Empty)` 且 `.br` 带唯一值常量（物化为 `z_label(Empty)` + 带常量实参的
+   `z_br`，不规范化）、`unreachable`/comptime-false break 的值块折叠为 void/常量/无 block，
+   不存在运行期位有值 `.block` 零入边的合法形状；校验器保留无入边拒绝作为防御。完整校验在
+   AIR/发射体校验层完成（见 `docs/discussions/2026-12-18-block-params.md` §6）。
 
 **独立消费者：** stack params merge（见 `stack params merge_label 改为块参数（块参数首个消费者）`）与
 loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）`）分列；本节覆盖基础块参数与
@@ -201,10 +206,11 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
 **验证与 codegen 分工：**
 
 - **AIR 层先校验，不把合法性全押给 LLVM verifier**：label id 唯一、目标存在且同函数；
-  `z_br` 的实参个数与目标 `T` 匹配、类型精确相等；所有实际 CFG 入边都带正确分支实参（含 entry
-  dispatch/fallthrough 限制）；分支实参的 def-use/支配按**源块 branch 点**检查（分支实参是
-  `z_br` 处的使用，不是目标 label 处的使用）；void label 不带分支实参；重复边（主要为将来
-  `z_switch_br` 多 case 指向同一有块参数 label）需要 edge split 或逐边 incoming 规则。放在
+  `z_br` 的 operand 存在且类型与目标 `T` 精确相等（void 即 `.void_value`，零宽即唯一值常量）；
+  所有实际 CFG 入边都带正确分支实参（含 entry dispatch/fallthrough 限制）；分支实参的
+  def-use/支配按**源块 branch 点**检查（分支实参是 `z_br` 处的使用，不是目标 label 处的使用）；
+  `z_cond_br`/`z_switch_br` 目标必须为 `T=void` label 且无分支实参；重复边（主要为将来
+  `z_switch_br` 多 case 指向同一 label）需要 edge split 或逐边 incoming 规则。放在
   `AirChecks`/`EmittedBody` 或专门的平面 CFG 终检，codegen 只做防御性断言。
 - **块参数定义归属**：`z_label(T)` 定义块参数值，定义点是 label，分支实参是 branch 点使用。
   跨挂起由 `SpillAnalysis` 在 label 定义处 spill 到帧槽、读者按 `SlotLoads` 分组按需 load，
@@ -278,9 +284,9 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
   概念及其 `value_container_stack`/`value_container_frame`、专用放置/load/表全部不存在；
   `z_label(T)` 定义的块参数值跨挂起时按普通值进入 `SpillAnalysis`（def 处 store 到帧，use 由
   `SlotLoads` 分组按需 load）；`z_cond_br`/`z_switch_br`/entry dispatch 目标保持 void；
-  零宽/void 不建 phi；by-ref 聚合按指针 phi。
-- 校验：平面 CFG 终检拒绝目标不存在、分支实参缺失/类型不匹配、非 void label 无 incoming 或
-  fallthrough/无分支实参 dispatch 进入有块参数的 label、分支实参不支配 branch；codegen 防御性检查均命中内部
+  零宽/void label 保留 T 但不建 phi（LLVM 仅 `has_value` 建 phi）；by-ref 聚合按指针 phi。
+- 校验：平面 CFG 终检拒绝目标不存在、分支实参缺失/类型不匹配、物化 `z_label` 无 incoming 或
+  fallthrough/`z_cond_br`/`z_switch_br` 进入非 void label、分支实参不支配 branch；codegen 防御性检查均命中内部
   错误而不是 LLVM verifier 崩溃。
 - LLVM IR：前向边与 loop backedge 的 phi incoming 都完整；块首 phi 在 cold/coverage marker 前；
   merge 值与跨挂起值的 IR 检查（无 value_container 容器 alloca/store/load；跨挂起时出现帧槽
