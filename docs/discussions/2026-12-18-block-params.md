@@ -12,7 +12,13 @@
 
 ## 1. 结论与建议
 
-基础方案采用**分支实参形态的块参数**：
+基础方案采用**分支实参形态的块参数**。核心指导方针是：
+
+> `z_label(T)` / `z_br(target, value)` 就是源 `.block(T)` / `.br(target, value)` 在 flat CFG
+> （zfn lowered body）上的 **1:1 拼写**。类型 `T`、分支实参、块参数值定义、def-use、void/零宽
+> 处理、有运行期位时的 `phi` 语义，以及 lowering 的核心心智模型，都与普通 fn 的结构化 CFG
+> `.block`/`.br` 相同；主要区别只是 `z_` 版本服务于扁平 CFG：`.block` 的内联子 body 展开为
+> 线性成员并由 `z_label` 标记块入口，`.br` 的 `block_inst` 变为 `z_br` payload 的 label id。
 
 - `z_label(T)` 自身定义该基本块的块参数值 ref，并原样保留源 `.block(T)` 的类型 `T`
   （包括 `void` 与零宽类型；与 Zig 函数显式声明 `void` 返回类型、Sema 内联时把函数体
@@ -64,7 +70,7 @@
 
 Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while`/`for` 最终都归约为
 “外层 `.block(T)` 包住控制分裂，各路径用 `.br(outer_block, value)` 交付值”。因此 lowering
-需要表达的只是结构化合并值在扁平 CFG 上的拼写映射：
+需要表达的只是结构化 `.block`/`.br` 在扁平 CFG 上的 1:1 拼写映射：
 
 - `.block(T)` / `.dbg_inline_block(T)` 的合并点为 `z_label(T)`，`T` 原样保留（含 void/零宽）；
 - `break :b value` 的 `.br(b, value)` 变成 `z_br(join_label, value)`，其中 `value` 是分支实参且始终存在

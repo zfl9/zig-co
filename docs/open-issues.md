@@ -167,7 +167,8 @@ const r = blk: {
 ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)` 定义的块参数值；若其使用跨挂起，
 由 spill 分析按普通值处理。
 
-**设计定稿（详见 `docs/discussions/2026-12-18-block-params.md`）：** 采用分支实参形态，把值放在分支边上，而不是在块首列 incoming 列表：
+**设计定稿（详见 `docs/discussions/2026-12-18-block-params.md`）：** `z_label(T)`/`z_br(target, value)`
+是源 `.block(T)`/`.br(target, value)` 在 flat CFG 上的 1:1 拼写；以下为落地要点：
 
 1. **`z_label(T)` 自身定义块参数值 ref。** `ty_pl.ty` 原样存源 `.block(T)` 的类型 `T`
    （包括 `void`/零宽类型，不规范化）；`payload` 仍为 `Air.ZLabel{ id }`，`id` 只是分支目标；
