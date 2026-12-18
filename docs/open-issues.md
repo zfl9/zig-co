@@ -188,7 +188,10 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
    （def 在 label、跨挂起存帧并按需 load），但使用独立的 `block-param-placement`/
    `block-param-load` 与 `FrameSlotSource.block_param`；不并入 `register-value-placement`。
 6. **显式 fallthrough 边界。** 无 terminator 的直落不得进入有块参数的 label（也不得省略
-   分支实参）；无前驱的有块参数 `z_label` 拒绝。完整校验在 AIR/发射体校验层完成（见
+   分支实参）；无前驱的有块参数 `z_label` 拒绝。Sema 探针（2026-12-18）确认：`void` 结果块
+   被 Sema 消掉、零宽结果块保留 `.block` 但按零宽单值规范化、`unreachable`/comptime-false
+   break 的值块折叠为 void/常量/无 block，不存在运行期位有值 `.block` 零入边的合法形状；
+   物化阶段不做额外兼容，校验器保留拒绝作为防御。完整校验在 AIR/发射体校验层完成（见
    `docs/discussions/2026-12-18-block-params.md` §6）。
 
 **独立消费者：** stack params merge（见 `stack params merge_label 改为块参数（块参数首个消费者）`）与

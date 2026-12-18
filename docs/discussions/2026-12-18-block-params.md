@@ -437,8 +437,12 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    是受支持的 branch）；`EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支按
    fallthrough 契约退役/改为拒绝，不再把直落当作入边。
 4. **非 void label 有入边**：有块参数的 `z_label` 至少有一条带正确分支实参的 `z_br` 入边；无前驱的
-   非 void label 拒绝（若 Sema 在某些 unreachable 形状会生成无 break 的值容器，应在
-   物化阶段确认并决定是拒绝还是把无读者块参数规范化为 void；这是一个需要验证的边界）。
+   非 void label 拒绝。Sema 探针（2026-12-18，raw AIR 在 lowering 前）确认：
+   `const x: void = b: { break :b {}; };` 的 `.block` 被 Sema 完全消掉；零宽结果（如 `Empty`）
+   保留 `.block(Empty)`，其 `.br` 带 `<Empty, .{}>` 常量，按 §3.1 的零宽规范化处理；
+   `unreachable` 或 comptime-false break 的值块折叠为 void/常量/无 block，没有观察运行期位
+   有值 `.block` 无 incoming 的形状。因此物化阶段只需零宽规范化，校验器仍保留“无入边的有块参数
+   label 拒绝”作为防御。
 5. **分支实参支配 branch 点**：用 `EmittedBody.checkVisibility`/dominator 互问检查 `z_br`
    operand 的定义在 branch 所在块支配或在同块更早；分支实参不是 label 处的使用。
 6. **错误归属**：label/边形状来自 pass 自己的 lowering，不是用户可改的形状时按
@@ -553,11 +557,12 @@ void label 带分支实参、有块参数的 label 无分支实参、类型不�
    我的意见：接受，并把 `BlockParams` 做成 session 持久表、每次 `FlatPlan.build` 后同步
    label id。需要在实现前确认 spawn 展开后 label 编号刷新与 `PointerFlow` `.br` 的
    derive 第二目标一体处理。
-6. **无入边的有块参数容器/无读者 unreachable 形状如何处理？**
-   我的意见：先按 open-issues 的“非 void label 无前驱拒绝”做校验；实现物化阶段时用
-   实际 Sema 探针确认是否存在合法源码会生成这种 AIR。如果存在，则在物化时把无读者
-   块参数规范化为 void（不建 phi），或把它归到用户可改/内部 decode 的明确通道，不能让它
-   到 `WipPhi` 触发断言。
+6. **无入边的有块参数容器/无读者 unreachable 形状如何处理？（已用探针确认）**
+   探针结论（2026-12-18，raw AIR）：`const x: void = b: { break :b {}; };` 的 `.block` 被 Sema
+   消掉；零宽 `Empty` 块保留 `.block(Empty)` 且 `.br` 带唯一值常量，按零宽规范化；
+   `unreachable`/comptime-false break 的值块折叠为 void/常量/无 block，没有运行期位块无
+   incoming 的形状。我的意见：物化阶段只做零宽规范化，校验器保留“无入边的有块参数 label
+   拒绝”作为防御，不加特殊兼容路径。
 7. **是否同意 `block-param-placement` 用 `direct` 而不是沿用 `stack` 作为无槽档名？**
    我的意见：用 `direct`。块参数无槽时就是块参数值直接给读者（与 call-result 委托/
    register-value 的 direct 同义），旧容器的 `stack` 是 entry-zone 槽，已不存在。
