@@ -415,10 +415,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `@yield` 不发任何 task/state 或 payload 指针材料，也不发这一行；`ResumeArg = void` 走
   `zero_width_yields`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
   `tests/zfn-resume-value-void.zig` 与门钉住）。未共享的帧放置报
-  `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
-  `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
-  block/父体 reader）与 `cycle_container`（环 preheader，通过 drive-root 与同段证明的结构环组）也都在
-  这个事件里。
+  `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；当 zfn 的
+  `result_location` 是 `.direct` 时，直投半边在 yield 续点先发一条 payload 快照 load（同样报
+  `continuation`，不占帧槽），再重定向全部 reader，避免 root 的 `.done`/`.resuming` 共享载荷被结果字段
+  写提前覆盖。非快照路径的两种放置共用 `groupReaders`／`preheaderFor` 的分组，所以 `body_first`
+  （覆盖全组的最早 anchor，同 body 或它支配的 block/父体 reader）与 `cycle_container`（环 preheader，
+  通过 drive-root 与同段证明的结构环组）也都在这个事件里。
   `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`）。`delivery`（恢复点）
   要成立得有一条路径读到两个组的读者：

@@ -661,7 +661,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
 4. **失败通道的四件事**：`Failure` 的类、`refuse` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
-5. **日志词汇**：56 处 `log.debug` 与 1 处 `log.err`，**41 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
+5. **日志词汇**：57 处 `log.debug` 与 1 处 `log.err`，**41 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
    `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 84 个键）。放置家族是八个
    （`alloc-placement`/`call-result-placement`/`result-location-placement`/`locals-placement`/
    `register-value-placement`/`value-container-placement`/`resume-value-placement`/`loop-switch-placement`），

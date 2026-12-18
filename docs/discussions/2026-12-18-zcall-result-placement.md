@@ -188,5 +188,12 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6.9 的冻结值语义
   更新；用户裁定（2026-12-18）已删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
   所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
+- **direct resume value 的续点快照。** `result_location == .direct` 时 `ret_ptr` 写直接落到隐藏
+  result；root 的隐藏 result 是 `state.done` 载荷，与 `.resuming` 共用 union 字节，resume drive 里先写
+  结果字段会覆盖尚未读取的 resume 参数。direct resume value 在该条件下于 yield 续点先发一条 payload
+  load 并重定向全部 reader（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），
+  仍然不建 frame slot；`tests/result-location-direct-resume-snapshot.zig` 与
+  `tests/result-location-delegated-resume-snapshot.zig` 钉住 root 与委托 zcall 链两形状，
+  `check-placement-reach.py` 钉住 `result-location direct=1 frame=0`。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

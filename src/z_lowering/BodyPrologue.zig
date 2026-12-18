@@ -1096,6 +1096,14 @@ fn serveGroupedYieldReads(
 /// line per definition that lays at least one load (an absent line is zero, like the placement
 /// family). The two numbers are equal for the per-reader fallback and the gap is the sharing that
 /// happened.
+///
+/// When the body's result location is `.direct`, `ret_ptr` writes target the caller's hidden result
+/// location; for a root zfn that is `task.state.done`, whose payload shares bytes with `.resuming`.
+/// A result field write in the resumed drive can therefore clobber the resume value before a later
+/// reader loads it. Snapshot the payload once at the yield's continuation (after the continuation
+/// label, before any body instruction of that drive) instead of grouping loads at readers; direct
+/// placement guarantees every reader stays in that segment, so the snapshot is a plain value and
+/// needs no frame slot. Other direct resumes keep the ordinary reader grouping.
 fn serveDirectYieldReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
@@ -1105,6 +1113,18 @@ fn serveDirectYieldReads(
     readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
+    if (self.tables.result_location == .direct) {
+        if (try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers)) |summary| {
+            log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(inst),
+                @intFromEnum(summary.anchor),
+                summary.kind.token(),
+                summary.reader_count,
+                summary.load_count,
+            });
+            return;
+        }
+    }
     var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);

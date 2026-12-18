@@ -16,8 +16,8 @@ on separate paths, so each arm keeps its own load). For a framed value an unshar
 `continuation` rather than `def_reader`: the slot's only write is the yield's continuation. For a
 direct value the per-reader shape is not an error -- it is the shape the grouping refuses to share.
 
-This gate reads the pre-optimization IR of eight corpus cases plus two no-reader controls
-plus the `resume-value-load` lines of their compile logs. The five direct cases:
+This gate reads the pre-optimization IR of nine corpus cases plus two no-reader controls
+plus the `resume-value-load` lines of their compile logs. The six direct cases:
 
   * two readers in one segment: one payload load for both, at the earlier reader;
   * two readers in the two arms of an `if`: one load per arm, each in the arm's block. A shared
@@ -30,7 +30,9 @@ plus the `resume-value-load` lines of their compile logs. The five direct cases:
   * one reader inside an `if` arm: the reader is the anchor, so the load lives in the arm. An entry
     anchor would run it on the path that does not read the value;
   * one reader inside a loop body: the load is hoisted to the loop's preheader, one per loop entry
-    instead of once per iteration.
+    instead of once per iteration;
+  * a composite direct result-location zfn: the resume value is snapshotted at the yield's
+    continuation before result field writes can clobber the shared `.resuming` payload.
 
 The two no-reader controls are `zfn-resume-value-no-reader` (runtime-bit `_ = @yield()`, counted
 `direct` by `resume-value-placement` with no frame slot or bytes) and `zfn-resume-value-void`
@@ -87,13 +89,15 @@ RUN_ROOT = "work/log/gate-resume-value-load"
 # case, gear, expected (readers, loads) per resume-value-load line, the anchor kinds those lines may
 # name, and the placement shape the IR also pins. `direct` shapes: `shared` (one load for several
 # readers), `per_arm` (one load per arm block), `one_reader` (the load lives in the reader's arm),
-# `loop` (the load is hoisted to the loop's preheader). `frame` shapes: `reader` or `preheader`.
+# `loop` (the load is hoisted to the loop's preheader), `snapshot` (one continuation load for a
+# direct result-location zfn). `frame` shapes: `reader` or `preheader`.
 CASES = (
     ("zfn-resume-value-load-direct-same-segment", "direct", ((2, 1),), {"body_first"}, "shared"),
     ("zfn-resume-value-load-direct-if-arms", "direct", ((2, 2),), {"def_reader"}, "per_arm"),
     ("zfn-resume-value-load-direct-one-reader", "direct", ((1, 1),), {"def_reader"}, "one_reader"),
     ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"cycle_container"}, "loop"),
     ("zfn-resume-value-load-direct-switch", "direct", ((2, 1),), {"delivery"}, "shared"),
+    ("result-location-direct-resume-snapshot", "direct", ((1, 1),), {"continuation"}, "snapshot"),
     ("zfn-resume-value-load-frame-body-first", "frame", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
     ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"cycle_container"}, "preheader"),

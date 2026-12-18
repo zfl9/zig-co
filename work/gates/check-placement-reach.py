@@ -91,6 +91,8 @@ CASES = (
     "result-location-terminal-direct",
     "result-location-mixed-ret",
     "result-location-cancel-before-copy",
+    "result-location-direct-resume-snapshot",
+    "result-location-delegated-resume-snapshot",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -214,6 +216,8 @@ RESULT_LOCATION_SHAPES = (
     ("result-location-terminal-direct", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("result-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("result-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("result-location-direct-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("result-location-delegated-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
 )
 
 

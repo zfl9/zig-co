@@ -17,6 +17,7 @@
 //! | `groupReaders` | `.at` or `.deliveries` | `.def_reader` or `.continuation` | -- |
 //! | `groupByBody` | -- | `.def_reader` | internal body-grouping half |
 //! | `installGroupedLoads` | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
+//! | `installContinuationSnapshot` | -- | `.continuation` | one direct resume snapshot at the delivery point |
 //! | `serveSlotReads` | `.deliveries` | `.def_reader` | one value container |
 //! | `serveReads` | -- | -- | `ReadSource.slot` or `.single` |
 //! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | the shared reader filter |
@@ -1117,6 +1118,52 @@ pub fn installGroupedLoads(
         .reader_count = groups.totalMembers(),
         .load_count = groups.loadCount(),
         .entry_load = entry_load,
+    };
+}
+
+/// Lay down one snapshot load at a suspend point's continuation and point every reader at it.
+/// Used for a directly placed resume value when the body's result-location decision is `.direct`:
+/// writes through `ret_ptr` then target the caller's hidden result location, which for a root zfn
+/// is the task's `.done` payload sharing bytes with `.resuming`, so a result field write in the
+/// resumed drive can clobber the resume value before a later reader loads it. The load runs after
+/// the continuation label and before any body instruction of that drive. Direct placement
+/// guarantees every reader lies in the continuation's segment, so one register value serves them
+/// without paying for a frame slot.
+///
+/// Returns null when the point has no continuation instruction or the continuation is not ahead of
+/// the suspend point, leaving the caller on its ordinary grouping.
+pub fn installContinuationSnapshot(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    readers: []const Air.Inst.Index,
+) FailureChannel.Error!?LoadSummary {
+    const anchor = self.deliveryPoint(def) orelse return null;
+    const pos_of = &self.emission_order.pos_of;
+    const site_node = pos_of.get(def) orelse
+        abortCompilation("a continuation snapshot suspend point is not in the emission order: inst={d}", .{@intFromEnum(def)});
+    const anchor_node = pos_of.get(anchor) orelse
+        abortCompilation("a continuation snapshot anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+    if (anchor_node <= site_node) return null;
+    if (!self.emission_order.anchorDominatesReader(def, anchor)) return null;
+    var walker: WritableWalker = .{ .sema = self.sema };
+    const load = try self.writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
+    try self.loads_before.add(self.gpa, anchor, load);
+    for (readers) |reader| {
+        const reader_node = pos_of.get(reader) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
+        alwaysAssert(anchor_node <= reader_node, "a continuation snapshot anchor must precede its reader: anchor={d} reader={d}", .{
+            @intFromEnum(anchor), @intFromEnum(reader),
+        });
+        try self.redirectRead(&walker, reader, def, load.toRef());
+    }
+    return .{
+        .anchor = anchor,
+        .kind = .continuation,
+        .reader_count = @intCast(readers.len),
+        .load_count = 1,
+        .entry_load = null,
     };
 }
 
