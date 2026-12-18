@@ -187,8 +187,8 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 4. **dispatch 回到 head，不需要影子节点**。设计期曾给 head 造一个“带 head 后继、不带 head 本身”的
    影子节点，理由是 dispatch 写槽、head 读槽，所以“head 又跑了一次”为真而“head 的操作数又被读一次”
    为假。落地后这一条被剪枝顺带解决了：绕回**定义**的路径本来就不送旧值，而 loop switch 的操作数
-   定义在 head 之外，dispatch 回路也不经过它——`loop-switch-stack-placement` 的
-   `loop-switch-placement: frame=0` 就是这一条的钉子。影子节点因此没有进代码。
+   定义在 head 之外，dispatch 回路也不经过它——`loop-switch-head-placement` 的
+   `loop-switch-placement: frame=0`（head 为块参数 `direct`）就是这一条的钉子。影子节点因此没有进代码。
 5. **cleanup 体只走查一次**（`entered_bodies` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
 
 ### 3.5 为什么不选另外三种架构
@@ -569,7 +569,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 形态都还被命中，`check-live-across-suspend-reach.py` 逐个断言。**这个分布不能与节点 1 的 30/6/2 直接
 相减**：事件的进入条件从“段号 `use_seg <= def_seg` 且回边子句命中”换成了“判定为 `.back_edge`”
 （挂起点落在读之后），抛掉了一整类发射序上看得出、但旧判据也要走回边子句才能放行的 pair。
-`spill` 那一行（`loop-switch-stack-placement` 的 `anchor=13`）在节点 1 的影子对照里两侧都判 frame，
+`spill` 那一行（`loop-switch-head-placement` 的 `anchor=13`）在节点 1 的影子对照里两侧都判 frame，
 所以它的放置没有变——变的是它现在会打一行日志。
 
 上表两列都含 661 例。新钉 `tests/alloc-loop-exit-not-carried.zig` 加进来之后（**662 例**）是：

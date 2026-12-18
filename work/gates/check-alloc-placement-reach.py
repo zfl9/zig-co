@@ -90,7 +90,7 @@ def promotion_count(text: str, reason: str) -> int:
 
 # A case's expected aggregate placement. `same` and `drive-same` keep every local on the stack;
 # `cross`, `drive-cross` and the ordinary call move them into the frame. `loop` has two locals
-# (the array and the loop-switch materialization), both separated by a suspension the loop carries
+# (the array and local materialization), both separated by a suspension the loop carries
 # back around the read.
 EXACT = {
     # Two zfns, both counted: the loop that exits after its suspension carries nothing around, so only

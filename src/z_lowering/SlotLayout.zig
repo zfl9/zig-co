@@ -31,11 +31,10 @@ const log = FailureChannel.log;
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
 /// plus the values that never need a frame slot at all: a call result whose reads all stay in the
 /// segment that produces it becomes an entry-zone alloca (all call-result `.stack` sites share one),
-/// a loop-switch operand uses the entry-zone alloca that drive reissues, and a yield resume value
-/// reads the driver's payload. A block parameter lives in its `z_label(T)` definition directly; only
-/// a crossing read gives it a frame slot through the spill record. The frame's reason to exist -- surviving a
-/// suspension -- does not apply to them. Deciding that and laying the frame out happen together,
-/// since the decision is what asks for the slots.
+/// and a yield resume value reads the driver's payload. A block parameter lives in its `z_label(T)`
+/// definition directly; only a crossing read gives it a frame slot through the spill record. The
+/// frame's reason to exist -- surviving a suspension -- does not apply to them. Deciding that and
+/// laying the frame out happen together, since the decision is what asks for the slots.
 ///
 /// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
 /// from. Every step `init` calls appears here in the same order; the ones with a precondition state
@@ -44,27 +43,26 @@ const log = FailureChannel.log;
 /// 1. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
 ///    later slot index is derived from this prefix, so nothing may precede it; `stack` and `none`
 ///    parameters own no `frame.params` slot.
-/// 2. `placeLoopSwitchOperands`: an entry-zone alloca per non-zero-width loop-switch operand.
-/// 3. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 2. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
-/// 4. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
-/// 5. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
+/// 3. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
+/// 4. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
 ///    or escape; this is a `frame.locals` slot with source `ret_slot`.
-/// 6. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+/// 5. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set) and the body-tree continuation; it
 ///    runs before emission, and its tables are already final after `collectCallResults`.
-/// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 6. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
+/// 7. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
 ///    or a frame slot the resume value save fills (`yield_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
-/// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+/// 8. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 10. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 9. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
 ///
 /// `spawn_stack_allocs` is filled by `BodyPipeline.expand` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
@@ -95,17 +93,6 @@ zcall_stack_params: ?ZcallStackParams = null,
 /// allocs in `alloc_stack` whose placement is partitioned by `promoteLocals`. LLVM emits every AIR
 /// `alloc` in the function entry block, so a spawn site inside a loop keeps one static slot.
 spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
-/// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
-/// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
-loop_switch_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Non-zero-width loop-switch operands the plan asked to place, and their total bytes. The
-/// report's `frame` is `operands - stack` and `frame_bytes` is the byte remainder, so an operand
-/// that stops getting its entry-zone slot is reported as a frame placement instead of a
-/// hardcoded zero. The stack placement is unconditional today because the head's store, every
-/// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
-loop_switch_operand_count: usize = 0,
-loop_switch_bytes: u64 = 0,
 /// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
@@ -158,16 +145,14 @@ pub const ChildSlot = struct {
     }
 };
 
-/// The inputs of `SlotLayout.init`, named so the parameter list, the loop-switch list, the child
-/// summary and the two output sinks cannot be passed in the wrong order. `pt` and `sema` stay
-/// positional: they are the context every function in the file takes, not this layout's data.
+/// The inputs of `SlotLayout.init`, named so the parameter list, the child summary and the two
+/// output sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the
+/// context every function in the file takes, not this layout's data.
 const SlotLayoutInput = struct {
     session: *PlanSession,
     tables: *PlanTables,
     /// The body's parameter facts.
     param_fact: *const ParamFact,
-    /// The loop switches whose operands take an entry-zone alloca (see `init`), in plan order.
-    loop_switch_insts: []const Air.Inst.Index,
     child: ChildSlot,
     /// The instruction writer and the body list the entry-zone allocas are appended to.
     writer: *AirWriter,
@@ -242,34 +227,6 @@ const LayoutBuild = struct {
         self.layout.zcall_stack_params = .{
             .storage_alloc = storage_alloc,
         };
-    }
-
-    /// Issue each loop switch's entry-zone alloca and record the byte total the placement audit
-    /// compares against. Runs before the entry dispatch so a later drive reissues the slot it reads.
-    fn placeLoopSwitchOperands(self: *LayoutBuild, loop_switch_insts: []const Air.Inst.Index) Zcu.SemaError!void {
-        const pt = self.pt;
-        const zcu = pt.zcu;
-        const gpa = self.sema.gpa;
-        // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
-        // operand and every `switch_dispatch` stores the next one before jumping back to the head.
-        // Both stores and the head's load execute in the same drive -- a resume enters the
-        // continuation after the yield, never the head -- so an entry-zone alloca is enough and the
-        // slot never has to outlive the segment. The alloca is issued here, before the entry dispatch;
-        // a continuation resumed in a later drive writes and reads the alloca that drive reissued,
-        // not a previous drive's stack address. A zero-width operand (`switch (@as(void, {}))`) has
-        // nothing to carry across the back edge: it gets no slot, so the head emits neither a store
-        // nor a load and a re-dispatch only branches back. `hasRuntimeBits` is the same predicate
-        // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
-        // one whose dispatch has no value to compare.
-        for (loop_switch_insts) |inst| {
-            const operand_ty = AirView.of(self.sema).typeOf(InstView.dataAs(self.sema, inst, .pl_op).operand, &zcu.intern_pool);
-            if (!operand_ty.hasRuntimeBits(zcu)) continue;
-            self.layout.loop_switch_operand_count += 1;
-            self.layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
-            const alloc_inst = try self.writer.appendAlloc(try TypeFacts.naturalPtrType(pt, operand_ty));
-            try self.emitted_body.append(gpa, alloc_inst);
-            try self.layout.loop_switch_stack.put(gpa, inst, alloc_inst);
-        }
     }
 
     /// Promote each `alloc` whose accesses stay in one segment and reserve a frame slot for the rest.
@@ -493,7 +450,6 @@ pub fn init(
         .layout = &layout,
     };
     try build.appendPreambleSlots(input.param_fact.entries);
-    try build.placeLoopSwitchOperands(input.loop_switch_insts);
     try build.placeZcallStackParams();
     try build.promoteLocals();
     try build.placeRetSlot();
@@ -511,7 +467,6 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.alloc_stack.deinit(gpa);
     self.call_result_stack.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
-    self.loop_switch_stack.deinit(gpa);
     self.yield_direct.deinit(gpa);
 }
 
@@ -540,10 +495,9 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
 /// for a call result and the resume payload for a yield. Keeping the query path-agnostic is what
 /// lets call result and resume value share it.
 ///
-/// `loop_switch`, `block_param` and `register_value` get no constructor on purpose. A loop switch's
-/// operand is unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition
-/// (block parameter or register value) is the `SpillRecord`'s answer rather than a question asked
-/// here; giving either an empty constructor would say "this path decides" where it does not.
+/// `block_param` and `register_value` get no constructor on purpose. A spilled definition (block
+/// parameter or register value) is the `SpillRecord`'s answer rather than a question asked here;
+/// giving either an empty constructor would say "this path decides" where it does not.
 const Placement = union(enum) {
     direct: ?Air.Inst.Index,
     stack,

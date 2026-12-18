@@ -8,6 +8,7 @@
 //! `callResult`, …) from reading as general-purpose helpers at file scope.
 
 const std = @import("std");
+const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
@@ -476,59 +477,44 @@ fn blockParam(
     return .{ .covered = block_param_total, .placed = block_param };
 }
 
-/// A loop switch's operand only has to survive the back edge inside one drive, so the lowering puts
-/// it in an entry-zone alloca: the head stores the initial operand and every `switch_dispatch`
-/// stores the next one before jumping back, all in the same drive. The alloca is unconditional, so
-/// every non-zero-width operand the plan asked to place is in the table and the frame half is zero
-/// by construction rather than by a measurement that happens to come out zero. The equality below is
-/// the observation: an operand missing from the table is an alloca that stopped being issued -- a
-/// regression no behavioural test can see, since a stack slot the frame does not own still reads
-/// back the right value on the first drive.
+/// A loop switch's dispatch key is a synthetic block parameter of its head `z_label(T)`: the
+/// initial edge and every `switch_dispatch` supply the value as a branch argument, so the head
+/// reads the block parameter directly and no entry-zone or frame slot exists. The event keeps the
+/// non-zero-width operand denominator and reports every one of them under `direct`; `frame` stays
+/// zero by construction. Zero-width/folded switch operands carry no parameter and are not counted.
 fn loopSwitch(
     pt: Zcu.PerThread,
     sema: *const Sema,
-    layout: *const SlotLayout,
+    loop_switch_insts: []const Air.Inst.Index,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var loop_switch: Placed = .{};
-    var loop_switch_it = layout.loop_switch_stack.iterator();
-    while (loop_switch_it.next()) |entry| {
-        const operand_ty = AirView.of(sema).typeOf(InstView.dataAs(sema, entry.key_ptr.*, .pl_op).operand, &pt.zcu.intern_pool);
-        const tally = loop_switch.tallyPtr(.stack);
-        tally.count += 1;
-        tally.bytes += try operand_ty.abiSizeSema(pt);
+    var total: usize = 0;
+    var bytes: u64 = 0;
+    for (loop_switch_insts) |inst| {
+        const operand = InstView.dataAs(sema, inst, .pl_op).operand;
+        const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
+        if (!operand_ty.hasRuntimeBits(pt.zcu)) continue;
+        total += 1;
+        bytes += try operand_ty.abiSizeSema(pt);
     }
-    const loop_switch_total: usize = layout.loop_switch_operand_count;
+    loop_switch.direct = .{ .count = total, .bytes = bytes };
     alwaysAssert(
-        loop_switch_total == loop_switch.stack.count,
-        "loop-switch operands are not all in the entry zone: total={d} stack={d}",
-        .{ loop_switch_total, loop_switch.stack.count },
+        total == loop_switch.direct.count + loop_switch.frame.count,
+        "loop-switch placements do not partition the operands: total={d} direct={d} frame={d}",
+        .{ total, loop_switch.direct.count, loop_switch.frame.count },
     );
-    alwaysAssert(
-        loop_switch.stack.bytes == layout.loop_switch_bytes,
-        "loop-switch stack bytes disagree with the requested operands: stack={d} requested={d}",
-        .{ loop_switch.stack.bytes, layout.loop_switch_bytes },
-    );
-    // `frame`/`frame_bytes` stay in the line, derived from the same two numbers rather than written
-    // as constants: a loop-switch operand holds no frame slot (see `FrameSlotSource`), so these are
-    // zero today. The subtraction keeps the aggregate assertion below meaningful if the equality
-    // above is ever weakened: a dropped alloca would then surface as a frame count the locals group
-    // cannot account for instead of being hidden behind a literal zero.
-    loop_switch.frame = .{
-        .count = loop_switch_total - loop_switch.stack.count,
-        .bytes = layout.loop_switch_bytes - loop_switch.stack.bytes,
-    };
-    if (loop_switch_total > 0) {
-        log.debug("loop-switch-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+    if (total > 0) {
+        log.debug("loop-switch-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
             @intFromEnum(func_index),
-            loop_switch_total,
-            loop_switch.stack.count,
+            total,
+            loop_switch.direct.count,
             loop_switch.frame.count,
-            loop_switch.stack.bytes,
+            loop_switch.direct.bytes,
             loop_switch.frame.bytes,
         });
     }
-    return .{ .covered = loop_switch_total, .placed = loop_switch };
+    return .{ .covered = total, .placed = loop_switch };
 }
 
 /// Register-value placement: a definition whose readers all share its segment needs no storage at
@@ -632,6 +618,7 @@ pub fn report(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     spill: *const SpillRecord,
+    loop_switch_insts: []const Air.Inst.Index,
     func_index: InternPool.Index,
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, layout);
@@ -642,7 +629,7 @@ pub fn report(
     const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source, func_index);
     const block_param_event = try blockParam(pt, spill, frame_sources.by_source, func_index);
 
-    const loop_switch_event = try loopSwitch(pt, sema, layout, func_index);
+    const loop_switch_event = try loopSwitch(pt, sema, loop_switch_insts, func_index);
     const register_value_event = try registerValue(pt, spill, frame_sources.by_source, func_index);
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
@@ -652,11 +639,11 @@ pub fn report(
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
     const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + block_param_event.covered + loop_switch_event.covered + register_value_event.covered;
-    // The members are summed here once rather than by hand: the alloc event, the loop switch and
-    // block parameters have no stack placement, and `register_value_event` has no stack one, so
+    // The members are summed here once rather than by hand: alloc, ret-location, block-param and
+    // register-value have no stack placement, and loop-switch has no stack or frame placement, so
     // each event's empty members add nothing. `block_param_event.direct` and
     // `register_value_event.direct` are the remainders their helpers computed from the spill
-    // record's two readings, so both are already members of `placed`.
+    // record's two readings, so both are already members of `placed`; loop-switch is all direct.
     var locals: Placed = .{};
     inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, block_param_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {

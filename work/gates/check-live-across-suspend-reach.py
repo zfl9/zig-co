@@ -22,7 +22,7 @@ refactor may move a hit from one case to another as long as every kind is still 
 since the z instruction slot only exists for a value a loop carries),
 `tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` and
 `tests/zfn-block-param-loop-carried.zig` reach the block-parameter slot, and
-`tests/loop-switch-stack-placement.zig` reaches the register-value slot: a value read on the
+`tests/loop-switch-head-placement.zig` reaches the register-value slot: a value read on the
 re-dispatch path after a case body suspended.
 
 `live-across-suspend` is the count event; `crosses_suspend` is the promotion reason that names the
@@ -57,7 +57,7 @@ CASES = (
     "z-inst-slot-loop-carried",
     "while-let-loop-suspend",
     "control-loop-continue-label",
-    "loop-switch-stack-placement",
+    "loop-switch-head-placement",
     "zfn-block-param-loop-carried",
 )
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"

@@ -53,7 +53,7 @@ from zig_source_ast_client import SourceAstError  # noqa: E402
 # reason beyond "container" and "not a register value": the decision is per instruction rather than
 # per tag. Each entry names why, so the list cannot grow without someone saying what the arm does.
 EXCEPTIONS = {
-    # The re-dispatch of a loop switch: write this case's operand into the switch's slot and jump
+    # The re-dispatch of a loop switch: pass this case's operand on the back edge to the head block parameter.
     # back to the head. The pass creates it, so no table above knows the tag; the arm checks that the
     # operand is not still a call-site ref the reader rewrite should have replaced.
     "switch_dispatch": "loop-switch re-dispatch the pass lays down itself",

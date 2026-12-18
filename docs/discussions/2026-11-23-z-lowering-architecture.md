@@ -201,7 +201,7 @@ promotion / spill / placement"五行就是这张表。
 `SpillRecord.defs` 并停放在 `frame.locals` 槽，恢复后按普通 slot load 读回保存值；lowering 不做
 重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。其余值
 （call result / container / yield resume）的放置由 `SlotLayout.Placement.*` 判成 `.stack`/`.frame`
-（caller-result 委托是 `PlanTables` 的第四个来源，不建槽；loop-switch 操作数单独走 entry-zone 槽；
+（caller-result 委托是 `PlanTables` 的第四个来源，不建槽；loop-switch head 是合成块参数，不占槽；
 `ret_ptr` 位置由 `PlanTables.decideRetLocation` 判成 direct 或 `ret_slot` 帧槽）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout
@@ -210,7 +210,7 @@ promotion / spill / placement"五行就是这张表。
 |---|---|
 | 帧有哪些槽、组秩、对齐、尾随 padding | `FrameLayout`（数据结构 + `assertLayout` + 序言发射原语） |
 | 哪个值占哪个槽 | `SlotLayout`（有序布局相位 + 五张栈表） |
-| 每个槽为什么存在 | `FrameSlotSource`（六成员：`alloc` / `call_result` / `resume_value` / `value_container` / `ret_slot` / `register_value`；组内字段数 = 六者之和） |
+| 每个槽为什么存在 | `FrameSlotSource`（六成员：`alloc` / `call_result` / `resume_value` / `block_param` / `ret_slot` / `register_value`；组内字段数 = 六者之和） |
 
 `FrameLayout` 有 22 个 `pub`（大半是 `append*Slot` 家族与序言发射原语），是本 pass 最大的导出面；
 `SlotLayout` 只有 4 个 `pub`，但 `init` 把一串有序的布局相位串成一条路径（203 行 / 124 code / 11 标签行）。
@@ -496,14 +496,14 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
 
 #### `SlotLayout.zig`
-- **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
-  `loop_switch_stack`/`yield_direct`）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
+- **职责**：帧版式 ＋ 三张栈表（`alloc_stack`/`call_result_stack`/`yield_direct`；zcall stack params 另有一个
+  共享 storage alloca）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
   ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）与 `ret_slot_ptr`（prologue 填写的字段指针）
   ＋ `FrameSignature`（重建对的证明）。
 - **不做**：判决理由（`PointerFlow`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
-- **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  zcall stack params → value container → 局部提升 (`promoteLocals`) → `placeRetSlot` →
-  `collectCancelTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽；`ret_location` 决策本身
+- **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → zcall stack storage →
+  局部提升 (`promoteLocals`) → `placeRetSlot` → `collectCancelTails` → call-result 放置 → yield 放置 →
+  spill 槽 → child 槽；`ret_location` 决策本身
   在 `PlanTables.decideRetLocation`，不在 `init` 内。
   **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；`placeRetSlot` 把前置分析决定的
   `ret_slot` 槽放进 locals；call-result 放置只按读者跨挂起选择 `.stack`/`.frame`。`FrameSignature.assertMatches`
@@ -526,7 +526,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
   `Placement`、`PromotionReason` 与需跨文件调用的入口，闭包内部词汇保持文件私有。
 #### `PlacementAudit.zig`（570 行，2 pub）
 - **职责**：放置的账：`report` 跑七个值族的事件（`alloc`／`call-result`／`ret-location`／
-  `resume-value`／`value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
+  `resume-value`／`block-param`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
   两半对账是它自己的断言——每个事件的 placements 划分它所覆盖的值，帧那一半必须与
   `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
   两条（组分解与组间空隙），是诊断而不是判据。`reportFrameBytes` 留在布局相位；`report` 跟在 spawn
@@ -667,7 +667,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 5. **日志词汇**：54 处 `log.debug`（当前无 `log.err`），**38 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
    `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 83 个键）。放置家族是八个
    （`alloc-placement`/`call-result-placement`/`ret-location-placement`/`locals-placement`/
-   `register-value-placement`/`value-container-placement`/`resume-value-placement`/`loop-switch-placement`），
+   `register-value-placement`/`block-param-placement`/`resume-value-placement`/`loop-switch-placement`），
    每个都是 `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
 6. **`unreachable`／`.?`**：两者同一个承诺、同一个 release 行为（UB）。值位置写 `requirePresent`，
    其余写 `abortCompilation`/`alwaysAssert`；门 `unwrap` 扫整份 pass 源码并钉住两条。
@@ -739,7 +739,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - 「`alwaysAssert` 应该改成返回错误」——见 §5.1。
 - 「`else => .escape` 是漏写」——见 §5.2。
 - 「`SlotLayout.init` 太长，应该拆」——它已是相位脚本（`appendPreambleSlots`/
-  `placeLoopSwitchOperands`/`placeValueContainers`/`promoteLocals`/`placeRetSlot`/
+  `placeZcallStackParams`/`promoteLocals`/`placeRetSlot`/
   `collectCancelTails`/`placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
   四组决策彼此独立，不合并。
 - 「`Operands.visit` / `PointerFlow.useRole` / `Flow.classify` / `SuspensionGraph.build` /

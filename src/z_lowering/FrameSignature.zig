@@ -27,8 +27,8 @@ const FrameSignature = @This();
 /// What the frame was built from, captured from the planning session before a spawn expansion
 /// appends anything, so the rebuild can prove the published frame still fits the body. Three facts
 /// are re-derived and compared (the pc type, the suspend-point list, the spill set); the rest of the
-/// frame's inputs -- locals, call results, value containers, resume values, loop-switch operands --
-/// are collected once and never re-collected, so what keeps them valid is that the expansion appends
+/// frame's inputs -- locals, call results, resume values -- are collected once and never
+/// re-collected, so what keeps them valid is that the expansion appends
 /// nothing able to feed one (see `isExpansionInst`). A materialized block-parameter label appended
 /// for a new expansion-created container is admitted separately only when its type has no runtime
 /// bits, so it cannot ask for a frame slot. A difference means the body would disagree with

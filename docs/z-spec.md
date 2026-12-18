@@ -60,14 +60,15 @@ zfn name(params) T { body }
   再叠加 callee 与类型条件后决定是否内联。机制名是站点内联；纯尾只是当前判据，不是内联的固有条件。
   不满足判据不是错误，只是走普通 `zcall`；本特性不新增任何诊断。
 
-> **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；lowering 的
-> head 把初始操作数存进 entry-zone stack 槽并开 label，随后用 label-based `z_switch_br` 派发，
-> case/else 直接命名 case body 的 `z_label`；`switch_dispatch` 存下一个操作数并用 `z_br` 跳回 head。
-> 操作数是 `zcall` 结果时，子调用的写就是这次 store（结果直接落在该槽），dispatch 只剩跳回；
-> 该放置只在该结果的读取都在同一次 drive 内
-> 时成立，跨一步挂起时结果改走 frame 槽、dispatch 恢复 store。case hints 与 else hint 都随
-> switch payload 保留；dispatch 形状不引入 `blockaddress`/`indirectbr`，非 `-ffuzz` 构建的 lowered zfn
-> 仍可内联。`-ffuzz` 下源码 `cond_br` 臂与 `try` 错误臂的覆盖点和其他函数一样在 pc 表里取
+> **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；非零宽操作数的
+> lowering 把 head 做成带块参数的 `z_label(T)`：初入边以 `z_br(head, initial_operand)` 进入，每个
+> `switch_dispatch` 以 `z_br(head, next_operand)` 沿回边送回下一个操作数，head 的块参数值直接作为
+> label-based `z_switch_br` 的操作数，case/else 直接命名 case body 的 `z_label`。零宽/折叠 switch
+> 不建块参数，head 保持 void label。操作数是 `zcall` 结果时，子调用仍把结果写进 caller-side 结果槽
+> （同段 `.stack` 或跨挂起 `.frame`）；`switch_dispatch` 是普通 reader，其结果槽 load（或普通值）
+> 直接作为 `z_br(head, next_operand)` 的分支实参，没有 loop-switch 专用存储槽。case hints 与
+> else hint 都随 switch payload 保留；dispatch 形状不引入 `blockaddress`/`indirectbr`，非 `-ffuzz`
+> 构建的 lowered zfn 仍可内联。`-ffuzz` 下源码 `cond_br` 臂与 `try` 错误臂的覆盖点和其他函数一样在 pc 表里取
 > `blockaddress`，所以带覆盖点的 zfn 与带覆盖点的普通函数同受 LLVM 的永不内联规则约束；无覆盖点的
 > zfn 仍可内联（`z_switch_br` 与上游 `switch_br` 一样不携带覆盖点）。user switch 与
 > loop switch 的 head 都走 `z_switch_br`，上游普通 fn 的同一指令仍由后端按原生 case block ＋
@@ -273,9 +274,9 @@ Frame(f) = {
     params,    // user params 槽（**按需**：只给 `frame` 档的多值运行期参数，判据见 §3.1）
                // 首入一次性 store；`stack` 参数走 callee 的 per-drive 栈 tuple，`none` 不占槽
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
-               // 局部同等对待 —— 值容器/block 结果、未得栈籍的 alloc 局部、调用结果、`@yield` 的
-               // resume 值、以及跨挂起被 spill 的寄存器值。loop-switch 操作数不在本组：它只跨同一
-               // drive 的 back edge，走 entry-zone stack alloca（见 §1.3）。每个槽由唯一一个判决
+               // 局部同等对待 —— 未得栈籍的 alloc 局部、调用结果、`@yield` 的 resume 值、以及
+               // 跨挂起被 spill 的寄存器值。loop-switch 操作数不在本组：head 是带块参数的
+               // `z_label(T)`，只跨同一 drive 的 back edge，无存储槽（见 §1.3）。每个槽由唯一一个判决
                // 产出（`FrameSlotSource`），"为什么在这个组里"是放置的属性，不是版式的属性
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
@@ -348,12 +349,11 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   `abiAlignment = 1`）。运行期是否需要存储与传递槽由 `ZFnParamFact.hasStackParams()` 判断
   （`stack_params_ty != .empty_tuple_type`）。
 
-**loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初始 store、每个
-`switch_dispatch` 的 store 与随后的 head load 都在同一个 drive 内（resume 的 entry dispatch 只进
-挂起点之后的 continuation，不回 head），所以 lowering 给它 entry-zone stack alloca，不占 frame。
-`loop-switch-placement` 的 `total` 是申请槽的非零宽操作数，`stack` 是拿到 alloca 的，
-`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和；今天恒 0，是防回退的
-可测不变量。
+**loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初入分支、每个
+`switch_dispatch` 的分支实参与随后的 `z_switch_br` 都在同一个 drive 内（resume 的 entry dispatch
+只进挂起点之后的 continuation，不回 head）。非零宽 head 是 `z_label(T)` 块参数，块参数值不进
+帧也不占 entry-zone 槽；`loop-switch-placement` 的 `total` 是这种非零宽操作数，`direct` 是其中走
+块参数的值，`frame = total - direct`、`frame_bytes` 是差额字节和；今天恒 0，是防回退的可测不变量。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，

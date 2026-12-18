@@ -54,7 +54,8 @@ failure_sink: *FailureChannel.FailureSink,
 ///
 /// The scan never meets a source control form, because the emitter rewrites every one of them: a
 /// `br` and a `repeat` become a `z_br` at emission, a `cond_br` a `z_cond_br`, a
-/// `switch_br`/`loop_switch_br` a `z_switch_br`, and a `switch_dispatch` a store plus a jump. One
+/// `switch_br`/`loop_switch_br` a `z_switch_br`, and a `switch_dispatch` a `z_br` back to the
+/// loop-switch head. One
 /// arriving here is refused below, because the explicit terminator is the only answer the scan
 /// gives -- which is what makes that rewrite a precondition rather than an optimisation.
 fn collectBlockTargets(

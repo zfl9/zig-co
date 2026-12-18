@@ -945,4 +945,72 @@ ReleaseSmall `run-tests-1219-033731`。
 指纹 `1138d696f41af86678ba52610fcddc55016463e5de3c8b31fb8e3f33e9733d78`：`./work/build.sh` BUILD OK；
 `./work/run-tests.sh zstack-param` **4/4 PASS**；`./work/gates.sh` **pass=65 red=0 skip=0**（全量门，
 含更新后的 `param-stack`）。本轮未重跑全量 `run-tests`/`run-reject`/`run-unit` 与 Release 定向；
-最终含 loop-switch 消费者的收口读数另记。
+最终含 loop-switch 消费者的收口读数见 §15.3。
+
+## 15. 独立消费者二落地：loop-switch head 改为块参数（2026-12-19）
+
+> 状态：按 §10 把非零宽 `loop_switch_br` 的 dispatch key 改成 head `z_label(T)` 块参数，初入与
+> `switch_dispatch` 回边都携带分支实参，head 块参数值直接作为 `z_switch_br` 的操作数；删除
+> `SlotLayout.loop_switch_stack`、`placeLoopSwitchOperands` 及 head/dispatch store/load。零宽/折叠
+> switch 保持 void head 与无参数路径；source `operand_alloc` 保留。以下记录实施取舍、过目点与读数。
+
+### 15.1 已落地形状
+
+- `Emitter.emitSwitch` 对 `loop_switch_br`：操作数类型有运行期位时，发出
+  `z_br(head_label, initial_operand)`，紧接着以 `emitBlockParamLabel(head_label, T)` 发出
+  `z_label(T)` 并用返回的块参数值 ref 替换 `switch_operand` 交给 `z_switch_br`；操作数零宽/折叠时
+  仍发 `z_br(head_label, .void_value)` + void `z_label`，不建块参数。
+- `Emitter.emitSwitchDispatch`：运行期位操作数直接发 `z_br(head_label, br.operand)`；零宽操作数
+  发 `z_br(head_label, .void_value)`；不再写 `loop_switch_stack`、不产生 load 或 store。仍拒绝未
+  被 reader 重写处理的 call-result operand。
+- `SlotLayout` 删除 `loop_switch_stack`、`loop_switch_operand_count/bytes` 与
+  `placeLoopSwitchOperands`；`SlotLayout.init` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
+  直接从 `BodyPipeline` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
+  事件改为 `total/direct/frame/direct_bytes/frame_bytes`：全部操作数走 `direct` 块参数，
+  `frame`/`frame_bytes` 恒 0。
+- 测试 `tests/loop-switch-stack-placement.zig` 更名为 `tests/loop-switch-head-placement.zig`，注释改写为
+  head 块参数跨挂起回边语义；`check-placement-reach.py` 更新事件形状并新增 pre-opt IR 检查：
+  `loop-switch-head-placement.machine` 无 `alloca`，switch 的操作数是带多条 incoming 的块参数 `phi`。
+  `check-param-load.py` 的 `switch-head-preheader` 检查改为确认参数 load 经 head `phi` 进入
+  `switch`；`check-call-result-load.py` 允许回边 load 的值出现在文本序更早的 head `phi` incoming
+  中（它是前驱 branch 处的消费，不是发射在 load 前的 reader）。
+- `check-live-across-suspend-reach.py`、`check-placement-reach.py` 的 case 名同步；`docs/z-spec.md`、
+  `docs/maintenance.md`、`docs/failure-handling.md`、`docs/glossary.md`、`docs/conventions.md`、
+  `docs/open-issues.md` 与 placement/architecture 讨论档同步删除 loop-switch 槽表述。
+
+### 15.2 实施取舍与待过目点
+
+1. **保留独立 `loop-switch-placement` 事件并改用 `direct/frame`**：没有把 synthetic head 块参数并入
+   `block-param-placement`（后者分母仍是 `BlockParams` 物化的源容器 label），也没有删除该事件；
+   `total` 保持原口径（非零宽操作数，零宽/折叠不计数），`direct` 为全部，`frame` 为 0。这样既保留
+   “操作数不落帧/不建槽”的可观测计数，也避免给 `BlockParams` 预物化表新增合成 label 记录。若希望
+   删除该事件，需要同步 log schema、placement 门与 z-spec 描述。
+2. **零宽/折叠 head 保持 void label 而非零宽块参数**：运行期位判定使用 `operand_ty.hasRuntimeBits`；
+   零宽/折叠 switch 不建 `z_label(T)` 块参数，初入与 dispatch 都只发 `.void_value` 的 `z_br`，与
+   `switchFold` 单值折叠路径一致。若未来要统一为零宽块参数，需要让折叠路径与 head 参数类型同步，
+   会扩大 AIR/LLVM phi 形状。
+3. **合成 head 不进入 `BlockParams` 预物化表**：它在 `emitSwitch` 内直接以当前 switch 源指令的
+   origin run 发出，和 stack merge label 同理，不参与 `SpillAnalysis`、不建帧槽、不单独占
+   `block-param-*` 事件；其 `z_br` 实参类型与 `z_label` 类型由 `EmittedBody.checkFlatBranchArgs`
+   与 LLVM 预扫防御检查。
+4. **源操作数/回边的 spill 语义仍按源 AIR 使用点**：`loop_switch_br` 的初入操作数与
+   `switch_dispatch` 的下一操作数是各自指令处的源使用；dispatch 的 call-result operand 仍由
+   `serveCallResultReads` 重指到其结果槽 load，交 `z_br(head, value)` 作为回边分支实参。LLVM 侧
+   backedge incoming 在 `z_br` 降级时收集，函数末尾 `finishZLabelPhis` 补全 head phi；这给出了
+   `z_label(T)` 的真实后向边端到端验证面（`loop-switch-head-placement` / `zfn-call-result-load-dispatch`）。
+5. **门对“文本序早于 load 的 phi incoming”的修正**：`zfn-call-result-load-dispatch` 的 dispatch
+   load 是前驱块末端的消费，其值在 LLVM IR 中以 head `phi` 的 incoming 出现（文本上可能在 load
+   所在块之前）。`check-call-result-load.py` 现在识别 phi incoming+predecessor block，而不把这种
+   IR 文本顺序误判为“reader 铺在 load 之前”；同理 `check-param-load.py` 识别 switch head phi
+   消费。请确认接受这两个 gate 的判定扩展。
+
+### 15.3 验证读数（2026-12-19）
+
+指纹 `a85f7a79bcebc6479f1600e278146ffc198d0688ea829e7730fa5c47b1d7eef3`：`./work/build.sh` BUILD OK；
+Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
+`gates.sh` **pass=65 red=0 skip=0**。Release 定向：`-OReleaseFast` 与 `-OReleaseSmall` 各对
+`block-param`、`zstack-param`、`loop-switch`、`switch-continue`、`zfn-call-result-load-dispatch`、
+`zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield` 共 **46/46 PASS**（`ZIG_CO_NO_BATCH=1`）。
+逐项日志：build `work/log/build-1219-072914.log`；tests `run-tests-1219-073725`；reject
+`run-reject-1219-073808`；unit `run-unit-1219-073833`；gates `run-gates-1219-073916`；
+ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。

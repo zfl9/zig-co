@@ -952,8 +952,8 @@ fn emitSpawnResultOperand(
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- a value-carrying `.block`/`.loop`/`.dbg_inline_block`
-/// (container slot), `.z_yield` (resume slot), `.loop_switch_br` (operand slot), `.ret_ptr` (result
-/// location), `.z_call` (call-site table) -- would ask for storage the frame does not have. The one
+/// (block parameter), `.z_yield` (resume slot), `.ret_ptr` (result location), `.z_call` (call-site
+/// table) -- would ask for storage the frame does not have. The one
 /// `.alloc` a spawn may append is its per-site `StackParams` tuple, and `FrameSignature` admits that
 /// tag only when the instruction is registered in `SlotLayout.spawn_stack_allocs`. Adding a tag here
 /// is therefore a promise that it feeds no frame input, and it is a maintenance face rather than a

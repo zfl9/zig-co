@@ -92,7 +92,7 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after
 /// `collectStorage` runs, and two of those appends are recorded under `SlotLayout`'s per-path
 /// stack maps, keyed by the instruction that asked for them: a call-result slot under
-/// `call_result_stack`, a loop-switch operand under `loop_switch_stack`. The `ret_ptr` scratch the
+/// `call_result_stack`. Loop-switch heads use synthetic block parameters and own no slot. The `ret_ptr` scratch the
 /// prologue issues when the result has no runtime bits is recorded in no map at all: its only
 /// reference is the redirect that sends the `ret_ptr`'s uses at the scratch
 /// (`BodyPrologue.rewriteStorage`).

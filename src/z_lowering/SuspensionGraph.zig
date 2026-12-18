@@ -1192,12 +1192,10 @@ pub fn build(
                     return sink.fail(.decodeAirFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
                 try appendEdge(&edges, gpa, entry);
             },
-            // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
-            // it was defined: the dispatch writes the switch's slot and the head loads it, so the
-            // segment that resumes continues into the head's *successors*, not into the operand's
-            // definition.
-            // The head's own read is a read of the slot, which every entry into the loop body has
-            // already written.
+            // A dispatch re-enters the loop-switch head. The next operand is supplied on the back
+            // edge to the head block parameter; a resume continues into the head's *successors*
+            // rather than re-evaluating the initial operand's definition. The dispatch's own
+            // operand use is checked at the dispatch node, where it executes.
             .switch_dispatch => {
                 const head = emission_order.pos_of.get(InstView.dataAs(sema, inst, .br).block_inst) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}));

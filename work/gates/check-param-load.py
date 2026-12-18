@@ -416,41 +416,38 @@ def param_events(log: str, func: int) -> list[re.Match]:
 
 
 def switch_head_consumes(body: str, load_line: int, load_text: str) -> bool:
-    """Whether the switch head dispatches on a slot the load's value was stored into.
+    """Whether the loop-switch head block parameter consumes the loaded value.
 
-    `switch (k)` is lowered as an initial store of `k` into the loop-switch slot, then a head that
-    loads that slot and dispatches. The parameter load therefore feeds the store, not the switch
-    instruction directly; requiring a direct operand would reject the very shape this pin is for.
+    A non-zero-width `loop_switch_br` head is a `z_label(T)` block parameter. The parameter load
+    reaches it either directly or through the head block's `phi` incoming list; the head's
+    `z_switch_br` must then switch on the block parameter value.
     """
     result = load_text.split("=", 1)[0].strip()
     if not result.startswith("%"):
         return False
-    value = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
     lines = body.splitlines()
-    slots: set[str] = set()
-    switch_line = None
-    for index in range(load_line + 1, len(lines)):
-        line = lines[index]
-        if line.lstrip().startswith("switch "):
-            switch_line = index
-            break
-        if value.search(line):
-            store = re.match(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")", line)
-            if store is not None:
-                slots.add(store.group(1))
-    if switch_line is None or not slots:
+    switch_block = switch_block_after(body, load_line)
+    if switch_block is None:
         return False
-    operand = re.match(r"^\s*switch \S+ (" + VALUE + r"),", lines[switch_line])
-    if operand is None:
+    bounds = block_bounds(lines, switch_block)
+    if bounds is None:
         return False
-    head_value = operand.group(1)
-    head_use = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(head_value) + r"(?![-A-Za-z$._0-9])")
-    for index in range(switch_line - 1, load_line, -1):
-        line = lines[index]
-        if not head_use.search(line):
+    start, end = bounds
+    toggles: set[str] = {result}
+    for line in lines[start:end]:
+        match = re.match(r"^\s*(" + VALUE + r")\s*=\s*phi\b", line)
+        if match is None:
             continue
-        load = re.match(r"^\s*" + re.escape(head_value) + r" = load\b[^\n]*\bptr (" + VALUE + r")", line)
-        if load is not None and load.group(1) in slots:
+        for name in list(toggles):
+            if re.search(r"(?<![-A-Za-z$._0-9])" + re.escape(name) + r"(?![-A-Za-z$._0-9])", line):
+                toggles.add(match.group(1))
+                break
+    for index in range(start, end):
+        line = lines[index]
+        if not line.lstrip().startswith("switch "):
+            continue
+        operand = re.match(r"^\s*switch \S+ (" + VALUE + r"),", line)
+        if operand is not None and operand.group(1) in toggles:
             return True
     return False
 

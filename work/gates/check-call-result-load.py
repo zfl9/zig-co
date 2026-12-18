@@ -35,11 +35,11 @@ once per task. Fifteen pins state those shapes:
     loads stay inside the loop: the case pins that each load is enclosed by the loop that holds its
     readers, not hoisted in front of it;
   * `zfn-call-result-load-dispatch`: the result is the loop-switch dispatch operand and is read
-    twice in the case body before the dispatch. All three readers sit in the case body; the loop
-    back edge passes the call's suspend point, so the general grouping gives each reader its own
-    load at its own site (`readers=3 loads=3`, `def_reader`). The switch head's loop-switch slot
-    load is no longer the call-result storage and is not counted; the pin shows the dispatch is an
-    ordinary reader after direct loop-switch delivery was removed;
+    twice in the case body before the dispatch. The loop back edge passes the call's suspend point,
+    so the general grouping gives each reader its own load at its own site (`readers=3 loads=3`,
+    `def_reader`). The dispatch load feeds the head block parameter's `phi` incoming on the back
+    edge; the head has no loop-switch slot, and the phi consumes the value at the predecessor
+    branch rather than at its textual position;
   * `zfn-call-result-load-labeled-block`: a reader inside a labeled block stands before the only
     `break`, and a second reader follows the block. The block reader's load dominates the parent
     read, so the two share it across the body boundary;
@@ -281,6 +281,23 @@ def block_of_line(lines: list[str], index: int) -> str:
     return lines[start].split(":", 1)[0].strip()
 
 
+def is_backedge_phi_incoming(lines: list[str], line_index: int, result: str, load_line: int) -> bool:
+    """Whether `line_index` is a phi whose incoming names `result` from the load's own block.
+
+    A loop head appears textually before a back-edge load, so its phi naming that load is not a
+    reader laid down before the load executes: the predecessor branch consumes the value after the
+    load runs.
+    """
+    line = lines[line_index]
+    if re.match(r"^\s*" + VALUE + r"\s*=\s*phi\b", line) is None:
+        return False
+    load_block = block_of_line(lines, load_line)
+    incoming = re.compile(
+        r"\[\s*" + re.escape(result) + r"\s*,\s*%" + re.escape(load_block) + r"\s*\]"
+    )
+    return incoming.search(line) is not None
+
+
 def preheader_head(lines: list[str], index: int) -> str | None:
     """The loop head a preheader load stands in front of, or None.
 
@@ -420,7 +437,10 @@ def main(argv: list[str]) -> int:
                     "was re-pointed by an earlier rewrite"
                 )
             consumers = consumers_of[result]
-            if any(line < index for line in consumers):
+            if any(
+                line < index and not is_backedge_phi_incoming(lines, line, result, index)
+                for line in consumers
+            ):
                 sys.exit(
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"

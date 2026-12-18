@@ -439,8 +439,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   alloca 中按站点类型 bitcast 的指针，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）
   都走与落槽 register value 相同的 `groupReaders` 分组，报 `body_first`／`cycle_container`／
   `def_reader`／`branch`／`delivery`；`.frame` 的未共享锚点报 `continuation`，`.stack` 的未共享
-  锚点报 `def_reader`。loop-switch dispatch 不再有专用槽投递：dispatch 是普通 reader，其 operand
-  先 load 成普通值，再由 dispatch 自己的 store 写进 loop-switch 操作数槽。`readers/loads` 是收益
+  锚点报 `def_reader`。loop-switch dispatch 是普通 reader：其 operand 先 load 成普通值，直接作为
+  `z_br(head, value)` 的分支实参回到 head 块参数 phi，head 没有专用存储槽。`readers/loads` 是收益
   观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - `block-param-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的块参数
@@ -454,8 +454,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   同段、无遮蔽写与无 spilled load 时没有这一行。`check-alloc-load.py`（门 `alloc-load`）
   拿它和 pre-opt IR 对账。
 - placement 事件共享两件事：`func` 是所属 zfn 的 `InternPool.Index`，`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
-  放置名以逐条 bullet 为准（`alloc` / `loop-switch` 没有 `direct`，`loop-switch` 只有 `stack`，
-  `ret-location`、`resume-value`、`register-value` 与 `block-param` 没有 `stack`），各放置计数之和等于 `total`。
+  放置名以逐条 bullet 为准（`alloc` 没有 `direct`，`loop-switch` 只有 `direct`/`frame` 而无 `stack`，
+  `ret-location`、`resume-value`、`register-value` 与 `block-param` 也没有 `stack`），各放置计数之和等于 `total`。
   发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
   "带该事件的体"而不是"所有体"。每个 body 的打印顺序固定为 `alloc` → `call-result` →
   `ret-location` → `resume-value` → `block-param` → `loop-switch` → `register-value` → `locals` →
@@ -467,7 +467,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 字段顺序是消费者契约而不是排版：`func=` 固定是事件头后的第一个字段（与 `param-load`／
   `alloc-load` 等一致）；`check-placement-reach.py` 钉它读的放置计数（`call-result`
   的 `direct` / `stack` / `frame`、`block-param` 的 `direct` / `frame`、`resume-value` 的
-  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`check-param-stack.py` 按 `func`
+  `direct` / `frame`）与 `call-result` 的字节尾、`loop-switch` 的 `total/direct/frame/direct_bytes/frame_bytes`；`check-param-stack.py` 按 `func`
   直接汇总 placement 行；`frame-bytes.py` 钉 `locals`
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
 - `locals-placement: func=... total=... direct=... stack=... frame=...
@@ -483,13 +483,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `alloc-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
-- `loop-switch-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
-  loop-switch 操作数只走 entry-zone stack 放置：head 的 store/load 与 `switch_dispatch` 的 store
-  都在同一个 drive 内，槽不需要跨挂起。`total` 是申请槽的非零宽操作数，`stack` 是拿到 entry-zone
-  alloca 的，`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和
-  （`total_bytes - stack_bytes`）；今天 `frame`/`frame_bytes` 恒为 0。这是从 operand 集合与
-  stack 表推导的防回退读数，不是硬编码常量：若操作数拿不到 alloca，它会出现在 `frame` 里，
-  `placement-reach` 门会失败。`total` 不含零宽操作数。
+- `loop-switch-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
+  loop-switch 的 dispatch key 是非零宽 head `z_label(T)` 的块参数：初入边与 `switch_dispatch` 回边
+  都直接带分支实参，head 没有存储槽。`total` 是非零宽操作数，`direct` 是拿到块参数的值，
+  `frame = total - direct`、`frame_bytes` 是未走块参数的字节差额；今天 `frame`/`frame_bytes` 恒为 0。
+  这是从 operand 集合推导的防回退读数，不是硬编码常量：若操作为其另建 slot，会落入差额且
+  `placement-reach` 门失败。`total` 不含零宽/折叠操作数。
 - `register-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在分母里，
   它永远拿不到槽），以及它们各自的去处：`direct` 是读者直接读产生它的那条指令（不额外分配任何存储

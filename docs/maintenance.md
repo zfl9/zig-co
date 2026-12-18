@@ -488,11 +488,11 @@ anchor。
   容器指令、投递都在它之前且锚点不在容器 body 内，容器体内的 def 因此被拒）、
   `driveRootsAtOrBefore(entry_root, container_node)`（每个能到达容器的 drive 入口都站在容器之前），
   以及 `anchorReachesInSegment(container, member)` 对每个非容器自身组员成立。
-  `loop_switch_br` 自己是容器时该组员跳过这两条查询：head 也是它自己的 reader（`switch (n)` 在
-  initial store 处读 `n`），而 head label 由 `emitSwitch` 在 `loads_before` 的 load **之后**发出，
-  dispatch 跳到 label 不重跑 initial store、也不重跑 preheader load；臂内的续点同样不重执行 head，
-  所以 preheader load 在每条读该值的路径上都已执行。非头 reader 的 root 判据仍由
-  `zfn-register-value-load-root-in-loop` 钉住。
+  `loop_switch_br` 自己是容器时该组员跳过这两条查询：head 的 reader 是初入分支实参（`switch (n)`
+  在 head 前读 `n`），而 head `z_label(T)` 由 `emitSwitch` 在 `loads_before` 的 load **之后**发出，
+  dispatch 以 `z_br(head, next)` 回边只把新值送入 phi incoming，不重跑初始 reader 或 preheader load；
+  臂内的续点同样不重执行 head，所以 preheader load 在每条读该值的路径上都已执行。非头 reader 的
+  root 判据仍由 `zfn-register-value-load-root-in-loop` 钉住。
 - `SlotLoads.installGroupedLoads`：所有分组来源共用这一份发射——每个非 absorbed 组一条
   `appendLoad`，`entry` 组 append 到 `emitted_body`（在 field pointer 之后、dispatch 之前），
   指令 anchor 走 `loads_before.add`，再对全组 `redirectRead`；返回
@@ -533,9 +533,9 @@ anchor。
   中按站点类型 bitcast 的指针，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）走
   `groupReaders(.{ .at = z_inst })`，与落槽 register value 同一套分组与 preheader 证明（覆盖 reader 的最早
   anchor、环容器 preheader、没有覆盖锚点时每 reader 一条；`.frame` 的未共享锚点报 `continuation`，
-  `.stack` 报 `def_reader`）。caller-result 委托站点不进这里（无槽无 load）；loop-switch dispatch 也是
-  普通 reader，先 load 成值再由 `switch_dispatch` 的 store 写入 loop-switch 操作数槽。无 reader
-  站点仍保留合法 `.stack`/`.frame` 槽但不装 load（ABI 要求）。
+  `.stack` 报 `def_reader`）。caller-result 委托站点不进这里（无槽无 load）；loop-switch dispatch
+  是普通 reader，load 成值后直接作为 `z_br(head, value)` 的分支实参送回 head 块参数 phi，没有
+  loop-switch 操作数槽。无 reader 站点仍保留合法 `.stack`/`.frame` 槽但不装 load（ABI 要求）。
 - `block_param`（`AirWriter.appendZLabel(T)` 定义的块参数值，经 `SpillAnalysis`/`SpillRecord.block_param_defs`）：
   块参数的定义点是物化的 `z_label(T)`，读者直接引用 label 指令 index；需要槽时由 `BodyPrologue.emitSpills`
   在 label 处铺 store（`StoreByDef`），并按 `groupReaders(.{ .at = def })` 把读者分组到 label／preheader／
@@ -634,7 +634,8 @@ anchor。
   的 pin 要 load 落在分支之后的 block 内，环 pin 要 load 的 block 是 preheader，兄弟臂 pin 要两条
   load 分处两个 block，环内续点 pin 要每条 load 落在包含其读者的最内层回边区间里；dispatch pin
   的调用结果（共享 stack alloca）被三个读者各自在自己的锚点读（`(3,3)` `def_reader`，环回边经过
-  `zcall` 暂停点故通用 proof 不合并），switch head 的 loop-switch 操作数槽是另一块存储；labeled-block
+  `zcall` 暂停点故通用 proof 不合并），dispatch load 作为回边实参进入 switch head 的块参数 phi
+  （phi incoming 在文本序上可出现在 load 之前，但消费发生在 load 所在前驱块的 branch）；labeled-block
   的正例要求 block reader 的 load 同时服务父 body，反例要求两条 load 分处两个 block（`split_body`），
   parent-arm／parent-loop 要求祖先 reader 的 load 服务子 body 的 reader；`branch` 形状
   （`two-loops-skippable`）要求 load 不在 preheader 上、站在 `br i1` 所在 block、读者分处它打开的两个

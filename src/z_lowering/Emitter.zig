@@ -663,16 +663,14 @@ const SwitchPlan = struct {
 /// per-case jump pads are gone, so a cold prong's marker stands at its body label.
 ///
 /// A `loop_switch_br` cannot read its operand once where the switch stands: a
-/// `continue :label <operand>` re-enters the same dispatch. The head stores the initial operand
-/// into the entry-zone slot the plan gave the switch and opens the label every
-/// `switch_dispatch` jumps back to; the switch reads a fresh load of that slot, so a
-/// re-dispatch only has to store the next operand and branch back. The switch carries the
-/// source's per-case hints and its else hint like any other master switch.
+/// `continue :label <operand>` re-enters the same dispatch. Its head is a `z_label(T)` block
+/// parameter opened where the switch stands: the initial edge branches into it with the switch
+/// operand, every `switch_dispatch` branches back with the next operand, and the block parameter
+/// value is the `z_switch_br` operand. A zero-width operand has nothing to carry or compare, so it
+/// keeps a void head label and the case list folds (see the fold before the head).
 ///
-/// An operand with no runtime bits has nothing to compare, so a type with one possible value
-/// folds the whole case list into one branch (see the fold before the head). A failure names a
-/// case body or the else body that is missing, or a zero-width operand with no value for its
-/// items to have been coerced to.
+/// A failure names a case body or the else body that is missing, or a zero-width operand with no
+/// value for its items to have been coerced to.
 fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
     var switch_plan = try self.collectSwitchPlan(inst);
     defer switch_plan.deinit(self.gpa);
@@ -710,21 +708,16 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         const head_label = self.next_label;
         self.next_label += 1;
         try self.loop_switch_head.put(self.gpa, inst, head_label);
-        if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
-            const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
-            try self.emitted_body.append(self.gpa, head);
-            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
-            try self.emitLabel(head_label);
-            const loaded = try self.writer.appendLoad(
-                Air.internedToRef(operand_ty.toIntern()),
-                slot_ptr.toRef(),
-            );
-            try self.emitted_body.append(self.gpa, loaded);
-            switch_operand = loaded.toRef();
+        if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
+            // The head is a block parameter of the switch operand's exact type. The initial edge
+            // carries the source operand; switch_dispatch carries each next operand on its back
+            // edge, and the label's value ref replaces the source operand below.
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, switch_operand));
+            switch_operand = try self.emitBlockParamLabel(head_label, Air.internedToRef(operand_ty.toIntern()));
         } else {
-            // A zero-width operand took no slot, so the head holds no store and no load; the
-            // fold above decides the case its branch goes to. The initial entry still needs an
-            // explicit edge into the head label.
+            // A zero-width operand has no block parameter and no dispatch value; the fold above
+            // decides the case its branch goes to. The initial entry still needs an explicit edge
+            // into the void head label.
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
             try self.emitLabel(head_label);
         }
@@ -1274,10 +1267,10 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value));
 }
 
-/// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
-/// the head that reads it. The loop switch owns its entry-zone operand slot independently of the
-/// call-result policy, so even a call result that feeds the next operand is loaded first and its
-/// value stored here like any other operand.
+/// Re-dispatch a loop switch: carry this case's operand on the back edge to the head block
+/// parameter. A non-zero-width head's `z_label(T)` declares the exact operand type, so the branch
+/// argument is the source operand directly (the reader rewrite has already replaced a call result
+/// with its load). A zero-width head has no block parameter and takes `.void_value`.
 ///
 /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
 /// instruction is a terminator, so what follows this case is dead.
@@ -1285,21 +1278,18 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
     const br = InstView.dataAs(self.sema, inst, .br);
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-dispatch-head"));
-    if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
+    const operand_ty = AirView.of(self.sema).typeOf(br.operand, &self.pt.zcu.intern_pool);
+    if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;
-            // reject it instead of storing a result ref the backend cannot lower as a value.
+            // reject it instead of carrying a result ref the backend cannot lower as a value.
             if (self.tables.call_site_of.contains(operand_inst)) {
                 return self.failure_sink.fail(.decodeAir("body-walk-dispatch-operand"));
             }
         }
-        try self.emitted_body.appendSlice(self.gpa, &.{
-            try self.writer.appendStore(slot_ptr.toRef(), br.operand),
-            try self.writer.appendZBr(head_label, .void_value),
-        });
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, br.operand));
     } else {
-        // A zero-width switch took no slot, so the re-dispatch carries nothing: the head it
-        // returns to holds no comparison, and the branch is the whole instruction.
+        // A zero-width switch head has no block parameter, so the re-dispatch carries no value.
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
     }
 }

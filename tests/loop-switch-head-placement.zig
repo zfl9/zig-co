@@ -1,9 +1,9 @@
-// A loop-switch operand only has to survive the back edge inside one drive: the head stores the
-// initial operand and every `switch_dispatch` stores the next one before jumping back, so the slot
-// never has to outlive a suspension. The lowering puts it in an entry-zone alloca; this case
-// suspends inside a case body and re-dispatches after the resume, so a slot that read a stale
-// previous-drive address would land in the wrong case. `loop-switch-placement` reports the operand
-// under `stack`; the placement-reach gate reads that line.
+// A loop-switch dispatch key is the block parameter of its head `z_label(T)`: the initial edge and
+// every `switch_dispatch` back edge provide the operand as a branch argument, so no storage slot
+// exists. This case suspends inside a case body and re-dispatches after the resume; the head's
+// block parameter must carry the next operand back to the switch rather than a stale drive-local
+// slot. `loop-switch-placement` reports the non-zero-width operand under `direct` with frame=0;
+// the placement-reach gate reads that line.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
