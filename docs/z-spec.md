@@ -311,8 +311,7 @@ label 的稠密 `switch`。
 绕回定义的路径不算跨挂起。
 
 第 ② 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
-optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、块结果（`br` 的操作数交给块，块的
-结果就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
+optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、源 `.block` 的结果 ref（`br` 的操作数交给块，该结果 ref 就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
 （`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ① 条。
 派生指令本身若与 alloc 之间隔着挂起，也是一次跨 segment 的地址观察，按第 ① 条进帧（零宽地址的稳定性即此形状）。
 **地址值的观察**同理：比较（严格与 `_optimized` 两种拼写、标量与向量两种形状）、指针谓词的值形式

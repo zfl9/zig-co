@@ -372,7 +372,7 @@ while (round < 4) : (round += 1) {
 与 `address_escape` 都可达：
 
 * `tests/alloc-loop-exit-not-carried.zig`：循环在挂起后退出，环不携带任何访问；
-* `tests/alloc-br-block-result.zig`：块结果把地址交给后续消费者；
+* `tests/alloc-br-block-result.zig`：源 `.block` 的结果值把地址交给后续消费者；
 * `tests/alloc-derived-address-same-segment.zig`：下标、字段、切片、`@ptrCast`、
   直接 `@intFromPtr` 往返都在同一 segment 访问，`stack`；
 * `tests/alloc-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后，`frame`

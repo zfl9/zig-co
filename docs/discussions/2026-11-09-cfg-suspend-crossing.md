@@ -320,7 +320,7 @@ escape 面。
 
 ## 6. B 类：把 `br` 投递建成派生，而不是逃逸
 
-`br` 的 operand 是块结果，后续 use 引用的是 `block` 指令本身，而 `UsersIndex` 里没有
+`br` 的 operand 是源 `.block` 的结果 ref，后续 use 引用的是 `block` 指令本身，而 `UsersIndex` 里没有
 `br → block_inst` 这条边（`brNamesValueContainer` 这个 helper 的注释正是为了绕这个缺口而写：
 「the use walk does not report it」）。所以「地址经过 `br`」今天被记成逃逸，其实是一条
 **carrier 派生**：
@@ -446,7 +446,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
      `buildUsersIndex` 只收录 `pos_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
      替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
 10. ✓ 门与钉子：`check-alloc-placement-reach.py` 加 `alloc-br-block-result`，精确计数
-    `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（块结果不再算
+    `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（源 `.block` 的结果值不再算
     发布）。钉子 `tests/alloc-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
     读全在挂起之前 ⇒ 留栈（值断言 23）、读写在挂起之前而回边把它带到挂起之后 ⇒ 进帧且报
     `live-across-suspend: func=... kind=alloc`（值断言 2）。
@@ -480,7 +480,7 @@ Sema 期索引。后一类不是追加物，但改写后的新操作数同样落
 
 **这一块在语料里是空的，测量记录在此**（因为“守卫还在”和“守卫在起作用”不是一回事）：加一行
 临时日志数出 663 例里 `assertMatches` 共审计 **15 个**发生过展开的 body，其中被展开新增的
-指令读到的 off-frame 值 **0 个**；三个专门形状（`@spawn` 实参为块结果 / 为 `zcall` 结果 / 分配器
+指令读到的 off-frame 值 **0 个**；三个专门形状（`@spawn` 实参为源 `.block` 的结果值 / 为 `zcall` 结果 / 分配器
 为 `zcall` 结果）也都是 0。原因是展开新增的指令只读两类东西：常量（`pc=0`、`cancel=false`、尺寸、
 entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 侧已被装进实参 tuple、展开读的是
 `struct_field_val(tuple, i)` 这个**展开前**的寄存器值，分配器更是被 Sema 自己的分配调用（也是
@@ -580,7 +580,7 @@ frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 
 同一语料前后对比用 stash 实验做（两次都是 663 例，只差 `.br` 那条派生），所以差值是逐例可查的：
 
-| 量 | 块结果算逃逸 | 块结果是派生 |
+| 量 | 源 `.block` 的结果值算逃逸 | 源 `.block` 的结果值算派生 |
 |---|---|---|
 | 帧组和 | 12,430 B | **12,426 B**（−4） |
 | 逐例差异 | — | 只有 `alloc-br-block-result`：36 → 32 B |

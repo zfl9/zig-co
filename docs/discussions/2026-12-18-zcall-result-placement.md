@@ -126,8 +126,9 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **不保留 direct store/value_container/switch_dispatch**：没有为 store 目的地保留
   `compileDeliveryPlace`/replay 机制；其复杂度与目标准入分支大于少数大聚合拷贝消除的收益，
   并且 store 直接写目的地会在取消路径上违反“源目的地在 guard 之后写”的语义。
-- **不做**：块参数与 block-arg `z_label(T)`/`z_br(value)`、Emitter 隐式 fallthrough 契约化、
-  `Task.state` ABI 布局变化、root `state.done`/`.resuming` 共享载荷隔离。
+- **不做**：块参数与 block-param `z_label(T)`/`z_br(分支实参)`、Emitter 隐式 fallthrough 契约化、
+  `Task.state` ABI 布局变化、root `state.done`/`.resuming` 共享载荷隔离。设计与取舍见
+  `docs/discussions/2026-12-18-block-params.md`。
 
 ## 3. 验证与读数
 

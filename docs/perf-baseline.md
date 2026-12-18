@@ -160,7 +160,7 @@ ReleaseSmall 与 `-OReleaseFast -fstrip` 各 804/808，三条真红已经进入 
 | `0f69431b` 形参 load 按 reader 分档 | 7272 | 46.6 | 13586 | 4215 | 帧布局 Δ0；墙钟配对中位 0 ps，收益只是静态 load 频率 |
 | `9ea7b1d7` 局部地址闭包 | 12399／1128 帧 | — | 未复跑 | 未复跑 | `alloc-placement 494／94／400`，`address_escape` 42 行／36 例 |
 | `0f32ceac` 跨挂起判据＝发射序 CFG 的 segment | 12384（−127 B） | 10.8 | 未复跑 | 未复跑 | 五处站点共用一份答案；旧 `different_segment`／`loop_carried` 退役 |
-| `38e917d2` 块结果是派生而非地址发布 | 12426（−4 B） | 10.8 | 未复跑 | 未复跑 | 只动 `alloc-br-block-result` 一例 36→32 B |
+| `38e917d2` 源 `.block` 的结果值是派生而非地址发布 | 12426（−4 B） | 10.8 | 未复跑 | 未复跑 | 只动 `alloc-br-block-result` 一例 36→32 B |
 | `6628696b` spawn 展开审计改读跨挂起 | 12426（Δ0） | 10.8 | 未复跑 | 未复跑 | 该审计只决定是否 abort；15 个展开 body 读到的 off-frame 值为 0 |
 | `decce64a` 直投 store 接受常量地址 | 13030（Δ0） | 10.9 | 未复跑 | 未复跑 | 恰好一例 stack→direct；全局钉 direct、threadlocal 钉 stack |
 | 帧组收成 `locals`＋`register-value-placement` | 13030（Δ0） | 10.9 | 未复跑 | 未复跑 | 记账口径统一；`locals` 4898＝3509＋1389，帧逐例 Δ0 |
