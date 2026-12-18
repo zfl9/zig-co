@@ -45,8 +45,9 @@ const log = FailureChannel.log;
 ///    later slot index is derived from this prefix, so nothing may precede it; `stack` and `none`
 ///    parameters own no `frame.params` slot.
 /// 2. `placeLoopSwitchOperands`: an entry-zone alloca per non-zero-width loop-switch operand.
-/// 3. `placeZcallStackParams`: the two entry-zone zcall passing slots (shared `StackParams`
-///    storage and the `params` pointer slot) when any site has a non-empty stack tuple.
+/// 3. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
+///    per-site merge label, so no pointer slot is allocated.
 /// 4. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
 /// 5. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
 ///    or escape; this is a `frame.locals` slot with source `ret_slot`.
@@ -118,13 +119,13 @@ ret_slot: ?u32 = null,
 /// inside `PlanTables.RetLocation` so the layout decision stays immutable.
 ret_slot_ptr: ?Air.Inst.Index = null,
 
-/// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
+/// The per-drive zcall argument-passing storage, present only when at least one `zcall` site has
 /// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
-/// and strictest site tuple, and one `?*const anyopaque` pointer slot the sites store into. Both
-/// live in the entry zone and are reissued by every drive.
+/// and strictest site tuple. It lives in the entry zone and is reissued by every drive. The
+/// `?*const anyopaque` argument the call receives is the block parameter of the site's merge
+/// `z_label(T)`, so no pointer slot is allocated.
 pub const ZcallStackParams = struct {
     storage_alloc: Air.Inst.Index,
-    params_slot_alloc: Air.Inst.Index,
 };
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
@@ -210,10 +211,11 @@ const LayoutBuild = struct {
         };
     }
 
-    /// Reserve the shared `StackParams` storage and `params` pointer slot when any `zcall` site has
-    /// a non-empty stack tuple. The storage's size and alignment are independent maxima over the
-    /// site tuples: the largest tuple need not carry the strictest alignment. Both allocas are
-    /// entry-zone material and are reissued on every drive.
+    /// Reserve the shared `StackParams` storage when any `zcall` site has a non-empty stack tuple.
+    /// The storage's size and alignment are independent maxima over the site tuples: the largest
+    /// tuple need not carry the strictest alignment. The alloca is entry-zone material and is
+    /// reissued on every drive. The per-site `params` argument is the merge label's block parameter,
+    /// not a memory slot.
     fn placeZcallStackParams(self: *LayoutBuild) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
@@ -237,14 +239,8 @@ const LayoutBuild = struct {
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);
-        const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
-        const opt_const_anyopaque_ty = try pt.optionalType(const_anyopaque_ptr_ty.toIntern());
-        const params_slot_ptr_ty = try TypeFacts.naturalPtrType(pt, opt_const_anyopaque_ty);
-        const params_slot_alloc = try self.writer.appendAlloc(params_slot_ptr_ty);
-        try self.emitted_body.append(gpa, params_slot_alloc);
         self.layout.zcall_stack_params = .{
             .storage_alloc = storage_alloc,
-            .params_slot_alloc = params_slot_alloc,
         };
     }
 

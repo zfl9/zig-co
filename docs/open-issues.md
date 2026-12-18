@@ -8,8 +8,8 @@
 ## 1. 当前 open 条目
 
 > **落地顺序：** 块参数（显式 fallthrough 契约、步骤 2 的 AIR schema/LLVM 后端支持、步骤 3 的
-> `BlockParams` 物化与 `value_container` 退役均已落地；余下：stack params merge_label、
-> loop-switch head 两个独立消费者）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
+> `BlockParams` 物化、`value_container` 退役与 stack params merge_label 均已落地；余下：
+> loop-switch head 一个独立消费者）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 > 已落地的 call-result 收敛（仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据）、
 > callee `ret_ptr` 条件性 `ret_slot` 槽与终态复制（共享 `PointerFlow` 指针派生闭包）、
 > 跨挂起 TLS 冻结值语义与 `remat_defs` 删除见 `docs/discussions/2026-12-18-zcall-result-placement.md`
@@ -152,9 +152,7 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
    不存在结果类型有运行期位的 `.block` 零入边的合法形状；校验器保留无入边拒绝作为防御。完整校验在
    AIR/发射体校验层完成（见 `docs/discussions/2026-12-18-block-params.md` §6）。
 
-**独立消费者：** stack params merge（见 `stack params merge_label 改为块参数（块参数首个消费者）`）与
-loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）`）分列；本节覆盖基础块参数与
-`value_container` 退役。
+**独立消费者：** stack params merge（已落地，见讨论档 §14）与 loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）`）分列；本节覆盖基础块参数与 `value_container` 退役。
 
 **验证与 codegen 分工：**
 
@@ -249,27 +247,6 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
 - 全量 `run-tests`/`run-reject`/`run-unit`/`gates` 绿；`placement-reach`/`call-result-load` 与
   新增 spill/phi 门同步，`value-container-*` 门退役；所有新增/变化的 pin 与 `docs/` 活文档同批
   更新，最后在本文件移除该条目。
-
-### stack params merge_label 改为块参数（块参数首个消费者）
-
-**优先级：中（基础块参数落地后独立提交）。**
-
-**落地后可直接消除的现有“手写 phi”：** `Emitter.emitChildCall` 的非空 stack params 分支当前用
-entry-zone `params_slot_alloc` 模拟 merge：setup 把 `tuple_opt` 写入该指针槽后 `z_br merge_label`，
-resume 路径向同一槽写 `null` 后落入 `merge_label`，merge 处以 `load` 得到 `params_arg` 再发 call。
-块参数（block param）落地后，这个槽就是纯粹的假 phi：
-
-- setup 路径改为 `z_br(merge_label, tuple_opt)`；
-- resume 路径改为 `z_br(merge_label, null_opt_const_anyopaque_ref)`；
-- `merge_label` 变成带 `?*const anyopaque` 块参数的 `z_label(T)`，其块参数值直接作为 call 的 `params_arg`；
-- 删除 `params_slot_alloc` 及其 alloca（`SlotLayout.ZcallStackParams`／`placeZcallStackParams`）、
-  两条 store 与 merge 处的 load；
-- 共享 `StackParams.storage_alloc` 仍保留（tuple 字节存储需要放在 entry zone 供 setup 写、跨 drive 重发）；
-  空 tuple 路径仍然直接传 typed null、不建 merge label，行为不变。
-
-这条现有代码路径是该机制的首个现成验收点：非空 stack params 的 zcall 在 LLVM IR 里不再有 params
-pointer slot 的 alloca/store/load，merge 的 `?*const anyopaque` 来源是 `z_label` 参数；同步
-`z-spec.md` §4／stack-param 讨论档与 `check-param-stack.py` 等相关门与语料。
 
 ### loop-switch head 参数化（块参数第二消费者）
 

@@ -1,5 +1,5 @@
 // A zfn whose zcall sites all pass empty parameter tuples. No shared StackParams storage and no
-// params pointer slot may be created: every call's fourth argument is the typed null constant.
+// merge block parameter may be created: every call's fourth argument is the typed null constant.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

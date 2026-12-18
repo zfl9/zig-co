@@ -138,9 +138,10 @@ slot_pos += 1
 并用同一个 `assertPrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 `frame` 参数 `store` 在 continuation label **之前**完成；有 `stack` 参数的站点把所有非空
 站点共享的 entry-zone tuple 存储（`SlotLayout.placeZcallStackParams`：max `abiSize` 与 max
-`abiAlignment` 分别取最大）与一个 `?*const anyopaque` 指针槽铺在 entry zone，setup 路径存
-tuple 指针、resume 续体路径存 null，两条边在 merge label 汇合后 load 一次指针槽并只发一条
-call（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）。没有非空 tuple 的站点直接传 typed null。
+`abiAlignment` 分别取最大）铺在 entry zone。setup 路径以 `z_br(merge, tuple_opt)`、resume 续体
+路径以 `z_br(merge, null)` 进入 merge `z_label(?*const anyopaque)`，块参数值直接作为唯一一条
+call 的第四参（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）；没有 `params`
+指针槽。没有非空 tuple 的站点直接传 typed null。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
 进入，label 之前 `setup_child_ptr` 的定义不支配它。但**参数不再 reload**：
@@ -152,7 +153,7 @@ child frame 指针重新 load。
 ### 4.2 callee：入口读槽与改指
 
 `SlotLayout.init` 先 `appendPcSlot` 建 `pc`，再对 `ZFnParamFact.PassingMode` 标为 `frame` 的 `.arg`
-逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZcallStackParams` 另建共享存储与指针槽。
+逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZcallStackParams` 另建共享输入存储。
 在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把
 “站点按 `slot_pos` ／ tuple 字段写”和“callee 按 `.arg` 序号读”绑在一起；破坏它只会表现为
@@ -237,7 +238,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | 项 | 代价 |
 |---|---|
 | 边界计算 | 编译期减法；0 条指令、0 分支、0 元数据 |
-| 站点 | 每个 `frame` 参数 1 条槽 `store`；每个非空 `stack` 站点写 tuple 字段（zcall 还写共享指针槽，spawn 建 per-site 栈 tuple）；单值参数 0 条 |
+| 站点 | 每个 `frame` 参数 1 条槽 `store`；每个非空 `stack` 站点写 tuple 字段（zcall 以 merge 块参数传 tuple 指针或 null，spawn 建 per-site 栈 tuple）；单值参数 0 条 |
 | callee 形参 load | `frame` 参数：无环 reader 在 reader 前各 1 条；有环 reader 单根容器 preheader 1 条，多根/cleanup 序言 1 条；无 reader 不发。`stack` 参数：首驱 reader 锚点派生一条（字段指针＋load），无 entry 回退 |
 | 帧 | 只有 `frame` 参数占 `frame.params` 槽；`stack` 参数走 `params` tuple，不进帧；`frame` 槽未使用也建 |
 | 跨挂起 | 两类形参都不 spill、不按 segment reload；`stack` 参数没有跨挂起 reader 是分类前提，resume 无需读 tuple |

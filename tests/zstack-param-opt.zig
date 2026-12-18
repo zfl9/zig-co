@@ -1,6 +1,6 @@
-// Optimized-IR shape for stack parameter passing: the shared params pointer slot is a non-escaping
-// local that mem2reg/SROA folds away, and a zcall site emits one call (one inline point) rather
-// than separate setup and resume calls. One callee stays non-inlined (`noinline`) so the real call
+// Optimized-IR shape for stack parameter passing: the non-empty merge is a block-parameter phi
+// choosing the tuple pointer on setup and null on resume, and a zcall site emits one call (one
+// inline point) rather than separate setup and resume calls. One callee stays non-inlined (`noinline`) so the real call
 // and its register/address arguments are visible; the other is left to LLVM inlining so the callee
 // body must appear exactly once.
 const std = @import("std");

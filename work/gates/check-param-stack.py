@@ -3,26 +3,25 @@
 
 The stack-passed tuple is a per-drive stack object reached through the hidden fourth `params`
 argument. Nothing in a program's result distinguishes a shared storage alloca from a per-site one,
-a single merged call from separate setup/resume calls, or a folded pointer slot from a spilled one;
+a single merged call from separate setup/resume calls, or a block-parameter phi from a memory slot;
 the module text is the evidence.
 
 Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack-param-opt`,
 `zstack-param-spawn-zfn`):
   * `caller` has two non-empty sites whose tuples differ in size and alignment: the shared storage
-    alloca is the maximum size (24) with the independent maximum alignment (16), and the params
-    pointer slot is one `alloca ptr`;
-  * each non-empty site stores its tuple pointer into the slot before the merge and `null` on the
-    resume path, then loads the slot once for its single call; the empty-tuple site passes the
-    typed `null` directly and touches neither the slot nor the shared storage;
+    alloca is the maximum size (24) with the independent maximum alignment (16); no `alloca ptr`
+    for a params pointer slot exists;
+  * each non-empty site's merge `z_label(?*const anyopaque)` lowers to a `phi ptr` choosing the
+    tuple pointer on setup and `null` on resume, and the single call takes that phi directly; the
+    empty-tuple site passes the typed `null` directly and touches neither the merge nor storage;
   * a function whose only sites are empty tuples has no `alloca ptr` and no byte-array storage
     alloca beyond the call-result `.stack` slots its own result sites own;
   * a zfn host spawning a stack-parameter callee inside a loop owns one per-site tuple alloca,
     writes its fields, and passes it as the fourth argument of the first drive.
 
 Optimized pins (`zstack-param-opt` under `-OReleaseFast` and `-OReleaseSmall`):
-  * the pointer slot alloca is gone and its value is a `phi ptr` choosing the tuple address on the
-    first-drive path and `null` on the resume path;
-  * the non-inlined callee keeps one call site and receives that register value;
+  * no params pointer slot alloca exists, and the non-inlined callee still receives the `phi ptr`
+    merge value directly with one call site;
   * the inlineable callee's body is present once (one `shl i32`), never duplicated into two inline
     copies by two call sites.
 
@@ -48,7 +47,7 @@ ALLOCA_PTR = re.compile(r"^\s*(" + VALUE + r")\s*=\s*alloca ptr\b", re.M)
 ALLOCA_BYTES = re.compile(r"^\s*" + VALUE + r"\s*=\s*alloca \[\d+ x i8\]", re.M)
 LOAD_PTR = re.compile(r"^\s*(" + VALUE + r")\s*=\s*load ptr, ptr (" + VALUE + r")\b", re.M)
 STORE_PTR = re.compile(r"^\s*store ptr ([^,\n]+), ptr (" + VALUE + r")\b", re.M)
-PHI_PTR = re.compile(r"^\s*" + VALUE + r"\s*=\s*phi ptr [^\n]*null", re.M)
+PHI_PTR_NULL = re.compile(r"^\s*(" + VALUE + r")\s*=\s*phi ptr [^\n]*\bnull\b", re.M)
 
 
 def function_body(ir: str, symbol: str) -> str:
@@ -103,30 +102,19 @@ def call_arguments(body: str, symbol: str) -> list[list[str]]:
 
 def check_non_empty_sites(body: str, case: str, callees: tuple[str, ...], empty: tuple[str, ...]) -> list[str]:
     faults: list[str] = []
-    slot_match = ALLOCA_PTR.search(body)
-    if slot_match is None:
-        return [f"{case}: no `alloca ptr` for the shared params pointer slot"]
-    slot = slot_match.group(1)
-    loads = [m.group(1) for m in LOAD_PTR.finditer(body) if m.group(2) == slot]
-    stores = [(m.group(1).strip(), m.group(1)) for m in STORE_PTR.finditer(body) if m.group(2) == slot]
-    null_stores = [m for m in STORE_PTR.finditer(body) if m.group(2) == slot and m.group(1).strip() == "null"]
-    value_stores = [m for m in STORE_PTR.finditer(body) if m.group(2) == slot and m.group(1).strip() != "null"]
-    if len(loads) != len(callees):
-        faults.append(f"{case}: {len(loads)} load(s) of params slot {slot}, expected {len(callees)}")
-    if len(null_stores) != len(callees):
-        faults.append(f"{case}: {len(null_stores)} null store(s) into params slot {slot}, expected {len(callees)}")
-    if len(value_stores) != len(callees):
-        faults.append(f"{case}: {len(value_stores)} tuple-pointer store(s) into params slot {slot}, expected {len(callees)}")
-    if len(stores) != 2 * len(callees):
-        faults.append(f"{case}: {len(stores)} total store(s) into params slot {slot}, expected {2 * len(callees)}")
+    if ALLOCA_PTR.search(body) is not None:
+        faults.append(f"{case}: a params pointer slot `alloca ptr` survived")
+    phis = {m.group(1): m.group(0) for m in PHI_PTR_NULL.finditer(body)}
+    if len(phis) != len(callees):
+        faults.append(f"{case}: {len(phis)} block-param phi ptr(s), expected {len(callees)}")
     for callee in callees:
         calls = call_arguments(body, f"{case}.{callee}")
         if len(calls) != 1:
             faults.append(f"{case}: found {len(calls)} calls to {callee}, expected one merged call")
             continue
         last = calls[0][-1]
-        if last not in loads:
-            faults.append(f"{case}: {callee} fourth argument {last} is not a load from the params slot")
+        if last not in phis:
+            faults.append(f"{case}: {callee} fourth argument {last} is not a block-param phi ptr")
     for callee in empty:
         calls = call_arguments(body, f"{case}.{callee}")
         if len(calls) != 1:
@@ -135,7 +123,6 @@ def check_non_empty_sites(body: str, case: str, callees: tuple[str, ...], empty:
         if calls[0][-1] != "null":
             faults.append(f"{case}: empty-tuple callee {callee} fourth argument is {calls[0][-1]}, expected null")
     return faults
-
 
 def worker_call_result_allocas(log: str) -> int:
     """Sum call-result stack allocas attributable to the call-site-bearing worker.
@@ -233,14 +220,15 @@ def opt_checks(pins, mode: str) -> list[str]:
         return [f"{mode}: missing optimized module {path}"]
     worker = function_body(path.read_text(errors="replace"), f"{OPT_CASE}.worker")
     if ALLOCA_PTR.search(worker) is not None:
-        faults.append(f"{mode}: the params pointer slot alloca survived optimization")
-    if PHI_PTR.search(worker) is None:
-        faults.append(f"{mode}: the params argument is not folded into a phi with null")
+        faults.append(f"{mode}: a params pointer slot alloca survived optimization")
+    phis = {m.group(1): m.group(0) for m in PHI_PTR_NULL.finditer(worker)}
+    if not phis:
+        faults.append(f"{mode}: the params argument is not a block-param phi with null")
     keep_calls = call_arguments(worker, f"{OPT_CASE}.keep_leaf")
     if len(keep_calls) != 1:
         faults.append(f"{mode}: {len(keep_calls)} calls to noinline keep_leaf in worker, expected 1")
-    elif keep_calls[0][-1] == "null":
-        faults.append(f"{mode}: keep_leaf receives null on the only call path")
+    elif keep_calls[0][-1] not in phis:
+        faults.append(f"{mode}: keep_leaf fourth argument {keep_calls[0][-1]} is not a block-param phi")
     inline_calls = call_arguments(worker, f"{OPT_CASE}.inline_leaf")
     if inline_calls:
         faults.append(f"{mode}: inline_leaf was not inlined ({len(inline_calls)} call(s))")

@@ -478,7 +478,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 4. **传递用户参数**（一次性，判据见 §3.1）：`frame` 参数 store 进 `frame.params` 槽；`stack` 参数
    打包进该 spawn 站点自持的栈上 `StackParams` tuple（普通栈 `.alloc`，不复用宿主的 zcall 槽），
    把 tuple 指针擦成 `?*const anyopaque` 作为第四实参；没有 `stack` 参数时第四实参是 typed null。
-   无 `stack` 参数时发布空 tuple 元数据，运行期不建存储槽或指针槽。
+   无 `stack` 参数时发布空 tuple 元数据，运行期不建存储槽或 merge 块参数。
 5. **立即 call root zfn 的 lowered zfn**（四参 `(task, root_frame, result, params)`，无 arg，不需要 .resuming）
 6. lowered zfn 返回：
    - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）
@@ -538,15 +538,17 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 2. **传递用户参数**（首入一次性；见 §3.1；参数不可变——args 表达式求值一次；z_task 侧为每次重传
    （调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）：`frame` 参数 store 进
    `children.c{k}.params` 槽；`stack` 参数打包进 caller entry-zone 的共享 `StackParams` 存储槽
-   （所有 zcall 站点非空 tuple 的 `abiSize` 与 `abiAlignment` **分别取最大**；站点数不改变槽数），
-   把指针存进一个共享的 `params` 指针槽。没有 `stack` 参数的站点不碰这两个槽，第四实参直接是
-   typed null；整个 zfn 没有非空 `stack` 站点时两个入口区槽都不存在。
+   （所有 zcall 站点非空 tuple 的 `abiSize` 与 `abiAlignment` **分别取最大**；站点数不改变槽数）。
+   setup 路径把 tuple 指针作为 merge `z_label(?*const anyopaque)` 的分支实参，resume 续体路径带
+   typed null；merge label 的块参数值直接作为 call 的第四实参。没有 `stack` 参数的站点不碰共享
+   存储、不建 merge label，第四实参直接是 typed null；整个 zfn 没有非空 `stack` 站点时该入口区
+   存储也不存在。
 3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒四参
    `(task, frame, result, params)`；user args 只经 `frame.params` 与 `params` tuple 传递，单值参数除外
    （见 §3.1）；传 result_ptr = caller-result 委托的隐藏结果位置或 caller-side 结果槽，见下条）。每个站点只发**一条** `.call`：setup 路径把
-   tuple 指针写进共享指针槽后跳到 merge label；resume 续体路径把 `null` 写进同一槽后落入 merge label，
-   merge 处 load 一次指针槽并只发一次 call 与一次 DriveStatus 比较。因此 resume 的第四个实参恒为
-   `null`（`stack` 参数的读者全部在首驱第一个挂起点之前，tuple 无需跨挂起存活）：
+   tuple 指针作为分支实参跳到 merge label；resume 续体路径带 `null` 分支实参到达同一 merge label，
+   merge 的块参数直接交给 call，只发一次 call 与一次 DriveStatus 比较。因此 resume 的第四个实参
+   恒为 `null`（`stack` 参数的读者全部在首驱第一个挂起点之前，tuple 无需跨挂起存活）：
    - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，

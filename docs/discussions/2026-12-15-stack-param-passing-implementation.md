@@ -50,22 +50,25 @@
 
 ### 2.3 `zcall` 的共享存储与单 `.call` 形状
 
-- `SlotLayout.placeZcallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储
-  和一个 `?*const anyopaque` 指针槽，且只在存在至少一个非空 zcall tuple 站点时创建。
+- `SlotLayout.placeZcallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
+  且只在存在至少一个非空 zcall tuple 站点时创建；`params` 实参不再是内存槽，不另建 alloca。
 - 存储的 `abiSize` 取所有站点 tuple 最大值，`abiAlignment` **独立**取所有站点 tuple 最大值；
   最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点。指针类型显式携带该最大
   align，避免把低对齐 tuple 的指针当成高对齐。
-- 每个站点 setup 路径写 tuple 字段并把 tuple 指针 store 进共享指针槽；resume 续体路径先 store
-  null，再与 setup 在 merge label 汇合；merge 处 load 一次指针槽，只发一条 `.call` 与一次
-  `DriveStatus` 比较。这样每个站点只有一个内联点，也避免两条 call 各带一套状态检查。
-- 零字段 tuple 站点（没有 `stack` 参数或 slot 为空，`hasStackParams()` 为 false）直接传 typed null 常量，不碰共享存储与指针槽；
-  函数内全为空 tuple 时两个 entry-zone 槽都不建（`tests/zstack-param-only-empty.zig` 钉住）。
+- 每个站点 setup 路径写 tuple 字段并以 `z_br(merge, tuple_opt)` 跳到 merge label；resume 续体
+  路径以 `z_br(merge, null_opt_const_anyopaque_ref)` 汇入同一 merge `z_label(?*const anyopaque)`；
+  merge 的块参数值直接作为唯一一条 `.call` 的第四实参，只发一次 `DriveStatus` 比较。这样每个站点
+  只有一个内联点，也避免两条 call 各带一套状态检查。
+- 零字段 tuple 站点（没有 `stack` 参数或 slot 为空，`hasStackParams()` 为 false）直接传 typed null 常量，不碰共享存储也不建 merge label；
+  函数内全为空 tuple 时 entry-zone 存储也不建（`tests/zstack-param-only-empty.zig` 钉住）。
 - 否决的替代方案：
   - 每站点一个 alloca：站点数增长时栈用量线性增长；共享槽在同步 drive 内各站点生命期不重叠，
     一份足够。
   - setup 与 resume 各发一条 call：重复 `DriveStatus` 检查，并给 LLVM 两个内联点，容易把
     callee 体复制成两份；门 `check-param-stack` 的优化面检查钉住内联体只出现一次。
   - 把 tuple 放进任务帧：回到持久帧副本，失去本设计的主要收益。
+  - 用 entry-zone `?*const anyopaque` 指针槽模拟 phi：现已由 merge `z_label(T)` 块参数取代，
+    预优化 IR 直接是块首 `phi ptr`，无额外 store/load。
 
 ### 2.4 `@spawn` 的 per-site 栈 tuple
 
@@ -133,7 +136,7 @@
 
 - `tests/zstack-param-values.zig`：两个不同 size/align 的非空 zcall 站点、一个空 tuple 站点、
   root spawn tuple，以及跨挂起 `frame` 参数对照；运行断言各字段值正确。
-- `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR 门钉住无共享存储、无指针槽、传 null。
+- `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR 门钉住无共享存储、无 merge 块参数、传 null。
 - `tests/zstack-param-opt.zig`：noinline 与 inline 叶子形状，优化面 IR 门钉住槽折叠、单 call、
   内联体只出现一次。
 - `tests/zstack-param-spawn-zfn.zig`：zfn 宿主在循环内 `@spawn` 一个带 stack 参数的 callee，

@@ -407,8 +407,9 @@ anchor。
   保证所有首驱读取路径都有位置记录。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
   字段指针和 load 不得落在 `Entry`（序言）里，resume 路径 `params` 为 null，不执行字段偏移。
   `CallSite.appendUserParamStores`（`.stack`）／`TaskSpawn.emitSpawnParams` 在 caller 侧写 tuple 字段；
-  `SlotLayout` 在 entry zone 为 zcall 建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
-  各自取最大）与共享 `params` 指针槽，`Emitter.emitChildCall` 在 setup/resume 汇合后只发一条 call；
+  `SlotLayout` 在 entry zone 为 zcall 只建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
+  各自取最大）；`Emitter.emitChildCall` 的 setup 与 resume 边分别把 tuple 指针与 typed null 作为
+  分支实参送入 merge `z_label(?*const anyopaque)`，merge 的块参数值直接作为 call 第四参，只发一条 call；
   `@spawn` 每个站点自持普通栈 `.alloc`，登记在 `SlotLayout.spawn_stack_allocs`（源 alloc 的
   `alloc_stack` 仍只归 `SlotLayout.promoteLocals` 与 `assertAllocPlacements` 管），flat emitter 在 body 位置
   铺下它，`FrameSignature` 的展开后证明只放行这些已登记的 `.alloc` 并检查其使用不跨挂起段；

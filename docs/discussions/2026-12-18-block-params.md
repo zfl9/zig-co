@@ -898,3 +898,51 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 逐项日志：build `work/log/build-1219-032538.log`；tests `run-tests-1219-033356`；reject `run-reject-1219-033435`；
 unit `run-unit-1219-033456`；gates `run-gates-1219-033540`；ReleaseFast `run-tests-1219-033717`；
 ReleaseSmall `run-tests-1219-033731`。
+
+## 14. 独立消费者一落地：stack params merge_label 改为块参数（2026-12-19）
+
+> 状态：按 §10 把 `zcall` 非空 stack params 的 merge 指针槽改为 merge `z_label(?*const
+> anyopaque)` 块参数；共享 `StackParams` 存储保留，空 tuple 路径不变。以下记录实施取舍与验证读数。
+
+### 14.1 已落地形状
+
+- `SlotLayout.ZcallStackParams` 只保留 `storage_alloc`；`placeZcallStackParams` 不再分配
+  `params_slot_alloc`，只在存在至少一个非空 stack tuple 站点时分配共享字节数组存储（size 与
+  alignment 独立取最大值）。
+- `Emitter` 新增 `emitBlockParamLabel(id, ty)`：验证前一条为 terminator 后追加 `z_label(ty)` 并返回其
+  指令 index 的 value ref。`emitChildCall` 的非空 stack tuple 站点：
+  - setup 写 tuple 字段后以 `z_br(merge, tuple_opt)` 结束，分支实参是 `?*const anyopaque` 的
+    optional 包装值；
+  - resume 续体路径以 `z_br(merge, null_opt_const_anyopaque_ref)` 汇入同一 merge；
+  - merge 处 `emitBlockParamLabel(merge, opt_const_anyopaque_ty_ref)` 直接给出 call 的第四实参，
+    只发唯一一条 `.call`；
+  - 空 tuple 站点不建 merge label，第四实参保持 typed null；原 null store/load 与指针槽 alloca 全部删除。
+- merge label 在 `z_call` 站点的 origin run 内发射，不在 `BlockParams` 预物化表中（不跨挂起、不在
+  AIR 分析输入里）；LLVM 后端预扫建立 `z_label_info`，在 merge 块首直接生成 `phi ptr`，setup 与
+  resume 分支分别登记 tuple 指针与 null 两条 incoming，无需 `SpillAnalysis`/`SlotLayout` 槽账目。
+- `work/gates/check-param-stack.py` 更新：预优化与优化 IR 均断言没有 `alloca ptr`、非空站点第四实参
+  是带 null incoming 的 `phi ptr`、每个站点单 call、共享 `[24 x i8] align 16` 存储仍在、空 tuple
+  仍传 typed null 且零存储；spawn 的 per-site tuple alloca 断言不变。相关测试注释同步。
+
+### 14.2 实施取舍与待过目点
+
+1. **synthetic merge block param 不进 `BlockParams` 表**：它只在发射期存在，不需要预物化或跨挂起
+   spill，因此不进入 `block-param-placement`/`block-param-load` 分母；由现有 `z_label(T)`/`z_br`
+   通用能力直接发射，验证归 `EmittedBody.checkFlatBranchArgs` 与 LLVM 预扫。确认接受它作为普通
+   合成块参数而不新增 placement 事件行。
+2. **共享 `StackParams` 存储仍保留**：所有非空 zcall 站点共用最大 size/align 的 entry-zone
+   storage alloca 写入 tuple 字段；块参数只承担 merge 指针选择，不消除 tuple 字段存储。因该存储
+   仍需跨 tuple 字段写读，保留原最大 size/align 独立取最大规则。
+3. **resume 路径仍写 typed null**：`z_br(merge, null_opt_const_anyopaque_ref)` 仍向 merge 传 null，
+   使 `phi ptr` 在 resume drive 取 null；与设计“resume 第四实参恒为 null”一致。调用点仍只发一条
+   `.call`，没有拆回两份 call。
+4. **优化面 `phi ptr` 保留**：`zstack-param-opt` 的 `keep_leaf` 在 `-OReleaseFast`/`-OReleaseSmall`
+   下仍保留 `phi ptr [ tuple, entry/resume ]`，`inline_leaf` 只内联一份；不再有指针槽可被 mem2reg
+   折叠，因此门改为直接钉 phi 与无 `alloca ptr`。
+
+### 14.3 验证读数（2026-12-19）
+
+指纹 `1138d696f41af86678ba52610fcddc55016463e5de3c8b31fb8e3f33e9733d78`：`./work/build.sh` BUILD OK；
+`./work/run-tests.sh zstack-param` **4/4 PASS**；`./work/gates.sh` **pass=65 red=0 skip=0**（全量门，
+含更新后的 `param-stack`）。本轮未重跑全量 `run-tests`/`run-reject`/`run-unit` 与 Release 定向；
+最终含 loop-switch 消费者的收口读数另记。

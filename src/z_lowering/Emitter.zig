@@ -231,6 +231,16 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id, .void_type));
 }
 
+/// Open a label that defines a block parameter value of type `ty`. The caller has already laid
+/// the explicit branch into the label; this returns the label instruction's value ref for the
+/// block's readers.
+fn emitBlockParamLabel(self: *Emitter, id: u32, ty: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Ref {
+    self.assertLabelCanEnter(id);
+    const label_inst = try self.writer.appendZLabel(id, ty);
+    try self.emitted_body.append(self.gpa, label_inst);
+    return label_inst.toRef();
+}
+
 /// Lay down a materialized join label. The label instruction itself is the definition of the
 /// block parameter value and is the node `EmissionOrder` recorded after the container's child
 /// body; its spill store, when the block parameter crosses a suspension, follows the definition
@@ -521,9 +531,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             FrameLayout.assertStackParamFieldsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
             const tuple_const_ptr = try self.writer.appendBitcast(self.base_refs.const_anyopaque_ptr_ty_ref, setup_tuple_ptr.toRef());
             const tuple_opt = try self.writer.appendWrapOptional(self.base_refs.opt_const_anyopaque_ty_ref, tuple_const_ptr.toRef());
-            const slot_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), tuple_opt.toRef());
-            const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}), .void_value);
-            try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, slot_store, setup_jump });
+            const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}), tuple_opt.toRef());
+            try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, setup_jump });
         } else {
             // Without a stack tuple the setup falls through to the continuation. Spell the edge
             // explicitly: the continuation label may only be entered by a terminated block.
@@ -532,19 +541,14 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     }
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
     // again on this side of the label instead of borrowing the setup's value. A non-empty stack
-    // tuple writes the shared pointer slot to null on this resume path and both paths meet at the
-    // merge label, where the slot is loaded once for the single call below.
+    // tuple carries null as the branch argument on this resume path; both paths meet at the merge
+    // label, whose block parameter is the `?*const anyopaque` argument of the single call below.
     try self.emitLabel(continuation_label);
     var params_arg: Air.Inst.Ref = self.base_refs.null_opt_const_anyopaque_ref;
-    if (zcall_stack) |stack_slots| {
-        const null_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), self.base_refs.null_opt_const_anyopaque_ref);
-        try self.emitted_body.append(self.gpa, null_store);
+    if (zcall_stack != null) {
         const merge = merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{});
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge, .void_value));
-        try self.emitLabel(merge);
-        const params_load = try self.writer.appendLoad(self.base_refs.opt_const_anyopaque_ty_ref, stack_slots.params_slot_alloc.toRef());
-        try self.emitted_body.append(self.gpa, params_load);
-        params_arg = params_load.toRef();
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge, self.base_refs.null_opt_const_anyopaque_ref));
+        params_arg = try self.emitBlockParamLabel(merge, self.base_refs.opt_const_anyopaque_ty_ref);
     }
     const child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());

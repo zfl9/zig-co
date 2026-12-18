@@ -34,12 +34,13 @@
    - `frame`：存在跨挂起读者的多值参数，仍写进 `frame.params` 槽，跨 resume 从帧读回。
 3. **`stack` 的 tuple 是 per-drive 栈存储**，不进帧：
    - `zcall`：zfn 的 entry zone 放一个共享 `StackParams` 存储槽（所有非空站点按 size 与 alignment
-     分别取最大值），以及一个 `params` 指针槽；每个站点 setup 写自己的 tuple 字段并写指针槽，
-     resume 续体写 `null`，merge 处只 load 一次、只发一条 `.call`。
+     分别取最大值）；每个站点 setup 写自己的 tuple 字段并以 `z_br(merge, tuple_opt)` 送入
+     merge `z_label(?*const anyopaque)`，resume 续体以 `z_br(merge, null)` 送入同一点，
+     merge 块参数直接作为唯一一条 `.call` 的第四实参。
    - `@spawn`：每个 spawn 站点自持一个普通栈 `.alloc` 装自己的 tuple；不跨站点复用，也不与宿主
      zfn 的 `zcall` 槽复用。
-   - 零字段 tuple（该 callee 没有 `stack` 参数，类型为 `.empty_tuple_type`）不建存储槽、不碰指针槽，
-     `params` 两条路径都直接传 `null` 常量。
+   - 零字段 tuple（该 callee 没有 `stack` 参数，类型为 `.empty_tuple_type`）不建存储槽、不建 merge
+     label，`params` 两条路径都直接传 `null` 常量。
 4. **resume／cancel 的 `params` 恒为 `null`**。`stack` 参数的读者全部在首驱的第一个挂起点之前，
    tuple 与字段指针都不需要跨挂起存活；callee 的 `stack` 字段 load 不走 entry load 回退，也不在
    resume 可达的序言里派生字段指针。
@@ -201,9 +202,9 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
   （复用 `findPrologueStoreTarget`／字段类型核对，错误信息指向 `stack tuple field`）。
   这条断言在 `@spawn` 与 `zcall` 两条 prologue 上各执行一次；空 tuple 不检查。
 
-### 5.2 `zcall`：共享 `StackParams` 存储、共享 `params` 指针槽、单条 `.call`
+### 5.2 `zcall`：共享 `StackParams` 存储、merge 块参数、单条 `.call`
 
-zfn 的 entry zone 最多增加两个 per-drive alloca，仅在**至少一个 `zcall` 站点的 callee 有非空
+zfn 的 entry zone 最多增加一个 per-drive alloca，仅在**至少一个 `zcall` 站点的 callee 有非空
 stack tuple** 时创建：
 
 1. **共享 `StackParams` 存储槽**：取所有站点非空 tuple 的 `abiSize` 最大值与 `abiAlignment`
@@ -211,8 +212,6 @@ stack tuple** 时创建：
    对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是搬到栈上）。分配一个字节数组型存储，
    其指针类型显式带上该最大对齐，避免只沿用最大 size tuple 的自然对齐；每个站点在 setup 处把
    地址 bitcast 成自己的 `*StackParams` 写字段。
-2. **`params` 指针槽**：一个可空指针宽度的入口区 alloca，存 `?*const anyopaque`。所有非空站点
-   共用它；空 tuple 站点不碰它。
 
 每个 `zcall` 站点的发射形状：
 
@@ -224,14 +223,13 @@ setup path:
     bitcast 共享存储地址到本站点 *StackParams
     写 stack 字段（appendUserParamStores 的 .stack 区段）
     bitcast tuple 指针到 *const anyopaque，wrap optional
-    store 到 params 指针槽
-    z_br merge_label
-  [空 tuple: 无 pointer slot 操作，不建 merge_label]
+    z_br(merge_label, tuple_opt)
+  [空 tuple: 直接 z_br continuation_label .void_value，不建 merge_label]
 continuation_label:                  // drive resume 的续点
   [非空 stack tuple:]
-    store null 到 params 指针槽
+    z_br(merge_label, null_opt_const_anyopaque_ref)
 merge_label:                         // 非空时；空 tuple 不需要
-  [非空 stack tuple: load params 指针槽一次]
+  z_label(?*const anyopaque)         // 定义 merge 块参数值
   [空 tuple: params_arg = null_opt_const_anyopaque_ref]
   child frame pointer/erased frame arg（label 后重新派生，供 resume 路径使用）
   result location / result optional arg
@@ -243,14 +241,13 @@ merge_label:                         // 非空时；空 tuple 不需要
 取舍与理由：
 
 - **不在 setup 与 resume 各发一条 call**：两条 call 会重复 DriveStatus 检查，并给 LLVM 两个内联点，
-  容易产生两份内联体；统一 merge 后只有一条 call、一次比较。`params` 指针槽在 Debug 下每个站点
-  多一次 store/load（setup 写值、resume 写 null、merge load 一次），在优化面由 mem2reg／SROA 折成
-  汇合点的 phi／select，不新增内存访问。
-- **setup 分支跳过 resume 的 null store**：resume 从 `continuation_label` 直接进入，不能在 setup
-  之后继续落入 null store；于是 setup 以 `z_br merge_label` 结束，resume 写 null 后落入
-  `merge_label`。空 tuple 没有这个分支，保持原来的直线 setup→continuation→call。
-- **空 tuple 省槽省分支**：`params` 直接是 typed null 常量，不建共享存储、不建指针槽、不写 null、
-  不 load；函数级若没有任何非空站点，两个入口区槽都不存在。
+  容易产生两份内联体；统一 merge 后只有一条 call、一次比较。merge 使用块参数 `z_label(T)` 后，
+  预优化 IR 直接是 merge 块首的 `phi ptr`，不再需要指针槽的 store/load 或 mem2reg 折叠。
+- **setup 与 resume 都显式带分支实参**：setup 以 `z_br(merge, tuple_opt)` 结束，resume 续体以
+  `z_br(merge, null)` 进入 merge；两条边的类型与 `?*const anyopaque` 精确相等。空 tuple 没有这个
+  分支，保持原来的直线 setup→continuation→call。
+- **空 tuple 省槽省分支**：`params` 直接是 typed null 常量，不建共享存储、不建 merge label、不写
+  null、不 load；函数级若没有任何非空站点，入口区存储也不存在。
 - **单个共享存储槽而不是每站点一个 alloca**：同一 zfn 的 zcall 站点不会并发执行；站点 A 的
   stack tuple 只活到 A 的 callee entry 段结束，然后站点 B 才会覆盖它。每个站点 setup 先写自己的
   字段再调用，离开 setup 后不再读该存储；递归调用进入新的调用帧，拥有自己的 alloca，不共享调用者
@@ -424,9 +421,10 @@ merge_label:                         // 非空时；空 tuple 不需要
 3. **启用 `stack` 传参路径**：
    - 帧版式只给 `frame` 参数 `appendParamSlot`；`appendUserParamStores` 按 `.frame`／`.stack`
      区段分别写帧槽与 tuple 字段、两条覆盖断言。
-   - `SlotLayout` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并建共享
-     `StackParams` 存储与 `params` 指针槽；`Emitter.emitChildCall` 落地 setup／resume null／merge
-     单 `.call`（空 tuple 走 null 捷径）；`TaskSpawn` 每站点建栈 tuple `.alloc`，`Expansion` 把
+   - `SlotLayout` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并只建共享
+     `StackParams` 存储；`Emitter.emitChildCall` 让 setup／resume 分别以分支实参进入 merge
+     `z_label(?*const anyopaque)`，块参数值直接作为唯一 `.call` 的第四参（空 tuple 走 null 捷径）；
+     `TaskSpawn` 每站点建栈 tuple `.alloc`，`Expansion` 把
      `.alloc` 登记给 `slot_layout.spawn_stack_allocs`，emitter 铺下这些 `.alloc`，`FrameSignature`
      白名单加 `.alloc`、把 `spawn_stack_allocs` 纳入 `outside_frame` 并限定同段用途。
    - `BodyPrologue` 的 stack 参数改走 `groupReaders`（无 entry fallback）与锚点前置片段派生字段
@@ -455,11 +453,11 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/ZFnAbi.zig` | `ParamInsts.params`；debug hidden 名与注释复核 |
 | `src/z_lowering/TaskAbi.zig` | `TaskAbi.Head.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
 | `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
-| `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；`spawn_stack_allocs` 集合 |
+| `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储（size/align 独立 max）；`spawn_stack_allocs` 集合 |
 | `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 以 `ParamSection` 写 frame 槽或 stack tuple 字段；缺表即 decode 拒绝 |
 | `src/z_lowering/TaskSpawn.zig` | 解码 callee `passing_modes`；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
-| `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume/merge 单 call/空 tuple 捷径；params 指针槽 load/store；铺下 `spawn_stack_allocs`；debug 记录保留臂 |
+| `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume 以分支实参进 merge `z_label(?*const anyopaque)`、单 call/空 tuple 捷径；铺下 `spawn_stack_allocs`；debug 记录保留臂 |
 | `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
 | `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
 | `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
@@ -481,7 +479,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   callee 在挂起前读 stack 参数、挂起后继续执行且不读 tuple；误传 stale 指针会静默错值，运行
   用例要覆盖。
 - 空 tuple：无 stack 参数的 callee 两条路径都传 null；函数内只有空 tuple 站点时不建共享存储／
-  指针槽；有非空站点时空站点仍传 null 常量。
+  merge 块参数；空站点仍传 null 常量。
 - 跨挂起读的 `frame` 参数：`@yield` 后读、循环回边里的 `zcall` 后读均仍走 `frame.params`，恢复后
   值正确；与 `stack` 的对照同一用例族。
 - `stack` 字段 load 放置：读者在 `if` 臂里只在臂内 load；循环内读者按 preheader 可行性放在
@@ -520,13 +518,13 @@ merge_label:                         // 非空时；空 tuple 不需要
   重新确认受四参签名与 argument 计数影响的识别逻辑；`work/instruments` 的隐藏参数计数同步。
 - `check-zfn-debug-info.py`／`check-zfn-debug-info-strip.py`／`probe-zfn-debug.sh`：按 §8 更新
   stack／frame 参数断言与探针期望。
-- 优化面 IR：在 `-ReleaseFast`（及里程碑 ReleaseSmall）用 `-femit-llvm-ir` 读优化后模块，钉住：
-  共享 `params` 指针槽是非逃逸 alloca，mem2reg／SROA 把 setup 值折成 `&union`／常量地址、resume
-  折成 `null`，模块里不再有该槽的 alloca 或对它的 load/store；Debug 预优化 IR 里该槽仍在。
-  配一个含内联与不内联 callee 的用例：不内联时只有一个 call site、实参是寄存器值；内联时 callee
-  body 只有一份（单 call 点），不出现两份内联体。同时记录 setup tuple 打包 store 与 callee 字段
-  load 在优化面是否被常量传播／SROA 消掉，作为内存轴收益读数；若指针槽未被提升，先查是否有
-  槽地址逃逸（bitcast 后传 helper、把槽地址传进 call 等），不修改验收口径。
+- 优化面 IR：在 `-ReleaseFast`（及里程碑 ReleaseSmall）用 `-femit-llvm-ir` 读预优化/优化后模块，钉住：
+  merge `z_label(?*const anyopaque)` 直接成为块首 `phi ptr`（setup 分支实参是共享存储／常量地址、
+  resume 分支实参是 `null`），没有 `params` 指针槽 alloca 或该槽的 load/store；共享 `StackParams`
+  存储仍只供 tuple 字段写读。配一个含内联与不内联 callee 的用例：不内联时只有一个 call site、
+  实参是 merge phi；内联时 callee body 只有一份（单 call 点），不出现两份内联体。同时记录 setup
+  tuple 打包 store 与 callee 字段 load 在优化面是否被常量传播／SROA 消掉，作为内存轴收益读数；
+  若出现多余的指针存储，先查是否误生成了第二个 merge 槽。
 
 ### 10.3 活文档同步
 
@@ -551,8 +549,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `params` 指针类型 | `?*const anyopaque`，callee 自己 bitcast 到 `?*const StackParams` | 与另外三参同为擦除指针风格，一个原型覆盖所有 zfn；`StackParams` tuple 非空时按 tuple 类型重述 `align` 与可空 `dereferenceable_or_null`，不把它当任务隐藏区间声明绝对 extent |
 | zcall tuple 存储 | 每 zfn 一个共享 entry-zone `StackParams` alloca，size 与 align 独立取最大；每站点自己写字段 | 否决“每站点一个 alloca”：增加栈用量且站点数增长；共享槽生命期不重叠由 no-crossing 与同步 drive 保证。只取最大 size 那个 tuple 的 alignment 会在“最大 size 与最大 align 来自不同站点”时低估对齐，因此两个最大值必须独立计算 |
 | spawn tuple 存储 | 每个 spawn 站点自持普通栈 `.alloc` | 否决复用宿主 zfn 的 zcall 槽：spawn 展开可发生在普通函数或任意 zfn 位置，不能依赖或干涉宿主栈布局；站点间也不共享 |
-| 首次驱动与 resume 的 call | 每站点一条 `.call`：setup 写 `params` 指针槽，resume 写 null 后汇合，merge load 一次 | 否决“setup 与 resume 各发一条 call”：重复 DriveStatus 检查与两个 LLVM 内联点；Debug 的槽 store/load 在优化面由 mem2reg 折成 phi／select |
-| 空 tuple | 零字段 tuple（`.empty_tuple_type`）不建存储槽、不建指针槽、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时两个入口区槽都不存在 |
+| 首次驱动与 resume 的 call | 每站点一条 `.call`：setup 与 resume 分别带分支实参汇入 merge `z_label(?*const anyopaque)`，块参数值直接作为 call 第四参 | 否决“setup 与 resume 各发一条 call”：重复 DriveStatus 检查与两个 LLVM 内联点；块参数预优化即 `phi ptr`，无指针槽 store/load |
+| 空 tuple | 零字段 tuple（`.empty_tuple_type`）不建存储槽、不建 merge label、不写 null，直接传 null 常量 | 省掉没有 stack 参数时的一切存储与分支；函数级也没有任何非空站点时入口区存储都不存在 |
 | callee 读 tuple 字段 | 复用 `SlotLoads.groupReaders` 的分组／preheader／分支合并，按 reader 位置 load，每组的字段指针在锚点派生 | 否决“序言一次性展开所有参数 load”：失去按 reader 分组共享与条件臂内放置；字段指针不能在序言派生，否则 resume 的 null 上会做字段偏移／load。preheader 被拒时保留 reader 锚点，不退回 entry load |
 | 参数读集判据 | `ParamFact.init` 复用 `SuspendCrossing`，`unknown` 计入 crossing | 否决“只看参数在源码里首次使用在不在挂起前”：回边与 cleanup 读都会漏；判据必须与值放置同源 |
 | 调试 home | `frame` 继续 `dbg_param_ptr` 指帧槽；`stack` 在每个非 absorbed 组字段 load 锚点发 `arg = 0` `dbg_var_val` 值记录，覆盖所有首驱读取路径，resume 后不可用；不新增 AIR tag | 否决“延用序言指针”：resume 后会解引用 null；实测 LLVM 会丢弃非入口块的 formal `dbg.value`，所以 stack 不走 formal；否决“为了调试把 stack 参数放回帧”：违反本设计收益；新增 tag 会扩散到全部后端与 tag 镜像门，当前收益不足。formal `arg_no` 按源码参数序计算，避免记录发射位置改变编号 |

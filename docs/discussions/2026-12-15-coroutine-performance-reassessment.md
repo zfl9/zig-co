@@ -179,7 +179,8 @@ frame。
 - **参数传递两档**：`ParamFact.init` 用 emitted reader 与 `.arg` 的 `crossesSuspend` 分类，
   `unknown` fail-closed 进 frame；989 个多值参数中 stack 349（35.3%）/frame 640（64.7%）。
   stack 参数的字段 load 与 frame 参数共用 `SlotLoads.groupReaders`，但无 entry 回退；每站点
-  共享一份 zcall `StackParams` 存储（size/align 独立取 max）和 `params` 指针槽，空 tuple 零存储。
+  共享一份 zcall `StackParams` 存储（size/align 独立取 max），merge 块参数 `z_label(?*const anyopaque)`
+  直接传 `params`，无指针槽，空 tuple 零存储。
   这解释了 `params` 组降到 2.3 B/帧仍占组和 19.5%。
 - **取消门卫**：`emitChildCall` 在非省列站点发 `load task.canceling`＋冷分支；纯尾站点通过
   `PlanTables.collectCallTails` 省掉该 load/branch。`emitCancelGuard` 的清理臂是普通 child body，
@@ -270,12 +271,12 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 - ReleaseFast 本轮链深 1/2/4/8/16 = 1.441/1.492/1.629/2.008/3.841 ns/resume，斜率约
   0.16–0.17 ns/层（与旧批约 0.13 ns/层同量级，受同批频率/热态影响）。
 
-### 4.3 `zstack-param-opt` 与 `params` 指针槽
+### 4.3 `zstack-param-opt` 与 merge 块参数
 
 - pre-opt：`keep_leaf` 与 `inline_leaf` 都经 stack tuple 传参；`worker` 共享 `[8 x i8]` tuple
-  存储与 `?*const anyopaque` 指针槽，单 call merge 结构。
+  存储，两个非空站点各以 merge `z_label(?*const anyopaque)` 的 `phi ptr`＋null 传递第四参，单 call 结构。
 - 优化后：`inline_leaf` 被 LLVM 内联，函数消失；`keep_leaf` 仍 noinline，call 仍只有一条；
-  共享指针槽按 `check-param-stack.py` 断言折成 `phi ptr`＋null，不再有槽的内存读/写。
+  merge 块参数直接保持为 `phi ptr`＋null，没有指针槽的内存读/写。
 - 残留：`worker` 仍保留 `alloca [8 x i8]`（供 `keep_leaf` 的实参 tuple），且为已被内联的
   `inline_leaf` 站点写入的 tuple 字段 store 仍留在 IR 中（因为共享存储的地址已经逃逸给 noinline
   `keep_leaf`，LLVM 不能证明后续 store 死亡）。这是“共享存储 vs 每站点 alloca”的已知取舍；
