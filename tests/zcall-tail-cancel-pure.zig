@@ -1,10 +1,11 @@
 // A `zcall` whose done path is a pure return skips its cancel guard: the callee has already written
 // the result, the caller runs no code after the call, and the drive tail still turns a set flag into
-// `.canceled`. The three admitted shapes are covered here: a scalar `ret`, a call whose result is
-// delivered straight to the caller's result location (the `ret` only closes the body), and a
-// zero-width `ret`. The `zcall-tail-cancel` gate reads this case's pre-optimization IR and asserts
-// the three tail sites have no `task.canceling` load; `root_pure` is the positive control, because
-// its continuation has more calls after the first site and therefore keeps the guard.
+// `.canceled`. Two shapes are admitted here: a caller-result delegated site whose continuation is a
+// direct `ret`/`ret_safe` naming the site (scalar or aggregate), and a zero-width site whose
+// continuation is that direct return or a terminal `ret_load`. The `zcall-tail-cancel` gate reads
+// this case's pre-optimization IR and asserts those tail sites have no `task.canceling` load;
+// `root_pure` is the positive control, because its continuation has more calls after the first site
+// and therefore keeps the guard.
 //
 // The two store-tail functions are negative controls: a store result is loaded from the caller-side
 // slot and copied by the source store in the caller tail, so the continuation contains caller

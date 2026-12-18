@@ -340,13 +340,6 @@ generation: u32 = 0,
 /// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
 zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: whether each lowered zfn writes its result pointer only after its last reachable
-/// suspension. A body whose composite-return `ret_ptr` field stores can run before a suspension
-/// publishes `false`; call sites then force a frame result slot and never delegate to a caller
-/// result location, because an entry-zone stack slot or a reissued caller location cannot keep
-/// early bytes across the next drive. Published when lowering succeeds, beside the frame and
-/// parameter facts; dropped with them on rollback. Guarded by comp.mutex.
-zfn_result_writes_terminal: std.AutoHashMapUnmanaged(InternPool.Index, bool) = .empty,
 /// z-dialect: the published parameter facts for each lowered zfn, keyed by function instance.
 /// A record stores how each declared runtime user parameter reaches the callee body. Published
 /// with `zfn_frame_types` in the same critical section, so a call site and the callee prologue
@@ -3002,7 +2995,6 @@ pub fn deinit(zcu: *Zcu) void {
 
         // Fork zfn side tables. Entries that own heap storage release it before their map.
         zcu.zfn_frame_types.deinit(gpa);
-        zcu.zfn_result_writes_terminal.deinit(gpa);
         for (zcu.zfn_param_facts.values()) |entry| entry.deinit(gpa);
         zcu.zfn_param_facts.deinit(gpa);
 

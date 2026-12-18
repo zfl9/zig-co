@@ -16,11 +16,6 @@ const Type = @import("../Type.zig");
 const SpillRecord = @This();
 
 defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Register values whose only cross-suspend chain is a pure TLS-place derivation
-/// (`runtime_nav_ptr` plus pointer projections). They are not parked in a frame slot; the prologue
-/// replays the chain at each crossing reader so the address belongs to the drive and thread that
-/// performs the operation.
-remat_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Register-value definitions with runtime bits, i.e. the ones that could ever need a slot: the
 /// denominator of the `register-value-placement` event. Not the slot count -- `slot_of.count()`
 /// is that, and a definition whose reads all stay in its own segment needs no slot at all.
@@ -36,7 +31,6 @@ slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
 pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
-    self.remat_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
     self.slot_of.deinit(gpa);
 }
@@ -48,7 +42,6 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
 /// default instead of retaining stale data.
 pub fn resetPreservingSlots(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
-    self.remat_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
     const kept_slots = self.slot_of;
     self.* = .{ .slot_of = kept_slots };

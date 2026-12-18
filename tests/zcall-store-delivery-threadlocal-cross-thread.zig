@@ -1,11 +1,10 @@
 // A `zcall` result whose destination is a `threadlocal var`, driven to completion from a second
-// thread: the store runs in the worker's drive, so the worker's instantiation is the one it must
-// write. Expect: worker 42, main 0.
+// thread: the destination address was derived before the suspension, so it is a frozen spill value
+// pointing at the main thread's instantiation. Expect: main 42, worker 0.
 //
 // This is the cross-thread reading of `tests/zcall-store-delivery-threadlocal-target.zig`. The
 // callee writes the caller-side result slot; the caller tail loads it and executes the source
-// store, and the TLS address is rematerialized at the crossing reader so it belongs to the drive
-// and thread that performs the store. The worker's instance must hold 42 and the main thread's 0.
+// store on the worker drive, but the saved TLS destination still names the main thread's `g`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -48,6 +47,6 @@ pub fn main() !void {
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});
     worker.join();
-    if (shared.worker_g != 42) return error.WorkerStoreLost;
-    if (g != 0) return error.MainInstanceWritten;
+    if (shared.worker_g != 0) return error.WorkerInstanceWritten;
+    if (g != 42) return error.MainInstanceStoreLost;
 }

@@ -32,7 +32,7 @@ test {
     _ = @import("z_lowering/InstWriter.zig");
     _ = @import("z_lowering/InstTable.zig");
     _ = @import("z_lowering/LoweredTry.zig");
-    _ = @import("z_lowering/AllocStorage.zig");
+    _ = @import("z_lowering/PointerFlow.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
     _ = @import("z_lowering/PlanSession.zig");
     _ = @import("z_lowering/PlanTables.zig");

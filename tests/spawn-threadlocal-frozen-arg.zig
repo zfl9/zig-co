@@ -7,10 +7,10 @@
 // task lives, whatever thread drives it afterwards. The store after the suspension runs on the
 // worker, and still writes the spawning thread's instantiation.
 //
-// Contrast `tests/zcall-store-delivery-threadlocal-cross-thread.zig`: there the destination is a
-// place, so the completing drive names the instantiation; here the argument is a value, so the
-// spawn point does. A per-drive re-evaluation of the argument would flip these two assertions, and
-// that semantics is refused in `docs/closed-issues.md`.
+// The zcall delivery cases freeze the same way: a saved TLS pointer is a spill value, not a
+// per-drive place (see `tests/zcall-store-delivery-threadlocal-cross-thread.zig`). A per-drive
+// re-evaluation of the argument would flip these assertions, and that semantics is refused in
+// `docs/closed-issues.md`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

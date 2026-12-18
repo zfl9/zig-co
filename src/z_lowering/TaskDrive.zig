@@ -76,7 +76,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
 }
 
 /// resume/cancel share drive decode results (all owned/value copies).
-const DriveInputs = struct {
+const DriveInput = struct {
     task_ref: Air.Inst.Ref,
     arg_ref: Air.Inst.Ref,
     state_union_ty: Type,
@@ -90,12 +90,12 @@ const DriveInputs = struct {
 /// keeps the location and hands it to the splice. A failure carries the refusing origin; the caller
 /// leaves the z instruction unexpanded and keeps the baseline.
 /// Convention: decode time read-only (appends may reallocate).
-fn decodeInputs(
+fn decodeDriveInput(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,
     sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!DriveInputs {
+) FailureChannel.Error!DriveInput {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const view = AirView.of(sema);
@@ -104,9 +104,9 @@ fn decodeInputs(
 
     // -- decode time (read-only, no appends) --
     // z instruction: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);
-    const task_ref = drive_inputs.lhs;
-    const arg_ref = drive_inputs.rhs;
+    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);
+    const task_ref = drive_input.lhs;
+    const arg_ref = drive_input.rhs;
     // The operand's own type carries the whole driver input set (Sema types it
     // `*@Task()`): the task type names the frame offset, the state union (tag + result
     // payload) and the reserved entry field that the spawn expansion filled with the
@@ -145,7 +145,7 @@ fn decodeInputs(
 
 /// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + drive call + yielded/done native if. Return the instruction list;
-/// the caller handles splice + z instruction. All inputs value-copied through DriveInputs (the
+/// the caller handles splice + z instruction. All inputs value-copied through DriveInput (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// A missing published DriveStatus type (theoretically unreachable, decode already verified) is the
 /// one refusal the sequence itself can record.
@@ -160,7 +160,7 @@ fn decodeInputs(
 fn emitSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
-    drive_inputs: *const DriveInputs,
+    drive_input: *const DriveInput,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!std.ArrayListUnmanaged(Air.Inst.Index) {
     // Read-only, and before a single instruction exists: a refusal leaves the AIR untouched, so the
@@ -170,17 +170,17 @@ fn emitSequence(
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
         // the flow type first, so a miss would mean the front end changed that order.
-        return sink.refuse(FailureChannel.decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_inputs.task_ref)}));
+        return sink.refuse(FailureChannel.decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_input.task_ref)}));
     const gpa = pt.zcu.gpa;
     var writer: AirWriter = .{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     // The list hands over to the caller on success; an allocation error before that transfer still
     // has to release it.
     errdefer sequence.deinit(gpa);
-    const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, drive_inputs);
-    try emitDriveResumeStore(&writer, pt, &sequence, drive_inputs, state_ptr_inst);
-    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, drive_inputs, state_ptr_inst);
-    const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_inputs, operands);
+    const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, drive_input);
+    try emitDriveResumeStore(&writer, pt, &sequence, drive_input, state_ptr_inst);
+    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, drive_input, state_ptr_inst);
+    const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_input, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
     const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, ZFnAbi.DriveStatusIndex.yielded);
@@ -191,12 +191,12 @@ fn emitSequence(
         .payload = 0,
     } } });
     try sequence.append(gpa, terminal_block_inst);
-    try TaskAbi.emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
+    try TaskAbi.emitTerminalSequence(sema, pt, &writer, drive_input.state_tag_ty, .{
         .outer_block_inst = terminal_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = state_ptr_inst,
-        .task_ref = drive_inputs.task_ref,
-        .ctx_ty = drive_inputs.ctx_ty,
+        .task_ref = drive_input.task_ref,
+        .ctx_ty = drive_input.ctx_ty,
         .checks_canceling = true,
     });
     // Hand the drive's products to the caller: ownership of the list transfers here.
@@ -254,7 +254,7 @@ fn emitDriveGuard(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    drive_inputs: *const DriveInputs,
+    drive_input: *const DriveInput,
 ) Zcu.SemaError!Air.Inst.Index {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -267,22 +267,22 @@ fn emitDriveGuard(
     // is still guarded (`tests/resume-after-done-setrt.zig` pins that limitation).
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
-        drive_inputs.task_ref,
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.state_union_ty)).toIntern()),
+        drive_input.task_ref,
         TaskAbi.Layout.state,
     );
     try out.append(gpa, state_ptr_inst);
     const guard_state_value = try writer.appendLoad(
-        Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
+        Air.internedToRef(drive_input.state_union_ty.toIntern()),
         state_ptr_inst.toRef(),
     );
     try out.append(gpa, guard_state_value);
     const guard_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
+        .ty = Air.internedToRef(drive_input.state_tag_ty.toIntern()),
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_inst);
-    const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.yielded);
+    const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -346,12 +346,12 @@ fn emitDriveResumeStore(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    drive_inputs: *const DriveInputs,
+    drive_input: *const DriveInput,
     state_ptr_inst: Air.Inst.Index,
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const arg_ty = AirView.of(writer.sema).typeOf(drive_inputs.arg_ref, &zcu.intern_pool);
+    const arg_ty = AirView.of(writer.sema).typeOf(drive_input.arg_ref, &zcu.intern_pool);
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
@@ -359,7 +359,7 @@ fn emitDriveResumeStore(
     const need_arg_payload = (try TaskAbi.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
-        try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.resuming),
+        try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.resuming),
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
@@ -368,7 +368,7 @@ fn emitDriveResumeStore(
         state_ptr_inst.toRef(),
         TaskAbi.StateIndex.resuming,
     );
-    const arg_store_inst = try writer.appendStore(payload_ptr_inst.toRef(), drive_inputs.arg_ref);
+    const arg_store_inst = try writer.appendStore(payload_ptr_inst.toRef(), drive_input.arg_ref);
     try out.appendSlice(gpa, &.{ payload_ptr_inst, arg_store_inst });
 }
 
@@ -397,7 +397,7 @@ fn emitDriveCalleeOperands(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    drive_inputs: *const DriveInputs,
+    drive_input: *const DriveInput,
     state_ptr_inst: Air.Inst.Index,
 ) Zcu.SemaError!DriveCallOperands {
     const zcu = pt.zcu;
@@ -412,7 +412,7 @@ fn emitDriveCalleeOperands(
     })).toIntern());
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern()),
-        drive_inputs.task_ref,
+        drive_input.task_ref,
         TaskAbi.Layout.alloc_align,
     );
     try out.append(gpa, alloc_align_ptr_inst);
@@ -431,7 +431,7 @@ fn emitDriveCalleeOperands(
     // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
-    const task_ty = AirView.of(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
+    const task_ty = AirView.of(sema).typeOf(drive_input.task_ref, ip).childType(zcu);
     const head_size = try TaskAbi.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
@@ -448,7 +448,7 @@ fn emitDriveCalleeOperands(
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
     try out.append(gpa, frame_start_inst);
-    const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, drive_inputs.task_ref);
+    const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, drive_input.task_ref);
     try out.append(gpa, task_bytes_inst);
     const frame_bytes_inst = try writer.appendPtrAdd(
         bytes_ptr_ty_ref,
@@ -461,11 +461,11 @@ fn emitDriveCalleeOperands(
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
-    const result_ref: Air.Inst.Ref = if (!drive_inputs.result_ty.hasRuntimeBits(zcu))
+    const result_ref: Air.Inst.Ref = if (!drive_input.result_ty.hasRuntimeBits(zcu))
         Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
     else blk: {
         const result_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.result_ty)).toIntern()),
+            Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.result_ty)).toIntern()),
             state_ptr_inst.toRef(),
             TaskAbi.StateIndex.done,
         );
@@ -493,24 +493,24 @@ fn emitDriveCall(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    drive_inputs: *const DriveInputs,
+    drive_input: *const DriveInput,
     operands: DriveCallOperands,
 ) Zcu.SemaError!Air.Inst.Index {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const entry_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.entry_ty)).toIntern()),
-        drive_inputs.task_ref,
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.entry_ty)).toIntern()),
+        drive_input.task_ref,
         TaskAbi.Layout.entry,
     );
     try out.append(gpa, entry_ptr_inst);
     const entry_val_inst = try writer.appendLoad(
-        Air.internedToRef(drive_inputs.entry_ty.toIntern()),
+        Air.internedToRef(drive_input.entry_ty.toIntern()),
         entry_ptr_inst.toRef(),
     );
     try out.append(gpa, entry_val_inst);
     const drive_call_inst = try writer.appendCall(entry_val_inst.toRef(), &.{
-        drive_inputs.task_ref,
+        drive_input.task_ref,
         operands.frame,
         operands.result,
         try ZFnAbi.nullParamsRef(pt),
@@ -529,8 +529,8 @@ fn expandResumeOne(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
-    var sequence = try emitSequence(pt, sema, &drive_inputs, sink);
+    const drive_input = try decodeDriveInput(pt, sema, z_inst, sink);
+    var sequence = try emitSequence(pt, sema, &drive_input, sink);
     defer sequence.deinit(gpa);
     try InstLoc.spliceAtLoc(sema, inst_loc, sequence.items);
     InstLoc.replaceZWithNoOp(sema, z_inst);
@@ -550,14 +550,14 @@ fn expandCancelOne(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
+    const drive_input = try decodeDriveInput(pt, sema, z_inst, sink);
     // cancel flag bit (Task.canceling: bool).
     var writer: AirWriter = .{ .sema = sema };
-    const cancel = try TaskAbi.emitCancelAccess(pt, &writer, drive_inputs.task_ref);
+    const cancel = try TaskAbi.emitCancelAccess(pt, &writer, drive_input.task_ref);
     const cancel_ptr_inst = cancel.ptr_inst;
     const is_canceling_inst = cancel.load_inst;
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
-    var sequence = try emitSequence(pt, sema, &drive_inputs, sink);
+    var sequence = try emitSequence(pt, sema, &drive_input, sink);
     defer sequence.deinit(gpa);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -575,20 +575,20 @@ fn expandCancelOne(
     // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
-        drive_inputs.task_ref,
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.state_union_ty)).toIntern()),
+        drive_input.task_ref,
         TaskAbi.Layout.state,
     );
     const state_value_inst = try writer.appendLoad(
-        Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
+        Air.internedToRef(drive_input.state_union_ty.toIntern()),
         state_ptr_inst.toRef(),
     );
     const state_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
+        .ty = Air.internedToRef(drive_input.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskAbi.StateIndex.canceled));
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,

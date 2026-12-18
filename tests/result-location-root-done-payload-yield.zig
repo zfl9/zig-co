@@ -1,11 +1,7 @@
-// Booked bug: root leaf zfn partial result write into state.done payload is overwritten by the
-// next resume's nonzero ResumeArg stored into the shared state-union payload bytes. Expected
-// Pair{11, 22}; the early `.a` write is clobbered to 22 by the `@resume(t, 22)` store into
-// `.resuming`, yielding Pair{22, 22}.
-//
-// Repair route: the ret_ptr-derived result location crosses `@yield`, so the result location must
-// live in the callee frame and be copied to the hidden result pointer at terminal ret_load. Then
-// this case promotes to tests/.
+// Root leaf zfn partial result write into state.done payload across a yield: the ret_ptr result
+// location crosses `@yield`, so it lives in the callee frame slot and is copied to the hidden
+// result pointer at terminal ret_load. The next resume's nonzero ResumeArg stored into the shared
+// state-union payload must not clobber `.a`. Expect Pair{11, 22}.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

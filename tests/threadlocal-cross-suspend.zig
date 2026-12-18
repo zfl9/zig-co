@@ -1,7 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // a threadlocal var across a suspend -- write the TLS variable, suspend, rewrite, read back.
-// TLS does not participate in frame promotion (globals semantics), so it is naturally safe across suspends.
+// The live access after the suspension derives its own address in the resuming drive; saved pointers
+// from before a suspension are ordinary frozen spill values (z-spec.md §6.9).
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

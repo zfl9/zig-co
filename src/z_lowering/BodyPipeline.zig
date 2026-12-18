@@ -94,7 +94,6 @@ fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
-    _ = zcu.zfn_result_writes_terminal.remove(func_index);
     if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
@@ -351,6 +350,10 @@ fn lowerZFnBodyInner(
         &session.graph,
     );
     defer param_fact.deinit(gpa);
+    // The callee's own result-location decision reads the raw AIR, before prologue rewriting and
+    // before the frame is laid out: a `ret_ptr` whose access can reach a suspension (or escapes)
+    // takes one frame locals slot and copies to the hidden result at terminal `ret_load`.
+    try tables.decideResultLocation(pt, sema, &session.emission_order, &session.graph, result_ty);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
@@ -389,12 +392,11 @@ fn lowerZFnBodyInner(
     try emission.prologue();
     try emission.emit();
     try emission.verify();
-    try emission.publishResultWrites();
 }
 
 /// The plan outputs `BodyEmission` borrows. Grouping them keeps `init` from taking twelve
 /// positional values; the object copies the values, never the allocations.
-const BodyEmissionInputs = struct {
+const BodyEmissionInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     failures: *FailureChannel.FailureSink,
@@ -446,23 +448,23 @@ const BodyEmission = struct {
     store_by_def: StoreByDef = .{},
     cleanup_bodies_spliced: u32 = 0,
 
-    fn init(self: *BodyEmission, inputs: BodyEmissionInputs) void {
+    fn init(self: *BodyEmission, input: BodyEmissionInput) void {
         self.* = .{
-            .pt = inputs.pt,
-            .sema = inputs.sema,
-            .gpa = inputs.pt.zcu.gpa,
-            .failures = inputs.failures,
-            .func_index = inputs.func_index,
-            .session = inputs.session,
-            .tables = inputs.tables,
-            .main = inputs.main,
-            .param_insts = inputs.param_insts,
-            .param_fact = inputs.param_fact,
-            .drive_status_ty = inputs.drive_status_ty,
-            .result_ty = inputs.result_ty,
-            .result_has_bits = inputs.result_has_bits,
+            .pt = input.pt,
+            .sema = input.sema,
+            .gpa = input.pt.zcu.gpa,
+            .failures = input.failures,
+            .func_index = input.func_index,
+            .session = input.session,
+            .tables = input.tables,
+            .main = input.main,
+            .param_insts = input.param_insts,
+            .param_fact = input.param_fact,
+            .drive_status_ty = input.drive_status_ty,
+            .result_ty = input.result_ty,
+            .result_has_bits = input.result_has_bits,
             .base_refs = undefined,
-            .writer = .{ .sema = inputs.sema },
+            .writer = .{ .sema = input.sema },
             .emitted_body = .empty,
             .member_marks = .empty,
             .child_ty = null,
@@ -553,7 +555,7 @@ const BodyEmission = struct {
             }
         }
         if (!has_spawn_site) return;
-        var signature = try FrameSignature.capture(self.gpa, self.session);
+        var signature = try FrameSignature.capture(self.gpa, self.session, self.tables);
         defer signature.deinit(self.gpa);
         var expansion: TaskSpawn.Expansion = .{};
         defer expansion.deinit(self.gpa);
@@ -565,28 +567,11 @@ const BodyEmission = struct {
             try self.session.rebuild();
             try signature.assertMatches(.{
                 .session = self.session,
+                .tables = self.tables,
                 .layout = &self.slot_layout,
                 .rewritten_insts = expansion.rewritten_insts.items,
             });
         }
-    }
-
-    /// Publish whether this body's result pointer is written only after its last reachable
-    /// suspension, beside the frame and parameter facts. A call site reads it to decide whether a
-    /// stack result slot or caller-result delegation is safe; an early-writing callee forces a
-    /// frame slot and never delegates. Runs after emission so the taint walk reads the final body.
-    fn publishResultWrites(self: *BodyEmission) FailureChannel.Error!void {
-        const terminal = if (!self.result_has_bits) true else try PlanTables.resultLocationWritesTerminal(
-            self.sema,
-            &self.session.emission_order,
-            &self.session.graph,
-            self.tables.ret_ptr_insts.items,
-            self.result_has_bits,
-        );
-        const zcu = self.pt.zcu;
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        try zcu.zfn_result_writes_terminal.put(self.gpa, self.func_index, terminal);
     }
 
     /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and

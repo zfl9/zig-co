@@ -27,14 +27,5 @@ zero-bit switch operand stays runtime in an ordinary function and panics in `air
 `tests/zst-loop-switch-*` pins the folded shape inside the pass. The file already asserts
 `machine() == 1`, so a fix promotes it to `tests/` unchanged rather than to `tests-reject/`.
 
-Three root-result-location exhibits report RUNFAIL (assertion panic) rather than a compile crash:
-`bug-root-result-done-payload-overwritten-by-resume-yield.zig` (leaf root `@yield`),
-`...-overwritten-by-resume-zcall.zig` (compositor root calling a suspending `zcall` child), and
-`...-overwritten-by-resume-small.zig` (one-byte `ResumeArg` partially overlapping a `u64` field).
-They expose `Task.state.done` payload sharing union bytes with `Task.state.resuming`, so a nonzero
-`ResumeArg` store can clobber partial result writes made before suspension. The booked fix is the
-callee result-location frame slot plus terminal `ret_load` copy recorded in `docs/open-issues.md`;
-once fixed, promote the files to `tests/`.
-
 An empty pool is not a green run: the engine reports `no cases matched in tests-bug/` with rc=2,
 which keeps a mistyped keyword from reading as a clean suite.

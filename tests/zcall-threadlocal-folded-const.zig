@@ -1,18 +1,10 @@
 // A `threadlocal` address taken into a never-address-taken `const` and used as a `zcall` store's
-// destination, with the rest of the task driven on a second thread. Expect: worker 42, main 0.
+// destination, with the rest of the task driven on a second thread. Expect: main 42, worker 0.
 //
-// This pins the folded-binding rule of `z-spec.md` §6.9: the frontend folds a `const` binding into
-// its use when it is never address-taken, so the AIR holds no slot and no load for `p` -- the
-// store's destination operand *is* the `runtime_nav_ptr` from the entry block. That makes the
-// destination a place, and a place is derived in the drive that performs the store, so the
-// completing drive's instantiation is the one written. The same shape with the address routed
-// through storage (`var p` with an assignment, or a call result) is a value and writes the
-// evaluation point's instantiation instead -- `tests/zcall-threadlocal-frozen-arg.zig`.
-//
-// The two answers differ, and this case exists so the difference stays the contract's rather than
-// an accident: `docs/closed-issues.md` refuses a lowering that would intervene in the fold. Both
-// halves are asserted, so a change that makes `const` behave like `var` fails here rather than
-// passing quietly.
+// This pins the frozen-value rule of `z-spec.md` §6.9 even when the frontend folds the binding:
+// the AIR holds no slot and no load for `p`, so the store's destination operand is the
+// `runtime_nav_ptr` from the entry block. That address was derived before the suspension and is a
+// normal spill value, so the completing drive's store writes the main thread's instantiation.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -56,6 +48,6 @@ pub fn main() !void {
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});
     worker.join();
-    if (shared.worker_g != 42) return error.PlaceSideLost;
-    if (g != 0) return error.FoldedInstanceWritten;
+    if (shared.worker_g != 0) return error.WorkerInstanceWritten;
+    if (g != 42) return error.MainInstanceStoreLost;
 }

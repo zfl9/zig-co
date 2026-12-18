@@ -1,10 +1,6 @@
-// Booked bug: a one-byte ResumeArg overlaps only the low byte of `state.done` payload's first
-// u64 field, so the state-union payload corruption is partial rather than whole-word. Expected
-// Big{0x1122334455667788, 43}; the low byte of `.a` becomes 0x2a from the `@resume(t, 42)` store
-// into `.resuming`.
-//
-// Repair route: same conditional callee result-location frame slot plus terminal copy as the
-// other root state.done/state.resuming overlap exhibits; promote to tests/ once fixed.
+// A one-byte ResumeArg overlaps only the low byte of `state.done` payload's first u64 field, so
+// this pins the partial (not whole-word) overlap: the result-location frame slot plus terminal
+// copy keeps Big{0x1122334455667788, 43} intact against `@resume(t, 42)` into `.resuming`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

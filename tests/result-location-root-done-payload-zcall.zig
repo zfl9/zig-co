@@ -1,10 +1,7 @@
-// Booked bug: root compositor zfn writes `.a` through ret_ptr into state.done payload before its
-// zcall child suspends; the next @resume stores nonzero ResumeArg into state.resuming payload,
-// which shares the state-union payload bytes with state.done and clobbers `.a`. Expected
-// Pair{11, 9}; the result comes back as Pair{22, 9}.
-//
-// Repair route: ret_ptr-derived result location crosses the zcall suspension, so it must use a
-// callee frame result slot and terminal ret_load copy. Then this case promotes to tests/.
+// Root compositor zfn writes `.a` through ret_ptr before its zcall child suspends; the next
+// @resume stores nonzero ResumeArg into state.resuming payload, which shares the state-union
+// payload bytes with state.done. The callee frame result slot plus terminal ret_load copy keeps
+// `.a`. Expect Pair{11, 9}.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

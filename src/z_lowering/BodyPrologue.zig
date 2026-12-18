@@ -299,13 +299,33 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         try self.emitted_body.append(self.gpa, slot_ptr);
         try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), .alloc_rewrite);
     }
-    // A return pointer names the caller's result location. A body whose result has no runtime
-    // bits has no such location (`result_ptr` is null), but its `ret_ptr` still needs a defined
-    // address: the composite-write path derives field pointers from it, and those instructions
-    // stay in the body (the stores through them are the ones Sema already dropped). An `alloc`
-    // of the pointer type is the upstream answer for "the address of a zero-bit value": it
-    // lowers to a well-defined non-null integer, and nothing is ever written through it.
-    if (self.result_ptr) |result_ptr| {
+    // A return pointer names the caller's result location. When the pre-layout analysis found an
+    // access that can reach a suspension or a pointer escape, the placeholder points at the callee's
+    // own frame slot instead, and the terminal `ret_load` copies that slot to the hidden result.
+    // Otherwise the placeholder is rewritten straight to the per-drive hidden result pointer. A
+    // body whose result has no runtime bits has no such location (`result_ptr` is null), but its
+    // `ret_ptr` still needs a defined address: the composite-write path derives field pointers from
+    // it, and those instructions stay in the body (the stores through them are the ones Sema already
+    // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
+    // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
+    // through it.
+    if (self.layout.result_location_slot) |slot| {
+        const result_ty = requirePresent(
+            self.tables.result_location_ty,
+            "a framed result location without a result type",
+            .{},
+        );
+        const slot_ptr = try self.writer.appendStructFieldPtr(
+            Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, result_ty)).toIntern()),
+            self.frame_ptr_inst.toRef(),
+            slot,
+        );
+        try self.emitted_body.append(self.gpa, slot_ptr);
+        self.tables.result_location_ptr = slot_ptr;
+        for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+            try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
+        }
+    } else if (self.result_ptr) |result_ptr| {
         for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
             try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, .ret_ptr_rewrite);
         }
@@ -769,74 +789,6 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             summary.reader_count,
             summary.load_count,
         });
-    }
-    // Pure TLS-place derivations are not parked in a frame slot. Replay the address chain at each
-    // crossing reader so it samples the drive's thread and refers to this drive's instance.
-    for (self.spill.remat_defs.items) |def| {
-        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer readers.deinit(self.gpa);
-        try engine.collectEmittedReaders(def, &readers);
-        var walker: WritableWalker = .{ .sema = self.sema };
-        for (readers.items) |user| {
-            alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
-            if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
-            const replacement = try self.emitRematPlace(def, user);
-            try engine.redirectRead(&walker, user, def, replacement);
-        }
-    }
-}
-
-/// Replay a rematerializable place chain just before `anchor` and return the new pointer ref.
-/// Each node appends its clone in dependency order through `loads_before`, so the chain runs in the
-/// drive and thread that execute the crossing reader.
-fn emitRematPlace(
-    self: *BodyPrologue,
-    inst: Air.Inst.Index,
-    anchor: Air.Inst.Index,
-) FailureChannel.Error!Air.Inst.Ref {
-    switch (AirView.tagOf(self.sema, inst)) {
-        .runtime_nav_ptr => {
-            const copy = try self.writer.appendInst(.{
-                .tag = .runtime_nav_ptr,
-                .data = .{ .ty_nav = InstView.dataAs(self.sema, inst, .ty_nav) },
-            });
-            try self.loads_before.add(self.gpa, anchor, copy);
-            return copy.toRef();
-        },
-        .struct_field_ptr,
-        .struct_field_ptr_index_0,
-        .struct_field_ptr_index_1,
-        .struct_field_ptr_index_2,
-        .struct_field_ptr_index_3,
-        => {
-            const field = requirePresent(InstView.fieldPtrOf(self.sema, inst), "a rematerialized place lost its field pointer: inst={d}", .{@intFromEnum(inst)});
-            const base = requirePresent(field.base.toIndexAllowNone(), "a rematerialized field pointer has no base instruction: inst={d}", .{@intFromEnum(inst)});
-            const base_ref = try self.emitRematPlace(base, anchor);
-            const copy = try self.writer.appendStructFieldPtr(field.ptr_ty, base_ref, field.field_idx);
-            try self.loads_before.add(self.gpa, anchor, copy);
-            return copy.toRef();
-        },
-        .bitcast => {
-            const ty_op = InstView.dataAs(self.sema, inst, .ty_op);
-            const base = requirePresent(ty_op.operand.toIndexAllowNone(), "a rematerialized cast has no base instruction: inst={d}", .{@intFromEnum(inst)});
-            const base_ref = try self.emitRematPlace(base, anchor);
-            const copy = try self.writer.appendBitcast(ty_op.ty, base_ref);
-            try self.loads_before.add(self.gpa, anchor, copy);
-            return copy.toRef();
-        },
-        .addrspace_cast, .optional_payload_ptr, .unwrap_errunion_payload_ptr => {
-            const tag = AirView.tagOf(self.sema, inst);
-            const ty_op = InstView.dataAs(self.sema, inst, .ty_op);
-            const base = requirePresent(ty_op.operand.toIndexAllowNone(), "a rematerialized projection has no base instruction: inst={d}", .{@intFromEnum(inst)});
-            const base_ref = try self.emitRematPlace(base, anchor);
-            const copy = try self.writer.appendInst(.{
-                .tag = tag,
-                .data = .{ .ty_op = .{ .ty = ty_op.ty, .operand = base_ref } },
-            });
-            try self.loads_before.add(self.gpa, anchor, copy);
-            return copy.toRef();
-        },
-        else => abortCompilation("a non-place instruction reached rematerialization: inst={d}", .{@intFromEnum(inst)}),
     }
 }
 

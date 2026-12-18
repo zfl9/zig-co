@@ -1,7 +1,8 @@
 // A composite return whose first field is stored through `ret_ptr` before the body suspends.
-// The early bytes cannot live in an entry-zone stack slot or a reissued caller result location:
-// the callee's terminal-write fact is false, so every call site forces a frame result slot and
-// refuses caller-result delegation. Expect: {7, 35} through both the store and direct-return callers.
+// The early bytes live in the callee's own frame result slot and are copied to the caller's hidden
+// result location at terminal `ret_load`; each caller site still delegates or uses its own
+// caller-side slot by its reader shape. Expect: {7, 35} through both the store and direct-return
+// callers.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -26,8 +27,8 @@ zfn store_caller() Pair {
 }
 
 // `return @as(Pair, zcall early())` suppresses Sema's source-level tail merge so the AIR keeps a
-// real z_call site; the early writer must force a frame slot instead of delegating to the caller's
-// hidden result location, then this body loads and returns the value.
+// real z_call site; the site delegates to the caller's hidden result location, and the callee's
+// terminal copy keeps the early bytes out of the caller's stacked location until the final return.
 zfn return_caller() Pair {
     return @as(Pair, zcall early());
 }

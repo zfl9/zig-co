@@ -1,6 +1,7 @@
-// Internal leaf zfn early-writes `.a` through ret_ptr before @yield; root caller consumes the
-// zcall result via a return (caller-result delivery shape) while root's nonzero ResumeArg is
-// written through the task state on resume. Expected Pair{7, 57} for v = 35 and resume arg 22.
+// Internal leaf zfn early-writes `.a` through ret_ptr before @yield and copies its frame result
+// slot to the hidden result at terminal ret_load; root consumes the zcall result via a direct
+// return (caller-result delegation) while root's nonzero ResumeArg is written through the task
+// state on resume. Expected Pair{7, 57} for v = 35 and resume arg 22.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

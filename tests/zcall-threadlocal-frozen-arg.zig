@@ -4,16 +4,11 @@
 // `z-spec.md` §6.9 names the sampling point: a `zcall` argument is evaluated once, in the drive that
 // first reaches the call site, and the call setup writes it into the callee frame's `params` slot.
 // From then on the callee reads a value. The store after the yield therefore runs in the worker's
-// drive but writes the main thread's instantiation -- the opposite of
-// `tests/zcall-store-delivery-threadlocal-cross-thread.zig`, where the destination is a place and
-// the drive that performs the store names the instantiation. Both are the contract's answer, and
-// a lowering that re-evaluated the argument on every drive would flip one of them, which
-// `docs/closed-issues.md` refuses.
-//
-// A `const` initializer is the shape this case deliberately does not use: the frontend folds
-// `const p = &g` into the store's operand, which turns the destination into a place again and writes
-// the completing drive's instantiation -- `tests/zcall-threadlocal-folded-const.zig`, which pins that
-// answer as the spec's (`z-spec.md` §6.9, the folded-binding rule).
+// drive but writes the main thread's instantiation; the delivery-destination cases
+// (`tests/zcall-store-delivery-threadlocal-cross-thread.zig`,
+// `tests/zcall-threadlocal-folded-const.zig`) now freeze the same way. A lowering that
+// re-evaluated the argument or replayed the address on every drive would flip those expectations,
+// which `docs/closed-issues.md` refuses.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

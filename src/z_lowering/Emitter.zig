@@ -36,7 +36,7 @@ const requirePresent = FailureChannel.requirePresent;
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, loops
 /// and lowered `try` containers rebuilt from their labels, and `br`/`ret` handing the value to
-/// the shared result location. A shape needing a second value slot, rematerialization, an
+/// the shared result location. A shape needing a second value slot, an
 /// unplanned container, or a call result as a branch/switch operand is refused; the caller rolls
 /// the body back untouched and fails the compilation with the refusal named. Every step records
 /// its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the caller
@@ -1199,17 +1199,44 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const operand = InstView.dataAs(self.sema, inst, .un_op);
     const source_tag = AirView.tagOf(self.sema, inst);
-    // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
-    // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
-    // value is already in place. A `void` or zero-width result has no bytes: the driver reads
-    // none, and a store through the absent location would be the zero-width write the backend
-    // cannot lower. A delegated call site's callee wrote the caller's hidden result location
-    // directly and its `.ret` reads the site itself, so the store is skipped; a non-delegated
-    // call result was redirected to its slot load and stores like any other value. What is left
-    // is a value in hand -- a definition from an earlier segment, a loaded call result, or a
-    // container's own result -- and that has to be stored.
+    // A `ret_load`'s composite result is delivered from the callee's own frame result slot when
+    // the pre-layout analysis framed it: load the slot and copy it to the hidden result location,
+    // because all `ret_ptr` writes stopped at that slot. When the analysis kept direct delivery,
+    // the writes through `ret_ptr` already targeted the caller's hidden result location and the
+    // terminal copy is skipped.
+    if (source_tag == .ret_load) {
+        if (self.tables.result_location == .frame) {
+            const result_ptr = self.result_ptr orelse
+                return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-ret-result"));
+            const slot_ptr = requirePresent(
+                self.tables.result_location_ptr,
+                "a framed result location has no slot pointer",
+                .{},
+            );
+            const value_ty = requirePresent(
+                self.tables.result_location_ty,
+                "a framed result location has no result type",
+                .{},
+            );
+            const loaded = try self.writer.appendLoad(
+                Air.internedToRef(value_ty.toIntern()),
+                slot_ptr.toRef(),
+            );
+            try self.emitted_body.append(self.gpa, loaded);
+            const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
+            try self.emitted_body.append(self.gpa, store);
+        }
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
+        return;
+    }
+    // A `void` or zero-width result has no bytes: the driver reads none, and a store through the
+    // absent location would be the zero-width write the backend cannot lower. A delegated call
+    // site's callee wrote the caller's hidden result location directly and its `.ret` reads the
+    // site itself, so the store is skipped; a non-delegated call result was redirected to its slot
+    // load and stores like any other value. What is left is a value in hand -- a definition from an
+    // earlier segment, a loaded call result, or a container's own result -- and that has to be
+    // stored.
     const needs_store = blk: {
-        if (source_tag == .ret_load) break :blk false;
         if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
         const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
         break :blk !self.tables.call_result_delegated.contains(operand_inst) and

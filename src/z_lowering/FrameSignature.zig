@@ -14,6 +14,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
 const PlanSession = @import("./PlanSession.zig");
+const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
@@ -48,12 +49,14 @@ air_len: u32,
 pc_ty: Type,
 suspend_points: []Air.Inst.Index,
 spill_defs: []Air.Inst.Index,
+result_location: PlanTables.ResultLocation,
 
 /// Named because `plan`, `spill`, `emission_order` and `graph` must all describe the rebuilt
 /// body while `layout` describes the published frame; mixing one side would make the proof answer
 /// a question about a body no caller sized from.
-const MatchInputs = struct {
+const MatchInput = struct {
     session: *PlanSession,
+    tables: *const PlanTables,
     layout: *const SlotLayout,
     rewritten_insts: []const Air.Inst.Index,
 };
@@ -110,12 +113,17 @@ const UseCheck = struct {
     }
 };
 
-pub fn capture(gpa: std.mem.Allocator, session: *const PlanSession) Zcu.SemaError!FrameSignature {
+pub fn capture(
+    gpa: std.mem.Allocator,
+    session: *const PlanSession,
+    tables: *const PlanTables,
+) Zcu.SemaError!FrameSignature {
     var signature: FrameSignature = .{
         .air_len = @intCast(session.sema.air_instructions.len),
         .pc_ty = session.plan.pc_ty,
         .suspend_points = &.{},
         .spill_defs = &.{},
+        .result_location = tables.result_location,
     };
     errdefer signature.deinit(gpa);
     signature.suspend_points = try gpa.dupe(Air.Inst.Index, session.plan.suspend_points.items);
@@ -133,8 +141,8 @@ pub fn deinit(self: *FrameSignature, gpa: std.mem.Allocator) void {
 /// that differs, because a hit here means the expansion and the frame disagree about a slot and
 /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
 /// fails while a check runs is still an allocation that failed.
-pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaError!void {
-    const session = inputs.session;
+pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaError!void {
+    const session = input.session;
     const plan = &session.plan;
     const spill = &session.spill;
     const emission_order = &session.emission_order;
@@ -150,6 +158,17 @@ pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaE
     if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
+    const rebuilt_result_location = try PlanTables.resultLocationDecision(
+        session.pt,
+        sema,
+        emission_order,
+        &session.graph,
+        input.tables.ret_ptr_insts.items,
+        input.tables.result_location_ty,
+    );
+    if (rebuilt_result_location != self.result_location) {
+        abortCompilation("spawn expansion changed the result-location placement the published frame was sized for", .{});
+    }
 
     const live_air_len: u32 = @intCast(sema.air_instructions.len);
     if (live_air_len < self.air_len) {
@@ -159,7 +178,7 @@ pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaE
         .sema = sema,
         .emission_order = emission_order,
         .graph = &session.graph,
-        .layout = inputs.layout,
+        .layout = input.layout,
         .walker = .{ .sema = sema },
         .operands = .empty,
     };
@@ -174,7 +193,7 @@ pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaE
         // slot the published frame does not have; the only `.alloc` admitted is the per-site
         // `StackParams` tuple the expansion registered in `spawn_stack_allocs`.
         if (AirView.tagOf(sema, inst) == .alloc) {
-            if (!inputs.layout.spawn_stack_allocs.contains(inst)) {
+            if (!input.layout.spawn_stack_allocs.contains(inst)) {
                 abortCompilation("spawn expansion built an unregistered alloc, which the published frame was not sized for", .{});
             }
         } else if (!TaskSpawn.isExpansionInst(sema, inst)) {
@@ -190,7 +209,7 @@ pub fn assertMatches(self: *const FrameSignature, inputs: MatchInputs) Zcu.SemaE
     // and payload changed now reads material the expansion built at its old position, and that
     // position is not in the appended range. A caller that reports an index at or after capture
     // has confused the two sources, so the proof refuses it instead of scanning it twice.
-    for (inputs.rewritten_insts) |inst| {
+    for (input.rewritten_insts) |inst| {
         const inst_index: u32 = @intFromEnum(inst);
         if (inst_index >= self.air_len) {
             abortCompilation("spawn rewrite sits at or after the frame snapshot: inst={d}", .{

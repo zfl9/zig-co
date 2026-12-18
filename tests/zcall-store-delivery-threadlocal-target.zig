@@ -2,10 +2,10 @@
 // completion; the thread's instance keeps its pre-call value on cancel.
 //
 // `threadlocal` storage has one instance per thread. The callee writes the caller-side result
-// slot, and the caller tail loads it and executes the source store; the TLS place is rematerialized
-// at the crossing reader so the store writes the thread that drove the tail (see
-// `...-threadlocal-cross-thread.zig`). The source store is caller tail code behind the cancel
-// guard, so a cancelled site never writes the destination at all.
+// slot, and the caller tail loads it and executes the source store; on this single-thread drive
+// the saved destination names that thread's `g` (see `...-threadlocal-cross-thread.zig` for the
+// frozen-value behavior when a second thread drives the tail). The source store is caller tail code
+// behind the cancel guard, so a cancelled site never writes the destination at all.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

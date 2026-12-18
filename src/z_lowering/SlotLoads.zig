@@ -187,8 +187,8 @@ const SlotReadSummary = struct {
 /// source that gets this far produces it. `cycle_container` is the preheader of a cycle container,
 /// which only a source that can prove a re-entry does not rewrite the slot behind it takes: the
 /// frame-slot and resume-value sources prove it with their one write point, the value-container
-/// source proves it by the container's own dominance (`valueContainerReaches`), and the call-result
-/// `.direct` gear keeps its loads inside the body because a re-entry writes the dispatch slot again.
+/// source proves it by the container's own dominance (`valueContainerReaches`), and a call-result
+/// site whose result is delivered directly has no caller-side load to group.
 ///
 /// `entry` is the prologue material before the entry dispatch, where one load runs on every drive and
 /// may serve readers in several segments; only the parameter source produces it, because it is also
@@ -1212,7 +1212,7 @@ fn loadRedirect(
 /// never happened. Every caller takes its readers from `UsersIndex`, which reports only
 /// instructions that hold the definition, so the miss can only come from this pass rewriting one
 /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
-pub fn redirectRead(
+fn redirectRead(
     self: SlotLoads,
     walker: *WritableWalker,
     user: Air.Inst.Index,

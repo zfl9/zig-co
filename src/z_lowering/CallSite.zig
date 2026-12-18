@@ -32,10 +32,6 @@ param_fact: ZFnParamFact = .{},
 /// later by `PlanTables`/`SlotLayout`; this field only carries the type identity the site was built
 /// against.
 callee_result_ty: Type,
-/// Whether the callee's lowered body writes its result pointer only after its last reachable
-/// suspension. A callee that may write early needs a frame result slot and cannot delegate to a
-/// caller result location whose storage is a stack alloca or another reissued location.
-callee_result_writes_terminal: bool = false,
 
 /// One call argument together with the type that gives it meaning at its site: the callee's declared
 /// parameter type and its published passing mode, in both call-site records (`zcall` and `@spawn`).
@@ -167,7 +163,6 @@ pub fn decode(
             return sink.refuse(FailureChannel.decodeAirFailure("decode"));
         };
         site.frame_ty = Type.fromInterned(frame_ty);
-        site.callee_result_writes_terminal = zcu.zfn_result_writes_terminal.get(interned_index) orelse false;
         const param_fact = zcu.zfn_param_facts.get(interned_index) orelse
             return sink.refuse(FailureChannel.decodeAirFailure("decode"));
         site.param_fact = try param_fact.dupe(gpa);

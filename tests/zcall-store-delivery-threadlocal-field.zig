@@ -1,11 +1,10 @@
 // A `zcall` result stored into a field of a `threadlocal struct`, driven to completion from a
-// second thread. Expect: worker 42, main 0.
+// second thread. Expect: main hits 42, worker 0.
 //
 // The callee writes the caller-side result slot, and the caller tail loads it and stores through
-// the thread-local field pointer. The TLS address is rematerialized at the crossing reader so the
-// worker's drive writes the worker thread's instance, not the main thread's. The placement line in
-// `check-placement-reach.py` (`stack=1`) is the pin; a refusal would still produce the same values
-// through the caller-side slot.
+// the saved thread-local field pointer. That pointer was derived before the suspension, so the
+// worker's drive writes the main thread's instance; the placement line in
+// `check-placement-reach.py` (`stack=1`) is the pin.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -49,6 +48,6 @@ pub fn main() !void {
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});
     worker.join();
-    if (shared.worker_hits != 42) return error.WorkerStoreLost;
-    if (g.hits != 0) return error.MainInstanceWritten;
+    if (shared.worker_hits != 0) return error.WorkerInstanceWritten;
+    if (g.hits != 42) return error.MainInstanceStoreLost;
 }

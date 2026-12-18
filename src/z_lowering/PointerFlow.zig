@@ -1,12 +1,11 @@
-//! Alloc storage decisions in the lowering pass.
+//! Pointer derivation and use-role flow in the lowering pass.
 //!
-//! The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
-//! has to move into the coroutine frame, and why. Everything that answers that question lives in
-//! this namespace, because the pieces are one argument, not independent topics: a value carries an
-//! address in one of a few `State`s, one use does one thing to it (`UseRole`), and the `Flow` walks
-//! the derivation closure merging states and recording every promotion reason that fired; the
-//! reported primary reason is chosen by severity in `Flow.decide`.
-//! `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
+//! One closure answers where a tracked pointer root may live: the root is either a source `.alloc`
+//! local or the function's merged `ret_ptr` result-location placeholder, projections and carriers
+//! propagate through `State`, and every use is classified once by `UseRole`. The flow merges states,
+//! records the rules that fired and hands callers a placement plus the ordered events for their own
+//! logging. `SlotLayout.promoteLocals` consumes the `.alloc` root and `PlanTables` consumes the
+//! `.ret_ptr` root; the projection, observation, carrier and escape vocabulary lives here once.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -20,7 +19,6 @@ const Operands = @import("./Operands.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
-const log = FailureChannel.log;
 
 /// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that
@@ -340,43 +338,94 @@ pub fn escapesByTagAlone(tag: Air.Inst.Tag) bool {
     return role == .escape;
 }
 
-/// Walk the address derivations of one local and decide whether every storage access stays in the
-/// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
-/// first becomes tracked, and a use is classified against the tracked operand that reached it. The
-/// spawn first-call set comes from the emission order and is shared by every local's flow.
-/// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
-/// cost frame bytes, never leave a stack address a later segment can read.
+/// The two pointer roots the closure understands. An `.alloc` root is storage established at an
+/// allocation instruction; a `.ret_ptr` root is the function's merged return-result placeholder.
+const RootKind = enum {
+    alloc,
+    ret_ptr,
+};
+
+/// The ordered events one flow records for its caller to log. The closure itself is silent: the
+/// owner of the root knows which event names and fields describe its decision.
+const Event = union(enum) {
+    state_join: struct {
+        inst: Air.Inst.Index,
+        existing: State,
+        incoming: State,
+    },
+    escape: struct {
+        inst: Air.Inst.Index,
+        use_inst: Air.Inst.Index,
+        tag: Air.Inst.Tag,
+        state: State,
+    },
+};
+
+/// The flow's answer: where the tracked storage lives, which rules fired and the ordered events a
+/// caller may report. `events` is owned by the result after `analyze`.
+const Result = struct {
+    placement: Placement,
+    fired_reasons: std.EnumSet(PromotionReason),
+    events: std.ArrayListUnmanaged(Event) = .empty,
+
+    pub fn deinit(self: *Result, gpa: std.mem.Allocator) void {
+        self.events.deinit(gpa);
+    }
+};
+
+/// Inputs shared by `Flow.init` and `analyze`: the read-only views of the plan and the sweep, the
+/// root kind and the root instruction set. An `.alloc` root has exactly one instruction; the
+/// `ret_ptr` root may name several placeholders merged into the function's one shared result slot.
+const FlowInput = struct {
+    sema: *Sema,
+    emission_order: *const EmissionOrder,
+    graph: *SuspensionGraph,
+    spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
+    walker: *ReadOnlyWalker,
+    root_kind: RootKind,
+    roots: []const Air.Inst.Index,
+};
+
+/// Walk the address derivations of one root set and decide whether every storage access stays in
+/// the root's segment. The closure is a worklist over the reverse-edge index; a value is queued
+/// when it first becomes tracked, and a use is classified against the tracked operand that reached
+/// it. The spawn first-call set comes from the emission order and is shared by every root's flow.
+/// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can
+/// only cost frame bytes, never leave a stack address a later segment can read.
 const Flow = struct {
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
     walker: *ReadOnlyWalker,
-    alloc_inst: Air.Inst.Index,
+    root_kind: RootKind,
+    roots: []const Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, State) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     fired_reasons: std.EnumSet(PromotionReason) = .initEmpty(),
+    events: std.ArrayListUnmanaged(Event) = .empty,
 
-    fn init(
-        sema: *Sema,
-        emission_order: *const EmissionOrder,
-        graph: *SuspensionGraph,
-        spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-        walker: *ReadOnlyWalker,
-        alloc_inst: Air.Inst.Index,
-    ) Zcu.SemaError!Flow {
+    fn init(input: FlowInput) Zcu.SemaError!Flow {
         var flow: Flow = .{
-            .sema = sema,
-            .emission_order = emission_order,
-            .graph = graph,
-            .spawn_first_calls = spawn_first_calls,
-            .walker = walker,
-            .alloc_inst = alloc_inst,
+            .sema = input.sema,
+            .emission_order = input.emission_order,
+            .graph = input.graph,
+            .spawn_first_calls = input.spawn_first_calls,
+            .walker = input.walker,
+            .root_kind = input.root_kind,
+            .roots = input.roots,
         };
         errdefer flow.deinit();
-        try flow.states.put(sema.gpa, alloc_inst, .address);
-        try flow.worklist.append(sema.gpa, alloc_inst);
+        if (input.roots.len == 0) abortCompilation("pointer flow started without a root", .{});
+        if (input.root_kind == .alloc and input.roots.len != 1) abortCompilation("alloc flow started with {d} roots", .{input.roots.len});
+        for (input.roots) |root| {
+            if (!input.emission_order.pos_of.contains(root)) {
+                abortCompilation("pointer flow root is outside the emission order: inst={d}", .{@intFromEnum(root)});
+            }
+            try flow.states.put(input.sema.gpa, root, .address);
+            try flow.worklist.append(input.sema.gpa, root);
+        }
         return flow;
     }
 
@@ -384,6 +433,11 @@ const Flow = struct {
         self.states.deinit(self.sema.gpa);
         self.worklist.deinit(self.sema.gpa);
         self.collected.deinit(self.sema.gpa);
+        self.events.deinit(self.sema.gpa);
+    }
+
+    fn primaryRoot(self: *const Flow) Air.Inst.Index {
+        return self.roots[0];
     }
 
     /// Record one rule hit. The primary reason is chosen by severity in `decide`: an escape
@@ -393,22 +447,39 @@ const Flow = struct {
         self.fired_reasons.insert(reason);
     }
 
-    /// Note the `crosses_suspend` verdict for one storage access, when the graph separates the user
-    /// from the allocation. The local's storage is established where the allocation runs, and an
-    /// allocation that runs again -- a loop body re-executing it -- gives its own fresh storage,
-    /// which is why the graph query starts there and cuts every path that comes back through it.
+    /// Note the `crosses_suspend` verdict for one use. An `.alloc` root is established where its
+    /// allocation runs: a use crosses when the graph separates it from that establishment, and an
+    /// allocation that runs again gives its own fresh storage, which is why the query starts there
+    /// and cuts every path that comes back through it. A `.ret_ptr` root instead asks whether the
+    /// use itself can still reach a suspension: only a terminal-segment use can be redirected
+    /// straight to the per-drive hidden result pointer.
     fn noteCrossesSuspend(self: *Flow, user: Air.Inst.Index) void {
         // Every caller hands in an instruction the recording laid down: the order list itself, or a
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the recording disagree, which is an internal invariant break, not a shape
         // whose storage should be promoted.
         if (!self.emission_order.pos_of.contains(user)) {
-            abortCompilation("alloc storage flow saw a use outside the emission order: inst={d}", .{
+            abortCompilation("pointer flow saw a use outside the emission order: inst={d}", .{
                 @intFromEnum(user),
             });
         }
-        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.alloc_inst, user))
-            self.note(.crosses_suspend);
+        switch (self.root_kind) {
+            // An `.alloc` root is established at its allocation; a use crosses when a suspension
+            // separates it from that storage establishment.
+            .alloc => {
+                if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.primaryRoot(), user))
+                    self.note(.crosses_suspend);
+            },
+            // The merged `ret_ptr` placeholder stands for the caller's hidden result location,
+            // which the prologue writes fresh on every drive. A direct use is safe only when no
+            // suspension can follow it; an earlier derivation or access that can reach a suspension
+            // would have to be parked, so it needs the callee's own frame result slot and terminal
+            // copy.
+            .ret_ptr => {
+                if (self.graph.reachesSuspendFrom(&self.emission_order.pos_of, user))
+                    self.note(.crosses_suspend);
+            },
+        }
     }
 
     fn merge(self: *Flow, result: Air.Inst.Index, state: State) Zcu.SemaError!void {
@@ -419,9 +490,11 @@ const Flow = struct {
                 // reason stays `address_escape` (the log schema's closed vocabulary); this event
                 // names the states that disagreed, so a real publication and a join that fell back
                 // are distinguishable in the transcript.
-                log.debug("alloc-state-join: inst={d} existing={s} incoming={s}", .{
-                    @intFromEnum(result), @tagName(existing), @tagName(state),
-                });
+                try self.events.append(self.sema.gpa, .{ .state_join = .{
+                    .inst = self.primaryRoot(),
+                    .existing = existing,
+                    .incoming = state,
+                } });
                 self.note(.address_escape);
                 return;
             };
@@ -469,7 +542,7 @@ const Flow = struct {
     /// loud instead.
     fn trackedState(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) State {
         return self.states.get(tracked) orelse abortCompilation(
-            "alloc storage flow lost the state of a tracked use: inst={d} use_inst={d}",
+            "pointer flow lost the state of a tracked use: inst={d} use_inst={d}",
             .{ @intFromEnum(tracked), @intFromEnum(user) },
         );
     }
@@ -490,6 +563,11 @@ const Flow = struct {
     fn classify(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!UseRole {
         const tag = AirView.tagOf(self.sema, user);
         const tracked_state = self.trackedState(tracked, user);
+        // A `ret_load` is the terminal return marker for a composite result, not an access to the
+        // result location: its operand names the placeholder whose uses the terminal copy (or the
+        // direct hidden-result handoff) already accounts for. Only the ret_ptr root knows this tag
+        // is terminal; an alloc root keeps the fail-closed escape the tag table gives it.
+        if (self.root_kind == .ret_ptr and tag == .ret_load) return .silent;
         // The site before the tag: a spawn's first drive borrows the addresses its user arguments
         // hold for exactly that drive, and `EmissionOrder.SpawnFirstCalls` holds the calls that are
         // one. Every other call keeps the table's `escape`.
@@ -585,7 +663,7 @@ const Flow = struct {
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (!refIs(bin.rhs, tracked)) return .silent;
                 const dest = bin.lhs.toIndexAllowNone() orelse return .escape;
-                if (dest == self.alloc_inst) return .escape;
+                if (self.root_kind == .alloc and dest == self.primaryRoot()) return .escape;
                 if (AirView.tagOf(self.sema, dest) != .alloc) return .escape;
                 const content = cellContent(tracked_state) orelse return .escape;
                 return .{ .derive = .{ .state = content, .target = dest } };
@@ -710,7 +788,7 @@ const Flow = struct {
             // `useRole` returned `null` for this tag, so the per-tag table owes it an answer: a
             // miss means the two tables disagree, which is an internal break, not a shape. A tag
             // `useRole` has not been taught is `escape` there and never gets here.
-            else => abortCompilation("alloc storage flow has no detail for a derived tag: tag={s}", .{
+            else => abortCompilation("pointer flow has no detail for a derived tag: tag={s}", .{
                 @tagName(tag),
             }),
         }
@@ -732,12 +810,12 @@ const Flow = struct {
                     // event names the use that escaped, because the promotion line alone reports
                     // a reason and the same reason arrives through tags with different fixes.
                     .escape => {
-                        log.debug("alloc-escape: inst={d} use_inst={d} tag={s} state={s}", .{
-                            @intFromEnum(self.alloc_inst),
-                            @intFromEnum(user),
-                            @tagName(AirView.tagOf(self.sema, user)),
-                            @tagName(self.trackedState(tracked, user)),
-                        });
+                        try self.events.append(self.sema.gpa, .{ .escape = .{
+                            .inst = self.primaryRoot(),
+                            .use_inst = user,
+                            .tag = AirView.tagOf(self.sema, user),
+                            .state = self.trackedState(tracked, user),
+                        } });
                         self.note(.address_escape);
                     },
                     // These four read something the declaring segment produced -- the storage
@@ -769,56 +847,24 @@ const Flow = struct {
         else
             null;
         const reason = primary orelse return .stack;
-        var fired_it = self.fired_reasons.iterator();
-        while (fired_it.next()) |hidden| {
-            if (hidden == reason) continue;
-            log.debug("alloc-promotion-also: inst={d} reason={s} also_reason={s}", .{
-                @intFromEnum(self.alloc_inst), @tagName(reason), @tagName(hidden),
-            });
-        }
         return .{ .frame = reason };
     }
 };
 
-/// Inputs to one placement decision. The closure only needs read-only views of the plan and the
-/// sweep, so they travel together as one request instead of a positional argument list.
-const DecisionInput = struct {
-    sema: *Sema,
-    emission_order: *const EmissionOrder,
-    graph: *SuspensionGraph,
-    spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-    walker: *ReadOnlyWalker,
-    alloc_inst: Air.Inst.Index,
-};
-
-/// Place a local: `.stack` when the address-flow closure finds no reason to promote it, `.frame`
-/// with the reason otherwise.
-///
-/// The decision is the address-flow closure above: every storage access reached from the local has to
-/// share one segment with the storage the allocation establishes, and every other role either derives
-/// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
-/// leaves a stack address a resumed segment can read, so the classification table fails closed.
-pub fn decidePlacement(input: DecisionInput) Zcu.SemaError!Placement {
-    // `alloc_insts` is collected from the body tree, and a successful recording covers every member of
-    // every body it collects: main, each cleanup body, and each container child. A miss means the
-    // collection and the recording disagree, so fail loudly instead of framing the local for a
-    // reason the analysis cannot name.
-    if (!input.emission_order.pos_of.contains(input.alloc_inst)) {
-        abortCompilation("an alloc collected from a body is outside the emission order: inst={d}", .{
-            @intFromEnum(input.alloc_inst),
-        });
-    }
-    var flow = try Flow.init(
-        input.sema,
-        input.emission_order,
-        input.graph,
-        input.spawn_first_calls,
-        input.walker,
-        input.alloc_inst,
-    );
+/// Run the pointer-derivation closure over one root set and return its placement plus the ordered
+/// events. `Flow.init` checks the roots and establishes their initial state; this entry adds the
+/// solve and ownership transfer.
+pub fn analyze(input: FlowInput) Zcu.SemaError!Result {
+    var flow = try Flow.init(input);
     defer flow.deinit();
     try flow.solve();
-    return flow.decide();
+    const result: Result = .{
+        .placement = flow.decide(),
+        .fired_reasons = flow.fired_reasons,
+        .events = flow.events,
+    };
+    flow.events = .empty;
+    return result;
 }
 
 test "state joins keep the address edge and refuse cells that cannot be combined" {
@@ -845,13 +891,15 @@ test "state joins keep the address edge and refuse cells that cannot be combined
 }
 
 test "the primary promotion reason follows rule severity" {
+    var roots = [_]Air.Inst.Index{@enumFromInt(0)};
     var flow: Flow = .{
         .sema = undefined,
         .emission_order = undefined,
         .graph = undefined,
         .spawn_first_calls = undefined,
         .walker = undefined,
-        .alloc_inst = @enumFromInt(0),
+        .root_kind = .alloc,
+        .roots = &roots,
     };
     try std.testing.expectEqual(Placement.stack, flow.decide());
 
