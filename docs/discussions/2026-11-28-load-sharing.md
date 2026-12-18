@@ -378,8 +378,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   entry 组”；收进共享 pipeline 的方向也在 `open-issues.md`。
 - 新 load 的 def 不会跨挂起点：entry load 在 dispatch 前、每个 drive 重执行；preheader 与其
   reader 同段；所以引擎不需要为新增 load 再跑一遍 spill 分析。`alloc` 被 spill 的 load 不转发
-  （§5.6）。跨挂起的纯 TLS place 链（`runtime_nav_ptr` 加投影）不进帧槽，由
-  `BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发。
+  （§5.6）。跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 进帧，
+  恢复后由槽 load 读回，不在 reader 侧重发。
 - 事件与门：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
   `call-result-load`、`value-container-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
   `anchor_kind`，参数另有 `reason`。缺行即零，与 placement 事件同约定。

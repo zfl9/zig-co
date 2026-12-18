@@ -81,7 +81,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 装配 | `Pass` | 装配 | 入口：计数、分类、分派、终局报告 |
 
 `PlanTables`、`SlotLayout` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：前者拥有策略表，后者把判决落成
-栈表/帧槽或 remat 链；pass 内没有文件环（`maintenance.md` §1.0）。
+栈表/帧槽；pass 内没有文件环（`maintenance.md` §1.0）。
 
 ### fan-in 读数（谁被最多文件依赖）
 
@@ -196,11 +196,11 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 `container` 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`conventions.md` §8.1 的"locals / slot /
 promotion / spill / placement"五行就是这张表。
 
-`SpillAnalysis` 额外把跨挂起的纯 TLS place 链（`runtime_nav_ptr` 加指针投影）划出帧槽，
-`BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发该链：它既不是帧槽也不是栈槽，而是
-“place 在施加操作的那次 drive 派生”的实现。其余值（call result / container / yield resume）的
-放置由 `SlotLayout.Placement.*` 判成 `.stack`/`.frame`（caller-result 委托是 `PlanTables` 的第四个来源，
-不建槽；loop-switch 操作数单独走 entry-zone 槽）。
+跨挂起保存的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样由 `SpillAnalysis` 记入
+`SpillRecord.defs` 并停放在 `frame.locals` 槽，恢复后按普通 slot load 读回保存值；lowering 不做
+重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。其余值
+（call result / container / yield resume）的放置由 `SlotLayout.Placement.*` 判成 `.stack`/`.frame`
+（caller-result 委托是 `PlanTables` 的第四个来源，不建槽；loop-switch 操作数单独走 entry-zone 槽）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout
 
@@ -291,9 +291,9 @@ promotion / spill / placement"五行就是这张表。
 ### 5.3 读取点晚于定义点的隐藏操作数
 
 `UsersIndex` 只回答"这条指令读不读某个定义"，并把读记在**指令自己的发射位置**上。现行 lowering
-把跨挂起的 call-result/container/yield 读回放在 `SlotLoads` 的 reader 锚点；纯 TLS place 链
-（`runtime_nav_ptr` 加投影）由 `SpillAnalysis.isRematerializablePlace` 排除出帧槽、在 crossing reader
-前由 `BodyPrologue.emitRematPlace` 重发。不再有“在续点后重新解码 place”的 store 目的地准入。
+把跨挂起的 call-result/container/yield 读回放在 `SlotLoads` 的 reader 锚点；跨挂起保存的
+thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 存进 frame 槽后由 slot load 读回，
+lowering 不做重定位、修补或 reader 侧 replay。不再有“在续点后重新解码 place”的 store 目的地准入。
 
 ### 5.4 顺序敏感的"缓存空表"形状
 
@@ -317,7 +317,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
-| call-result 来源与共享槽计数漂移 | `placement-reach` 精确计数组（含 `zcall-result-early-write` 强制 frame、`zcall-result-stack-shared` 共享 alloca 字节/对齐、线程 place 重发） |
+| call-result 来源与共享槽计数漂移 | `placement-reach` 精确计数组（含 `zcall-result-stack-shared` 共享 alloca 字节/对齐、`threadlocal` 保存值放置） |
 | alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
@@ -460,7 +460,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
   `live-across-suspend-reach`。
 - **第一处**：模块 doc（segment 的定义 ＋ 两个 half 各自的反例形状）与 `build` 的 arm 目录。
 
-#### `SpillAnalysis.zig`（含 place remat 分类）
+#### `SpillAnalysis.zig`
 - **职责**：从发射序与图推出 spill 集合；零宽定义经 `decode.air("spill-zero-width")` 拒绝。
 - **不做**：分配槽（`SlotLayout`）。`SpillRecord` 只记录，分析在这里。
 
@@ -486,8 +486,8 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + callee 终态写 → `call_result_delegated`；
   其余 runtime-bit 站点进入 `call_result_frame_requests`，包括无 reader 站点）、`collectCallTails`
-  （cancel guard 是否冗余）、`collectStorage`，以及 `resultLocationWritesTerminal`（callee 结果指针写
-  是否可到达挂起，发布到 `zfn_result_writes_terminal`）。
+  （cancel guard 是否冗余）、`collectStorage`。callee 结果位置的条件性 frame 槽与终态复制按
+  `docs/open-issues.md` 顶部待实施项落地（当前树仍保留过渡的 `resultLocationWritesTerminal`）。
 - **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），
   `collectCallTails` 在 `SlotLayout.init` 内缓存最终策略后调用；它们在同一个 session 上先后运行。
 - **不做**：发射 load/store（`BodyPrologue`/`Emitter`）。
@@ -502,7 +502,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
   zcall stack params → value container → 局部提升 → `collectCancelTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。
   **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；call-result 放置读取 `call_site_of` 的
-  `callee_result_writes_terminal` 并共享一个 entry-zone alloca。`FrameSignature.assertMatches`
+  结果位置按跨挂起/逃逸条件性进入 callee `frame.locals` 并共享一个 entry-zone alloca（待实施）。`FrameSignature.assertMatches`
   的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引。
 
 #### `FrameLayout.zig`（599 行，22 pub，5 test）
@@ -710,7 +710,6 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
-| `SpillAnalysis.zig` | `isRematerializablePlace` 与 `BodyPrologue.emitRematPlace` 的 TLS place 重发 | 以为 place 值随普通 spill 进帧槽 |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
 | `SuspensionGraph.zig` | 模块 doc ＋ `build` 的 12 臂目录 | 以为 `forward` 与 `back_edge` 可以合并 |
 | `SpillAnalysis.zig` | `analyze` 的候选过滤 | 以为它会分配槽 |

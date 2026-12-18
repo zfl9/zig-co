@@ -130,7 +130,7 @@ zfn h() u32 {
 
 - 全函数唯一的 laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`；
 - 两侧 UserRet 经 `TypeFacts.resolveInferredErrorSetUnion` 解析后精确相同；
-- caller 有运行期结果位置，且 callee 的 `callee_result_writes_terminal` 为真（只在最后一次可达挂起后写结果指针）；
+- caller 有运行期结果位置；callee 只在终态写结果指针由结果位置契约保证（`z-spec.md` §6 第 4 条）；
 - 其他 sites（包括 store/`br` 容器/`switch_dispatch`）不再有 direct 投递：callee 写 caller-side 槽，
   caller 源 store/ret/br 在 guard 之后复制。
 
@@ -144,10 +144,6 @@ zfn direct_return(v: u32) u32 {
 
 callee 的结果直接写 caller 隐藏结果位置（root 为 `task.state.done` 载荷，嵌套为 caller 侧槽或
 上游隐藏位置），源码与 cleanup 不可寻址。无槽、无 caller load/store。
-
-`switch_dispatch` 是特例：子调用的写可以就是 dispatch 的 store，结果落在 loop switch 自己的
-entry-zone 槽里，类型检查只要求操作数与 callee 结果精确相同。普通读者仍可存在，因为都读同一个槽；
-但读到下一次挂起之后时该槽不够用，结果退回 frame。所以 direct 不等于“完全不占存储”。
 
 ### stack
 
@@ -456,10 +452,10 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
 - `SlotLayout.Placement.callResult` / `SlotLayout.Placement.valueContainer` / `PlacementAudit.callResult`
-  / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同且
-  callee 终态写时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或 `.frame` 槽
-  （无 reader 仍建槽）。`PlanTables.resultLocationWritesTerminal` 发布 callee 提前写结果指针的事实；
-  `PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
+  / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
+  且 caller 有运行期结果位置时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或
+  `.frame` 槽（无 reader 仍建槽）。callee 自己的 `ret_ptr` 条件性结果位置槽与终态复制见
+  `docs/open-issues.md` 顶部待实施项；`PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

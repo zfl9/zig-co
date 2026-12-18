@@ -372,14 +372,13 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
   内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）。
   `zcall` 站点的结果位置只有三种来源：caller 隐藏结果位置（`.caller_result`，仅当唯一
   laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`、两侧 UserRet 经
-  `resolveInferredErrorSetUnion` 解析后精确相同、caller 有运行期结果位置且 callee 只在
-  最后一次可达挂起之后写结果指针时直接委托）、caller-side 共享 entry-zone 结果槽
-  （`.stack`，所有 `.stack` 站点共用一个按最大 `abiSize`/`abiAlignment` 开的 alloca）或
-  frame locals 槽（`.frame`，跨挂起或 callee 可能提前写结果指针时）。源码可见目的地
-  不再有 direct 投递：callee 只写结果槽/隐藏结果位置，caller 的源 store 在站点 guard
-  之后照常复制；取消时源目的地保持调用前最后一次写入。callee 若其复合返回的 `ret_ptr`
-  字段写可能发生在挂起前，会在 lowering 期发布 `zfn_result_writes_terminal=false`，其
-  所有调用站点强制 `.frame` 且拒绝委托（entry-zone 栈槽会被下一次 drive 重新发放）。
+  `resolveInferredErrorSetUnion` 解析后精确相同且 caller 有运行期结果位置时委托；callee 的
+  终态写入由 §6 第 4 条的结果位置契约保证）、caller-side 共享 entry-zone 结果槽（`.stack`，
+  所有 `.stack` 站点共用一个按最大 `abiSize`/`abiAlignment` 开的 alloca）或 frame locals 槽
+  （`.frame`，读者跨挂起时）。源码可见目的地不再有 direct 投递：callee 只写结果槽/隐藏结果
+  位置，caller 的源 store 在站点 guard 之后照常复制；取消时源目的地保持调用前最后一次写入。
+  callee 的复合返回 `ret_ptr` 访问若跨挂起或逃逸，由 callee 自己在 `frame.locals` 开结果位置
+  槽并在终态复制到 caller 结果位置（§6 第 4 条），调用站点不再按 callee terminal 布尔分档。
 - **结果投递沿用源 return 的 safety 判决**：源 `.ret_safe`（`Sema.analyzeRet` 按所在 block 的
   `block.wantSafety()` 选定，含 `@setRuntimeSafety` scope）投递为 `.store_safe`；值静态为
   `undefined` 且结果有运行期比特时，后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与
@@ -558,9 +557,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 
    | 结果位置的来源 | 谁写它 | 取消路径 |
    |---|---|---|
-   | `.caller_result`（`return zcall f()` 且满足唯一 immediate `.ret`/`.ret_safe`、解析后 UserRet 精确相同、callee 只终态写、caller 有隐藏结果位置） | 这条链上首个执行自己终态 `ret` 投递的 lowered zfn，通常是 leaf | 写的是 caller 隐藏结果位置（root 是 `task.state.done` 载荷、嵌套是 caller 侧槽或上游隐藏位置），源码与 cleanup 不可寻址 |
-   | `.stack`（其余非委托站点，读全在产生结果的同一 segment 且 callee 终态写） | callee 终态写 caller-side 共享 entry-zone 槽；caller 的源 store/ret 在 guard 之后复制 | caller 的 guard 在源 store/ret 前切断，源目的地保持调用前最后一次写入 |
-   | `.frame`（跨挂起或 callee 可能提前写结果指针） | callee 终态写 frame locals 槽；caller 的源 store/ret 在 guard 之后复制 | 同上，源目的地不变 |
+   | `.caller_result`（`return zcall f()` 且满足唯一 immediate `.ret`/`.ret_safe`、解析后 UserRet 精确相同、caller 有隐藏结果位置；callee 只终态写由 §6 第 4 条保证） | 这条链上首个执行自己终态 `ret` 投递的 lowered zfn，通常是 leaf | 写的是 caller 隐藏结果位置（root 是 `task.state.done` 载荷、嵌套是 caller 侧槽或上游隐藏位置），源码与 cleanup 不可寻址 |
+   | `.stack`（其余非委托站点，读全在产生结果的同一 segment） | callee 终态写 caller-side 共享 entry-zone 槽；caller 的源 store/ret 在 guard 之后复制 | caller 的 guard 在源 store/ret 前切断，源目的地保持调用前最后一次写入 |
+   | `.frame`（读者跨挂起） | callee 终态写 frame locals 槽；caller 的源 store/ret 在 guard 之后复制 | 同上，源目的地不变 |
 
    因此：源码可见的目的地永远只由 caller 的普通尾代码写；取消时它保持调用前最后一次写入，
    不依赖站点形状或 callee 是 leaf/compositor。`.caller_result` 只写隐藏位置；内层 compositor 的
@@ -694,7 +693,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      它。因此 cleanup 看到的源目的地（局部、参数指向、全局、threadlocal）总是调用前最后一次写入。
    - **正常 return 的 callee**：它的 `return` 确实写入发起者提供的隐藏结果位置或 caller-side 槽
      （root/spawn 是 `&task.state.done` payload，`zcall` 是隐藏结果位置或栈/frame 槽，地址由
-     `callResultLocation` 解析；跨挂起的纯 TLS place 链在 crossing reader 前重发）；但回卷**不读取、
+     `callResultLocation` 解析；跨挂起保存的地址/指针按普通 spill value 保存，不做重发或重定位）；但回卷**不读取、
      不消费、也不对它跑任何 defer** —— caller 在调用点 done 路上即被切断，该槽成为“写了没人看”的值，
      root 情形再由终局 tag `.canceled` 使其不可达（`.canceled` 与 `.done` 互斥）。
    - ⇒ **root lowered zfn 与嵌套 callee 的语义模型完全一致**：结果被丢弃是**设计如此**，而协作是全部前提。
@@ -771,18 +770,20 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload；
    `zcall` 站点传 caller 隐藏结果位置（仅 caller-result 委托）、共享 `.stack` 槽或 `.frame` 槽），
-   callee 最终 return 时写入该位置；无 result 传 null。callee 从不直接写源码可见目的地；callee
-   复合返回的 `ret_ptr` 字段写若可能在挂起前发生，则其 `callee_result_writes_terminal=false`，
-   调用站点强制 `.frame` 且拒绝委托（`zfn_result_writes_terminal` 发布表）。取消臂上的内层
-   compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也
-   不可观察（§5.5 的「取消路径上的结果位置语义」条）。
-   **每次 drive 当场取得的地址与线程上下文**仍成立：`.caller_result` 的隐藏位置在每次 drive
-   由调用链现成传入；`.stack` 是每次 drive 重新发放的共享 entry-zone alloca；`.frame` 是持久帧槽；
-   `threadlocal` 等纯 place 链（`runtime_nav_ptr` 加指针投影）若跨挂起被一个 reader 使用，
-   `SpillAnalysis` 不把它存进帧槽，而在 crossing reader 前重发整条链（`BodyPrologue.emitRematPlace`），
-   使目的地属于执行该读者的线程。`.stack` 结果的活跃区间由 segment 判据独占：其他 `zcall` 都是
-   挂起点，读者落在其后的站点会被判 crossing 而转 `.frame`，因此共享槽不需要额外重叠证明。
-   非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic 地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
+   callee 最终 return 时写入该位置；无 result 传 null。callee 从不直接写源码可见目的地；`.caller_result`
+   委托要求唯一 immediate `.ret`/`.ret_safe`、两侧解析后 UserRet 精确相同且 caller 有运行期结果位置；
+   其余运行期位站点由 callee 终态写 caller-side 槽（读者同段 `.stack`，跨挂起 `.frame`），caller 的源
+   store/ret/br 在 guard 之后复制。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；
+   leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）。
+   **result 写入的终态契约由每个 zfn 自己保证**：`ret_ptr`（return 的 pointer RL 占位）的派生/访问/逃逸
+   按与 `AllocStorage` 共用的指针派生闭包判定——无跨挂起访问、无逃逸且所有访问都在 terminal 段时，
+   `ret_ptr` uses 直接重定向到 caller 隐藏 `result` 位置（无槽、无 copy）；只要存在跨挂起访问或指针逃逸，
+   就在本 zfn 的 `frame.locals` 开一个 `UserRet` 结果位置槽，所有 `ret_ptr` 派生指针指向它，终态返回时
+   复制到隐藏 `result` 位置（`.ret`/`.ret_safe` 仍直接终态写 `result`）。因此 hidden `result` 指针对所有
+   zfn（root、嵌套 zcall、spawn/resume/cancel）只在终态写一次：root 的 `state.done` payload 不会被挂起前
+   部分字段写触碰，也不会被后续 `.resuming` 实参覆盖；spawn/resume/cancel/zcall 共用同一套结果交付规则。
+   `.stack` 是每次 drive 重新发放的共享 entry-zone alloca，`.frame` 是持久帧槽。非 generic 地址空间的地址
+   没有可投递的形状：结果指针的 ABI 是 generic 地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
@@ -800,35 +801,31 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    ① 放置与契约对齐 —— drive 实参按本次 drive 的 segment/可达性判据决定是否留栈；跨 segment 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
    所以给 zcall 子帧的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
-9. **执行上下文与线程迁移**（用户裁定 2026-11-15）✓：一次 drive 是**同步**的——它在驱动方的线程上、
-   用驱动方的原生栈，把 task 从当前挂起点推进到下一个挂起点或终态。运行期不创建线程、不取锁，也不
-   提供任何顺序保证；**并发 drive 同一个 task 是 UB**。同一个 task 的不同 drive **可以**在不同线程上
-   执行：两次 drive 之间把 task 交给另一条线程是合法用法，编译器与运行期都不检测、不诊断。
+9. **执行上下文与线程迁移**（用户裁定 2026-11-15；2026-12-18 修订）✓：一次 drive 是**同步**的——
+   它在驱动方的线程上、用驱动方的原生栈，把 task 从当前挂起点推进到下一个挂起点或终态。运行期不创建
+   线程、不取锁，也不提供任何顺序保证；**并发 drive 同一个 task 是 UB**。同一个 task 的不同 drive
+   **可以**在不同线程上执行：两次 drive 之间把 task 交给另一条线程是合法用法，编译器与运行期都不检测、
+   不诊断。
 
-   **线程上下文只在表达式求值时取样**。求值发生在承载它的那次 drive 的线程上；结果一旦写进任务存储
-   （`frame.params`、`frame.locals`、task head 的 `state` 载荷）就是一个**值**——之后任何 drive 读它都
-   不重新求值原表达式，也不重新取样线程上下文。**place 表达式则在对它施加操作的那次 drive 里派生**，
-   所以 lowering 不得把 place 的派生提到挂起点之前（§6 第 4 条与 `SpillAnalysis.isRematerializablePlace`
-   把跨挂起的纯 TLS place 链在每个 crossing reader 前重发就是这条的实现）。实参的求值点：`zcall` 是首次到达该调用点的那次 drive（setup 段
-   所在 drive）；`@spawn` 是 spawn 点（spawner 的线程，它此后可以不 drive 这个 task）；`@resume`／
-   `@cancel` 是发起那次 drive 的线程。
+   **zfn body 等价于显式的结构体状态 + 普通函数**：挂起点等价于保存状态并 return，resume 等价于
+   按保存的状态重新进入函数继续执行；`frame` 就是这份显式状态。线程上下文只在承载它的那次 drive 的
+   线程上、在表达式求值的那一点取样；任何在挂起前求值或保存的值——包括 thread id、`&tls_var` 指针、
+   `runtime_nav_ptr` 及其派生链——一旦跨越挂起，就是**普通的 spill value**：lowering 在定义点把它保存
+   到 `frame.locals`（或按普通值规则放置），恢复后读回的是同一份保存值，仍指保存时那条线程的实例；
+   lowering **不做**任何重定位、修补或在后续 drive 上的 replay。需要获取当前 drive 的线程上下文时，
+   用户应在操作点显式调用线程 API 或实时访问 TLS 变量（位于续点之后、由当前 drive 线程执行的 TLS
+   访问会派生当前线程的实例），而不是保存其 id 或指针后期望重新绑定。实参的求值点：`zcall` 是首次
+   到达该调用点的那次 drive（setup 段所在 drive）；`@spawn` 是 spawn 点（spawner 的线程，它此后可以
+   不 drive 这个 task）；`@resume`／`@cancel` 是发起那次 drive 的线程。前端把从未取址的 `const` 绑定
+   折进使用点也不改变上述规则：折进后的 AIR 指令仍在它的发射位置求值，若跨越挂起就按普通 spill value
+   保存与读回，不存在按使用点重新派生的例外。
 
-   **被折进使用点的绑定不是值**。`const` 绑定在从未取址时可能被前端折进它的使用点（`const p = &g;`
-   之后的 `p.*` 直接以那条 `runtime_nav_ptr` 作目的地，AIR 里既没有槽也没有 load），此时取样点就是
-   **使用点**：`const p = &g; p.* = zcall f()` 写完成 callee 那次 drive 的实例；同一个地址经存储往返
-   （`var p` + 赋值，或经调用结果）才是上面的值，写求值点的实例。这是前端的原生行为，本 lowering 不
-   干预它，两条都是本契约下的定义。钉子：`tests/zcall-threadlocal-folded-const.zig`（前者，worker 42／
-   main 0）与 `tests/zcall-threadlocal-frozen-arg.zig`（后者）。
-
-   ⇒ zfn 可以自由使用 `threadlocal`，lowering 不拒绝任何 `threadlocal` 形状。但“指向 TLS 的指针值”与
-   “以 TLS 为 place 的目的地”在迁移下指向不同实例，两条都是本契约下的正确定义：
-   `g = zcall f()` 的目的地是 **place**，写**完成 callee 的那次 drive** 的实例；`zcall f(&g)` 的实参是
-   **value**，写**求值点**（首次到达调用点那次 drive）的实例；写进局部槽的指针值同理。
-   钉子：`tests/zcall-store-delivery-threadlocal-cross-thread.zig`（前者：worker 42／main 0）、
-   `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-threadlocal-frozen-arg.zig`（后者）。
-   需要固定线程上下文的程序不得迁移；运行期不为此
-   提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive 再经过冻结的指针访问该
-   实例都是 UB，与原生跨线程使用已释放地址同类。
+   ⇒ zfn 可以自由使用 `threadlocal`，lowering 不拒绝任何 `threadlocal` 形状。线程迁移与跨线程保存指针
+   由用户代码负责；运行期不提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive
+   使用保存的指针再访问该实例都是 UB，与原生跨线程使用已释放地址同类。
+   现有跨线程钉子（`tests/zcall-store-delivery-threadlocal-{target,cross-thread,field}.zig`、
+   `tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-arg.zig`、
+   `tests/spawn-threadlocal-frozen-arg.zig`）按此口径覆盖保存值语义，挂起后实时访问 TLS 的场景另行钉住。
 
 ### 7. 工程纪律
 

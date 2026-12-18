@@ -434,7 +434,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
-- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第二个存储：每个
+- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
   runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_frame_requests` 全体；
   委托站点没有我们的 load，见 `PlanTables.collectCallResults`/`call_result_delegated`），
   字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
@@ -514,8 +514,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`stack_alloca_count`
   （0/1）、`stack_alloca_bytes`、`stack_alloca_align` 描述那一个物理共享槽，与逐站点字节和
   `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。
-- `register-value-placement` 的 `direct` 也包含跨挂起的纯 TLS place 链（`SpillAnalysis.isRematerializablePlace`）：
-  它们不进帧槽，由 `BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发，故不产生 load 或 frame 字节。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**

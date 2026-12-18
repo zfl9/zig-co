@@ -27,7 +27,7 @@
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
-`SpillAnalysis.zig`（spill 集合判据与纯 TLS place remat 分类，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
+`SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`PlanTables.zig`（计划表、call-result 委托与结果位置终态判定）、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
@@ -57,7 +57,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_frame_requests`）与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽。`SpillAnalysis.zig` 负责把跨挂起的纯 TLS place 链排除出帧槽，`BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发该链（`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`）。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。
+`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_frame_requests`）与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -196,24 +196,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
 - **读取点晚于定义点的隐藏操作数**：两个事实不同——一条指令读某个操作数，与它在**哪一点**读。
-  `UsersIndex` 只回答前者，并把读记在指令自己的发射位置上。现行 lowering 只用两种方式处理：
-  * 跨挂起的纯 TLS place 链（`runtime_nav_ptr` 加指针投影）由 `SpillAnalysis.isRematerializablePlace`
-    排除出 frame slot；`BodyPrologue.emitRematPlace` 在每个 crossing reader 前重发整条链，使地址
-    属于执行该读者的 drive 与线程（`tests/zcall-store-delivery-threadlocal-{target,cross-thread,field}.zig`、
-    `zcall-threadlocal-folded-const.zig` 钉住）。不重发的普通值仍走 `SpillAnalysis` 帧槽或
-    `SlotLoads` 分组 load。
-  * call-result 的结果位置由 `collectCallResults` 在发射序/用户索引可用时决定：仅 `.ret`/`.ret_safe`
-    唯一 immediate reader 且两侧解析后的 UserRet 精确相同、callee 只终态写时进入
-    `call_result_delegated`（写 caller 隐藏结果位置），其余站点进入 `call_result_frame_requests`，
-    由 `SlotLayout.Placement.callResult` 选共享 `.stack` alloca 或 `.frame` 槽；无 reader 站点仍建 `.stack`
-    槽。`PlanTables.resultLocationWritesTerminal` 在 callee 完成后发布
-    `zfn_result_writes_terminal`，提前写结果指针的 callee 强制 frame 且拒绝委托。
-  新增任何在续点之后才读取存储的形状时，要么改成在指令自己的发射位置读取（`SlotLoads`），
-  要么像 TLS place 链一样在 crossing reader 锚点重发；不要在 `rewriteStorage` 后重新解码旧 AIR。
-  **覆盖边界**：`PlanTables.collectCallResults` 的委托准入与 `resultLocationWritesTerminal` 的
-  taint 没有单独的单测（由 `zcall-result-early-write`、`zcall-result-stack-shared`、
-  `zcall-store-delivery-*`、`zcall-result-placement`、`zfn-call-result-load-*` 与 `zcall-tail-cancel` /
-  `placement-reach` 门钉住）；改这些规则时按语料面同步 pin。
+  `UsersIndex` 只回答前者，并把读记在指令自己的发射位置上。现行语义只允许值在产生它的指令处定义：
+  * 任何跨挂起保存的值——含 thread id、`&tls_var`、`runtime_nav_ptr` 派生链——都是普通的 spill value：
+    `SpillAnalysis` 在定义点开 frame slot 存它，恢复后按普通 slot load 读回同一份保存值；lowering
+    不做重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。
+  * call-result 的结果位置：按待实施的选定方案，`ret_ptr` 的派生/访问/逃逸与 `AllocStorage` 共用抽出的
+    指针派生模块；跨挂起或逃逸时由 callee 自己在 `frame.locals` 开结果位置槽，终态复制到隐藏 `result`。
+    该方案落地前，当前树仍保留过渡的 `call_result_delegated`/`resultLocationWritesTerminal` 检查。
+  新增任何在续点之后才读取存储的形状时，要么改成在指令自己的发射位置读取（`SlotLoads`），要么把该值
+  作为显式状态保存进 frame；不要在 `rewriteStorage` 后重新解码旧 AIR，也不要引入 reader 侧重放。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
   新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：`air-data` 门对账 `Air.zig`
@@ -693,7 +684,7 @@ anchor。
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
 | 形参 load 落点漂移 | `param-load`、`SuspensionGraph` 环/drive 根单测 |
-| 放置来源与共享槽计数漂移 | `check-placement-reach.py` 的精确计数组：委托正例（`zcall-result-placement`）、共享 stack 两站点与风险嵌套/循环、提前写结果指针的 callee 强制 frame（`zcall-result-early-write`）、store 目的地形状转为 stack/frame 的计数、threadlocal place 重发（`zcall-threadlocal-folded-const` 等）以及 packed/vector/under-aligned 结果尺寸；`call-result-placement` 尾部的 `stack_alloca_*` 字段由该门逐条校验 |
+| 放置来源与共享槽计数漂移 | `check-placement-reach.py` 的精确计数组：委托正例（`zcall-result-placement`）、共享 stack 两站点与风险嵌套/循环、提前写结果指针的 callee 强制 frame（`zcall-result-early-write`）、store 目的地形状转为 stack/frame 的计数、`threadlocal` 目的地的保存值放置以及 packed/vector/under-aligned 结果尺寸；`call-result-placement` 尾部的 `stack_alloca_*` 字段由该门逐条校验 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：十个 pin，direct 5 ＋ frame 3 ＋ 无 reader 2；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状；无 reader 两个断言 IR 无 task-field／payload 指针、无 load 行、`frame-bytes locals=0`）＋ `tests/zfn-resume-value-load-*`、`tests/zfn-resume-value-no-reader.zig`、`tests/zfn-resume-value-void.zig`；`BodyPrologue.serveYieldReads` 的 emitted-reader 门控与 `serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 load pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，dispatch pin 为三个普通 reader 各自 load；按 preheader／兄弟臂／单 reader／block 与父体的覆盖与拒绝／恢复点（`delivery`）形状钉住；另加一个 no-reader pin 验证共享 `.stack` 槽的 8 字节 align 8 ABI 指针且无 load；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`、`tests/zcall-result-no-reader.zig`；`BodyPrologue.serveCallResultReads` 与 `SlotLoads.groupReaders`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |

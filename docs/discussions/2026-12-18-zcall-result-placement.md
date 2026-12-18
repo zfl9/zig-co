@@ -31,7 +31,10 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 `bitcast`/错误集 wrapper 会成为站点结果的额外 reader，委托自然拒绝；两侧 `Type` 在解析后精确
 比较（`resolveInferredErrorSetUnion`）避免 inferred error set 的 interned 形式漏判。
 
-### 1.2 终态写入契约（`zfn_result_writes_terminal`）
+### 1.2 终态写入契约（`zfn_result_writes_terminal`，已裁定删除的过渡实现）
+
+> 用户裁定（2026-12-18）：按 `docs/open-issues.md` 顶部方案改为 callee result location 条件性进 frame
+> + 终态复制；本节记录 7508 指纹上的过渡实现，相关表与调用点待删除。
 
 `ret_ptr` 是 return 结果位置的指针占位。`PlanTables.resultLocationWritesTerminal` 从所有
 `ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload
@@ -87,17 +90,17 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
 负向对照与 `cancel-cleanup-reads-result-location` 按新语义更新（cleanup 读到源目的地调用前的
 7，而非 callee 槽内容）。
 
-### 1.5 TLS place 链在 crossing reader 前重发
+### 1.5 跨挂起 TLS 指针按普通 spill value（2026-12-18 用户裁定，待实施）
 
-源 store 移到 caller 尾代码后，`threadlocal` 目的地的地址属于执行该尾 store 的 drive 与线程，
-不能在首次 drive 就物化进帧槽。`SpillAnalysis.isRematerializablePlace` 识别以 `runtime_nav_ptr`
-为根、只经 `struct_field_ptr*`/`bitcast`/`addrspace_cast`/`optional_payload_ptr`/
-`unwrap_errunion_payload_ptr` 投影的纯 place 链；这类跨挂起定义不再进 `SpillRecord.defs`
-帧槽，而记录到 `remat_defs`，`BodyPrologue.emitRematPlace` 在**每个 crossing reader** 前经
-`loads_before` 重放整条链。普通值（load、运算结果、call 结果等）仍走原有 spill 帧槽，不因本
-规则改变放置。`tests/zcall-store-delivery-threadlocal-{target,cross-thread,field}.zig`、
-`zcall-threadlocal-folded-const.zig`、`zcall-threadlocal-frozen-arg.zig` 与
-`zfn-param-entry-load-delivery.zig` 钉住该行为。
+本指纹的实现曾用 `remat_defs`/`emitRematPlace` 在 crossing reader 前重发纯 TLS place 链。
+用户裁定（2026-12-18）废除该机制：zfn body 等价于显式结构体状态 + 普通函数，挂起是保存状态并
+return，resume 是按保存状态继续执行。任何在挂起前求值/保存的 thread id、`&tls_var` 或
+`runtime_nav_ptr` 派生链都只是普通 spill value：lowering 在定义点放入 `frame.locals`，恢复后
+读回同一份保存值，**不做**重定位、修补或 replay。需要当前 drive 的线程上下文时，用户应在
+操作点显式调用线程 API／实时访问 TLS 变量。当前树仍保留旧 remat 代码，按
+`docs/open-issues.md` 顶部条目删除并同步语料；届时 `tests/zcall-store-delivery-threadlocal-*`
+与 `tests/zcall-threadlocal-folded-const.zig` 等跨线程钉子改为冻结值预期，另补挂起后实时访问
+TLS 的钉子。
 
 ## 2. 取舍与未采用方向
 
@@ -178,12 +181,10 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
   IR 字节读数与 §3 的 ReleaseFast/ReleaseSmall 定向结果只是样本，未跑全量 Release 矩阵；
   若后续发现大聚合热路径回退，优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是
   恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。
-- **取消语义与 TLS remat 的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
-  源目的地调用前的 7，`zcall-store-delivery-*` 与 TLS 例子断言取消不写目的地；纯 `runtime_nav_ptr`
-  投影链由 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace` 重发，非纯 place 或普通值仍走
-  原 spill 路径。若后续调整 `SpillAnalysis` 分类，需同时看 `zcall-threadlocal-*`、
-  `zcall-store-delivery-threadlocal-*` 与 `SpillRecord.resetPreservingSlots` 的字段清理。
-  其职责边界、缺失的元素投影（如 `arr[i]` 的 place 链）与是否并入共享派生模块，见
-  `docs/open-issues.md` 的待评估条目。
+- **取消语义与跨挂起 TLS 指针的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
+  源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6.9 的冻结值语义
+  更新；用户裁定（2026-12-18）删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
+  所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。改动时需同步
+  `SpillAnalysis`/`SpillRecord`/`BodyPrologue` 与全部 `threadlocal` 语料。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

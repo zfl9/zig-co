@@ -287,16 +287,22 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 `zcall` 不同 ✓：caller 在调用点挂起、callee 的帧内联在 caller 帧里，callee 跨挂起使用输入输出指针是该原语的
 正常用法 ✓（`tests/addr-local.zig` ✓）。也不要把它当“变量活到作用域结束” ✓：一个局部量完全可能
 在你还能写出它的名字时已经不可用了。
-* **跨线程 drive 的 `threadlocal`**（用户裁定 2026-11-15 ✓，spec §6.9 第 9 条 ✓）：drive 是同步的，同一个 task
-  的不同 drive **可以**在不同线程上跑 ✓（运行期不要求亲和 ✓），但线程上下文只在**表达式求值**时取样：
-  * **place**：`g = zcall idx(42)` 的目的地是 `g` 这个名字，它在**完成 callee 的那次 drive** 里派生
-    ⇒ 写那条线程的 `g` ✓（`tests/zcall-store-delivery-threadlocal-cross-thread.zig` ✓）；
-  * **value**：`zcall f(&g)` 的实参在首次到达调用点那次 drive 求值一次，写进了帧里
-    ⇒ 之后无论谁 drive，写的都是**那一次**的 `g` ✓（`tests/zcall-threadlocal-frozen-arg.zig`、
-    `tests/spawn-threadlocal-frozen-arg.zig` ✓）。`@spawn` 的实参在 spawn 点取样（spawner 的线程），
-    `@resume`／`@cancel` 的实参由发起那次 drive 的线程取样。
-  两条都对 ✓，不是 bug；但需要固定线程上下文的程序不要迁移 ✓（运行期不诊断 ✓）。TLS 实例的寿命仍属于宿主
-  线程：线程 join 之后再用冻结的指针访问它就是 UAF ✗。
+* **跨线程 drive 的 `threadlocal`**（用户裁定 2026-11-15，2026-12-18 修订 ✓，spec §6.9 第 9 条 ✓）：
+  drive 是同步的，同一个 task 的不同 drive **可以**在不同线程上跑 ✓（运行期不要求亲和 ✓），但 lowering
+  把一个 zfn body 当作“显式结构体状态 + 普通函数”：挂起就是保存状态并 return，resume 就是按保存的状态
+  重新执行。线程上下文只在承载它的那次 drive 的求值点取样，跨挂起保存的 thread id、`&tls_var` 指针、
+  `runtime_nav_ptr` 派生链都只是普通的 spill value：定义点存进 `frame.locals`，恢复后读回同一份保存值，
+  **不做重定位、修补或在后续 drive 上 replay** ✗。
+  * `g = zcall idx(42)` 的目的地指令在挂起前发出时，保存的是当时那条线程的 `g` 地址，完成后仍写那条
+    线程的实例 ✓（`tests/zcall-store-delivery-threadlocal-cross-thread.zig` ✓）；
+  * `zcall f(&g)` 的实参在首次到达调用点那次 drive 求值一次并写进帧，之后无论谁 drive 都写**那一次**
+    的 `g` ✓（`tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig` ✓）；
+    `const p = &g` 被前端折进使用点后也是同理：折进后的 AIR 指令仍在发射位置，跨挂起就按普通 spill value
+    保存（`tests/zcall-threadlocal-folded-const.zig` ✓）。
+  * 如果用户需要当前 drive 的线程上下文，应当在操作点**显式调用线程 API 或实时访问 TLS 变量**（例如
+    在挂起之后写 `g`，使 `runtime_nav_ptr` 位于续点之后的 drive 代码中）✓；保存 id／指针后期望自动
+    重新绑定不是契约 ✓。需要固定线程上下文的程序不要迁移 ✓（运行期不诊断 ✓）。TLS 实例的寿命仍属于
+    宿主线程：线程 join 之后再用保存的指针访问它就是 UAF ✗。
 * **取消的生效延迟取决于“任务离下一个挂起点有多远”** ✓：任务停在某个挂起点上而收到取消请求时，
   可能需要**额外 1–3 次驱动**才转为 `.canceled` ✓（终态与数据都是对的 ✓，只有**轮数**不保证 ✓；
   原始记录见 git 历史 ✓）。
