@@ -582,14 +582,12 @@ gate zcall-inline python3 "$G/check-zcall-inline.py"
 gate param-crossing python3 "$G/check-param-crossing.py"
 gate param-stack python3 "$G/check-param-stack.py"
 gate param-load python3 "$G/check-param-load.py"
-# Value-container load placement: a container is written by every branch that delivers into it, so
-# its readers cannot use the single-write preheader grouping. Readers that share one ordinary body,
-# with every delivery before the earliest reader, share one load; a cleanup body's readers share one
-# entry load when every delivery stands outside cleanup bodies, and a container delivered inside the
-# cleanup keeps per-arm loads. The per-reader fallback is invisible at run time, and only the
-# pre-optimization IR plus the unchanged `value-container-placement` counts show which placement ran
-# (work/gates/check-value-container-load.py).
-gate value-container-load python3 "$G/check-value-container-load.py"
+# Block-parameter placement and slot loads: a materialized `z_label(T)` is either read directly or
+# parked in a frame slot when a crossing read needs it; the slot is written at the label and read
+# back through grouped loads. The per-reader fallback is invisible at run time, so the gate pins the
+# placement counts, the load events and the pre-optimization IR's phi/store/load shape
+# (work/gates/check-block-param-load.py).
+gate block-param-load python3 "$G/check-block-param-load.py"
 # Register-value load placement: a register value that crosses a suspension parks itself in a frame
 # slot at its definition and is read back through it. The load used to sit at every reader; grouping
 # costs no correctness only when no suspend point stands between the anchor and every reader it serves

@@ -1,8 +1,8 @@
-// A value container defined inside a loop body: its deliveries run once per iteration, after the
-// loop's own entry, so a preheader load would read storage the current iteration has not written
-// yet. The group keeps its body-local anchor -- both readers still share one load per iteration --
+// A block parameter defined inside a loop body: its deliveries run once per iteration, after the
+// loop's own entry, so the join phi is local to the iteration and no frame slot is needed
+// here (every reader is in the same segment). The direct placement keeps the phi in the loop body.
 // and the preheader proof must refuse the hoist. The runtime result pins the per-iteration values;
-// the pre-optimization IR pin lives in `check-value-container-load.py`, which requires the anchor to
+// the pre-optimization IR pin lives in `check-block-param-load.py`, which requires the anchor to
 // stay `body_first`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
@@ -38,7 +38,7 @@ fn run(n: u32, g: u64, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("value-container readers disagree");
+    if (got != want) @panic("block-param readers disagree");
 }
 
 pub fn main() !void {

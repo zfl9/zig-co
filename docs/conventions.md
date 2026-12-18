@@ -1064,7 +1064,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 |---|---|---|
 | 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`、`YieldSite`） | `station`；用 `site` 指运行期 |
 | 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
-| 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
+| 块参数（block/loop/inline 的值结果） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
 | `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`SlotLayout.promoteLocals`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
@@ -1072,13 +1072,13 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
-| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `ret_slot` / `register_value`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
+| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `block_param` / `ret_slot` / `register_value`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
 | 函数的输入参数集合 | `input: XxxInput`（类型名、参数名与局部量均用单数；字段名直接说明各输入） | `inputs`／`XxxInputs`；多个同类型位置参数并列 |
 | 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
 | `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `SlotLayout.ret_slot`，prologue 填写的字段指针为 `SlotLayout.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
-| 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**value container**（结果投递进槽）用 `value_container_*`／`serveValueContainerReads`／`value-container-placement`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。三者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
+| 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。两者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
 | 帧槽的读取者（操作数读该槽的指令） | `reader`（`groupReaders`、`isEmittedRead`；日志计数 `readers`） | 用 `load` 指读取者；代码里把 reader 另叫 `consumer` 一套 |
 | 帧槽的读回指令 | `load`（`LoadAnchor`、`LoadAnchorKind`、`LoadSummary`、`insertSlotLoads`、`*-load` 事件；一条 load 可服务多个 reader） | 用 `read` 指 load 指令；把 `readers` 叫 `loads`，或把 `readers` 叫 `uses`（那是操作数出现次数，不是 reader 数）；把 `.direct`／zero-width 的读也叫 load（它们没有 load） |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
@@ -1135,8 +1135,8 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | `_idx` | 偏移/序号/InternPool 索引/循环下标 | `case_idx`、`inst_idx`、`param_idx` |
 | `_label` | 标签号 | `then_label`、`continuation_label` |
 | `_slot` | 单个帧/存储槽（版式单元） | `child_slot`、`param slot`、`appendLocalSlot` |
-| `_stack` | 放置的栈档（集合；或映射到入口区 alloca 的指令） | `alloc_stack`；`call_result_stack`、`value_container_stack`、`loop_switch_stack` |
-| `_frame` | 放置的帧档（值是槽号） | `alloc_frame`、`call_result_frame`、`value_container_frame`、`yield_frame` |
+| `_stack` | 放置的栈档（集合；或映射到入口区 alloca 的指令） | `alloc_stack`；`call_result_stack`、`loop_switch_stack` |
+| `_frame` | 放置的帧档（值是槽号） | `alloc_frame`、`call_result_frame`、`yield_frame` |
 | `_direct` | 放置的就地档（集合；值不占存储，读者就地读产生它的指令） | `yield_direct` |
 | `_pos` | 指令列表中的位置 | `first_call_pos`、`slot_pos` |
 | `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |

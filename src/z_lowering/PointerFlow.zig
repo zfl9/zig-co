@@ -582,7 +582,15 @@ const Flow = struct {
             .br => {
                 const branch = InstView.dataAs(self.sema, user, .br);
                 if (!refIs(branch.operand, tracked)) return .silent;
-                return .{ .derive = .{ .state = tracked_state, .target = branch.block_inst } };
+                // The source branch delivers the address into its target container's block
+                // parameter. The materialized join label is the definition readers now name;
+                // falling back to the container keeps the analysis closed over an unlowered or
+                // noreturn target that has no label.
+                const target = if (self.emission_order.block_params) |params|
+                    params.labelOfContainer(branch.block_inst) orelse branch.block_inst
+                else
+                    branch.block_inst;
+                return .{ .derive = .{ .state = tracked_state, .target = target } };
             },
 
             // The terminator reads the dispatch value only. An integer key derived from the

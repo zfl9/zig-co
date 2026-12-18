@@ -54,7 +54,6 @@ const log = FailureChannel.log;
 /// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body; the call-site `user_args` copy is patched directly | no `walk`; the inner `.call` is its own body member |
 /// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
 /// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
-/// | `serveValueContainerReads` | `serveSlotReads` + `redirectRead`'s `walk` | yes |
 /// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveYieldReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
@@ -771,10 +770,15 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // or a read would use the original value across the suspension the slot exists to survive.
         // The index holds laid-down users only, so a read without a node is the index and the node
         // table disagreeing, not a read to skip.
+        const is_block_param = AirView.tagOf(self.sema, def) == .z_label;
         var live: usize = 0;
         for (readers.items) |user| {
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
-            if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
+            const crosses = if (is_block_param)
+                SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .block_param, def, user)
+            else
+                SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user);
+            if (!crosses) continue;
             readers.items[live] = user;
             live += 1;
         }
@@ -783,14 +787,25 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
-        log.debug("register-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-            @intFromEnum(self.func_index),
-            @intFromEnum(def),
-            @intFromEnum(summary.anchor),
-            summary.kind.token(),
-            summary.reader_count,
-            summary.load_count,
-        });
+        if (is_block_param) {
+            log.debug("block-param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(self.func_index),
+                @intFromEnum(def),
+                @intFromEnum(summary.anchor),
+                summary.kind.token(),
+                summary.reader_count,
+                summary.load_count,
+            });
+        } else {
+            log.debug("register-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(self.func_index),
+                @intFromEnum(def),
+                @intFromEnum(summary.anchor),
+                summary.kind.token(),
+                summary.reader_count,
+                summary.load_count,
+            });
+        }
     }
 }
 
@@ -802,80 +817,6 @@ fn refuseSpillRewrite(func_index: InternPool.Index, reader: Air.Inst.Index, err:
         @intFromEnum(func_index), @intFromEnum(reader),
     });
     return err;
-}
-
-/// A value-carrying container delivers its result into its own frame slot, or into the alloca
-/// that stands in for one when the read stays in the same segment. The gear decides where the slot
-/// lives, not how its readers are served: a framed slot is issued and appended here, an alloca came
-/// from the planner, and both take the shared grouping pipeline (`serveSlotReads`): the body
-/// grouping's own anchor, a cycle container's preheader, and a conditional branch. The container's
-/// deliveries are the write model that pipeline reads
-/// (`SlotWrite.deliveries`); a container whose value has no runtime bits has no slot
-/// (`SlotLayout` skipped it) and no store (`carriesValue` refuses it), so its readers name the
-/// type's one value instead.
-pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
-    const engine = self.slotLoads();
-    for (self.tables.value_containers.items) |block_inst| {
-        const container_ty = InstView.dataAs(self.sema, block_inst, .ty_pl).ty.toType();
-        if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
-            try engine.serveReads(block_inst, container_ty, .{ .single = .value_container });
-            continue;
-        }
-        var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer writes.deinit(self.gpa);
-        try self.collectValueContainerWrites(block_inst, &writes);
-        const slot_ptr = try self.valueContainerSlotPtr(block_inst, container_ty);
-        if (try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items)) |outcome| {
-            const summary = outcome.load;
-            log.debug("value-container-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-                @intFromEnum(self.func_index),
-                @intFromEnum(block_inst),
-                @intFromEnum(summary.anchor),
-                summary.kind.token(),
-                summary.reader_count,
-                summary.load_count,
-            });
-        }
-    }
-}
-
-/// Pointer to a container's own slot: the entry-zone alloca when the deliveries and reads share one
-/// segment, otherwise the frame field. The field pointer is built here and appended once, ahead of
-/// every load that reads through it; `SlotLayout` reserved the field, so a missing index is the two
-/// halves disagreeing rather than a container without a slot.
-fn valueContainerSlotPtr(
-    self: *BodyPrologue,
-    block_inst: Air.Inst.Index,
-    container_ty: Type,
-) FailureChannel.Error!Air.Inst.Index {
-    if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| return alloc_inst;
-    const field_ptr = try self.writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
-        self.frame_ptr_inst.toRef(),
-        requirePresent(
-            self.tables.value_container_frame.get(block_inst),
-            "a framed value container without a slot: inst={d}",
-            .{@intFromEnum(block_inst)},
-        ),
-    );
-    try self.emitted_body.append(self.gpa, field_ptr);
-    return field_ptr;
-}
-
-/// Every instruction that can write a value container's slot: a `br` that targets the container
-/// (the branch that carries the block result). The list is an over-approximation on purpose: a `br`
-/// whose operand is a call result or a yield carries the value a load placed before the branch,
-/// and keeping the branch in the list can only make the shared-load proof stricter. A container
-/// whose slot has no writer at all is not a shape the placement can group, and `serveSlotReads`
-/// falls back per reader.
-fn collectValueContainerWrites(
-    self: *BodyPrologue,
-    block_inst: Air.Inst.Index,
-    writes: *std.ArrayListUnmanaged(Air.Inst.Index),
-) FailureChannel.Error!void {
-    if (self.emission_order.branches_of.get(block_inst)) |branches| {
-        try writes.appendSlice(self.gpa, branches.items);
-    }
 }
 
 /// A call result lands in the caller-side slot the frame reserved for it (`frame`) or in the

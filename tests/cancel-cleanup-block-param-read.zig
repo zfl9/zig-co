@@ -1,4 +1,4 @@
-// A value container's block result, read by the cancel cleanup of a later zcall. Both delivery
+// A block parameter's block result, read by the cancel cleanup of a later zcall. Both delivery
 // arms must be visible to the cleanup; the case pins the runtime result only, not the current
 // per-reader load placement.
 const std = @import("std");

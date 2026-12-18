@@ -402,152 +402,133 @@ def param_load_cleanup_counts(ctx: Fixtures):
     return ExpectRed("loads=2, expected 3", ctx.gate("check-param-load.py", root))
 
 
-# value-container-load and alloc-load
+# block-param-load and alloc-load
+
+def _worker_lines(ir_path: pathlib.Path, case: str) -> tuple[list[str], int, int]:
+    lines = ir_path.read_text(errors="replace").splitlines(True)
+    start = _worker_start(lines, case)
+    end = next((index for index in range(start + 1, len(lines)) if lines[index] == "}\n"), None)
+    if end is None:
+        raise RuntimeError(f"{case}: worker body never closes")
+    return lines, start, end
+
+
+def _phi_and_spill(lines: list[str], start: int, end: int):
+    phi_index = None
+    phi_result = phi_ty = None
+    for index in range(start + 1, end):
+        match = re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*phi\s+(\S+)\s+\[", lines[index])
+        if match is not None:
+            phi_index, phi_result, phi_ty = index, match.group(1), match.group(2)
+            break
+    if phi_index is None:
+        raise RuntimeError("no block-param phi in worker body")
+    return phi_index, phi_result, phi_ty
+
 
 @case
-def value_container_load_ir(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    _duplicate_local_load(root / "t_zfn-value-container-two-reads.pre.ll", "zfn-value-container-two-reads")
-    return ExpectRed("carries 2 loads", ctx.gate("check-value-container-load.py", root))
-
-
-@case
-def value_container_load_ir_frame(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    facts = _load_ir_facts(ctx)
-    case_name = "zfn-value-container-frame-two-reads"
+def block_param_load_ir(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    case_name = "zfn-block-param-two-reads"
     ir_path = root / f"t_{case_name}.pre.ll"
-    text = ir_path.read_text(errors="replace")
-    body = facts.function_body(text, f"{case_name}.worker")
-    if body is None:
-        raise RuntimeError("missing the frame pin's worker body")
-    fields = facts.field_access(body)
-    containers = [field for field, (stores, _) in fields.items() if len(stores) >= 2]
-    if len(containers) != 1:
-        raise RuntimeError(f"expected one multi-delivery frame field, found {sorted(containers)}")
-    slot_pointers = {result for result, index in facts.frame_fields(body)[1].items() if index == containers[0]}
-    lines = text.splitlines(True)
-    body_line = text[:text.index(body)].count("\n")
-    for index in range(body_line, len(lines)):
-        load = facts.LOAD.match(lines[index])
-        if load is None or load.group(2) not in slot_pointers:
-            continue
-        lines.insert(index + 1, lines[index].replace(load.group(1), "%999", 1))
-        ir_path.write_text("".join(lines))
-        break
-    else:
-        raise RuntimeError("the frame pin no longer loads through the container field")
-    return ExpectRed("frame field [0-9]+ carries 2 loads", ctx.gate("check-value-container-load.py", root))
+    lines, start, end = _worker_lines(ir_path, case_name)
+    phi_index, _, _ = _phi_and_spill(lines, start, end)
+    lines.insert(phi_index + 1, lines[phi_index])
+    ir_path.write_text("".join(lines))
+    return ExpectRed("expected 1 block-param phi", ctx.gate("check-block-param-load.py", root))
 
 
 @case
-def value_container_load_preheader(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    _replace_log(
-        root / "t_zfn-value-container-loop.c.log",
-        "anchor_kind=cycle_container",
-        "anchor_kind=body_first",
-    )
-    return ExpectRed(
-        "anchor_kind=body_first, expected cycle_container",
-        ctx.gate("check-value-container-load.py", root),
-    )
-
-
-@case
-def value_container_load_branch_refusal(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    path = root / "t_zfn-value-container-sibling-arms.c.log"
-    lines = path.read_text(errors="replace").splitlines(True)
-    for index, line in enumerate(lines):
-        if "value-container-load:" not in line:
-            continue
-        if "anchor_kind=def_reader" not in line:
-            raise RuntimeError(f"{path}: the value-container event no longer reports def_reader")
-        lines[index] = line.replace("anchor_kind=def_reader", "anchor_kind=branch")
-        path.write_text("".join(lines))
-        break
-    else:
-        raise RuntimeError(f"{path}: no value-container-load event")
-    return ExpectRed(
-        "anchor_kind=branch, expected def_reader",
-        ctx.gate("check-value-container-load.py", root),
-    )
-
-
-@case
-def value_container_load_cleanup(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    facts = _load_ir_facts(ctx)
-    case_name = "cancel-cleanup-value-container-two-reads"
+def block_param_load_ir_frame(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    case_name = "zfn-block-param-frame-two-reads"
     ir_path = root / f"t_{case_name}.pre.ll"
-    text = ir_path.read_text(errors="replace")
-    body = facts.function_body(text, f"{case_name}.worker")
-    if body is None:
-        raise RuntimeError("missing the cleanup pin's worker body")
-    targets = facts.cancel_guard_targets(body)
-    if not targets:
-        raise RuntimeError("the cleanup pin has no cancel guard target")
-    fields = facts.field_access(body)
-    containers = [field for field, (stores, _) in fields.items() if len(stores) >= 2]
-    if len(containers) != 1:
-        raise RuntimeError(f"expected one multi-delivery frame field, found {sorted(containers)}")
-    slot_pointers = {result for result, index in facts.frame_fields(body)[1].items() if index == containers[0]}
-    lines = text.splitlines(True)
-    body_line = text[:text.index(body)].count("\n")
-    labels = {f"{target}:" for target in targets}
-    for index in range(body_line, len(lines)):
-        if lines[index].strip() not in labels:
-            continue
-        for cursor in range(index + 1, len(lines)):
-            if lines[cursor].strip().endswith(":"):
-                break
-            load = facts.LOAD.match(lines[cursor])
-            if load is None or load.group(2) not in slot_pointers:
-                continue
-            lines.insert(cursor + 1, lines[cursor])
+    lines, start, end = _worker_lines(ir_path, case_name)
+    phi_index, phi_result, phi_ty = _phi_and_spill(lines, start, end)
+    store_index = None
+    ptr = None
+    for index in range(phi_index + 1, end):
+        match = re.match(
+            r"^\s*store\s+" + re.escape(phi_ty) + r"\s+" + re.escape(phi_result) + r",\s*ptr\s+(%[-A-Za-z$._0-9]+)",
+            lines[index],
+        )
+        if match is not None:
+            store_index, ptr = index, match.group(1)
+            break
+    if store_index is None or ptr is None:
+        raise RuntimeError(f"{case_name}: no spill store of the block-param phi")
+    for index in range(store_index + 1, end):
+        load = re.match(r"^(\s*)(%[-A-Za-z$._0-9]+)(\s*=\s*load\b.*,\s*ptr\s+" + re.escape(ptr) + r"\b.*)$", lines[index])
+        if load is not None:
+            lines.insert(index + 1, load.group(1) + "%999" + load.group(3) + "\n")
             ir_path.write_text("".join(lines))
             break
-        else:
-            continue
-        break
     else:
-        raise RuntimeError("the cleanup target block no longer holds the container load")
-    return ExpectRed("the cleanup subtree carries 2 container loads",
-                     ctx.gate("check-value-container-load.py", root))
+        raise RuntimeError(f"{case_name}: no load through the block-param slot")
+    return ExpectRed("block-param slot carries 2 loads, expected 1", ctx.gate("check-block-param-load.py", root))
 
 
 @case
-def value_container_load_cleanup_refused(ctx: Fixtures):
-    root = _copy_run(ctx, "value-container-load")
-    facts = _load_ir_facts(ctx)
-    case_name = "cancel-cleanup-value-container-inner-delivery"
+def block_param_load_anchor(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    _replace_log(
+        root / "t_zfn-block-param-branch-frame.c.log",
+        "anchor_kind=branch",
+        "anchor_kind=body_first",
+    )
+    return ExpectRed("want \('branch',\)", ctx.gate("check-block-param-load.py", root))
+
+
+@case
+def block_param_load_branch_refusal(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    _replace_log(
+        root / "t_zfn-block-param-frame-two-reads.c.log",
+        "anchor_kind=body_first",
+        "anchor_kind=branch",
+    )
+    return ExpectRed("want \('body_first',\)", ctx.gate("check-block-param-load.py", root))
+
+
+@case
+def block_param_load_cleanup(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    case_name = "cancel-cleanup-block-param-two-reads"
     ir_path = root / f"t_{case_name}.pre.ll"
-    text = ir_path.read_text(errors="replace")
-    body = facts.function_body(text, f"{case_name}.worker")
-    if body is None:
-        raise RuntimeError("missing the inner-delivery pin's worker body")
-    targets = facts.cancel_guard_targets(body)
-    if not targets:
-        raise RuntimeError("the inner-delivery pin has no cancel guard target")
-    allocas = set(re.findall(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*alloca\b", body, re.MULTILINE))
-    lines = text.splitlines(True)
-    body_line = text[:text.index(body)].count("\n")
-    labels = {f"{target}:" for target in targets}
-    for index in range(body_line, len(lines)):
-        load = facts.LOAD.match(lines[index])
-        if load is None or load.group(2) not in allocas:
-            continue
-        moved = lines.pop(index)
-        target_line = next((at for at in range(body_line, len(lines)) if lines[at].strip() in labels), None)
-        if target_line is None:
-            raise RuntimeError("the cancel target block disappeared while moving the arm load")
-        lines.insert(target_line + 1, moved)
-        ir_path.write_text("".join(lines))
-        break
+    lines, start, end = _worker_lines(ir_path, case_name)
+    phi_index, phi_result, phi_ty = _phi_and_spill(lines, start, end)
+    ptr = None
+    for index in range(phi_index + 1, end):
+        match = re.match(
+            r"^\s*store\s+" + re.escape(phi_ty) + r"\s+" + re.escape(phi_result) + r",\s*ptr\s+(%[-A-Za-z$._0-9]+)",
+            lines[index],
+        )
+        if match is not None:
+            ptr = match.group(1)
+            break
+    if ptr is None:
+        raise RuntimeError(f"{case_name}: no spill store of the block-param phi")
+    for index in range(start + 1, end):
+        load = re.match(r"^(\s*)(%[-A-Za-z$._0-9]+)(\s*=\s*load\b.*,\s*ptr\s+" + re.escape(ptr) + r"\b.*)$", lines[index])
+        if load is not None:
+            lines.insert(index + 1, load.group(1) + "%999" + load.group(3) + "\n")
+            ir_path.write_text("".join(lines))
+            break
     else:
-        raise RuntimeError("the inner-delivery pin no longer loads through an alloca")
-    return ExpectRed("stands at the cleanup entry", ctx.gate("check-value-container-load.py", root))
+        raise RuntimeError(f"{case_name}: no load through the block-param slot")
+    return ExpectRed("block-param slot carries 5 loads, expected 4", ctx.gate("check-block-param-load.py", root))
+
+
+@case
+def block_param_load_cleanup_refused(ctx: Fixtures):
+    root = _copy_run(ctx, "block-param-load")
+    case_name = "cancel-cleanup-block-param-inner-delivery"
+    ir_path = root / f"t_{case_name}.pre.ll"
+    lines, start, end = _worker_lines(ir_path, case_name)
+    phi_index, phi_result, phi_ty = _phi_and_spill(lines, start, end)
+    lines.insert(phi_index + 1, f"  store {phi_ty} {phi_result}, ptr %999\n")
+    ir_path.write_text("".join(lines))
+    return ExpectRed("expected 0 spilled block-param phi", ctx.gate("check-block-param-load.py", root))
 
 
 @case

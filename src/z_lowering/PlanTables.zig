@@ -7,6 +7,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
+const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -36,10 +37,10 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 ///
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
+/// | `build` | `PlanTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
 /// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type; final and not rewritten after layout) | the frame slot index in `SlotLayout.ret_slot` and its prologue-built pointer in `SlotLayout.ret_slot_ptr` |
 /// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
-/// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
+/// | `SlotLayout.init` | `SlotLayout` | `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
 /// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `SlotLayout.ret_slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
@@ -51,18 +52,12 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_requests` is a request log, not a final placement: each entry ends in
 ///     `SlotLayout.call_result_stack` or `SlotLayout.call_result_frame`.
-///   * `value_container_frame` plus `SlotLayout.value_container_stack` covers every runtime-valued
-///     container in `value_containers` (a zero-width container owns no slot); `alloc_frame` plus
-///     `alloc_stack` partitions `alloc_insts`; `yield_frame` plus `yield_direct` partitions
-///     `resume_value_requests`.
+///   * `alloc_frame` plus `alloc_stack` partitions `alloc_insts`; `yield_frame` plus
+///     `yield_direct` partitions `resume_value_requests`. Block parameters traverse the spill
+///     record in `PlanSession` rather than a container-slot table here.
 const PlanTables = @This();
 
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
-/// Every value-bearing container request, before its storage is chosen. `SlotLayout.init` records
-/// an entry-zone alloca in `SlotLayout.value_container_stack` or a frame slot in
-/// `value_container_frame`; a zero-width container stays in this list and owns no slot at all.
-value_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-value_container_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
 /// it, so a miss only forbids a call-site body.
 task_ty: ?Type = null,
@@ -95,12 +90,12 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// `.alloc` are never here, both because they belong to no body.
 ///
 /// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after
-/// `collectStorage` runs, and three of those appends are recorded under `SlotLayout`'s per-path
-/// stack maps, keyed by the instruction that asked for them: a container slot under
-/// `value_container_stack`, a call-result slot under `call_result_stack`, a loop-switch operand
-/// under `loop_switch_stack`. The fourth, the `ret_ptr` scratch the prologue issues when the
-/// result has no runtime bits, is recorded in no map at all: its only reference is the redirect
-/// that sends the `ret_ptr`'s uses at the scratch (`BodyPrologue.rewriteStorage`).
+/// `collectStorage` runs, and two of those appends are recorded under `SlotLayout`'s per-path
+/// stack maps, keyed by the instruction that asked for them: a call-result slot under
+/// `call_result_stack`, a loop-switch operand under `loop_switch_stack`. The `ret_ptr` scratch the
+/// prologue issues when the result has no runtime bits is recorded in no map at all: its only
+/// reference is the redirect that sends the `ret_ptr`'s uses at the scratch
+/// (`BodyPrologue.rewriteStorage`).
 ///
 /// The second is Sema's placeholder for a generic call's runtime argument
 /// (`instantiateGenericCall`): when a parameter is neither comptime nor inlined, Sema appends a
@@ -215,8 +210,6 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         site.deinit(gpa);
     }
     self.call_site_of.deinit(gpa);
-    self.value_containers.deinit(gpa);
-    self.value_container_frame.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.call_result_requests.deinit(gpa);
@@ -251,35 +244,6 @@ fn collectZeroWidthCalls(self: *PlanTables, pt: Zcu.PerThread, sema: *const Sema
         const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
         if (site.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
         try self.zero_width_calls.put(sema.gpa, z_inst.*, {});
-    }
-}
-
-/// Collect every value-bearing container the body tree tabled, before any storage is chosen.
-/// The list is the denominator the layout and the audit use; a container that ends up in the
-/// frame, or owns no slot at all, is still a member of it.
-fn collectValueContainers(
-    self: *PlanTables,
-    sema: *const Sema,
-    body_tree: *const BodyTree,
-) Zcu.SemaError!void {
-    const gpa = sema.gpa;
-    for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
-        var member_cursor = members.cursor();
-        while (member_cursor.next()) |inst| {
-            const tag = AirView.tagOf(sema, inst);
-            // A loop that produces a value delivers it through the `br` that breaks out,
-            // exactly as a `block` delivers its own, and an inlined call's body is a block
-            // in every way that matters here. A `noreturn` container never breaks
-            // out, so it holds no storage at all.
-            switch (tag) {
-                .block, .loop, .dbg_inline_block => {},
-                else => continue,
-            }
-            const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();
-            if (container_ty == .void_type or container_ty == .noreturn_type) continue;
-            try self.value_containers.append(gpa, inst);
-        }
     }
 }
 
@@ -342,7 +306,18 @@ fn collectSites(
     // The sites with runtime bits are settled later, when the emission order can answer who
     // reads them (`collectCallResults`); the ones without bits take the value path here.
     try self.collectZeroWidthCalls(pt, sema);
-    try self.collectValueContainers(sema, body_tree);
+}
+
+/// Re-point the call-site copies of every materialized block-parameter value. The AIR walk in
+/// `BlockParams.materialize` already rewrote the live instructions; a copied `user_args` entry or
+/// `callee_ref` keeps the source container index until this runs.
+pub fn relinkBlockParams(self: *PlanTables, block_params: *const BlockParams) void {
+    for (0..block_params.entryCount()) |index| {
+        const container = block_params.containerAt(index);
+        const label = block_params.labelAt(index);
+        var site_it = self.call_site_of.valueIterator();
+        while (site_it.next()) |site| site.relinkValue(container, label.toRef());
+    }
 }
 
 /// Settle each call result's placement: only a `.ret`/`.ret_safe` that reads the site immediately

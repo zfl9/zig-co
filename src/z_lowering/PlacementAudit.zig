@@ -106,7 +106,7 @@ const FrameSourceTallies = struct {
     alloc: PlacementTally = .{},
     call_result: PlacementTally = .{},
     resume_value: PlacementTally = .{},
-    value_container: PlacementTally = .{},
+    block_param: PlacementTally = .{},
     /// Frame slots owned by the `.ret_ptr`/`ret_load` mechanism (`FrameSlotSource.ret_slot`).
     ret_slot: PlacementTally = .{},
     register_value: PlacementTally = .{},
@@ -116,7 +116,7 @@ const FrameSourceTallies = struct {
             .alloc => &self.alloc,
             .call_result => &self.call_result,
             .resume_value => &self.resume_value,
-            .value_container => &self.value_container,
+            .block_param => &self.block_param,
             .ret_slot => &self.ret_slot,
             .register_value => &self.register_value,
         };
@@ -418,55 +418,62 @@ fn resumeValue(
     return .{ .covered = resume_total, .placed = resume_value };
 }
 
-/// Value-container placement: a container has no direct placement; its writes and reads either
-/// share one segment (stack) or cross a suspension (frame). A container with no runtime bits is in
-/// neither: it owns no slot and its readers name the type's one value. The request list is the
-/// denominator here: every runtime-bit container must reach one of the two placements, and the two
-/// byte readings must agree.
-fn valueContainer(
+/// Block-parameter placement: a materialized `z_label(T)` with runtime bits is either used
+/// directly by its readers (`direct`, no slot) or parked in a frame slot when a read crosses a
+/// suspension (`frame`, source `FrameSlotSource.block_param`). The denominator is the block-param
+/// count the spill analysis recorded over the emission order; the frame half is read from the
+/// layout's own source tally, and the byte readings are compared for both halves.
+fn blockParam(
     pt: Zcu.PerThread,
-    sema: *const Sema,
-    tables: *const PlanTables,
-    layout: *const SlotLayout,
+    spill: *const SpillRecord,
     frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
-    var value_container: Placed = .{ .frame = frame.value_container };
-    var requested: usize = 0;
-    var requested_bytes: u64 = 0;
-    for (tables.value_containers.items) |inst| {
-        const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType();
-        if (!try container_ty.hasRuntimeBitsSema(pt)) continue;
-        const container_bytes = try container_ty.abiSizeSema(pt);
-        requested += 1;
-        requested_bytes += container_bytes;
-        if (!layout.value_container_stack.contains(inst)) continue;
-        const tally = value_container.tallyPtr(.stack);
-        tally.count += 1;
-        tally.bytes += container_bytes;
-    }
-    const value_container_total = value_container.total().count;
+    const block_param_total: usize = spill.block_param_count;
+    var block_param: Placed = .{ .frame = frame.block_param };
     alwaysAssert(
-        requested == value_container_total,
-        "value-container placements do not partition the requested containers: total={d} stack={d} frame={d}",
-        .{ requested, value_container.stack.count, value_container.frame.count },
+        block_param.frame.count == spill.block_param_defs.items.len,
+        "spilled block parameters do not match the frame slots: defs={d} frame={d}",
+        .{ spill.block_param_defs.items.len, block_param.frame.count },
+    );
+    var frame_bytes: u64 = 0;
+    for (spill.block_param_defs.items) |def| {
+        const def_ty = spill.ty_of.get(def) orelse abortCompilation("block parameter spill has no type", .{});
+        frame_bytes += try def_ty.abiSizeSema(pt);
+    }
+    alwaysAssert(
+        block_param.frame.bytes == frame_bytes,
+        "spilled block-parameter bytes disagree with the frame fields: defs={d} fields={d}",
+        .{ frame_bytes, block_param.frame.bytes },
     );
     alwaysAssert(
-        requested_bytes == value_container.stack.bytes + value_container.frame.bytes,
-        "value-container bytes disagree with the frame fields: requested={d} placed={d}",
-        .{ requested_bytes, value_container.stack.bytes + value_container.frame.bytes },
+        block_param.frame.bytes <= spill.block_param_bytes,
+        "spilled block parameters carry more bytes than their definitions: frame={d} total={d}",
+        .{ block_param.frame.bytes, spill.block_param_bytes },
     );
-    if (value_container_total > 0) {
-        log.debug("value-container-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            @intFromEnum(func_index),
-            value_container_total,
-            value_container.stack.count,
-            value_container.frame.count,
-            value_container.stack.bytes,
-            value_container.frame.bytes,
-        });
+    block_param.direct = .{
+        .count = block_param_total - block_param.frame.count,
+        .bytes = spill.block_param_bytes - block_param.frame.bytes,
+    };
+    alwaysAssert(
+        block_param_total == block_param.direct.count + block_param.frame.count,
+        "block-param placements do not partition the definitions: total={d} direct={d} frame={d}",
+        .{ block_param_total, block_param.direct.count, block_param.frame.count },
+    );
+    if (block_param_total > 0) {
+        log.debug(
+            "block-param-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}",
+            .{
+                @intFromEnum(func_index),
+                block_param_total,
+                block_param.direct.count,
+                block_param.frame.count,
+                block_param.direct.bytes,
+                block_param.frame.bytes,
+            },
+        );
     }
-    return .{ .covered = value_container_total, .placed = value_container };
+    return .{ .covered = block_param_total, .placed = block_param };
 }
 
 /// A loop switch's operand only has to survive the back edge inside one drive, so the lowering puts
@@ -547,12 +554,17 @@ fn registerValue(
     const register_value_total: usize = spill.total_count;
     var register_value: Placed = .{ .frame = frame.register_value };
     alwaysAssert(
-        register_value.frame.count == spill.slot_of.count(),
-        "spilled values do not match the slots the spill record holds: slots={d} frame={d}",
-        .{ spill.slot_of.count(), register_value.frame.count },
+        register_value.frame.count == spill.register_defs.items.len,
+        "spilled values do not match the frame slots: defs={d} frame={d}",
+        .{ spill.register_defs.items.len, register_value.frame.count },
+    );
+    alwaysAssert(
+        spill.slot_of.count() == spill.register_defs.items.len + spill.block_param_defs.items.len,
+        "spill slots do not cover every spilled definition: slots={d} register={d} block_param={d}",
+        .{ spill.slot_of.count(), spill.register_defs.items.len, spill.block_param_defs.items.len },
     );
     var frame_bytes: u64 = 0;
-    for (spill.defs.items) |def| {
+    for (spill.register_defs.items) |def| {
         const def_ty = spill.ty_of.get(def) orelse
             abortCompilation("spill definition has no type", .{});
         frame_bytes += try def_ty.abiSizeSema(pt);
@@ -628,7 +640,7 @@ pub fn report(
     const call_event = try callResult(pt, tables, layout, frame_sources.by_source, func_index);
     const ret_location_event = try retLocation(pt, tables, frame_sources.by_source, func_index);
     const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source, func_index);
-    const container_event = try valueContainer(pt, sema, tables, layout, frame_sources.by_source, func_index);
+    const block_param_event = try blockParam(pt, spill, frame_sources.by_source, func_index);
 
     const loop_switch_event = try loopSwitch(pt, sema, layout, func_index);
     const register_value_event = try registerValue(pt, spill, frame_sources.by_source, func_index);
@@ -639,14 +651,14 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + container_event.covered + loop_switch_event.covered + register_value_event.covered;
-    // The members are summed here once rather than by hand seven times: the alloc event and the
-    // loop switch have no direct placement, a container has no direct one, and `register_value_event`
-    // has no stack one, so each event's empty members add nothing. `register_value_event.direct` is
-    // the remainder its helper computed from the spill record's two readings, so it is already a
-    // member of `placed`.
+    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + block_param_event.covered + loop_switch_event.covered + register_value_event.covered;
+    // The members are summed here once rather than by hand: the alloc event, the loop switch and
+    // block parameters have no stack placement, and `register_value_event` has no stack one, so
+    // each event's empty members add nothing. `block_param_event.direct` and
+    // `register_value_event.direct` are the remainders their helpers computed from the spill
+    // record's two readings, so both are already members of `placed`.
     var locals: Placed = .{};
-    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, container_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
+    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, block_param_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             locals.tallyPtr(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
         }

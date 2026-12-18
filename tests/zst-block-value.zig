@@ -1,6 +1,6 @@
 // A zero-sized value produced by a runtime if-expression and consumed after a suspension. Expect:
-// 1. The block's value container has no bytes, so it takes no slot and its delivery emits no store;
-// the consumer names the one value.
+// 1. The block parameter type `Empty` has no bytes, so the materialized label defines the one
+// value without a frame slot and the consumer names that value directly.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

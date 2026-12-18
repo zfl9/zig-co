@@ -1,5 +1,6 @@
 // A runtime one-variant union produced by an if-expression and consumed after a suspension. Expect: 1.
-// The value-carrying block asks for a zero-width container slot; its br still names a union value.
+// The value-carrying block materializes a zero-width `z_label(One)`; its branch argument is the
+// union's unique value constant and the consumer resolves the one value.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -795,3 +795,106 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 `run-tests.sh` **862/862 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向（`-OReleaseFast`/`-OReleaseSmall`）本轮未重跑，
 不隐含通过。步骤 3 落地后补测的块参数端到端矩阵另记。
+
+## 13. 步骤 3 落地记录：`BlockParams` 物化与 `value_container` 退役（2026-12-19）
+
+> 状态：按 §7 步骤 3 落地了 `BlockParams` 预物化与重指、join 节点进入发射序/挂起图、
+> block-param 独立放置/load 账目、`value_container` 整体退役、LLVM 无改动复用步骤 2 的预扫/延迟
+> phi、测试与门从 value-container 更名改写。剩余独立消费者（stack params merge_label、loop-switch
+> head）未动。以下记录实施取舍、验证读数与需要用户过目的点。
+
+### 13.1 已落地形状
+
+- **`BlockParams.zig`**：`PlanSession` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`BodyPipeline`
+  在 `LoweredTry.lower` 后、`buildEmissionAnalysis` 前调用 `materialize`：对 `.block`/`.loop`/
+  `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
+  零宽），`id = plan.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
+  结构字段 `br.block_inst` 不改；`PlanTables.relinkBlockParams` 同步 `CallSite.user_args` 与
+  `callee_ref`。`PlanSession.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
+  void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随
+  刷新重建，供 Emitter 与 fallthrough 查类型。
+- **发射序与挂起图**：`EmissionOrder.recordBody` 在 `.block`/`.dbg_inline_block`/`.loop` 子体记录后
+  把物化 label 记为 parent body 的下一成员（`container -> join -> next`），并把 label 登记到
+  `stand_in_body_of` 使 `bodyOfInst` 回答 parent body；`SuspensionGraph` 不需新增 arm，label 走默认
+  fallthrough，容器→child→join 的边自然成立。无结果的 noreturn 容器（`.loop`、`.block(noreturn)`）
+  不物化、也不发射 synthetic join label；`Emitter.emitBody` 在它们后直接 return，避免把 runtime join
+  当成可直落目标（修正了 catch/zfor 中嵌套 noreturn block 作为 last member 的形状）。
+- **Emitter**：物化 label 通过 `emitMaterializedLabel` 以自身 origin mark 铺下（join 是真实图节点），
+  随后铺 `emitSpills` 登记的 store；`emitBr` 直接 `appendZBr(join_id, br_data.operand)`；
+  `emitBody` fallthrough 用 `BlockParams.fallthroughArg`：合成/void label 写 `.void_value`，零宽 label
+  写 `TypeFacts.singleValueRef` 的唯一值常量，runtime-bit label 的隐式直落作为内部形状违约
+  `abortCompilation`。零宽/void `z_label` 读者不重写，LLVM 后端沿用 `Air.value` 的 one-possible-value
+  路径解析。
+- **放置与账目**：`SpillRecord` 保留 `defs`（全部 spill，槽号顺序）并增加 `register_defs`/
+  `block_param_defs`、`block_param_count/bytes`；`SpillAnalysis` 把有运行期位的 `z_label` 计入独立
+  block-param 分母，并把 spill 的 label 同时追加到两列表。`SlotLayout.placeSpilledValues` 按 tag
+  选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.blockParam` 报
+  `block-param-placement: func= total= direct= frame= direct_bytes= frame_bytes=`（无 stack），
+  `registerValue` 只统计 `register_defs`。`BodyPrologue.emitSpills` 对 block_param 用
+  `LiveAcrossSuspendKind.block_param` 并报 `block-param-load`（字段与 register-value-load 相同）。
+  `EmissionOrder`/`SlotLayout`/`SlotLoads`/`BodyPrologue`/`SlotLayout` 的 `value_container*` 专用表、
+  投递模型、`serveSlotReads`、`serveValueContainerReads` 与 `SlotWrite.deliveries` 全部删除；
+  `FrameSlotSource.value_container` 改为 `block_param`；`InstLoc` 的 body-host 辅助函数更名为
+  `singleBodyHost`/`writeSingleBody`，避免残留值容器命名。
+- **PointerFlow**：`.br` 的 derive 目标从容器指令改为 `BlockParams.labelOfContainer(container)`；
+  `z_br` 是 lowering 发射产物，不在分析输入；源 `.br` 仍分类为 derive 而不是 escape。
+- **校验**：`EmittedBody.checkFlatBranchArgs` 检查物化 label 在发射体存在且有至少一条入边（除
+  `noreturn` 外不物化）；分支实参精确类型与控制分支精确 void 检查沿用步骤 2。`assertAppendedStackUse`
+  放行 pass 追加的 `z_br` 的 branch operand（源 `.br` 节点已按 derive 跟踪），其余 appended tag 仍
+  只允许 store 的地址值形态。容器 `noreturn` 跳过 synthetic join，其 child 以终止符收尾。
+- **FrameSignature**：spawn 展开后 rebuild 可能追加 new expansion void block 的物化 label；只放行
+  `BlockParams.isLabel` 且类型无运行期位的 appended label，有运行期位则 abort（frame 未为该槽预留）。
+- **测试与门**：`tests/zfn-value-container-*`/`cancel-cleanup-value-container-*`/`value-container-placement`
+  更名为 block-param 名称并改写注释；新增 `tests/zfn-block-param-loop-carried.zig` 以命中
+  `live-across-suspend kind=block_param`；`check-value-container-load.py` 替换为
+  `check-block-param-load.py`（九例：事件 total/direct/frame/bytes 与 IR 的 phi、spill store、slot load
+  数与每个 load 的读者数），`work/gates.sh` 门名改为 `block-param-load`；`check-placement-reach.py`
+  改读 `block-param-placement`（direct/frame 两档）；`check-live-across-suspend-reach.py` kind 改为
+  `block_param` 并加入新 pin；`check-log-schema.py` 事件表替换；`cases_ir_pins.py` 六颗牙齿改为
+  block-param 的 phi/帧槽 load/锚点/cleanup 变体。
+
+### 13.2 实施取舍与需用户过目的点
+
+1. **物化时机与 rebuild 新增容器**：首次物化放在 `LoweredTry.lower` 后（按 §4.1），
+   `BlockParams.started` 使初始 `PlanSession.build` 不物化；spawn rebuild 时 `PlanSession.build`
+   物化 expansion 新增的 void `.block` 并刷新全部 id。`FrameSignature` 单独放行无运行期位的新
+   label；若将来 expansion 新增有运行期位的容器，会由该检查 abort。请确认接受此边界，或以
+   `TaskSpawn` 显式生成其块参数材料替代。
+2. **noreturn 容器跳过 synthetic join label**：在实现中，catch/zfor 的 cond_br arm 常以
+   `.block(noreturn)` 作为 last member；旧 emitter 依赖 synthetic join + 隐式 void fallthrough 终止
+   死块。块参数化后 runtime join 不能收 `.void_value`，因此改为 noreturn 容器不发射 join label、
+   `emitBody` 在该成员后直接 return。该选择删除了不可达的 synthetic label 块，但意味着
+   `plan.join_label_of` 中 noreturn 容器的 label id 不再出现在 flat body；请过目是否接受（当前
+   测试与 `checkFlatBranchArgs` 均只要求物化 label 有入边）。
+3. **`assertAppendedStackUse` 的 `z_br` 例外**：pass 追加的 `z_br` 可携带栈局部地址作为 branch
+   argument（`alloc-br-block-result` 等）；源 `.br` 已在 `PointerFlow` 的 derive 闭包中分类，而
+   `z_br` 只是同一控制边的最终拼写，不读内存。这是对“所有 appended 指令只允许 store 地址值”判据的
+   一个新例外；若希望更严格，可在图中给追加 `z_br` 也建节点/校验，但会增加 OriginMarks 与批处理
+   成本。请确认接受。
+4. **零宽/void 块参数读者不重写**：依赖 LLVM 后端 `resolveInst` 走 `Air.value(...).onePossibleValue`
+   返回唯一值；AIR 层只保证 branch arg 类型精确相等、label 无 phi。已有的 `zst-block-value` 等
+   零宽用例和全部 863 tests 通过。若希望 AIR 层显式把读者重指唯一值常量（像 zcall zero-width
+   那样），需要新增 block-param zero-width 服务阶段并会改变 AIR/IR 形状；当前按设计 §4.4
+   “`serveZeroWidthReads` 只服务 z_yield/z_call”保留后端解析。
+5. **独立 block-param 账目与命名**：保留 `block-param-placement`/`block-param-load` 与
+   `FrameSlotSource.block_param`，不并入 register-value；`PlacementAudit` 聚合仍为七类事件，顺序
+   保持 `block-param` 在原 `value-container` 位置。测试/门全部更名，但 docs 历史讨论（如
+   `perf-baseline.md`）保留旧事件名作为历史读数；活跃文档已改为 block-param。请确认无需保留
+   `value-container-*` 旧门别名。
+6. **未新增后向边合成单测**：基础源码形状不产生指向 value-carrying block label 的回边（loop
+   backedge 目标是 void loop head）；步骤 2 的 LLVM 预扫/延迟 phi 仍未由合成 AIR 单测直接覆盖，
+   新 `zfn-block-param-loop-carried` 只覆盖 block-param 跨挂起 spill 与 `live-across-suspend
+   kind=block_param`。按讨论 §7 的后续消费者（loop-switch head）会天然产生回边；请在 loop-switch
+   head 提交补该端到端 pin，或在此之前单独要求合成 AIR/backend 单测。
+7. **测试计数变化**：新增 `tests/zfn-block-param-loop-carried.zig`；tests 从 862 增至 863；unit
+   测试恢复为 158（曾删除的 SlotLayout 旧 value-container 单测不再存在，新增 BlockParams 空表单测）；
+   gates 总数保持 65（`value-container-load` 更名 `block-param-load`）。
+
+### 13.3 验证读数（2026-12-19）
+
+指纹 `682292d9f8112baf31368e27ad4c39892062ccd7a2d692ef7659b38b80a4c154`：Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT**、
+`run-unit.sh` **158/158 PASS**、`gates.sh` **pass=65 red=0 skip=0**。Release 定向
+（`-OReleaseFast`/`-OReleaseSmall`）：块参数/指针流定向 14 例（`block-param-placement`、`zfn-block-param-*`、`cancel-cleanup-block-param-*`、`alloc-br-block-result`、`zfor-pointer-operand-cross-suspend`）**各 14/14 PASS**。
+逐项日志：build `work/log/build-1219-032538.log`；tests `run-tests-1219-033356`；reject `run-reject-1219-033435`；
+unit `run-unit-1219-033456`；gates `run-gates-1219-033540`；ReleaseFast `run-tests-1219-033717`；
+ReleaseSmall `run-tests-1219-033731`。

@@ -16,7 +16,7 @@
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
-`return false` 的处数包含大量普通谓词（`SlotLayout.Placement.valueContainerStaysInSegment`、`brNamesValueContainer` 等），
+`return false` 的处数包含大量普通谓词（`SlotLayout.Placement.callResult`、`SlotLayout.Placement.resumeValue` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -443,24 +443,22 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   先 load 成普通值，再由 dispatch 自己的 store 写进 loop-switch 操作数槽。`readers/loads` 是收益
   观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
-- `value-container-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
-  按 def 一行（reader 可跨 body，事件不带 body 字段），与 `call-result-load` 同形：`.stack` 与
-  `.frame` 两挡共用 `SlotLoads.serveSlotReads` 的同一条判据——普通 reader 共享同一 body 的最早
-  reader 锚点，cleanup reader 走同一套 `anchorDominatesReader`/`anchorReachesInSegment` 证明——挡位仍由
-  `value-container-placement` 记。`readers` 是容器值的 reader 数，`loads` 是实际铺下的条数；
-  无运行期位的容器没有 load，也没有这一行。
-  `check-value-container-load.py`（门 `value-container-load`）拿它和 pre-opt IR 的共享 load 对账。
+- `block-param-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的块参数
+  （物化 `z_label(T)`）按 def 一行，与 `register-value-load` 同形：定义在 label 处，读者是分组后的槽 load。
+  `def` 是物化 label 指令的 index，`anchor_kind` 取 `SlotLoads` 的既有闭集；`readers` 是跨挂起读者数，
+  `loads` 是实际铺下的条数。零宽/void 块参数没有运行期位、不建槽、没有这一行。
+  `check-block-param-load.py`（门 `block-param-load`）拿它和 pre-opt IR 的槽 load 对账。
 - `alloc-load: func=... def=... anchor=... readers=... loads=...` —— 单 store `alloc` 的前向替换：
   `anchor` 是保留下来的第一条直接 load，`readers` 是最终由它服务的 reader 数，`loads=1` 是
   保留下来的 load 条数；这个窄规则不插入新 load，也不扩展 `anchor_kind` 闭集。不满足单 store、
   同段、无遮蔽写与无 spilled load 时没有这一行。`check-alloc-load.py`（门 `alloc-load`）
   拿它和 pre-opt IR 对账。
 - placement 事件共享两件事：`func` 是所属 zfn 的 `InternPool.Index`，`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
-  放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
-  `ret-location`、`resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
+  放置名以逐条 bullet 为准（`alloc` / `loop-switch` 没有 `direct`，`loop-switch` 只有 `stack`，
+  `ret-location`、`resume-value`、`register-value` 与 `block-param` 没有 `stack`），各放置计数之和等于 `total`。
   发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
   "带该事件的体"而不是"所有体"。每个 body 的打印顺序固定为 `alloc` → `call-result` →
-  `ret-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
+  `ret-location` → `resume-value` → `block-param` → `loop-switch` → `register-value` → `locals` →
   `frame-bytes` → `frame-padding`；这是 `PlacementAudit.report` 的打印顺序，不由 `FrameSlotSource`
   的成员序推导，`locals` 是聚合，排在所有成员事件之后。
 - placement、frame 与 load 等逐函数事件都把 `func=` 紧跟事件头，归属直接按该字段认领，不再依赖
@@ -468,7 +466,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   分组。`emit:` 仍只作为函数降层起止的阶段标记，不承担 placement 归属。
 - 字段顺序是消费者契约而不是排版：`func=` 固定是事件头后的第一个字段（与 `param-load`／
   `alloc-load` 等一致）；`check-placement-reach.py` 钉它读的放置计数（`call-result`
-  的 `direct` / `stack` / `frame`、`value-container` 的 `stack` / `frame`、`resume-value` 的
+  的 `direct` / `stack` / `frame`、`block-param` 的 `direct` / `frame`、`resume-value` 的
   `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`check-param-stack.py` 按 `func`
   直接汇总 placement 行；`frame-bytes.py` 钉 `locals`
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
@@ -502,7 +500,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `call-result-placement: func=... total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
   frame_bytes=... stack_alloca_count=... stack_alloca_bytes=... stack_alloca_align=...` /
   `ret-location-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
-  `value-container-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
+  `block-param-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
   `resume-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
   承载的类型的字节和（`work/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
@@ -518,7 +516,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `live-across-suspend: func=... kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
-  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`value_container`／`register_value`／`alloc`）。
+  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`block_param`／`register_value`／`alloc`）。
   它不是 `FrameSlotSource` 的镜面：调用结果与 resume 值共用 `z_value`，因为它们共用同一句 segment
   查询，而它们在帧里落两个不同的来源。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：

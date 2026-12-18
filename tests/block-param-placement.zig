@@ -1,10 +1,10 @@
-// A value container's slot takes the same placements a call result does. In `in_segment` the block's
-// value is consumed in the segment that wrote it, so the slot only has to live as long as that segment; in
-// `crossing` the call site runs between the container's delivery and its only read, so the value has to
-// survive the suspension and only the frame can hold it. Both containers break out of two arms,
+// A block parameter takes the direct placement when its readers stay in the segment that defines it,
+// value is consumed in the segment that wrote it; in
+// `crossing` the call site runs between the join label and its only read, so the value has to
+// survive the suspension and only a frame spill slot can hold it. Both blocks break out of two arms,
 // because a labeled block with a single break is folded away by Sema and never reaches the lowering,
-// and the operand order is part of the pin: operands are evaluated left to right, so the container
-// has to stand in the left operand for its delivery to precede the call site that follows it.
+// and the operand order is part of the pin: operands are evaluated left to right, so the block
+// has to stand in the left operand for the branch to precede the call site that follows it.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

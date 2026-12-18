@@ -7,6 +7,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -59,6 +60,7 @@ failure_sink: *FailureChannel.FailureSink,
 writer: AirWriter,
 body_tree: *const BodyTree,
 plan: *const FlatPlan,
+block_params: *const BlockParams,
 base_refs: ZFnAbi.BaseRefs,
 frame_access: FrameAccess,
 /// Null for a void body: there is no result location to hand a child.
@@ -215,14 +217,46 @@ fn markFraming(self: *Emitter) Zcu.SemaError!void {
 /// explicit terminator; an implicit fallthrough into the label would give LLVM an edge the AIR
 /// carries no branch for. Every caller lays its branch (or returns from a terminator arm) before
 /// arriving here, so a miss is an emitter bug rather than a program shape.
-fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
+fn assertLabelCanEnter(self: *const Emitter, id: u32) void {
     const previous = self.emitted_body.items;
     if (previous.len == 0) abortCompilation("z_label {d} emitted without a preceding instruction", .{id});
     const previous_tag = AirView.tagOf(self.sema, previous[previous.len - 1]);
     alwaysAssert(TagSets.isFlatTerminator(previous_tag), "z_label {d} preceded by non-terminator {s}", .{
         id, @tagName(previous_tag),
     });
+}
+
+fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
+    self.assertLabelCanEnter(id);
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id, .void_type));
+}
+
+/// Lay down a materialized join label. The label instruction itself is the definition of the
+/// block parameter value and is the node `EmissionOrder` recorded after the container's child
+/// body; its spill store, when the block parameter crosses a suspension, follows the definition
+/// exactly like every other spilled definition.
+fn emitMaterializedLabel(self: *Emitter, label_inst: Air.Inst.Index) FailureChannel.Error!void {
+    const id = InstView.payloadAs(self.sema, label_inst, .ty_pl_z_label).id;
+    self.assertLabelCanEnter(id);
+    try self.mark(label_inst);
+    try self.emitted_body.append(self.gpa, label_inst);
+    if (self.store_by_def.get(label_inst)) |store| {
+        try self.emitted_body.append(self.gpa, store);
+        self.stores_laid += 1;
+    }
+    try self.emitLoadsFor(label_inst);
+}
+
+fn fallthroughArg(self: *const Emitter, label: u32) FailureChannel.Error!Air.Inst.Ref {
+    return self.block_params.fallthroughArg(self.sema, label);
+}
+
+/// Whether a source container's own result type is `noreturn`. Its child body cannot fall
+/// through and it has no join value readers; the emitter therefore emits no join label for it and
+/// treats it as a terminator of the enclosing body. `.loop` is always `noreturn`; a noreturn
+/// `.block` is Sema's way of marking an arm that never continues.
+fn containerIsNoreturn(self: *const Emitter, inst: Air.Inst.Index) bool {
+    return InstView.dataAs(self.sema, inst, .ty_pl).ty.toType().toIntern() == .noreturn_type;
 }
 
 /// Close the flat body with its two native returns and the per-site yielded edges. The exit
@@ -265,34 +299,6 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
         ));
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label, .void_value));
     }
-}
-
-/// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
-/// nothing, and a type with no runtime bits has one possible value that every reader names
-/// without any storage at all.
-fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
-    return InstView.dataAs(self.sema, inst, .ty_pl).ty.toType().hasRuntimeBits(self.pt.zcu);
-}
-
-/// A slot access: where its pointer instruction stands and whether the caller must lay it down.
-/// The distinction is not cosmetic: a frame `field_ptr` is built per use, so it has to be
-/// appended where it is used, while a stack alloca is issued and appended once by the planner,
-/// and appending it again from a body that already holds it (the entry body is `emitted_body`) would
-/// put one instruction in the
-/// list twice, which the emitter verifier rejects.
-const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
-
-/// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
-/// and reads share one segment, otherwise the frame slot. The slot list is built with the frame,
-/// and every non-void container reachable from the walk is in one list or the other, so a miss in
-/// both is an invariant break.
-fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
-    if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
-    const slot = self.tables.value_container_frame.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
-    const container_ty = InstView.dataAs(self.sema, container_inst, .ty_pl).ty.toType();
-    const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern());
-    const field_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
-    return .{ .ptr_inst = field_ptr, .needs_append = true };
 }
 
 /// Pointer a call site hands the callee for its result. A result with no runtime bits has no
@@ -823,8 +829,12 @@ fn emitChild(
     // to the container's run, which is the transfer the suspension graph derives for this node.
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id), .void_value));
     try self.emitBody(child_id, falls_to);
-    try self.markFraming();
-    try self.emitLabel(join);
+    if (self.block_params.labelOfContainer(inst)) |label_inst| {
+        try self.emitMaterializedLabel(label_inst);
+    } else if (!self.containerIsNoreturn(inst)) {
+        try self.markFraming();
+        try self.emitLabel(join);
+    }
 }
 
 /// Lay one value instruction down as it stands, and park a cross-suspend definition in its slot
@@ -902,9 +912,11 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             .ret_ptr => {},
             .block => {
                 try self.emitChild(inst, .block_body);
+                if (self.containerIsNoreturn(inst)) return;
             },
             .dbg_inline_block => {
                 try self.emitChild(inst, .inline_body);
+                if (self.containerIsNoreturn(inst)) return;
             },
             .cond_br => {
                 return try self.emitCondBrArm(inst, join);
@@ -926,6 +938,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             // follow the loop resume.
             .loop => {
                 try self.emitChild(inst, .loop_body);
+                if (self.containerIsNoreturn(inst)) return;
             },
             .repeat => {
                 return try self.emitRepeat(inst);
@@ -996,7 +1009,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
     // the body, and arms inside it inherit the same target. The branch is always explicit so
     // every block the emitter lays down ends in a terminator.
     const target = join orelse self.done_label;
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, .void_value));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, try self.fallthroughArg(target)));
 }
 
 /// Lay down a conditional branch and the two arms it leads to.
@@ -1177,24 +1190,15 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id), .void_value));
 }
 
-/// Branch to a block, copying the carried value into the block's slot first when it has one.
+/// Branch to a block, carrying the source branch argument as the target block parameter's value.
+/// The target label was materialized with the container's result type and the operand was
+/// already coerced to that type by Sema.
 fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const br_data = InstView.dataAs(self.sema, inst, .br);
     const target_block = br_data.block_inst;
-    if (self.carriesValue(target_block)) {
-        // Every call-result reader, resume-value reader and zero-width value was redirected to
-        // its load or one value by the prologue, so the operand here is a value in hand.
-        const slot = try self.valueContainerPtr(target_block);
-        const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
-        if (slot.needs_append) {
-            try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
-        } else {
-            try self.emitted_body.append(self.gpa, store);
-        }
-    }
     const target = self.plan.join_label_of.get(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, .void_value));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, br_data.operand));
 }
 
 /// Deliver a result and leave the body.

@@ -127,7 +127,7 @@ const no_suspend_bit: u32 = std.math.maxInt(u32);
 /// was meant to contribute would vanish from a total that still looked complete.
 ///
 /// The member answers "which placement path asked", not "which frame slot the value lands in".
-/// `alloc` and `register_value` happen to name a `FrameSlotSource`, `z_value` and `value_container` do not:
+/// `alloc` and `register_value` happen to name a `FrameSlotSource`, `z_value` and `block_param` do not:
 /// a call result and a `@yield` resume value share `z_value` because they share the segment query
 /// (`Placement.zInstResultStaysInSegment`) even though the frame files them under two sources.
 /// Giving that predicate two kinds would make the log say more than the predicate knows.
@@ -138,7 +138,7 @@ const LiveAcrossSuspendKind = enum {
     alloc,
     /// The value a z instruction produces: a call result or a `@yield` resume value.
     z_value,
-    value_container,
+    block_param,
     register_value,
 
     fn token(self: LiveAcrossSuspendKind) []const u8 {
@@ -534,7 +534,7 @@ pub fn crossesSuspend(
 ///
 /// Short-circuit order: the `a`-to-`b` direction is asked first, and the reverse only when it
 /// crosses.
-pub fn isSameSegment(
+fn isSameSegment(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     a: Air.Inst.Index,

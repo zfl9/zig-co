@@ -101,6 +101,20 @@ pub fn analyze(
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
     spill.resetPreservingSlots(gpa);
+    // The block-parameter placement denominator is independent of suspension count: a runtime-bit
+    // materialized label is direct until a crossing spill claims a frame slot. Count it first so a
+    // suspension-free body still reports its block-parameter placements.
+    var block_param_count: u32 = 0;
+    var block_param_bytes: u64 = 0;
+    for (emission_order.order.items) |def| {
+        if (AirView.tagOf(sema, def) != .z_label) continue;
+        const def_ty = view.typeOfIndex(def, ip);
+        if (!try def_ty.hasRuntimeBitsSema(pt)) continue;
+        block_param_count += 1;
+        block_param_bytes += try def_ty.abiSizeSema(pt);
+    }
+    spill.block_param_count = block_param_count;
+    spill.block_param_bytes = block_param_bytes;
     if (emission_order.suspend_points.items.len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
@@ -112,7 +126,9 @@ pub fn analyze(
     var total_count: u32 = 0;
     var total_bytes: u64 = 0;
     for (emission_order.order.items) |def| {
-        if (!TagSets.isRegisterValue(AirView.tagOf(sema, def))) continue;
+        const tag = AirView.tagOf(sema, def);
+        const is_block_param = tag == .z_label;
+        if (!is_block_param and !TagSets.isRegisterValue(tag)) continue;
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
@@ -122,7 +138,10 @@ pub fn analyze(
         // that stay direct. Carry the answer to the zero-width admission below so both readings use
         // one type query.
         const has_bits = try def_ty.hasRuntimeBitsSema(pt);
-        if (has_bits) {
+        // A zero-width/void block parameter has no bits to park and its readers resolve through
+        // `Air.value`'s one-possible-value path; it is outside both placement denominators.
+        if (is_block_param and !has_bits) continue;
+        if (has_bits and !is_block_param) {
             total_count += 1;
             total_bytes += try def_ty.abiSizeSema(pt);
         }
@@ -156,7 +175,7 @@ pub fn analyze(
             return sink.fail(.decodeAirFmt(
                 "spill-zero-width",
                 "inst={d} tag={s}",
-                .{ @intFromEnum(def), @tagName(AirView.tagOf(sema, def)) },
+                .{ @intFromEnum(def), @tagName(tag) },
             ));
         }
         if (!isFrameSlotType(def_ty.zigTypeTag(zcu))) {
@@ -164,6 +183,11 @@ pub fn analyze(
         }
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);
+        if (is_block_param) {
+            try spill.block_param_defs.append(gpa, def);
+        } else {
+            try spill.register_defs.append(gpa, def);
+        }
     }
     spill.total_count = total_count;
     spill.total_bytes = total_bytes;

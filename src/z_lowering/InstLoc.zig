@@ -323,7 +323,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
 /// Members of the single body a body host owns: `block`, `loop`, `inline_block` or the cancel
 /// cleanup of a `z_call`. The kinds are the closed set `singleBodyWindow` accepts; every other
 /// owner reads its body through its own arm (cond arms, switch arms).
-fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
+fn singleBodyHost(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return window.body;
 }
@@ -335,7 +335,7 @@ fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 /// reservation can move it. A cancel cleanup re-points the owning site's `ZCall.cleanup_off/len`;
 /// that pair lives below any snapshot extra length, so a rollback restores the old range by
 /// restoring the prefix.
-fn writeValueContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeSingleBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     switch (AirView.tagOf(sema, owner)) {
         .dbg_inline_block => return InstWriter.replaceInlineBody(sema, owner, replacement),
         .z_call => return InstWriter.setZCallCleanup(sema, owner, replacement),
@@ -372,7 +372,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             // before the handle is built.
             return AirView.mainBodyRef(sema);
         },
-        .block_body, .loop_body, .inline_body, .cleanup_body => return valueContainerBody(sema, bodyOwner(inst_loc)),
+        .block_body, .loop_body, .inline_body, .cleanup_body => return singleBodyHost(sema, bodyOwner(inst_loc)),
         .then_body, .else_body => return condArmOf(sema, bodyOwner(inst_loc), inst_loc.body_kind),
         .case_body, .switch_else_body => {
             const owner = bodyOwner(inst_loc);
@@ -433,7 +433,7 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
             return;
         },
         .block_body, .loop_body, .inline_body, .cleanup_body => {
-            return writeValueContainerBody(sema, bodyOwner(location), replacement);
+            return writeSingleBody(sema, bodyOwner(location), replacement);
         },
         .then_body, .else_body => return writeCondArmBody(sema, bodyOwner(location), location, replacement),
         .case_body, .switch_else_body => {

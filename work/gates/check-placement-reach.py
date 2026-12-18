@@ -10,7 +10,7 @@ own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redi
 use to the hidden result location, `frame` reserves one `ret_slot` locals slot and copies it
 at terminal `ret_load`.
 
-A value container takes `stack` or `frame` with no direct placement; a yield resume value takes
+A block parameter takes `direct` (no slot) or `frame` (a spill slot) with no stack placement; a yield resume value takes
 `direct` (the driver-written payload) or `frame` (the resume save slot); a loop-switch operand
 always takes the entry-zone alloca, never the frame. The per-site `*_bytes` fields sum delivered
 result types; `call-result-placement` additionally reports `stack_alloca_count`,
@@ -48,7 +48,7 @@ from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, locat
 
 CASES = (
     "zcall-result-placement",
-    "value-container-placement",
+    "block-param-placement",
     "resume-value-placement",
     "loop-switch-stack-placement",
     "switch-continue-call-result-operand",
@@ -107,7 +107,7 @@ CALL_RESULT_FIELDS = (
     "stack_alloca_bytes",
     "stack_alloca_align",
 )
-CONTAINER_PLACEMENTS = ("stack", "frame")
+CONTAINER_PLACEMENTS = ("direct", "frame")
 RESUME_VALUE_PLACEMENTS = ("direct", "frame")
 LOOP_SWITCH_PLACEMENTS = ("total", "stack", "frame", "stack_bytes", "frame_bytes")
 CALL_RESULT_LINE = re.compile(
@@ -119,7 +119,10 @@ RET_LOCATION_LINE = re.compile(
     r"ret-location-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) frame_bytes=(\d+)"
 )
-CONTAINER_LINE = re.compile(r"value-container-placement: func=\d+ total=\d+ stack=(\d+) frame=(\d+)")
+CONTAINER_LINE = re.compile(
+    r"block-param-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)"
+    r" direct_bytes=(\d+) frame_bytes=(\d+)"
+)
 RESUME_VALUE_LINE = re.compile(r"resume-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
 REGISTER_VALUE_LINE = re.compile(r"register-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
 LOOP_SWITCH_LINE = re.compile(

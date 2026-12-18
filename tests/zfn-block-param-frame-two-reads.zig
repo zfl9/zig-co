@@ -1,8 +1,8 @@
-// Two readers of one value container across a suspension: the block delivers before the `@yield`
+// Two readers of one block parameter across a suspension: the block delivers before the `@yield`
 // and both readers run after the resume, so only the frame can hold the value. Both readers must see
 // the value delivered on the taken arm. The runtime result pins the semantics; the pre-optimization
-// IR pin lives in `check-value-container-load.py`, which requires the container's frame field to carry
-// one load serving both readers.
+// IR pin lives in `check-block-param-load.py`, which requires the label to spill to its frame
+// slot and one load to serve both readers.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -33,7 +33,7 @@ fn run(n: u32, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("framed value-container readers disagree");
+    if (got != want) @panic("framed block-param readers disagree");
 }
 
 pub fn main() !void {

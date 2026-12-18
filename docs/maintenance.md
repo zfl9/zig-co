@@ -26,7 +26,7 @@
 内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（顶层 Index/Ref u32 词布局 pin；typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`（含 `z_call` cleanup slot）软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
-`TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
+`TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`BlockParams.zig`（块参数物化、容器→label 映射与 id 同步）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`PlanTables.zig`（计划表、call-result 委托与结果位置决策）、`PlanSession.zig`、
@@ -57,7 +57,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。
+`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。`BlockParams.zig` 依赖 `BodyTree`／`FlatPlan`／`Operands`／`AirWriter`／`InstWriter`，在 `LoweredTry.lower` 后物化 `z_label(T)` 并重指容器值读者；`PlanSession` 持有其生命周期，`EmissionOrder` 把 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型，`EmittedBody` 校验物化 label 的入边。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -203,7 +203,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
-- 放置消费者优先读索引：`SlotLayout.Placement.zInstResultStaysInSegment` 与 `SlotLayout.Placement.valueContainerStaysInSegment` 的读侧用
+- 放置消费者优先读索引：`SlotLayout.Placement.zInstResultStaysInSegment` 与 `SlotLayout.Placement.resumeValue` 的读侧用
   `emission_order.users.cursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
@@ -422,7 +422,7 @@ anchor。
 环容器并通过 drive-root／同段证明的组改用容器 preheader，证明不出来的组退回每 reader 一条
 （参数源在 preheader 被拒时走 entry fallback）。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
 `resume_value`（`BodyPrologue.serveGroupedYieldReads` 与 `serveDirectYieldReads`）与 `call_result`
-（`BodyPrologue.serveCallResultReads`）；`value_container` 走同一套分组，写模型是投递集合，
+（`BodyPrologue.serveCallResultReads`）；块参数 spill 走同一套分组，写模型是 label 处的单写点，
 `.stack` 与 `.frame` 两个挡位共用判据（见下）；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
 改这条规则时同步：
 
@@ -535,37 +535,20 @@ anchor。
   `.stack` 报 `def_reader`）。caller-result 委托站点不进这里（无槽无 load）；loop-switch dispatch 也是
   普通 reader，先 load 成值再由 `switch_dispatch` 的 store 写入 loop-switch 操作数槽。无 reader
   站点仍保留合法 `.stack`/`.frame` 槽但不装 load（ABI 要求）。
-- `value_container`（`BodyPrologue.serveValueContainerReads` → `SlotLoads.serveSlotReads`）：
-  容器的槽不是单写点——每个投递 `br` 都写它——所以单写点的
-  `writeReaches` 不适用。写模型是 `SlotWrite.deliveries`（容器 + 投递表），证明由
-  `valueContainerReaches` 给出：类型化容器的每条离开 body 的路径都经过一个投递（Sema 拒绝
-  `incompatible types: 'T' and 'void'` 的 fall-through 结果），所以“容器跑过”就是“某个投递写过槽”。
-  判据三条：容器与全部投递都在锚点之前（load 与 reader 之间没有后一次投递）、容器支配锚点、锚点不在
-  容器自己的 body 里（在容器体内时容器已跑但还没有投递）。投递表是过近似（`br` 的操作数由 call／yield
-  交付时，store 在 callee／driver 那边），所以位置测试只会多拒绝、不会读到旧值。
-  因此 `serveSlotReads` 直接把 reader 交给共享的 `groupReaders`，锚点集合是：
-  同 body／跨单入口 body 的 `groupByBody` 锚点（`body_first`／`def_reader`）、通过 preheader 证明的
-  环组的环容器 preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`）。cleanup reader 也走这
-  几条；站点之前的 anchor 由 `anchorReachesInSegment` 判 crossing，不进入同一组。分支锚点仍要求
-  `groupsReadTwice`：互斥两臂、join 不读的形状保持两臂各一条。
-  拒绝形状：容器定义在环体内（投递在 preheader 之后，`valueContainerReaches` 的位置测试失败，组留在
-  环体内 `body_first`）；容器定义在条件臂内（容器不支配分支，分支合并拒绝）；cleanup 体内有投递时，
-  容器自身在 cleanup 内，cleanup 内的 reader 仍按普通 body 分组，站点前/后的跨域共享由 graph 拒绝。
-  挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone alloca（`.stack`），跨挂起的槽
-  是帧字段（`.frame`）。容器读回 load 报 `value-container-load`（`def`／`anchor`／`anchor_kind`／
-  `readers`／`loads`，`.stack` 与 `.frame` 两挡共用），`work/gates/check-value-container-load.py`
-  拿事件计数、`anchor_kind` 与按挡位读到的 alloca／帧字段 load 对账，并与
-  `value-container-placement` 的 `stack`／`frame` 计数一起钉住；cleanup 正例/反例按 cancel guard 的
-  target 块定位。
-  钉子：`zfn-value-container-two-reads`（同 body 共享）、`zfn-value-container-frame-two-reads`（跨挂起
-  同 body）、新 `zfn-value-container-loop`（投递在环前、reader 在环内与环后，`cycle_container`，
-  `readers=3 loads=1`）、`zfn-value-container-branch` 与 `zfn-value-container-branch-frame`（两臂 +
-  join，`branch`，`3/1`，后者 `.frame` 挡）、反例 `zfn-value-container-loop-inner`（投递在环内，
-  仍是环体内 `body_first`，`2/1`）与 `zfn-value-container-sibling-arms`（互斥两臂无 join reader，
-  仍 `2/2`、`def_reader`）；cleanup 两侧是 `cancel-cleanup-value-container-two-reads` 与
-  `cancel-cleanup-value-container-inner-delivery`。门在 `case-names.txt` 里多两条牙齿
-  （`value_container_load_preheader`／`value_container_load_branch_refusal`），把事件里的
-  `anchor_kind` 改错必须变红。
+- `block_param`（`AirWriter.appendZLabel(T)` 定义的块参数值，经 `SpillAnalysis`/`SpillRecord.block_param_defs`）：
+  块参数的定义点是物化的 `z_label(T)`，读者直接引用 label 指令 index；需要槽时由 `BodyPrologue.emitSpills`
+  在 label 处铺 store（`StoreByDef`），并按 `groupReaders(.{ .at = def })` 把读者分组到 label／preheader／
+  分支锚点，load 通过 `block-param-load` 事件报告（`def` 是 label 指令，字段与 `register-value-load` 相同）。
+  放置事件 `block-param-placement` 报 `total`（有运行期位的物化 label 数）、`direct`（无槽）、`frame`
+  （`FrameSlotSource.block_param` 槽数）及 `direct_bytes`/`frame_bytes`；零宽/void 块参数不进分母、不建槽。
+  门 `work/gates/check-block-param-load.py` 读九个语料 case 的放置/load 事件与 pre-opt IR：direct 组要求
+  LLVM `phi` 存在且 phi 结果不写入帧槽，frame 组要求 phi 结果在 label 处 store 到帧字段，且该字段的 load
+  数与 use 数分别匹配事件 `loads`/`readers`；cleanup 内定义的块参数按克隆数得到两个 phi、不占帧槽。
+  钉子：`zfn-block-param-two-reads`、`zfn-block-param-frame-two-reads`、`zfn-block-param-loop`、
+  `zfn-block-param-branch`、`zfn-block-param-branch-frame`、`zfn-block-param-loop-inner`、
+  `zfn-block-param-sibling-arms`、`cancel-cleanup-block-param-two-reads`、
+  `cancel-cleanup-block-param-inner-delivery`；live-across-suspend 额外由 `zfn-block-param-loop-carried`
+  命中 `kind=block_param`。
 - `alloc` 的用户 load（`BodyPrologue.forwardAllocLoads`，在 `rewriteStorage` 把 alloc 的 uses
   改到帧槽之前运行）：用户的 load 不是 pass 铺的读回，组表不适用，窄规则只做同段内的 store-load
   转发或 preheader 提升。准入同时要求：
@@ -613,14 +596,8 @@ anchor。
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/gates/check-value-container-load.py`（门 `value-container-load`）读四个 case：
-  `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
-  与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
-  的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”；cleanup 正例
-  `cancel-cleanup-value-container-two-reads` 要求 cleanup 两臂按普通规则各一条 load（`(4,4)`），反例
-  `cancel-cleanup-value-container-inner-delivery` 要求 cleanup 内定义的容器按普通 body 分组、两臂
-  各一条；四个 case 同时要求 `value-container-placement` 的 `stack`／`frame` 计数不变。回退到
-  per-reader 时运行结果仍正确，只有 IR 会红。
+- 测试与门：`work/gates/check-block-param-load.py`（门 `block-param-load`）读九个 case，覆盖 direct/frame 块参数 phi 与帧槽 load（见上）。
+  旧容器槽语料已更名并改写为块参数用例；不再存在容器 alloca／delivery store／read load。
   `work/gates/check-register-value-load.py`（门 `register-value-load`）读 9 个
   pin 的 pre-opt IR 与 `register-value-load` 计数行，断言“每条 frame-slot load 都被读”“IR 的静态
   load 数 == 计数行”“组锚点在 def 之后”以及每个 pin 的 `(readers, loads, anchor_kind)` 与落点
@@ -706,7 +683,7 @@ anchor。
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：十一个 pin，direct 6 ＋ frame 3 ＋ 无 reader 2；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状；direct 快照 pin 钉 `ret-location-direct-resume-snapshot` 的 `continuation` 锚点；无 reader 两个断言 IR 无 task-field／payload 指针、无 load 行、`frame-bytes locals=0`）＋ `tests/zfn-resume-value-load-*`、`tests/ret-location-direct-resume-snapshot.zig`、`tests/zfn-resume-value-no-reader.zig`、`tests/zfn-resume-value-void.zig`；`BodyPrologue.serveYieldReads` 的 emitted-reader 门控、`serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 与 `SlotLoads.installContinuationSnapshot` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 load pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，dispatch pin 为三个普通 reader 各自 load；按 preheader／兄弟臂／单 reader／block 与父体的覆盖与拒绝／恢复点（`delivery`）形状钉住；另加一个 no-reader pin 验证共享 `.stack` 槽的 8 字节 align 8 ABI 指针且无 load；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`、`tests/zcall-result-no-reader.zig`；`BodyPrologue.serveCallResultReads` 与 `SlotLoads.groupReaders`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
-| 容器／`alloc` 的读回 load 落点漂移 | `value-container-load` 门读自身事件与两挡 IR；`alloc-load` 门读 `alloc-load` 与七例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例）；两者与 `value-container-placement`／`alloc-placement` 成对 |
+| 块参数／`alloc` 的读回 load 落点漂移 | `block-param-load` 门读自身事件与 direct/frame IR；`alloc-load` 门读 `alloc-load` 与七例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例）；两者与 `block-param-placement`／`alloc-placement` 成对 |
 
 ## 2. 改调试记录
 
@@ -789,4 +766,4 @@ anchor。
 或 `python3 work/gates/check-zfn-debug-info-strip.py`）；`./work/probe-zfn-debug.sh`
 （需要 gdb）。放置门
 （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
-`value-container-load`、`alloc-load`）的读数必须不变；`zig fmt --check` 与 `work-tree` 干净。
+`block-param-load`、`alloc-load`）的读数必须不变；`zig fmt --check` 与 `work-tree` 干净。

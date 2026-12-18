@@ -1,8 +1,8 @@
-// Two readers of one value container in the two arms of an `if`, with nothing read behind the join.
+// Two readers of one block parameter in the two arms of an `if`, with nothing read behind the join.
 // No path runs both arms, so the branch load would replace two mutually exclusive loads with one
 // load per path and only lengthen its live range: the sibling-arm ruling keeps one load per arm and
 // the branch merge must refuse. The runtime result pins both paths; the pre-optimization IR pin
-// lives in `check-value-container-load.py`, which requires the two reader-anchored loads.
+// lives in `check-block-param-load.py`, which requires the two reader-anchored loads.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -37,7 +37,7 @@ fn run(n: u32, g: u64, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("value-container readers disagree");
+    if (got != want) @panic("block-param readers disagree");
 }
 
 pub fn main() !void {

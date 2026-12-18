@@ -1,6 +1,6 @@
-// Two readers of one value container in the same segment. Both readers must see the block result
+// Two readers of one block parameter in the same segment. Both readers must see the block result
 // delivered on the taken arm. The runtime result pins the semantics; the pre-optimization IR pin
-// lives in `check-value-container-load.py`, which requires the container's alloca to carry one load.
+// lives in `check-block-param-load.py`, which requires the join to be a phi with no slot load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -31,7 +31,7 @@ fn run(n: u32, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("value-container readers disagree");
+    if (got != want) @panic("block-param readers disagree");
 }
 
 pub fn main() !void {

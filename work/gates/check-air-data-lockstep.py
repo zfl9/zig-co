@@ -130,7 +130,7 @@ WRITER_PRIMITIVE_FILES = {
     "appendSwitchPayload": {"AirWriter.zig", "InstWriter.zig"},
     "setTag": {"InstWriter.zig"},
 }
-WRITER_EXTRA_FUNCTIONS = {("TaskSpawn.zig", "expandSpawnOne")}
+WRITER_EXTRA_FUNCTIONS = {("TaskSpawn.zig", "expandSpawnOne"), ("InstWriter.zig", "setZLabelId")}
 WRITE_EXTRA_PRIMITIVE = "setExtraWord"
 
 # The four raw/typed modules plus their leaf schema. Only these internal edges are legal; a new

@@ -1,6 +1,8 @@
-// A value container defined inside the cleanup body: its deliveries stand after the cleanup entry,
-// so the entry load would read the slot before the block produced its result. The two arm readers
-// therefore keep one load each, and the runtime values still pin the cleanup semantics.
+// Two readers of one block parameter in the two arms of an `if` inside the cleanup of a later zcall.
+// The block delivers before the defer is registered and the cleanup runs at most once per task, so
+// the arms are mutually exclusive, so ordinary branch merging keeps one load per arm; the normal
+// return path also keeps one load per arm. The runtime result pins the values; the
+// pre-optimization IR pin lives in `check-block-param-load.py`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -18,11 +20,11 @@ zfn leaf() u32 {
 }
 
 zfn worker(k: u32) u32 {
+    const v = blk: {
+        if (k == 0) break :blk @as(u32, 1);
+        break :blk @as(u32, 2);
+    };
     defer {
-        const v = blk: {
-            if (k == 0) break :blk @as(u32, 1);
-            break :blk @as(u32, 2);
-        };
         if (k == 0) {
             g_first +%= v;
         } else {

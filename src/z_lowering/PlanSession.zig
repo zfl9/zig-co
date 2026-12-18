@@ -6,6 +6,7 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
+const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -40,6 +41,10 @@ failure_sink: *FailureChannel.FailureSink,
 
 body_tree: BodyTree,
 plan: FlatPlan,
+/// Materialized block-parameter labels. The table survives a spawn rebuild so the prebuilt
+/// labels keep their instruction indices while the plan refreshes their ids and adds any label a
+/// newly expanded container needs.
+block_params: BlockParams,
 emission_order: EmissionOrder,
 spill: SpillRecord,
 /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
@@ -66,6 +71,7 @@ pub fn init(
         .failure_sink = sink,
         .body_tree = .{},
         .plan = .{},
+        .block_params = .{},
         .spill = .{},
         .emission_order = undefined,
         .graph = .{ .gpa = pt.zcu.gpa, .func_index = func_index },
@@ -84,6 +90,7 @@ pub fn deinit(session: *PlanSession) void {
     session.emission_order.deinit();
     session.graph.deinit();
     session.spill.deinit(gpa);
+    session.block_params.deinit(gpa);
     session.plan.deinit(gpa);
     session.body_tree.deinit(gpa);
 }
@@ -134,6 +141,7 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
         .body_tree = &session.body_tree,
         .gpa = session.allocator(),
         .lowered_try_of = &session.plan.lowered_try_of,
+        .block_params = &session.block_params,
     };
 }
 
@@ -167,6 +175,13 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: func={d} reason={s}", .{ @intFromEnum(session.func_index), audit_reason });
         return session.failure_sink.fail(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
+    }
+    // A rebuild after spawn expansion can introduce a new void container (the state branch's
+    // outer block); materialize its label here before the emission order records the body. On the
+    // first build `started` is still false: the lowered-try stand-ins are appended before the
+    // initial materialization, which the pipeline runs explicitly.
+    if (session.block_params.started) {
+        try session.block_params.materialize(sema, body_tree, plan, session.failure_sink);
     }
 }
 

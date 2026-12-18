@@ -29,10 +29,11 @@ const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
-/// plus the values that never need a frame slot at all: a container result or a call result whose
-/// reads all stay in the segment that produces it becomes an entry-zone alloca (all call-result
-/// `.stack` sites share one), a loop-switch operand uses the entry-zone alloca that drive reissues,
-/// and a yield resume value reads the driver's payload. The frame's reason to exist -- surviving a
+/// plus the values that never need a frame slot at all: a call result whose reads all stay in the
+/// segment that produces it becomes an entry-zone alloca (all call-result `.stack` sites share one),
+/// a loop-switch operand uses the entry-zone alloca that drive reissues, and a yield resume value
+/// reads the driver's payload. A block parameter lives in its `z_label(T)` definition directly; only
+/// a crossing read gives it a frame slot through the spill record. The frame's reason to exist -- surviving a
 /// suspension -- does not apply to them. Deciding that and laying the frame out happen together,
 /// since the decision is what asks for the slots.
 ///
@@ -46,24 +47,23 @@ const log = FailureChannel.log;
 /// 2. `placeLoopSwitchOperands`: an entry-zone alloca per non-zero-width loop-switch operand.
 /// 3. `placeZcallStackParams`: the two entry-zone zcall passing slots (shared `StackParams`
 ///    storage and the `params` pointer slot) when any site has a non-empty stack tuple.
-/// 4. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
-/// 5. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
-/// 6. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
+/// 4. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
+/// 5. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
 ///    or escape; this is a `frame.locals` slot with source `ret_slot`.
-/// 7. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+/// 6. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set) and the body-tree continuation; it
 ///    runs before emission, and its tables are already final after `collectCallResults`.
-/// 8. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 9. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
+/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
 ///    or a frame slot the resume value save fills (`yield_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
-/// 10. `placeSpilledValues`: one locals slot per spilled definition, numbered in the analysis' order.
-///     The slot numbers are what a rebuild preserves, so the iteration order is part of the rebuild
-///     proof (`FrameSignature`).
-/// 11. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
+///    the iteration order is part of the rebuild proof (`FrameSignature`).
+/// 10. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
 ///
 /// `spawn_stack_allocs` is filled by `BodyPipeline.expand` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
@@ -87,7 +87,6 @@ call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .e
 call_result_stack_alloc: ?Air.Inst.Index = null,
 call_result_stack_bytes: u64 = 0,
 call_result_stack_align: InternPool.Alignment = .none,
-value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// The per-drive zcall argument-passing slots; see `ZcallStackParams`.
 zcall_stack_params: ?ZcallStackParams = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
@@ -277,37 +276,6 @@ const LayoutBuild = struct {
         }
     }
 
-    /// Give each value container the smallest storage whose scope covers its deliveries and reads.
-    fn placeValueContainers(self: *LayoutBuild) Zcu.SemaError!void {
-        const pt = self.pt;
-        const zcu = pt.zcu;
-        const gpa = self.sema.gpa;
-        const frame = &self.layout.frame;
-        // A value container takes the same placements a call result does: writes and reads that
-        // share one segment need no frame space, so the slot becomes an entry-zone alloca instead.
-        // The alloca is issued here and appended once, and the reader below takes it as it is.
-        for (self.tables.value_containers.items) |inst| {
-            const container_ty = InstView.dataAs(self.sema, inst, .ty_pl).ty.toType();
-            // A container whose value has no runtime bits stores and delivers nothing: its
-            // readers name the type's one value (see `serveValueContainerReads`), so it owns no slot
-            // here -- and `valueContainerPtr` then reports a missed reader by name instead of
-            // handing it zero-width storage.
-            if (!container_ty.hasRuntimeBits(zcu)) continue;
-            switch (try Placement.valueContainer(self.sema, self.session, inst)) {
-                .stack => {
-                    const alloc_inst = try self.writer.appendAlloc(try TypeFacts.naturalPtrType(pt, container_ty));
-                    try self.emitted_body.append(gpa, alloc_inst);
-                    try self.layout.value_container_stack.put(gpa, inst, alloc_inst);
-                },
-                .frame => |source| {
-                    const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern(), source);
-                    try self.tables.value_container_frame.put(gpa, inst, slot);
-                },
-                .direct => abortCompilation("a container reported a direct placement", .{}),
-            }
-        }
-    }
-
     /// Promote each `alloc` whose accesses stay in one segment and reserve a frame slot for the rest.
     /// The `.alloc` root runs through the shared `PointerFlow` closure; this phase owns the alloc
     /// decision and all of its logging (`alloc-state-join`, `alloc-escape`, `alloc-promotion`) beside
@@ -491,7 +459,8 @@ const LayoutBuild = struct {
         // can read the slot back. A miss is the analysis and this reservation disagreeing.
         for (self.session.spill.defs.items) |def| {
             const def_ty: Type = requirePresent(self.session.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-            const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), .register_value);
+            const source: FrameSlotSource = if (AirView.tagOf(self.sema, def) == .z_label) .block_param else .register_value;
+            const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), source);
             try self.session.spill.slot_of.put(gpa, def, slot);
         }
     }
@@ -530,7 +499,6 @@ pub fn init(
     try build.appendPreambleSlots(input.param_fact.entries);
     try build.placeLoopSwitchOperands(input.loop_switch_insts);
     try build.placeZcallStackParams();
-    try build.placeValueContainers();
     try build.promoteLocals();
     try build.placeRetSlot();
     try build.collectCancelTails();
@@ -546,24 +514,23 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.frame.deinit(gpa);
     self.alloc_stack.deinit(gpa);
     self.call_result_stack.deinit(gpa);
-    self.value_container_stack.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
     self.loop_switch_stack.deinit(gpa);
     self.yield_direct.deinit(gpa);
 }
 
-/// Where a value path puts a value it has to place. The three value paths return it -- call result,
-/// value container and resume value -- so "two maps, who contains whom" becomes one expression at
-/// the call site. An `alloc` instruction answers the same question through `PointerFlow.Placement`:
-/// that one also carries the reason a promotion happened, and is never `direct`, because an `alloc`
-/// has storage by definition.
+/// Where a value path puts a value it has to place. The two value paths return it -- call result
+/// and resume value -- so "two maps, who contains whom" becomes one expression at the call site.
+/// An `alloc` instruction answers the same question through `PointerFlow.Placement`: that one also
+/// carries the reason a promotion happened, and is never `direct`, because an `alloc` has storage by
+/// definition.
 ///
 /// The three arms are the buckets every placement tally is indexed by (`PlacementAudit.Placement`),
-/// and each concrete answer carries what its own question needs -- an `alloc` the reason, a value
-/// the path's frame-slot source. The concrete types stay distinct because the questions do: an
-/// `alloc` asks "where does this storage live", and its answer decides how every use of the address
-/// is rewritten; a value asks "which storage covers this live range", and its answer decides where
-/// one definition is read from. Each is private to its own file and carries the bare name
+/// and each concrete answer carries what its own question needs: a call-result or resume-value
+/// placement carries its frame-slot source. The concrete types stay distinct because the questions
+/// do: an `alloc` asks "where does this storage live", and its answer decides how every use of the
+/// address is rewritten; a value asks "which storage covers this live range", and its answer decides
+/// where one definition is read from. Each is private to its own file and carries the bare name
 /// `Placement` there, so the file, not a prefix, says which question was answered.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
@@ -571,16 +538,16 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
 /// is decided in `PlanTables` and those sites never enter the slot placement. The constructors
 /// below answer one path's question and write no table: they read the tables their question needs
 /// and return the answer, which `SlotLayout.init` records where that path's tables live, because a
-/// call result, a container and a resume value each keep their own stack alloca, their own frame
-/// slot map and their own direct marker. Their segment queries stay private here because the same
+/// call result and a resume value each keep their own stack alloca, their own frame slot map and
+/// their own direct marker. Their segment queries stay private here because the same
 /// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
-/// for a call result, the resume payload for a yield, and a different frame-slot source on every
-/// path. Keeping the query path-agnostic is what lets call result and resume value share it.
+/// for a call result and the resume payload for a yield. Keeping the query path-agnostic is what
+/// lets call result and resume value share it.
 ///
-/// `loop_switch` and `register_value` get no constructor on purpose. A loop switch's operand is
-/// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
-/// `SpillRecord`'s answer rather than a question asked here; giving either an empty constructor
-/// would say "this path decides" where it does not.
+/// `loop_switch`, `block_param` and `register_value` get no constructor on purpose. A loop switch's
+/// operand is unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition
+/// (block parameter or register value) is the `SpillRecord`'s answer rather than a question asked
+/// here; giving either an empty constructor would say "this path decides" where it does not.
 const Placement = union(enum) {
     direct: ?Air.Inst.Index,
     stack,
@@ -599,24 +566,6 @@ const Placement = union(enum) {
             return .stack;
         }
         return .{ .frame = .call_result };
-    }
-
-    /// A value container's slot is written by its delivery and read by its consumers, so it takes the
-    /// entry zone when the two share a segment and the frame when a suspension separates them.
-    /// It has no direct placement at all: the `br` that delivers into the container writes the slot
-    /// itself, so there is always storage of the pass's involved.
-    fn valueContainer(
-        sema: *Sema,
-        session: *PlanSession,
-        container_inst: Air.Inst.Index,
-    ) Zcu.SemaError!Placement {
-        if (try valueContainerStaysInSegment(
-            sema,
-            &session.emission_order,
-            &session.graph,
-            container_inst,
-        )) return .stack;
-        return .{ .frame = .value_container };
     }
 
     /// A resume value is written into the task's `.resuming` payload by the driver before it
@@ -661,8 +610,8 @@ const Placement = union(enum) {
             // A record the emitter lays no instruction down for performs no runtime read, even when
             // the operand walk still visits it (`dbg_arg_inline`), so it cannot move the value out of
             // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
-            // `serveReads` ask keeps the five placement sites agreeing on what a laid-down reader is:
-            // a value held in the frame for a dropped record would take a slot no emitted instruction reads.
+            // `serveReads` ask keeps the placement sites agreeing on what a laid-down reader is: a
+            // value held in the frame for a dropped record would take a slot no emitted instruction reads.
             if (TagSets.isDebugRecord(AirView.tagOf(emission_order.sema, user))) continue;
             // The result is delivered by the segment that resumes past the z instruction, and the reads
             // that share that segment never see a suspension between the two. A read a loop carries back
@@ -672,117 +621,4 @@ const Placement = union(enum) {
         }
         return true;
     }
-
-    /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
-    /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
-    /// instruction holding the same integer would otherwise cost the container its stack placement.
-    fn brNamesValueContainer(
-        br_data: @FieldType(Air.Inst.Data, "br"),
-        block_inst: Air.Inst.Index,
-    ) bool {
-        if (br_data.block_inst == block_inst) return true;
-        const operand_inst = br_data.operand.toIndexAllowNone() orelse return false;
-        return operand_inst == block_inst;
-    }
-
-    /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
-    /// is written by the `br` that delivers into the container and read by the container's consumers.
-    /// A read a suspension separates from a delivery reads storage that no longer exists, so every read
-    /// has to share one segment with every delivery. The deliveries are not compared with each other:
-    /// they sit in arms that exclude one another, only one of them executes, and a read only has to
-    /// share a segment with the one that did.
-    ///
-    /// Anchoring the query on the deliveries is what makes its answer the right one. A delivery that runs
-    /// again writes the slot again, so a path that comes back around through it delivers the value the
-    /// read is after; a *read* that runs again establishes nothing, so anchoring on one would hide the
-    /// crossing a loop creates. The container instruction is not an anchor either: it is the header
-    /// standing before the body that breaks out of it, and it never writes the slot.
-    fn valueContainerStaysInSegment(
-        sema: *Sema,
-        emission_order: *const EmissionOrder,
-        graph: *SuspensionGraph,
-        container_inst: Air.Inst.Index,
-    ) Zcu.SemaError!bool {
-        const gpa = sema.gpa;
-        var deliveries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer deliveries.deinit(gpa);
-        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer readers.deinit(gpa);
-        // The operand index is the read side: every laid-down instruction whose operand walk names the
-        // container. A lowered-try stand-in is counted like a member; a superseded Sema index has no edge.
-        var users = emission_order.users.cursor(container_inst);
-        while (users.next()) |user| {
-            if (user == container_inst) continue;
-            // Same filter, same reason as `zInstResultStaysInSegment`: a dropped record is no
-            // laid-down reader the slot exists for.
-            if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
-            try readers.append(gpa, user);
-        }
-        // The target index is the delivery side: writing the container's slot by branching to it is not
-        // an operand read, so the users index cannot report it.
-        if (emission_order.branches_of.get(container_inst)) |brs| {
-            for (brs.items) |br| {
-                // A branch that also carries the container's value is a read the index above already
-                // holds; only the target-only shape is a delivery.
-                const br_data = InstView.dataAs(sema, br, .br);
-                if (br_data.operand.toIndexAllowNone()) |operand_inst| {
-                    if (operand_inst == container_inst) continue;
-                }
-                alwaysAssert(
-                    brNamesValueContainer(br_data, container_inst),
-                    "value container target index entry does not name the value container",
-                    .{},
-                );
-                try deliveries.append(gpa, br);
-            }
-        }
-        for (deliveries.items) |delivery| {
-            for (readers.items) |reader| {
-                if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .value_container, delivery, reader)) return false;
-            }
-        }
-        // A container no delivery writes has no segment this pass can anchor on, so its readers are compared
-        // with each other: the segment a read executes in has to be the segment the value exists in,
-        // whoever wrote it. Only that shape takes this arm. A container that does have deliveries has had
-        // every delivery/read pair answered above, which is the whole question -- running this comparison
-        // as well would re-anchor on `readers.items[0]`, an arbitrary read with no claim to represent the
-        // segment the value lives in, and its answer would then overrule the one the deliveries gave.
-        //
-        // The arm is a guard rather than an observation: every container collected into
-        // `PlanTables.value_containers` is a `block`, a `loop` or a `dbg_inline_block` with a value, and
-        // such a value is produced only by the `br` that breaks out of the container, which is a
-        // delivery. A collection rule that grew past those three tags would be the first shape to
-        // reach it.
-        if (deliveries.items.len == 0 and readers.items.len > 1) {
-            for (readers.items[1..]) |reader| {
-                if (!graph.isSameSegment(&emission_order.pos_of, readers.items[0], reader)) return false;
-            }
-        }
-        return true;
-    }
 };
-
-test "a br names a value container through its target or its operand, and nothing else does" {
-    const container: Air.Inst.Index = @enumFromInt(7);
-    const other: Air.Inst.Index = @enumFromInt(9);
-    // The delivery: the branch targets the container, so it writes the container's slot.
-    try std.testing.expect(Placement.brNamesValueContainer(
-        .{ .block_inst = container, .operand = other.toRef() },
-        container,
-    ));
-    // A branch carrying the container's value reads it.
-    try std.testing.expect(Placement.brNamesValueContainer(
-        .{ .block_inst = other, .operand = container.toRef() },
-        container,
-    ));
-    // An unrelated branch must not count: counting it would promote the slot into the frame.
-    try std.testing.expect(!Placement.brNamesValueContainer(
-        .{ .block_inst = other, .operand = other.toRef() },
-        container,
-    ));
-    // A comptime operand carries no index to compare.
-    try std.testing.expect(!Placement.brNamesValueContainer(
-        .{ .block_inst = other, .operand = .none },
-        container,
-    ));
-}

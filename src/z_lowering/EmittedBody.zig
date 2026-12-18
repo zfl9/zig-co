@@ -7,6 +7,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const OriginMarks = @import("./OriginMarks.zig");
@@ -39,6 +40,7 @@ frame_base_inst: Air.Inst.Index,
 result_ptr_inst: ?Air.Inst.Index,
 done_label: u32,
 yield_label: u32,
+block_params: *const BlockParams = undefined,
 missed_refs: []const ?Operands.MissedRef,
 gpa: std.mem.Allocator,
 /// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
@@ -481,7 +483,8 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 /// Assert the flat branch/label type contract. `z_label(T)` declares the block parameter type;
 /// every `z_br` edge supplies a branch argument whose type exactly equals the target label's `T`
 /// (`void` is exactly `.void_value`), and `z_cond_br`/`z_switch_br` may only target exact void
-/// labels. The pass's own shape violations abort here rather than reaching the LLVM backend.
+/// labels. A materialized join label must be present and have at least one incoming edge. The
+/// pass's own shape violations abort here rather than reaching the LLVM backend.
 fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     const sema = self.sema;
     const zcu = sema.pt.zcu;
@@ -490,6 +493,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     const void_ty = Type.fromInterned(.void_type);
     var label_types: std.AutoHashMapUnmanaged(u32, Type) = .empty;
     defer label_types.deinit(self.gpa);
+    var incoming: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer incoming.deinit(self.gpa);
     for (self.body) |inst| {
         if (AirView.tagOf(sema, inst) != .z_label) continue;
         const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
@@ -515,6 +520,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                     "z_br to void label {d} must carry .void_value",
                     .{jump.id},
                 );
+                const entry = try incoming.getOrPut(self.gpa, jump.id);
+                entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + 1 else 1;
             },
             .z_cond_br => {
                 const cond = InstView.payloadAs(sema, inst, .pl_op_z_cond_br);
@@ -527,6 +534,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                         "z_cond_br target label {d} is not exact void",
                         .{id},
                     );
+                    const entry = try incoming.getOrPut(self.gpa, id);
+                    entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + 1 else 1;
                 }
             },
             .z_switch_br => {
@@ -541,6 +550,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                         "z_switch_br case label {d} is not exact void",
                         .{case.label},
                     );
+                    const entry = try incoming.getOrPut(self.gpa, case.label);
+                    entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + 1 else 1;
                 }
                 const else_label = switch_payload.cases.elseLabel();
                 const target_ty = label_types.get(else_label) orelse abortCompilation(
@@ -551,9 +562,23 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                     "z_switch_br else label {d} is not exact void",
                     .{else_label},
                 );
+                const entry = try incoming.getOrPut(self.gpa, else_label);
+                entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + 1 else 1;
             },
             else => {},
         }
+    }
+    for (0..self.block_params.entryCount()) |index| {
+        const label = self.block_params.labelAt(index);
+        const id = InstView.payloadAs(sema, label, .ty_pl_z_label).id;
+        if (!label_types.contains(id)) abortCompilation(
+            "materialized z_label id {d} is absent from the flat body: inst={d}",
+            .{ id, @intFromEnum(label) },
+        );
+        if ((incoming.get(id) orelse 0) == 0) abortCompilation(
+            "materialized z_label id {d} has no incoming branch: inst={d}",
+            .{ id, @intFromEnum(label) },
+        );
     }
 }
 
@@ -829,6 +854,7 @@ const CheckOptions = struct {
     result_ptr_inst: ?Air.Inst.Index,
     done_label: u32,
     yield_label: u32,
+    block_params: *const BlockParams,
     missed_refs: []const ?Operands.MissedRef,
     gpa: std.mem.Allocator,
     failure_sink: *FailureChannel.FailureSink,
@@ -842,6 +868,7 @@ pub fn check(options: CheckOptions) FailureChannel.Error!void {
         .result_ptr_inst = options.result_ptr_inst,
         .done_label = options.done_label,
         .yield_label = options.yield_label,
+        .block_params = options.block_params,
         .missed_refs = options.missed_refs,
         .gpa = options.gpa,
         .failure_sink = options.failure_sink,
@@ -973,6 +1000,18 @@ fn assertLaidDownStackUse(
 /// slot. Anything else is the access this assertion exists to catch.
 fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.Inst.Index) void {
     switch (AirView.tagOf(sema, user)) {
+        // A source branch's value is now carried as the branch argument of the emitted `z_br`.
+        // The source `.br` is the node the pointer-flow closure classified as a derivation into
+        // the target block parameter; the emitted branch just splices that edge at the same
+        // transfer point and reads no memory behind the address.
+        .z_br => {
+            const pl_op = InstView.dataAs(sema, user, .pl_op);
+            if (pl_op.operand.toIndexAllowNone() == operand) return;
+            abortCompilation(
+                "a stack local is a pass-appended z_br operand but not its branch argument: alloc_inst={d} jump={d}",
+                .{ @intFromEnum(operand), @intFromEnum(user) },
+            );
+        },
         .store, .store_safe => {
             const bin = InstView.dataAs(sema, user, .bin_op);
             // The appended stores the pass builds write the address *value* into a slot; a

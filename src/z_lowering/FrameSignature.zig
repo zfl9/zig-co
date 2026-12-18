@@ -10,6 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
@@ -28,7 +29,9 @@ const FrameSignature = @This();
 /// are re-derived and compared (the pc type, the suspend-point list, the spill set); the rest of the
 /// frame's inputs -- locals, call results, value containers, resume values, loop-switch operands --
 /// are collected once and never re-collected, so what keeps them valid is that the expansion appends
-/// nothing able to feed one (see `isExpansionInst`). A difference means the body would disagree with
+/// nothing able to feed one (see `isExpansionInst`). A materialized block-parameter label appended
+/// for a new expansion-created container is admitted separately only when its type has no runtime
+/// bits, so it cannot ask for a frame slot. A difference means the body would disagree with
 /// the allocation a caller already sized from that frame, so the check aborts rather than emitting
 /// it.
 ///
@@ -101,7 +104,6 @@ const UseCheck = struct {
         for (self.operands.items) |operand| {
             const outside_frame = self.layout.alloc_stack.contains(operand) or
                 self.layout.call_result_stack.contains(operand) or
-                self.layout.value_container_stack.contains(operand) or
                 self.layout.spawn_stack_allocs.contains(operand) or
                 self.layout.yield_direct.contains(operand);
             if (!outside_frame) continue;
@@ -197,6 +199,14 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         if (AirView.tagOf(sema, inst) == .alloc) {
             if (!input.layout.spawn_stack_allocs.contains(inst)) {
                 abortCompilation("spawn expansion built an unregistered alloc, which the published frame was not sized for", .{});
+            }
+        } else if (session.block_params.isLabel(inst)) {
+            // The expansion's own void containers get a materialized label during the rebuild.
+            // Only a non-runtime type is admissible: a runtime block parameter could need a spill
+            // slot the published frame was not sized for.
+            const label_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType();
+            if (label_ty.hasRuntimeBits(session.pt.zcu)) {
+                abortCompilation("spawn expansion materialized a runtime-bit block parameter label: inst={d}", .{@intFromEnum(inst)});
             }
         } else if (!TaskSpawn.isExpansionInst(sema, inst)) {
             abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{

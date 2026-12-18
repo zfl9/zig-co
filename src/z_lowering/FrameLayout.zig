@@ -108,9 +108,9 @@ pub const FrameSlotSource = enum {
     call_result,
     /// A `@yield` resume value read after a further suspension, filled by the resume value save.
     resume_value,
-    /// A value-carrying container (`block`/`loop`/`inline_block`) whose delivery and reads do not
-    /// share one segment.
-    value_container,
+    /// A materialized block parameter (`z_label(T)`) whose definition and a read are separated by
+    /// a suspension, so it parks in its slot at the label and is read back through grouped loads.
+    block_param,
     /// The `.ret_ptr`/`ret_load` mechanism's frame slot: the placeholder's derived accesses cross
     /// a suspension or the pointer escapes, so all `ret_ptr` uses point at this frame slot and the
     /// terminal `ret_load` copies it to the caller-supplied hidden result location.
@@ -747,7 +747,7 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, .u32_type);
-        _ = try layout.appendLocalSlot(gpa, .u32_type, .value_container);
+        _ = try layout.appendLocalSlot(gpa, .u32_type, .block_param);
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
     }
@@ -819,7 +819,7 @@ test "frame layout keeps a repeated rank and the first group start where it was"
     // asked for it.
     _ = try layout.appendLocalSlot(gpa, .u32_type, .register_value);
     try std.testing.expectEqual(@as(u32, 1), layout.localBase());
-    _ = try layout.appendLocalSlot(gpa, .u32_type, .value_container);
+    _ = try layout.appendLocalSlot(gpa, .u32_type, .block_param);
     try std.testing.expectEqual(@as(u32, 1), layout.window(.locals).start);
     // The pc occupies field zero, so the child zone starts at slot four, not three.
     const child_index = try layout.appendChildSlot(gpa, .u32_type);

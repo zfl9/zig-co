@@ -1,10 +1,10 @@
-// One value container delivered before a loop and read three times: twice inside the loop body and
-// once after it. A typed container delivers on every path that leaves its body, so every path to
+// One block parameter delivered before a loop and read three times: twice inside the loop body and
+// once after it. The label defines the block parameter before the loop, so every path to the
 // the loop passed a delivery, and no delivery can follow the loop's preheader (the deliveries are
 // behind it). The load therefore belongs in the preheader: it runs once per drive instead of once
 // per iteration and per read. The runtime result pins the values on both the taking and the
-// zero-iteration path; the pre-optimization IR pin lives in `check-value-container-load.py`, which
-// requires the container's alloca to carry one load at the cycle container.
+// zero-iteration path; the pre-optimization IR pin lives in `check-block-param-load.py`, which
+// requires the join phi and direct loop reads with no slot load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -39,7 +39,7 @@ fn run(n: u32, g: u64, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("value-container readers disagree");
+    if (got != want) @panic("block-param readers disagree");
 }
 
 pub fn main() !void {

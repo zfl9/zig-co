@@ -338,6 +338,12 @@ fn lowerZFnBodyInner(
         );
     }
     try LoweredTry.lower(&session, &tables);
+    // Materialize one `z_label(T)` per source container whose result is not `noreturn`, re-point
+    // the container's value readers at it, then keep the call-site copies in step. This is the
+    // first growth after the lowered tries: both happen inside the caller's snapshot, and the
+    // join labels take their ids from the plan just built.
+    try session.block_params.materialize(sema, &session.body_tree, &session.plan, sink);
+    tables.relinkBlockParams(&session.block_params);
     try PlanSession.buildEmissionAnalysis(&session);
     // The parameter facts are classified from the finished emission order and suspension graph,
     // and must exist before the frame layout sizes `frame.params` from the `frame` parameters alone.
@@ -565,6 +571,7 @@ const BodyEmission = struct {
         }
         if (expansion.count != 0) {
             try self.session.rebuild();
+            self.tables.relinkBlockParams(&self.session.block_params);
             try signature.assertMatches(.{
                 .session = self.session,
                 .tables = self.tables,
@@ -633,7 +640,6 @@ const BodyEmission = struct {
         };
         try body_prologue.rewriteStorage();
         try body_prologue.emitSpills();
-        try body_prologue.serveValueContainerReads();
         try body_prologue.serveCallResultReads();
         try body_prologue.serveYieldReads(self.param_insts.task);
         try body_prologue.serveZeroWidthReads();
@@ -702,6 +708,7 @@ const BodyEmission = struct {
             .writer = self.writer,
             .body_tree = &self.session.body_tree,
             .plan = &self.session.plan,
+            .block_params = &self.session.block_params,
             .base_refs = self.base_refs,
             .frame_access = self.frame_access,
             .result_ptr = self.result_ptr,
@@ -740,6 +747,7 @@ const BodyEmission = struct {
             .result_ptr_inst = if (self.result_ptr) |rp| rp.resultPtrInst() else null,
             .done_label = self.session.plan.label_count,
             .yield_label = self.session.plan.label_count + 1,
+            .block_params = &self.session.block_params,
             .missed_refs = self.session.plan.missed_refs,
             .gpa = gpa,
             .failure_sink = self.failure_sink,

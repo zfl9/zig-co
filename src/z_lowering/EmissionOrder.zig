@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
@@ -64,6 +65,11 @@ body_tree: *const BodyTree,
 gpa: std.mem.Allocator,
 /// What a lowered try put in its place, so the order records the pair rather than the try.
 lowered_try_of: *const LoweredTry.Table,
+/// Materialized block-parameter labels. A container with one records its label as the next
+/// member of the parent body after the child body, so the join is a real node in the graph with
+/// its own fall-through successor. Optional only for the small order fixtures that do not record
+/// a container; the session always supplies it.
+block_params: ?*const BlockParams = null,
 order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend-point instructions in emission order. The graph numbers its suspend nodes by this
 /// list, which is what lets a definition's own suspension be excluded from its own question.
@@ -80,9 +86,9 @@ pos_of: InstTable = .{},
 /// analysis and all three delivery placements), so it belongs to the order that fixes every
 /// placement rather than to any one plan built on top of it.
 users: UsersIndex = .{},
-/// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
-/// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
-/// as its target has no edge there; `valueContainerStaysInSegment` needs those deliveries.
+/// Reverse of `br.block_inst` over the recorded order: which branches target each container.
+/// The operand walk sees only `Ref` fields, so a branch naming its target container has no edge
+/// there; the container's single-entry proof reads these branch targets.
 branches_of: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 /// First member of each body as a node id (an index into `order`), and the link from an
 /// instruction to the next member of its own body. The control-flow graph reads these instead of
@@ -554,6 +560,9 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                     .reason = .child_body,
                 };
                 if (try self.recordBody(child)) |failure| return failure;
+                if (self.block_params) |params| {
+                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
+                }
             },
             .dbg_inline_block => {
                 // An inlined call is a block whose body carries the inline debug scope: lay
@@ -565,6 +574,9 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                     .reason = .child_body,
                 };
                 if (try self.recordBody(child)) |failure| return failure;
+                if (self.block_params) |params| {
+                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
+                }
             },
             .loop => {
                 try self.recordMember(body_id, inst, &previous);
@@ -574,6 +586,9 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                     .reason = .child_body,
                 };
                 if (try self.recordBody(child)) |failure| return failure;
+                if (self.block_params) |params| {
+                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
+                }
             },
             .cond_br => {
                 try self.recordMember(body_id, inst, &previous);
@@ -654,6 +669,19 @@ fn recordStandInBodies(self: *EmissionOrder) void {
             abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
             self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
+        }
+    }
+    // A materialized join label is recorded as a member of the container's parent body in the
+    // order, but the body tree's `body_of` was built from source members and has no entry for the
+    // pass-appended label. Map it here so `bodyOfInst` answers the parent body for the label and
+    // its reads.
+    if (self.block_params) |params| {
+        for (0..params.entryCount()) |index| {
+            const container = params.containerAt(index);
+            const label = params.labelAt(index);
+            const body_id = self.body_tree.body_of.get(container) orelse
+                abortCompilation("a block container has no owning body: inst={d}", .{@intFromEnum(container)});
+            self.stand_in_body_of.setOnce(label, body_id, "stand_in_body_of");
         }
     }
 }

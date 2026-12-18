@@ -894,6 +894,8 @@ defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原
 
 **平坦控制是 pass 边界**：`Air.Legalize` 在 codegen 阶段、pass 之后运行，它的 `expand_*` feature 会把一条指令改写成嵌套 source body（LLVM 后端只开 `int_from_float_safe` 两条；别的后端开别的 `expand_*` 时同一规则适用），所以 codegen 收到的 AIR 可以带 source container。`EmittedBody.assertZFnFlatControl` 只对 pass 输出成立。平坦主 body 满足显式终结符契约：每个 block 以 terminator 结束，非末尾 terminator 后紧跟下一 block 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止块的 cursor，未终止即契约破裂。codegen 侧的续行规则以 `isFlatMainBody(body)`（`is_zfn` 加该函数 `Air.getMainBody()` 的 body 身份）为界，普通函数与 legalize 造的嵌套 body 走上游 return。legalize 的 `cond_br` 由 `CondBr.finish` 放在子 body 末尾，所以当前形状不触发续行检查是上游性质，不是本仓的不变量。
 
+**平坦 CFG 的块参数**：pass 在 `BlockParams` 阶段把源 `.block(T)`/`.dbg_inline_block(T)`（以及结果非 `noreturn` 的容器）物化为 `z_label(T)`：label 的指令 index 就是块参数值的定义 ref，`ty_pl.ty` 原样保留 `T`（含 `void`/零宽）；每个 `z_br(label, branch_arg)` 携带与目标 `T` 精确相等的分支实参（void 为 `.void_value`，零宽为唯一值常量），`z_cond_br`/`z_switch_br` 只指向精确 void label。块参数值跨挂起时按普通 spill 进入现有 `SpillAnalysis`/`SlotLoads` 路径（`FrameSlotSource.block_param`、`block-param-load`），有运行期位的 join 在 LLVM 为块首 `phi`；零宽/void label 不建 phi、不占槽。`noreturn` 容器不物化 label；join label 在发射序中记为 child body 之后的 parent 成员节点。
+
 **审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
 - `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路；旧剪枝下此指令恒 dead）
 - `airArg`（user arg 给 undef）

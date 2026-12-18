@@ -28,6 +28,14 @@ pub fn setTag(sema: *Sema, inst: Air.Inst.Index, new_tag: Air.Inst.Tag) void {
     AirWriter.setTag(sema, inst, new_tag);
 }
 
+/// Refresh the label id stored in a materialized `z_label(T)` payload. The payload is the
+/// single-word `Air.ZLabel` record at `ty_pl.payload`; the type word is untouched.
+pub fn setZLabelId(sema: *Sema, inst: Air.Inst.Index, id: u32) void {
+    _ = InstView.payloadAs(sema, inst, .ty_pl_z_label);
+    const payload = InstView.dataAs(sema, inst, .ty_pl).payload;
+    AirWriter.setExtraWord(sema, payload, id);
+}
+
 /// Store one `Air.Inst.Data` member, asserted to be the member the current tag's schema row
 /// names. The form is checked without reading the old member: a caller may fill a slot whose
 /// previous contents were never decoded.

@@ -17,6 +17,7 @@ pub const lowerFnBody = @import("z_lowering/Pass.zig").lowerFnBody;
 // body creates each root type; `main.zig` carries the same shape for its own modules.
 test {
     _ = @import("z_lowering/AirWriter.zig");
+    _ = @import("z_lowering/BlockParams.zig");
     _ = @import("z_lowering/BodyPrologue.zig");
     _ = @import("z_lowering/BodyTree.zig");
     _ = @import("z_lowering/CallSite.zig");

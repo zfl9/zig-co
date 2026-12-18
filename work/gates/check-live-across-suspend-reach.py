@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check that the crossings no linear reading can see stay reachable, for register-value slots, z
-instruction slots, container slots and allocs.
+instruction slots, block-parameter slots and allocs.
 
 Every placement rule asks the emitted control-flow graph whether a suspend point stands between a
 definition and a read. Most crossings sit between the two in emission order, and a linear reading of
@@ -20,9 +20,10 @@ The pins are four cases chosen for the kinds they reach, and the counts are summ
 refactor may move a hit from one case to another as long as every kind is still reached somewhere.
 `tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single pin,
 since the z instruction slot only exists for a value a loop carries),
-`tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` reach the container
-slot, and `tests/loop-switch-stack-placement.zig` reaches the register-value slot: a value read on
-the re-dispatch path after a case body suspended.
+`tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` and
+`tests/zfn-block-param-loop-carried.zig` reach the block-parameter slot, and
+`tests/loop-switch-stack-placement.zig` reaches the register-value slot: a value read on the
+re-dispatch path after a case body suspended.
 
 `live-across-suspend` is the count event; `crosses_suspend` is the promotion reason that names the
 criterion whichever shape reached it. The two share no spelling, so `grep live-across-suspend` and
@@ -57,9 +58,10 @@ CASES = (
     "while-let-loop-suspend",
     "control-loop-continue-label",
     "loop-switch-stack-placement",
+    "zfn-block-param-loop-carried",
 )
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
-COUNT_KINDS = ("z_value", "value_container", "register_value", "alloc")
+COUNT_KINDS = ("z_value", "block_param", "register_value", "alloc")
 CROSSES_REASON = "crosses_suspend"
 SUSPEND_LINE = re.compile(r"live-across-suspend: func=\d+ kind=(\w+) ")
 PROMOTION_LINE = re.compile(r"alloc-promotion: func=\d+ inst=\d+ reason=(\w+)")

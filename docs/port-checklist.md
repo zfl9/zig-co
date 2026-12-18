@@ -96,7 +96,7 @@
 | `doc/langref.html.in` | 十个类型查询 builtin 的签名加了值操作数形式与判词：值操作数只取静态类型、不求值、不 deref、不做 peer coercion、不拆 optional/error union；`type` 值操作数仍解析成它表示的类型（`const T: type = u32; @sizeOf(T)` 是 4 而不是 0）✓ | `tests/type-query-value-operand.zig` ✓ |
 | `src/link/MachO/Atom.zig`、`src/link/Dwarf.zig` | MachO x86_64 重定位放宽的 feature 门改为 `.macho_linker`：`hasLldSupport(.macho)` 为假，LLVM-only 构建仍走自托管 MachO 链接器，放宽是活路径 ✓；aligned tuple 的 Dwarf 成员偏移/对齐改读 `fieldAlignment`，与 `structFieldOffset` 同一套 floor 语义（该文件只服务自托管对象写入，LLVM-only 构建走不到，靠逐行对表而非运行验证）✓；合并时逐 hunk 看 ✓ | `./work/run-cross-targets.sh --suite macos`（`got_load` 案例走 `relaxGotLoad`，TLV 由 Debug/ReleaseSafe 的 panic 路径覆盖）✓ |
 | `CMakeLists.txt`、`build.zig` | 版本推导换成指纹注入（祖先 tag 只允许不新于本仓版本：本仓 patch 停在上游最新 tag 上，所以 equality 是正常形状 ✓）、`dev` 与 LLVM 的默认值、编译单元与 stage3 目标 ✓；上游改动 §2 的 D 组时逐 hunk 合并，不要静默保留两份推导 ✓ | `./work/build.sh --full` ✓、`check-build-config.sh` ✓ |
-| `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
+| `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓）；`BlockParams.zig` 物化块参数 `z_label(T)`/`z_br(label,arg)` 并重指读者，发射序 join 节点与 block-param 独立放置/load 账目已落地 ✓；`value_container` 概念与专用表已退役 ✓ | `./work/run-tests.sh` 全量 ✓、`./work/run-unit.sh` ✓、`./work/gates.sh` 全量 ✓ |
 
 **跨 LLVM 代际的复测（不在门上）**：cold 标记的效力不归本仓管——它成立的前提是该代 LLVM 从
 `llvm.assume` 上读出这个属性（LLVM 20 的 BPI/BFI 不读 `"cold"` operand bundle，症状就是冷块频率与

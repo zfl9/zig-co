@@ -255,3 +255,14 @@ pub fn relinkArg(self: *CallSite, def: Air.Inst.Index, replacement: Air.Inst.Ref
         if (arg_inst == def) arg.ref = replacement;
     }
 }
+
+/// Re-point every reference the site copied out of the source AIR, including the callee copy's
+/// value slot. The call's inner argument window is already rewritten by the AIR walk; this keeps
+/// the site's owned copies in step with it when a materialized block parameter label replaces a
+/// source container result.
+pub fn relinkValue(self: *CallSite, def: Air.Inst.Index, replacement: Air.Inst.Ref) void {
+    if (self.callee_ref.toIndexAllowNone()) |callee_inst| {
+        if (callee_inst == def) self.callee_ref = replacement;
+    }
+    self.relinkArg(def, replacement);
+}

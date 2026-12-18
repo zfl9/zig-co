@@ -1,10 +1,9 @@
-// One value container delivered before an `if` and read in three places: the then arm, the else
-// arm, and behind the join. No single arm dominates the other, so the body grouping leaves three
-// loads; the conditional branch is the one point that covers all three, and one path (either arm
-// then the join) reads two of the groups, so the load it replaces is a real saving rather than a
-// longer live range at the same count. The runtime result pins all three paths; the
-// pre-optimization IR pin lives in `check-value-container-load.py`, which requires the container's
-// alloca to carry one load at the branch.
+// The branch shape of `zfn-block-param-branch` with a suspension between the delivery and the
+// readers: the label spills into a frame field, and the load at the branch runs on the resumed
+// drive that reaches the arms. The proof is the same positional one (the label dominates every
+// arm and the join, every delivery stands behind it), which is what makes the placement gear-agnostic:
+// the frame keeps the delivered value across the park. The runtime result pins all three paths; the
+// pre-optimization IR pin lives in `check-block-param-load.py`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -14,11 +13,11 @@ pub const ZContext = struct {
 };
 
 zfn worker(n: u32, g: u64) u32 {
-    @yield();
     const v = blk: {
         if (n == 0) break :blk @as(u64, 4);
         break :blk g +% 1;
     };
+    @yield();
     var r: u32 = 0;
     if (n > 1) {
         r = @truncate(v *% 2);
@@ -39,7 +38,7 @@ fn run(n: u32, g: u64, want: u32) !void {
         .done => |value| value,
         else => @panic("worker did not finish"),
     };
-    if (got != want) @panic("value-container readers disagree");
+    if (got != want) @panic("framed block-param readers disagree");
 }
 
 pub fn main() !void {

@@ -7,20 +7,21 @@
 
 ## 1. 当前 open 条目
 
-> **落地顺序：** 块参数（显式 fallthrough 契约与步骤 2 的 AIR schema/LLVM 后端支持已落地，余下：
-> 基础 lowering/BlockParams 与 `value_container` 退役、stack params、loop-switch head）
-> → 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
+> **落地顺序：** 块参数（显式 fallthrough 契约、步骤 2 的 AIR schema/LLVM 后端支持、步骤 3 的
+> `BlockParams` 物化与 `value_container` 退役均已落地；余下：stack params merge_label、
+> loop-switch head 两个独立消费者）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 > 已落地的 call-result 收敛（仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据）、
 > callee `ret_ptr` 条件性 `ret_slot` 槽与终态复制（共享 `PointerFlow` 指针派生闭包）、
 > 跨挂起 TLS 冻结值语义与 `remat_defs` 删除见 `docs/discussions/2026-12-18-zcall-result-placement.md`
 > 与 git log；结果位置语义以 `docs/z-spec.md` §6 为准。
 
-### 扁平 zfn CFG 块参数：设计已定稿（步骤 2 已落地，lowering 主项待实施）
+### 扁平 zfn CFG 块参数：基础块参数已落地（2026-12-19；后续消费者待实施）
 
 **优先级：高（设计已由用户于 2026-12-18 确认，完整方案、取舍与实施顺序见
-`docs/discussions/2026-12-18-block-params.md`；`z_label(T)`/`z_br(pl_op)` 的 AIR schema、走查、
-打印与 LLVM 预扫/延迟 phi 已于 2026-12-19 落地，见该档 §12；`BlockParams` 物化、
-`value_container` 退役与验收语料仍待实施）。**
+`docs/discussions/2026-12-18-block-params.md`；步骤 2 的 AIR schema/走查/打印与 LLVM 预扫/延迟 phi
+见该档 §12，步骤 3 的 `BlockParams` 物化、join 节点、block-param 独立放置/load 账目与
+`value_container` 整体退役见该档 §13。余下工作只有两个独立消费者 `stack params merge_label` 与
+`loop-switch head`）。**
 
 确定的边界与决策：
 
@@ -443,7 +444,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
   内联对照的 `frame-bytes` 读数一致（本条只删 `load(bool)` + `z_cond_br`，不改帧字节）。
 - 全量 `run-tests`/`run-reject`/`run-unit`/`gates`，以及 `zcall-inline`、`zcall-tail-cancel`、
   `zcall-frame-transfer`、`zcall-pc-store`；ReleaseFast/Small 的定向用例。
-- 反例必须保留：普通 `.value_container`（loop/block 容器）、父 continuation 有 caller-authored 指令、内层站点
+- 反例必须保留：普通块参数 merge（loop/block 容器）、父 continuation 有 caller-authored 指令、内层站点
   有 cleanup、`br` 不是终止成员，都不能省 guard。
 
 **取舍：** 收益是每个嵌套尾站点少一次 `canceling` load 与一条条件分支，不减少帧、参数或调用层数；
@@ -485,7 +486,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 **优先级：参考条目（无新增正确性缺口；多数机制已存在）。**
 
-参考基线把 `frame.locals` 的 slot source 归为四类（当前实现另有 `value_container` 与 `ret_slot` 两类，见 `FrameSlotSource`）：
+参考基线把 `frame.locals` 的 slot source 归为四类（当前实现另有 `block_param` 与 `ret_slot` 两类，见 `FrameSlotSource`）：
 
 1. **`alloc`**：`PointerFlow` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
 2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
@@ -496,7 +497,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 - `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
 - `loop_switch_stack` 是 entry-zone stack，不在帧里；其在块参数 head 参数化落地后删除，见 `loop-switch head 参数化（块参数第二消费者）`。
-- 当前 `FrameSlotSource` 仍含 `value_container`，待块参数落地后随整个概念删除；call-result 的四个 direct 形状已全部删除，只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
+- `FrameSlotSource` 已用 `block_param` 替换旧的 `value_container` 来源，保留 `alloc`/`call_result`/`resume_value`/`block_param`/`ret_slot`/`register_value` 六个来源；call-result 的四个 direct 形状已全部删除，只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
 - `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
 - `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
 

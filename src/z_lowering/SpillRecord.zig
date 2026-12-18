@@ -15,7 +15,15 @@ const Type = @import("../Type.zig");
 /// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
+/// Every spilled definition in slot-assignment order, register values and block parameters
+/// together. The emitter iterates it to lay one store/load splice per definition.
 defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// The register-value subset of `defs`, in the same order; `register-value-placement` and
+/// `register-value-load` measure this class.
+register_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// The block-parameter subset of `defs`, in the same order; `block-param-placement` and
+/// `block-param-load` measure this class.
+block_param_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Register-value definitions with runtime bits, i.e. the ones that could ever need a slot: the
 /// denominator of the `register-value-placement` event. Not the slot count -- `slot_of.count()`
 /// is that, and a definition whose reads all stay in its own segment needs no slot at all.
@@ -24,6 +32,10 @@ total_count: u32 = 0,
 /// frame half, which the layout records: the two sides are measured independently, so the
 /// subtraction is a reading rather than a restatement.
 total_bytes: u64 = 0,
+/// Materialized `z_label(T)` definitions with runtime bits: the independent denominator of
+/// `block-param-placement`. A block parameter whose readers stay in one segment needs no slot.
+block_param_count: u32 = 0,
+block_param_bytes: u64 = 0,
 ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
 /// The slot number `SlotLayout.init` assigned. It survives `resetPreservingSlots` because the
 /// frame that reserved it is not rebuilt; every other field is re-derived.
@@ -31,6 +43,8 @@ slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
 pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
+    self.register_defs.deinit(gpa);
+    self.block_param_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
     self.slot_of.deinit(gpa);
 }
@@ -42,6 +56,8 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
 /// default instead of retaining stale data.
 pub fn resetPreservingSlots(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
+    self.register_defs.deinit(gpa);
+    self.block_param_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
     const kept_slots = self.slot_of;
     self.* = .{ .slot_of = kept_slots };
