@@ -25,14 +25,14 @@
   变成 `.block(T)` + `.br`/`.ret -> .br` 的模型一致）。`z_br(target_label, arg)` 始终携带
   一个类型与目标 `T` 精确相等的分支实参（`void` 写 `.void_value`，零宽写该类型的唯一值）。
   LLVM 后端只为有运行期位或 `fn` 表示的 `T` 在块首建 `phi`；`void`/零宽不建 `phi`。
-- `z_br(target_label, value)` 在分支边上携带分支实参。基础实现只扩展 `z_br`；
-  `z_cond_br`、`z_switch_br`、`repeat` 和 source `.loop` header 保持无分支实参（控制分裂）。
+  基础实现只扩展 `z_br`；`z_cond_br`、`z_switch_br`、`repeat` 和 source `.loop` header
+  保持无分支实参（控制分裂）。
 - `value_container`（`value_container_stack`/`value_container_frame`、`br` 上的 store、
   读者旁的 load、专用放置与分析、`value-container-*` 事件）整体退役。块参数值就是
   `z_label(T)` 定义的值；跨挂起时它不是另造容器槽，而是按普通值进入现有
   `SpillAnalysis`/`SlotLoads` 路径（定义点存帧，读者按需 load）。
 - 基础落地后，两个独立消费者分别提交：`stack params merge_label` 与 `loop-switch head`。
-  两者都只使用同一套 `z_label(T)`/`z_br(value)` 能力，不把通用多参数分支一起泛化。
+  两者都只使用同一套 `z_label(T)`/`z_br(label, branch_arg)` 能力，不把通用多参数分支一起泛化。
 
 建议的决策（理由见后文）：
 
@@ -114,8 +114,8 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - `T` 保留原样：`void` 是显式类型（与 fn 的 `void` 返回一致），零宽类型（如 `Empty`）也保留
   其类型；LLVM 后端只在 `T.isFnOrHasRuntimeBitsIgnoreComptime(zcu)` 为真时在块首建 `phi`，
   `void`/零宽 label 不建 `phi`；若存在引用零宽 label 的读者，其值按现有零宽值/唯一值
-  路径解析，不做 `z_label` 的 T 规范化。`noreturn` 容器没有 break/读者，沿用既有无结果
-  join 处理，不物化块参数。
+  路径解析，不做 `z_label` 的 T 规范化。`noreturn` 结果没有 break/可读结果值，
+  不物化块参数；若 Sema 发出 `.block(noreturn)`，其 join 沿用既有无结果 join 处理。
 - 块参数值不经过任何容器槽，不引入 `z_block_param` 指令；label 的类型/块参数定义只由这一条
   AIR 指令承担。
 
@@ -123,10 +123,9 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 - `Air.typeOfIndex` 的 `.z_label` 分支返回载荷类型；
 - `Air/types_resolved.zig` 检查 `.z_label` 的 `ty` 是合法类型引用；
-- `Air/print.zig` 打印 `id` 与类型（若类型非 void）；
-- `Operands.DefinitionVisibility.contains` 当前对 `def_tag == .z_label` 有一条
-  “同一 block 内更早的 label 不算值定义”的特殊判断；`z_label(T)` 定义在块首且支配同块后续读者，
-  这条判断必须删除或改成只对 void label 生效（void label 本就不应被引用）；
+- `Air/print.zig` 同时打印 `id` 与类型（`z_br` 改到 `pl_op` 后不能复用旧的 `ty_pl` 打印路径）；
+- `Operands.DefinitionVisibility.contains` 删除当前 `def_tag == .z_label` 的特例：`z_label(T)`
+  定义在块首且与普通定义一样可支配同块后续读者；void/零宽 label 若被引用也按类型规则处理；
 - `Air.isZInsertedTag` / `hasZTag` 不变；非 LLVM 后端与 `Air.Liveness` 仍将 z tag 视为
   `unreachable` / fail-loud；
 - `TagSets` 中 `isRegisterValue(.z_label)` 目前按补集为 true，但值是否属于普通寄存器值
@@ -231,11 +230,14 @@ prologue → emitter → verify。
 2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`PlanTables.build`
    在它之前运行，因此 `CallSite` 的 `user_args` 副本、`callee_ref` 等都要同步重指；
    若后续决定把物化提前到 `PlanTables.build` 之前，可省去对已有站点的修补，但必须在
-   `PlanTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。
+   `PlanTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。若 `callee_ref` 可以
+   是容器值，需给 `CallSite` 增加对应的重指入口，不能只修 `user_args`；同时更新
+   `BodyPipeline.lowerZFnBodyInner` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
 3. spawn 展开会重建 `PlanSession`（`FlatPlan` 的 join 标签可能重编号，虽然通常稳定）。
-   block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；每次 `FlatPlan.build` 后按
-   容器到 `plan.join_label_of` 的新值刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/
-   `InstWriter` 的原地写入口）。不要依赖“重建后 label 编号绝不变”这个未证明前提。
+   block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `PlanSession.build`（含 rebuild）
+   完成 `FlatPlan.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.join_label_of` 的
+   新值刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/`InstWriter` 的原地写入口）。不要依赖
+   “重建后 label 编号绝不变”这个未证明前提。
 4. `BlockParams` 是发射序、挂起图、`PointerFlow`、`SlotLayout`/序言/审计共同需要的读表；
    把它挂在 session 上并传给相关构建函数，避免各模块各自扫描 AIR 找 label。
 
@@ -263,8 +265,8 @@ prologue → emitter → verify。
 - `SuspensionGraph` 的默认 else 分支已经对 `z_label` 产生 `fallThrough` 后继；join 节点
   无需特殊边。`bodyContainerContinuation`/`fallOffBody`/`bodyContainerEntry` 复用新的链即可。
   注意：`SuspensionGraph.build` 的容器分支仍从 container 走到 child entry；join 只在
-  child 的出口与 `br` 目标处出现。若 child body 空/直落而没有带分支实参的 `br`，图会给出
-  fallthrough 到 join 的路径，校验必须把这一路径拒绝（见 §6）。
+  child 的出口与 `br` 目标处出现。若 child body 空/直落而没有显式 `z_br` 带正确分支实参，
+  图会给出 fallthrough 到 join 的路径，校验必须把这一路径拒绝（见 §6）。
 - `EmittedBody.assertGraphEdges` / `OriginMarks`：join label 只是块边界，不是转移指令；
   emitter 在 `emitChild` 末尾以 framing 位置铺下该 label 与其 spill store。边检查要把
   join 节点视作可压缩的“无转移节点”（与当前容器节点的压缩规则同类），并保证图上的
@@ -277,20 +279,30 @@ prologue → emitter → verify。
 
 建议保留“块参数”的独立可观测身份，不把它混入普通寄存器值：
 
-- `SpillRecord` 记录块参数定义的计数/字节（可与普通 `register_value` 分列），或者由
-  `BlockParams`/`SpillAnalysis` 提供同等的块参数列表供审计读取；
-- `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。`SlotLayout.placeSpilledValues`
-  按 def 的 AIR tag（`.z_label`）选择 `.block_param` 来源，其余仍为 `.register_value`；
+- `SpillAnalysis.analyze` 按 tag 将候选分为两类：`.z_label` 且 `T` 有运行期位的块参数定义，
+  其余 `TagSets.isRegisterValue` 为普通寄存器值；两类共用同一 crossing 判据与
+  `SpillRecord.defs`/`ty_of`（供 `emitSpills` 统一回填），但**分篮统计**：
+  `total_count`/`total_bytes` 只计普通寄存器值，块参数的总数/字节单独记录（如
+  `SpillRecord` 的 `block_param_count`/`block_param_bytes` 或由 `BlockParams` 派生）。
+  `PlacementAudit.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
+  `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
+- `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
+  `SlotLayout.placeSpilledValues` 按 def 的 AIR tag（`.z_label` 选择 `appendLocalSlot(..., .block_param)`，
+  其余仍为 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` tally 分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
-  direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`direct` 表示块参数值
-  直接作为 SSA/phi 使用、没有槽；`frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack`
-  成员（不再有 entry-zone 容器 alloca）。零宽块参数不进此账；
+  direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
+  类型有运行期位的 `z_label` 数，`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
+  余数；`bytes` 由各块参数类型计算。`direct` 表示块参数值直接作为 SSA/phi 使用、没有槽；
+  `frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack` 成员（不再有 entry-zone 容器 alloca）。
+  零宽/void 块参数不进此账；
 - `locals-placement` 的聚合等式、`FrameSourceTallies`、日志 schema 与
   `check-placement-reach.py` 同步替换该成员；
-- 溢出的块参数读者继续走 `SlotLoads` 分组；可新增 `block-param-load` 事件（字段与
-  `register-value-load` 同形），替换 `value-container-load` 门/语料；`SuspensionGraph`
-  的 `live-across-suspend` kind 也要用 `.block_param` 替换 `.value_container`，并同步
-  `check-live-across-suspend-reach.py` 的 kind 集合。
+- 溢出的块参数读者继续走 `SlotLoads` 分组；`emitSpills` 按 def tag 选择 `block-param-load`
+  （块参数）或 `register-value-load`（普通值），两者字段同形；`SuspensionGraph` 的
+  `live-across-suspend` kind 也要用 `.block_param` 替换 `.value_container`，并同步
+  `check-live-across-suspend-reach.py` 的 kind 集合。`SlotLoads`/`InstView.isEmittedRead`
+  的旧容器投递豁免要按新语义审计：`z_br` 的 operand 是对块参数值的正常读取，不能把
+  `z_br` 整体排除；旧 `br.block_inst == def` 豁免只作用于源结构目标，不适用于 label index。
 
 备选方案是把 `z_label(T)` 直接算作 `register-value`：代码量少，但 `SpillAnalysis` 的总分母会
 把每个 `z_label(T)` 的 label/phi 都算作一条寄存器值定义，现有 `register-value-placement`
@@ -320,7 +332,9 @@ Emitter：
 - `emitChild` 处理容器 join 时，不再 `appendZLabel` 造新 label，而是把预建的 `z_label(T)` 指令
   （含 void/零宽/有运行期位）铺在 child body 之后；若 `store_by_def` 有该 def 的 store，紧跟
   label 铺下并计入 `stores_laid`。其他 body/continuation/loop header/void join 仍用现有
-  `emitLabel` 造 void label。
+  `emitLabel` 造 void label。`AirWriter.appendZLabel(id, ty)` 与 `appendZBr(id, arg)` 均改为
+  必带类型/分支实参（合成 void label/跳转写 `.void_type`/`.void_value`），所有调用点同步；
+  `AirWriter`/`Emitter` 不再保留“无 operand 的 z_br”写法。
 - `emitBr`：目标容器有预建 join 时，直接 `appendZBr(join_id, br_data.operand)`（源 `.br` 总是
   带 operand，void 为 `.void_value`、零宽为唯一值常量），不再取容器槽、不再 store。
 - `emitBody` 的 child body 末尾 fallthrough 分支：普通 void join 按显式契约补
@@ -459,8 +473,8 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    lowering 前）确认：`const x: void = b: { break :b {}; };` 的 `.block` 被 Sema 完全消掉；
    零宽结果（如 `Empty`）保留 `.block(Empty)`，其 `.br` 带 `<Empty, .{}>` 常量，
    物化为 `z_label(Empty)` + `z_br(label, <Empty,.{}>)`，保留 T 而不规范化；
-   `unreachable` 或 comptime-false break 的值块折叠为 void/常量/无 block，没有观察运行期位
-   有值 `.block` 无 incoming 的形状。校验器保留“物化 `z_label` 无入边拒绝”作为防御。
+   `unreachable` 或 comptime-false break 的值块折叠为 void/常量/无 block，没有观察结果类型有
+   运行期位的 `.block` 无 incoming 的形状。校验器保留“物化 `z_label` 无入边拒绝”作为防御。
 5. **分支实参支配 branch 点**：用 `EmittedBody.checkVisibility`/dominator 互问检查 `z_br`
    operand 的定义在 branch 所在块支配或在同块更早；分支实参不是 label 处的使用。
 6. **错误归属**：label/边形状来自 pass 自己的 lowering，不是用户可改的形状时按
@@ -470,7 +484,7 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    只用于“lowering 已违约仍到达后端”的不可带回路径，沿用现有 z contract violation 风格。
 
 建议为校验器增加合成 AIR/发射体单测（不必全部依赖源码构造），覆盖：缺目标、重复 label、
-void label 收到非 `.void_value`、零宽 label 收到错误类型常量、有值 label 缺少 operand、
+void label 收到非 `.void_value`、零宽 label 收到错误类型常量、运行期位 label 缺少 operand、
 类型不匹配、无入边、fallthrough 进入 label、`z_cond_br`/`z_switch_br` 指向非 void label、
 operand 不支配 branch。源码层同时保留现有的正向/反向集成用例。
 
@@ -506,7 +520,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
     `tests/alloc-br-block-result.zig` 与 `tests/block-multi-zcall-result.zig`）；
   - cleanup reader 经块参数跨挂起（延伸 `cancel-cleanup-value-container-*`）；
   - 零宽/void 块参数保留原类型 `T`（零宽 `z_br` 带唯一值实参、void 带 `.void_value`），
-    LLVM 不建 phi/槽；零宽读者若存在由 one-possible-value 路径解析。
+    LLVM 不建 phi/槽；零宽读者若存在由 one-possible-value 路径解析；并补
+    `const x: void = b: { break :b {}; };`（Sema 消块）与 `Empty` 零宽块（Sema 保留并带常量）
+    两种探针转正或单测固定。
 - 校验单测覆盖 §6 的非法形状；`EmittedBody`/`AirChecks`/`Operands`/`EmissionOrder`/
   `SuspensionGraph` 新增纯逻辑单测固定 join 节点位置、分支实参计数与同 block label 可见性。
 - LLVM 回边 phi：基础源码形状可能不直接产生回边的块参数（循环携带不在范围），用合成的
@@ -514,16 +530,30 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   与 `marker` 顺序；不要只测前向边。
 - 模式：Debug 全量；目标块参数用例补一次 `-OReleaseFast`/`-OReleaseSmall` 定向验证
   （by-ref、跨挂起 spill、指针流）。
-- 同步门与文档：
-  - `check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-tag-placement.py`、
-    `check-suspension-graph-arms.py`、`check-role-coverage.py`/allowlist、
-    `check-log-schema.py`、`check-placement-reach.py`、`check-live-across-suspend-reach.py`、
-    `check-register-value-load.py`（若新增 `block-param-load` 则对应替换
-    `check-value-container-load.py`）、sweep 牙齿、`work/gates.sh`；
-  - `docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
-    `docs/perf-baseline.md`、`docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
-  - `tests-probe`/`tests-reject` 不需要新增用户可见拒绝（这是编译器内部表示能力，不改变
-    语言语义），但内部校验单测要覆盖非法 AIR/发射形状。
+
+建议同步门与新增/修改文件（实现会话按此验收）：
+
+- `Air.zig`（`z_label` 类型返回、`z_br` 文档）、`Air/types_resolved.zig`、`Air/print.zig`；
+  `InstSchema.zig`（`pl_op_z_br`）、`InstView.zig`、`Operands.zig`、`AirWriter.zig`、
+  `InstWriter.zig`（原地刷新 label id 与类型载荷）、`TagSets.zig`（block-param 分类）、
+  `AirChecks.zig`；
+- 新增 `BlockParams.zig`（物化、container→label 映射、label id 同步）并登记到
+  `src/z_lowering.zig` test 块与 `docs/maintenance.md` §1.0；
+- `EmissionOrder.zig`、`SuspensionGraph.zig`、`SpillAnalysis.zig`、`SpillRecord.zig`、
+  `SlotLayout.zig`、`SlotLoads.zig`、`FrameLayout.zig`、`PlacementAudit.zig`、
+  `PlanTables.zig`、`PlanSession.zig`、`BodyPipeline.zig`、`BodyPrologue.zig`、
+  `Emitter.zig`、`EmittedBody.zig`、`PointerFlow.zig`、`FrameSignature.zig`；
+- `src/codegen/llvm.zig`（预扫、`has_value`/phi/marker 顺序）；
+- 门/脚本：`check-air-data-lockstep.py`、`check-walk-lockstep.py`、
+  `check-tag-placement.py`、`check-suspension-graph-arms.py`、`check-role-coverage.py`
+  与 `role-coverage-allowlist.txt`、`check-log-schema.py`、`check-placement-reach.py`、
+  `check-live-across-suspend-reach.py`、`check-register-value-load.py`、以
+  `check-block-param-load.py` 替换 `check-value-container-load.py`、`work/gates/sweep/`
+  牙齿与 `case-names.txt`、`work/gates.sh`；
+- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
+  `docs/perf-baseline.md`、`docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
+- `tests-probe`/`tests-reject` 不需要新增用户可见拒绝（这是编译器内部表示能力，不改变
+  语言语义），但内部校验单测要覆盖非法 AIR/发射形状。
 
 ## 8. 取舍与未采用方向
 

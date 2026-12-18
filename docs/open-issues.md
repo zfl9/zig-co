@@ -84,8 +84,9 @@ terminator。
 处理方式：
 
 - Emitter 保证**每个 `z_label` 之前必须是显式 terminator**，且不允许相邻 `z_label`；对 void
-  label 的 fallthrough 点显式补对应 `z_br(label)`（等价于 `airZLabel` 现在隐式补的边）；对带参
-  `z_label(T)` 只能由显式 `z_br(label, value)` 到达，缺参/缺边直接内部断言失败；
+  label 的 fallthrough 点显式补 `z_br(label, .void_value)`（等价于 `airZLabel` 现在隐式补的边）；
+  零宽结果 label 的 fallthrough 点显式补带唯一值常量的 `z_br(label, arg)`；对 `z_label(T)`
+  只能由显式 `z_br(label, arg)` 到达，缺 operand/类型不匹配/缺边直接内部断言失败；
 - `airZLabel` 的隐式补边改为断言：进入 `z_label` 时当前 LLVM block 必须已 terminated，不再
   修改 `incoming`、不再自动发 `br`；
 - `EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支退役/改为拒绝：发射后的每个 block
@@ -197,7 +198,7 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
    无前驱的物化 `z_label` 拒绝。Sema 探针（2026-12-18）确认：`void` 结果块被 Sema 消掉、
    零宽结果块保留 `.block(Empty)` 且 `.br` 带唯一值常量（物化为 `z_label(Empty)` + 带常量实参的
    `z_br`，不规范化）、`unreachable`/comptime-false break 的值块折叠为 void/常量/无 block，
-   不存在运行期位有值 `.block` 零入边的合法形状；校验器保留无入边拒绝作为防御。完整校验在
+   不存在结果类型有运行期位的 `.block` 零入边的合法形状；校验器保留无入边拒绝作为防御。完整校验在
    AIR/发射体校验层完成（见 `docs/discussions/2026-12-18-block-params.md` §6）。
 
 **独立消费者：** stack params merge（见 `stack params merge_label 改为块参数（块参数首个消费者）`）与
