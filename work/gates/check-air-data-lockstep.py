@@ -198,7 +198,7 @@ PAYLOAD_DATA_FORMS = {
     "ty_pl_z_spawn": "ty_pl",
     "ty_pl_z_call": "ty_pl",
     "ty_pl_z_label": "ty_pl",
-    "ty_pl_z_br": "ty_pl",
+    "pl_op_z_br": "pl_op",
     "pl_op_z_cond_br": "pl_op",
     "ty_pl_aggregate": "ty_pl",
     "ty_pl_asm": "ty_pl",

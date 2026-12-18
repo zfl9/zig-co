@@ -493,7 +493,7 @@ pub fn emitEntryDispatch(
         };
     }
     const dispatch_inst = try writer.appendZSwitchBr(pc_load_inst.toRef(), cases, miss_label, .none);
-    const miss_label_inst = try writer.appendZLabel(miss_label);
+    const miss_label_inst = try writer.appendZLabel(miss_label, .void_type);
     // The out-of-range path is unreachable: the pass is the only writer of the pc, it stores zero
     // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
     // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it

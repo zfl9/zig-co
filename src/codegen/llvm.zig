@@ -1584,6 +1584,13 @@ pub const Object = struct {
             }
         }
 
+        // z-dialect: pre-scan the flat main body's labels and branches before emission. A
+        // block parameter's LLVM phi is reserved when its `z_label` is reached, but a backedge
+        // `z_br` may appear later in the linear body, so the incoming edge count and label type
+        // must be known from the whole flat body up front. The scan is also the backend's
+        // defensive shape check (missing target, type mismatch, or a control target that is not
+        // an exact void label are lowering contract violations).
+        if (fg.is_zfn) try fg.scanZLabels(air.getMainBody());
         fg.genBody(air.getMainBody(), .poi) catch |err| switch (err) {
             error.CodegenFail => switch (zcu.codegenFailMsg(func.owner_nav, ng.err_msg.?)) {
                 error.CodegenFail => return,
@@ -1649,6 +1656,10 @@ pub const Object = struct {
             );
         }
 
+        // z-dialect: complete the delayed phis before finishing the LLVM function. Every
+        // incoming pair was collected when its `z_br` lowered; `WipPhi.finish` backfills the
+        // reserved phi slots in place, so appends after the label cannot move them.
+        try fg.finishZLabelPhis();
         try fg.wip.finish();
     }
 
@@ -4944,6 +4955,11 @@ pub const FuncGen = struct {
     z_task_arg: ?Air.Inst.Index = null,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
+    /// z-dialect: per-label type and edge state scanned from the flat main body. A label with a
+    /// runtime value carries a reserved `WipPhi` and the incoming pairs collected at each `z_br`;
+    /// void and zero-width labels keep the dynamic incoming count and build no phi.
+    z_label_info: std.AutoHashMapUnmanaged(u32, ZLabelInfo) = .{},
+
     /// z-dialect inserted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
     /// targets). Keyed by id, not by instruction: a jump carries only the id, and the label that
     /// opens the block may not have been emitted yet, so the instruction index is not available
@@ -4984,6 +5000,22 @@ pub const FuncGen = struct {
 
     /// Have we seen loads or stores involving `allowzero` pointers?
     allowzero_access: bool = false,
+
+    const ZLabelInfo = struct {
+        ty: Type,
+        has_value: bool,
+        /// Declared incoming edges returned by the pre-scan for a value-carrying label.
+        incoming: u32 = 0,
+        /// Reserved phi instruction, filled at the label entry and completed at function end.
+        phi: ?Builder.WipFunction.WipPhi = null,
+        pending_values: std.ArrayListUnmanaged(Builder.Value) = .empty,
+        pending_blocks: std.ArrayListUnmanaged(Builder.Function.Block.Index) = .empty,
+
+        fn deinit(self: *ZLabelInfo, gpa: Allocator) void {
+            self.pending_values.deinit(gpa);
+            self.pending_blocks.deinit(gpa);
+        }
+    };
 
     pub fn maybeMarkAllowZeroAccess(self: *FuncGen, info: InternPool.Key.PtrType) void {
         // LLVM already considers null pointers to be valid in non-generic address spaces, so avoid
@@ -5048,6 +5080,9 @@ pub const FuncGen = struct {
             self.gpa.free(info.case_blocks);
         }
         self.switch_dispatch_info.deinit(gpa);
+        var z_label_it = self.z_label_info.valueIterator();
+        while (z_label_it.next()) |info| info.deinit(gpa);
+        self.z_label_info.deinit(gpa);
         self.z_label_blocks.deinit(gpa);
         self.cold_z_labels.deinit(gpa);
         self.coverage_z_labels.deinit(gpa);
@@ -6410,14 +6445,142 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
+    /// z-dialect: validate the flat main body's label/branch graph and collect the incoming
+    /// counts needed to reserve a phi at each value-carrying label. Runs before `genBody` so a
+    /// backedge emitted after its label is already counted; the check itself is defensive against
+    /// a lowering contract violation that slipped past the pass's AIR checks.
+    fn scanZLabels(self: *FuncGen, body: []const Air.Inst.Index) !void {
+        const zcu = self.ng.pt.zcu;
+        const ip = &zcu.intern_pool;
+        const tags = self.air.instructions.items(.tag);
+        const datas = self.air.instructions.items(.data);
+        const void_ty = Type.fromInterned(.void_type);
+
+        for (body) |inst| {
+            if (tags[@intFromEnum(inst)] != .z_label) continue;
+            const ty_pl = datas[@intFromEnum(inst)].ty_pl;
+            const label = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
+            const ty = ty_pl.ty.toType();
+            const gop = try self.z_label_info.getOrPut(self.gpa, label.id);
+            if (gop.found_existing) {
+                std.debug.panic("z lowering contract violation: duplicate z_label id {d}", .{label.id});
+            }
+            gop.value_ptr.* = .{
+                .ty = ty,
+                .has_value = ty.isFnOrHasRuntimeBitsIgnoreComptime(zcu),
+            };
+        }
+
+        for (body) |inst| {
+            const index = @intFromEnum(inst);
+            switch (tags[index]) {
+                .z_br => {
+                    const pl_op = datas[index].pl_op;
+                    const jump = self.air.extraData(Air.ZBr, pl_op.payload).data;
+                    const info = self.z_label_info.getPtr(jump.id) orelse std.debug.panic(
+                        "z lowering contract violation: z_br targets missing label {d}",
+                        .{jump.id},
+                    );
+                    const arg_ty = self.air.typeOf(pl_op.operand, ip);
+                    if (!Type.eql(arg_ty, info.ty, zcu)) std.debug.panic(
+                        "z lowering contract violation: z_br arg type does not match label {d}",
+                        .{jump.id},
+                    );
+                    if (info.has_value) info.incoming += 1;
+                },
+                .z_cond_br => {
+                    const pl_op = datas[index].pl_op;
+                    const cond = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
+                    self.scanZControlLabel(cond.then_label, void_ty);
+                    self.scanZControlLabel(cond.else_label, void_ty);
+                },
+                .z_switch_br => {
+                    const switch_br = self.air.unwrapZSwitch(inst);
+                    var it = switch_br.iterateCases();
+                    while (it.next()) |case| self.scanZControlLabel(case.label, void_ty);
+                    self.scanZControlLabel(switch_br.elseLabel(), void_ty);
+                },
+                else => {},
+            }
+        }
+    }
+
+    fn scanZControlLabel(self: *FuncGen, id: u32, void_ty: Type) void {
+        const zcu = self.ng.pt.zcu;
+        const info = self.z_label_info.getPtr(id) orelse std.debug.panic(
+            "z lowering contract violation: control branch targets missing label {d}",
+            .{id},
+        );
+        if (!Type.eql(info.ty, void_ty, zcu)) std.debug.panic(
+            "z lowering contract violation: control branch targets non-void label {d}",
+            .{id},
+        );
+    }
+
+    /// Complete every value-carrying label's delayed phi after the whole flat body has been
+    /// emitted. A label with no incoming edge has no valid LLVM phi; the pre-scan and pass checks
+    /// already refuse that shape, so reaching here is a lowering contract violation.
+    fn finishZLabelPhis(self: *FuncGen) !void {
+        var it = self.z_label_info.iterator();
+        while (it.next()) |entry| {
+            const id = entry.key_ptr.*;
+            const info = entry.value_ptr;
+            if (!info.has_value) continue;
+            const phi = info.phi orelse std.debug.panic(
+                "z lowering contract violation: z_label {d} was never emitted",
+                .{id},
+            );
+            if (info.pending_values.items.len != info.incoming or
+                info.pending_blocks.items.len != info.incoming)
+            {
+                std.debug.panic(
+                    "z lowering contract violation: z_label {d} incoming mismatch",
+                    .{id},
+                );
+            }
+            phi.finish(info.pending_values.items, info.pending_blocks.items, &self.wip);
+        }
+    }
+
     /// z-dialect inserted label: label id -> LLVM basic block, built lazily. The flat body is
     /// emitted in walk order, so a jump may name its target before the label that opens it has
     /// been reached. The block is created on first mention and filled when its label is reached.
     fn getZLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_blocks.get(id)) |bb| return bb;
-        const bb = try self.wip.block(0, "ZLabel");
+        const info_opt = self.z_label_info.getPtr(id);
+        const incoming: u32 = if (info_opt) |info|
+            if (info.has_value) info.incoming else 0
+        else
+            0;
+        if (info_opt) |info| {
+            if (info.has_value and info.incoming == 0) std.debug.panic(
+                "z lowering contract violation: value-carrying z_label {d} has no incoming z_br",
+                .{id},
+            );
+        }
+        const bb = try self.wip.block(incoming, "ZLabel");
         try self.z_label_blocks.put(self.gpa, id, bb);
         return bb;
+    }
+
+    /// Resolve the target block of a control split (`z_cond_br`/`z_switch_br`). Its label must be
+    /// an exact void label; value-carrying labels are only entered by `z_br` with a branch arg.
+    fn getZControlLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
+        if (self.z_label_info.getPtr(id)) |info| {
+            const zcu = self.ng.pt.zcu;
+            if (!Type.eql(info.ty, Type.fromInterned(.void_type), zcu) or info.has_value) {
+                std.debug.panic(
+                    "z lowering contract violation: control branch targets non-void label {d}",
+                    .{id},
+                );
+            }
+        } else if (self.is_zfn) {
+            std.debug.panic(
+                "z lowering contract violation: control branch targets missing label {d}",
+                .{id},
+            );
+        }
+        return self.getZLabelBlock(id);
     }
 
     /// Whether this instruction list is the flat main body the lowering pass laid down for a zfn,
@@ -6486,12 +6649,38 @@ pub const FuncGen = struct {
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
+        const label_ty = ty_pl.ty.toType();
         const bb = try self.getZLabelBlock(extra.id);
         if (!self.currentBlockTerminated()) std.debug.panic(
             "z lowering contract violation: z_label {d} entered without a terminator",
             .{extra.id},
         );
         self.wip.cursor = .{ .block = bb };
+        // Reserve and open the block parameter's LLVM phi before any block-entry marker. The
+        // incoming values are filled after the whole body is emitted because a backedge may be
+        // lowered long after this label.
+        if (self.z_label_info.getPtr(extra.id)) |info| {
+            const zcu = self.ng.pt.zcu;
+            if (!Type.eql(info.ty, label_ty, zcu)) std.debug.panic(
+                "z lowering contract violation: z_label {d} type mismatch",
+                .{extra.id},
+            );
+            if (info.has_value) {
+                const raw_llvm_ty = try self.ng.object.lowerType(self.ng.pt, label_ty);
+                const phi_ty: Builder.Type = if (label_ty.zigTypeTag(zcu) == .@"fn" or isByRef(label_ty, zcu))
+                    .ptr
+                else
+                    raw_llvm_ty;
+                const phi = try self.wip.phi(phi_ty, "");
+                info.phi = phi;
+                try self.func_inst_table.putNoClobber(self.gpa, inst.toRef(), phi.toValue());
+            }
+        } else if (label_ty.isFnOrHasRuntimeBitsIgnoreComptime(self.ng.pt.zcu)) {
+            std.debug.panic(
+                "z lowering contract violation: z_label {d} omitted from flat-body pre-scan",
+                .{extra.id},
+            );
+        }
         // A cold prong records its target when the jump is lowered; the target's `z_label` opens
         // the block later (the emitter places child bodies after their branch), so the marker
         // stands at the head of a block no other edge enters. Consuming the entry is what lets the
@@ -6512,9 +6701,18 @@ pub const FuncGen = struct {
     /// statically known target takes this, the entry dispatch being the only dynamic jump
     /// and a `switch_br`). Edge bookkeeping same as any branch into a label block.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
-        const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = self.air.extraData(Air.ZBr, ty_pl.payload).data;
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = self.air.extraData(Air.ZBr, pl_op.payload).data;
         const bb = try self.getZLabelBlock(extra.id);
+        if (self.z_label_info.getPtr(extra.id)) |info| {
+            if (info.has_value) {
+                const val = try self.resolveInst(pl_op.operand);
+                try info.pending_values.append(self.gpa, val);
+                try info.pending_blocks.append(self.gpa, self.wip.cursor.block);
+                _ = try self.wip.br(bb);
+                return;
+            }
+        }
         bb.ptr(&self.wip).incoming += 1;
         _ = try self.wip.br(bb);
     }
@@ -6532,8 +6730,8 @@ pub const FuncGen = struct {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
         const cond = try self.resolveInst(pl_op.operand);
-        const then_bb = try self.getZLabelBlock(extra.then_label);
-        const else_bb = try self.getZLabelBlock(extra.else_label);
+        const then_bb = try self.getZControlLabelBlock(extra.then_label);
+        const else_bb = try self.getZControlLabelBlock(extra.else_label);
         then_bb.ptr(&self.wip).incoming += 1;
         else_bb.ptr(&self.wip).incoming += 1;
         const hint = condBrHint(extra.branch_hints.then_prong, extra.branch_hints.else_prong);
@@ -7143,11 +7341,11 @@ pub const FuncGen = struct {
         defer self.gpa.free(case_blocks);
         var it = switch_br.iterateCases();
         while (it.next()) |case| {
-            case_blocks[case.idx] = try self.getZLabelBlock(case.label);
+            case_blocks[case.idx] = try self.getZControlLabelBlock(case.label);
             if (switch_br.getHint(case.idx) == .cold) try self.cold_z_labels.put(self.gpa, case.label, {});
         }
         const else_label = switch_br.elseLabel();
-        case_blocks[case_blocks.len - 1] = try self.getZLabelBlock(else_label);
+        case_blocks[case_blocks.len - 1] = try self.getZControlLabelBlock(else_label);
         if (switch_br.getElseHint() == .cold) try self.cold_z_labels.put(self.gpa, else_label, {});
 
         const dispatch_info = try self.buildSwitchDispatch(inst, switch_br, case_blocks, false);

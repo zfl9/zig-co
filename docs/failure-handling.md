@@ -194,7 +194,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 | `Failure.decodeCallee`（调用点 `.decodeCallee(...)`） | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `Failure.operandWalk`（调用点 `.operandWalk(...)`） | `internal.check.operand_walk{tag}` | 原点能点名指令时，ICE note 用 tag；origin 只进日志 |
 | `Failure.decodeDrive`（调用点 `.decodeDrive(...)`） | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `Failure.emittedBody`（调用点 `.emittedBody(...)`） | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
+| `Failure.emittedBody`（调用点 `.emittedBody(...)`） | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写；`EmittedBody.checkFlatBranchArgs` 检查 flat `z_br`/`z_cond_br`/`z_switch_br` 与 `z_label(T)` 的目标/类型契约，违规按内部不变量 `abortCompilation`，不占 `Failure` token |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.fail` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
 表中的六个声明属于 `Failure` 命名空间，按 §7.6 的 decl literal 规则在期望类型为 `Failure` 的

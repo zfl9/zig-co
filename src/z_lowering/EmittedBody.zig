@@ -88,7 +88,7 @@ fn collectBodyTargets(
         const tag = AirView.tagOf(sema, inst);
         switch (tag) {
             .z_br => {
-                const jump = InstView.payloadAs(sema, inst, .ty_pl_z_br);
+                const jump = InstView.payloadAs(sema, inst, .pl_op_z_br);
                 return appendBranchTarget(label_block, jump.id, gpa, out);
             },
             .z_cond_br => {
@@ -469,12 +469,92 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
     // commit gate silently.
     try self.checkExitPair();
     assertFlatBlockShape(self.sema, self.body);
+    try self.checkFlatBranchArgs();
     var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
     var pos_of = try self.buildDefinitions();
     defer pos_of.deinit(self.gpa);
     try self.checkSlotAlign();
     try self.checkVisibility(&blocks, &pos_of);
+}
+
+/// Assert the flat branch/label type contract. `z_label(T)` declares the block parameter type;
+/// every `z_br` edge supplies a branch argument whose type exactly equals the target label's `T`
+/// (`void` is exactly `.void_value`), and `z_cond_br`/`z_switch_br` may only target exact void
+/// labels. The pass's own shape violations abort here rather than reaching the LLVM backend.
+fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
+    const sema = self.sema;
+    const zcu = sema.pt.zcu;
+    const ip = &zcu.intern_pool;
+    const view = AirView.of(sema);
+    const void_ty = Type.fromInterned(.void_type);
+    var label_types: std.AutoHashMapUnmanaged(u32, Type) = .empty;
+    defer label_types.deinit(self.gpa);
+    for (self.body) |inst| {
+        if (AirView.tagOf(sema, inst) != .z_label) continue;
+        const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
+        const id = InstView.payloadAs(sema, inst, .ty_pl_z_label).id;
+        const gop = try label_types.getOrPut(self.gpa, id);
+        if (gop.found_existing) abortCompilation("duplicate z_label id {d} in flat body", .{id});
+        gop.value_ptr.* = ty_pl.ty.toType();
+    }
+    for (self.body) |inst| {
+        switch (AirView.tagOf(sema, inst)) {
+            .z_br => {
+                const jump = InstView.payloadAs(sema, inst, .pl_op_z_br);
+                const target_ty = label_types.get(jump.id) orelse abortCompilation(
+                    "z_br target label {d} is absent from the flat body",
+                    .{jump.id},
+                );
+                const arg_ty = view.typeOf(jump.operand, ip);
+                if (!Type.eql(arg_ty, target_ty, zcu)) abortCompilation(
+                    "z_br branch argument type does not match z_label(T) {d}",
+                    .{jump.id},
+                );
+                if (Type.eql(target_ty, void_ty, zcu) and jump.operand != .void_value) abortCompilation(
+                    "z_br to void label {d} must carry .void_value",
+                    .{jump.id},
+                );
+            },
+            .z_cond_br => {
+                const cond = InstView.payloadAs(sema, inst, .pl_op_z_cond_br);
+                for ([_]u32{ cond.then_label, cond.else_label }) |id| {
+                    const target_ty = label_types.get(id) orelse abortCompilation(
+                        "z_cond_br target label {d} is absent from the flat body",
+                        .{id},
+                    );
+                    if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                        "z_cond_br target label {d} is not exact void",
+                        .{id},
+                    );
+                }
+            },
+            .z_switch_br => {
+                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
+                var case_it = switch_payload.cases.caseCursor();
+                while (case_it.next()) |case| {
+                    const target_ty = label_types.get(case.label) orelse abortCompilation(
+                        "z_switch_br case label {d} is absent from the flat body",
+                        .{case.label},
+                    );
+                    if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                        "z_switch_br case label {d} is not exact void",
+                        .{case.label},
+                    );
+                }
+                const else_label = switch_payload.cases.elseLabel();
+                const target_ty = label_types.get(else_label) orelse abortCompilation(
+                    "z_switch_br else label {d} is absent from the flat body",
+                    .{else_label},
+                );
+                if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                    "z_switch_br else label {d} is not exact void",
+                    .{else_label},
+                );
+            },
+            else => {},
+        }
+    }
 }
 
 fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
@@ -686,7 +766,7 @@ fn explainInvisibleOperand(
     var evidence: ?InvisibleEvidence = null;
     for (0..self.sema.air_instructions.len) |candidate_usize| {
         const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
-        if (visibility.contains(AirView.tagOf(self.sema, candidate), candidate)) continue;
+        if (visibility.contains(candidate)) continue;
         const hit = try Operands.walk(walker, inst, .{ .find = candidate });
         if (!hit.found) continue;
         // A store names two operands and the walker may read only one of them, so the shape it was

@@ -155,6 +155,13 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`
   把“上游 tag 集里两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账（走查按 schema form
   解码全部 tag，所以参考集就是上游 tag 集），新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
+- `z_label(T)`/`z_br(label, arg)` 的表示：`z_label` 的 `ty_pl.ty` 是块参数类型 `T`（含 void/零宽，
+  `Air.typeOfIndex` 返回它），`z_br` 是 `pl_op` 加 `.pl_op_z_br` payload（`operand` 是分支实参，
+  类型必须与目标 `T` 精确相等；void 是 `.void_value`）；`z_cond_br`/`z_switch_br` 只指向精确 void
+  label。`EmittedBody.checkFlatBranchArgs` 在提交门做目标存在/类型/void 实参检查（形状违规
+  `abortCompilation`）；LLVM `FuncGen` 预扫 flat main body 得到 value-carrying label 的入边计数，
+  `airZLabel` 在切换 cursor 后、marker 前创建 `WipPhi`，`airZBr` 收集分支实参，`finishZLabelPhis`
+  在 `wip.finish` 前延迟回填。新增此类边形状的语料要覆盖前向边、回边、零宽（无 phi）与 by-ref（指针 phi）。
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
   `check-terminator-arms.py` 管 no-return 臂是否补了平坦主 body 的续行检查。12 个 consult 里只有平坦主

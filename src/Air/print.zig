@@ -309,9 +309,9 @@ const Writer = struct {
 
             .z_spawn => try w.writeZSpawn(s, inst),
 
-            .z_label => try w.writeZLabelId(s, inst),
+            .z_label => try w.writeZLabel(s, inst),
 
-            .z_br => try w.writeZLabelId(s, inst),
+            .z_br => try w.writeZBr(s, inst),
 
             .z_cond_br => try w.writeZCondBr(s, inst),
 
@@ -797,12 +797,20 @@ const Writer = struct {
         try s.writeAll("]");
     }
 
-    // z-dialect: z_label and z_br share one payload (Air.ZLabel and its alias), so one printer
-    // covers both.
-    fn writeZLabelId(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+    // z-dialect: `z_label(T)` prints its block parameter type and label id; `z_br` prints the
+    // branch argument operand and label id.
+    fn writeZLabel(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZLabel, ty_pl.payload).data;
-        try s.print("id={d}", .{extra.id});
+        try w.writeType(s, ty_pl.ty.toType());
+        try s.print(", id={d}", .{extra.id});
+    }
+
+    fn writeZBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = w.air.extraData(Air.ZBr, pl_op.payload).data;
+        try w.writeOperand(s, inst, 0, pl_op.operand);
+        try s.print(", id={d}", .{extra.id});
     }
 
     fn writeZCondBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

@@ -690,7 +690,7 @@ const BodyEmission = struct {
             entry.miss_label_inst,
             entry.miss_unreach_inst,
         });
-        try self.emitted_body.append(gpa, try self.writer.appendZLabel(entry_label));
+        try self.emitted_body.append(gpa, try self.writer.appendZLabel(entry_label, .void_type));
         // Recursive emission: the prologue has laid down the shared material, and the walk lays
         // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
         // anywhere leaves the AIR as it was.

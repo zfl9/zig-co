@@ -52,12 +52,10 @@ const CheckScope = union(enum) {
     set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     visibility: *const DefinitionVisibility,
 
-    /// `sema` answers the one AIR fact the visibility scope needs: whether the definition's own
-    /// tag is a label. The set scope ignores it.
-    fn contains(scope: CheckScope, sema: *const Sema, idx: Air.Inst.Index) bool {
+    fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
         return switch (scope) {
             .set => |set| set.contains(idx),
-            .visibility => |visibility| visibility.contains(AirView.tagOf(sema, idx), idx),
+            .visibility => |visibility| visibility.contains(idx),
         };
     }
 };
@@ -119,13 +117,10 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
             switch (ctx) {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
-                    if (scope.contains(walker.sema, operand_inst)) return .{ .ok = true, .found = false };
-                    // Index only: the index is what the caller follows up on. `scope.contains`
-                    // reads this operand's tag (the visibility scope has no Sema, so the caller
-                    // supplies it to separate a label from a value in the use's own block), and
-                    // that read is in bounds because every operand index names an AIR
-                    // instruction; it is not evidence that the definition is visible, so the log
-                    // line does not name it.
+                    if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
+                    // Index only: the index is what the caller follows up on. It is in bounds
+                    // because every operand index names an AIR instruction; it is not evidence
+                    // that the definition is visible, so the log line does not name it.
                     log.debug("operand-walk: dangling-operand inst=%{d}", .{operand_inst});
                     return .{ .ok = false, .found = false };
                 },
@@ -357,9 +352,9 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .pl_op_switch,
                 .pl_op_z_switch,
                 // z label/jump records carry only label ids and prong hints; the conditional's
-                // and switch's operand rides the `pl_op` member, which `visitDataHalf` walks.
+                // and jump's operand rides the `pl_op` member, which `visitDataHalf` walks.
                 .ty_pl_z_label,
-                .ty_pl_z_br,
+                .pl_op_z_br,
                 .pl_op_z_cond_br,
                 => return .{ .ok = true, .found = false },
             }
@@ -846,13 +841,14 @@ pub const DefinitionVisibility = struct {
     at_block: u32,
     at_pos: u32,
 
-    /// Whether definition `inst` (whose tag is `def_tag`) is visible at the current use.
-    pub fn contains(visibility: DefinitionVisibility, def_tag: Air.Inst.Tag, inst: Air.Inst.Index) bool {
+    /// Whether definition `inst` is visible at the current use. A block parameter defined by a
+    /// `z_label(T)` is an ordinary value definition at the block entry, so an earlier label in the
+    /// same block is visible like any earlier definition.
+    pub fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
         const def_block = visibility.block_of_pos[pos];
         if (def_block == visibility.at_block) {
-            if (pos >= visibility.at_pos) return false;
-            return def_tag != .z_label;
+            return pos < visibility.at_pos;
         }
         if (!visibility.reachable.isSet(visibility.at_block)) return true;
         if (!visibility.reachable.isSet(def_block)) return false;
@@ -1021,28 +1017,28 @@ test "definition visibility answers dominance, block order and the label excepti
 
     // A dominating definition is visible wherever it sits in its own block; a definition in a block
     // that does not dominate the use is not, however early it was laid down.
-    try std.testing.expect(visibility.contains(.add, @enumFromInt(0)));
-    try std.testing.expect(visibility.contains(.add, @enumFromInt(2)));
-    try std.testing.expect(!visibility.contains(.add, @enumFromInt(4)));
-    // Same block: earlier is visible, its own position and anything later are not, and an earlier
-    // label names a position rather than a value.
-    try std.testing.expect(visibility.contains(.z_label, @enumFromInt(0)));
-    try std.testing.expect(!visibility.contains(.add, @enumFromInt(3)));
-    try std.testing.expect(!visibility.contains(.z_label, @enumFromInt(2)));
+    try std.testing.expect(visibility.contains(@enumFromInt(0)));
+    try std.testing.expect(visibility.contains(@enumFromInt(2)));
+    try std.testing.expect(!visibility.contains(@enumFromInt(4)));
+    // Same block: earlier is visible, its own position and anything later are not; a block
+    // parameter defined by an earlier z_label is an ordinary value definition in that block.
+    try std.testing.expect(visibility.contains(@enumFromInt(0)));
+    try std.testing.expect(!visibility.contains(@enumFromInt(3)));
+    try std.testing.expect(visibility.contains(@enumFromInt(2)));
     // The chain answers transitively: block 1 dominates block 2, so a definition there reaches a use
     // two blocks away and one in block 2 does not reach back.
     var deeper = visibility;
     deeper.at_block = 2;
     deeper.at_pos = 4;
-    try std.testing.expect(deeper.contains(.add, @enumFromInt(3)));
-    try std.testing.expect(!deeper.contains(.add, @enumFromInt(5)));
+    try std.testing.expect(deeper.contains(@enumFromInt(3)));
+    try std.testing.expect(!deeper.contains(@enumFromInt(5)));
     // A use in the unreachable block accepts every definition outside itself -- and it answers that
     // from `reachable`, before the interval test, whose sentinel would reject block 0's exit.
     var unreachable_use = deeper;
     unreachable_use.at_block = 3;
     unreachable_use.at_pos = 6;
-    try std.testing.expect(unreachable_use.contains(.add, @enumFromInt(0)));
-    try std.testing.expect(!unreachable_use.contains(.add, @enumFromInt(7)));
+    try std.testing.expect(unreachable_use.contains(@enumFromInt(0)));
+    try std.testing.expect(!unreachable_use.contains(@enumFromInt(7)));
     // A definition the caller never laid down (an index past the table) is invisible everywhere.
-    try std.testing.expect(!visibility.contains(.add, @enumFromInt(position_count)));
+    try std.testing.expect(!visibility.contains(@enumFromInt(position_count)));
 }

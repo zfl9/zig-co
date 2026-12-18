@@ -730,3 +730,68 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 `run-tests.sh` **862/862 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向（`-OReleaseFast`/`-OReleaseSmall`）本轮未重跑，
 不隐含通过。
+
+## 12. 步骤 2 落地记录：AIR schema 与 LLVM 后端（2026-12-19）
+
+> 状态：按 §7 步骤 2 落地了 `z_label(T)`/`z_br(label, branch arg)` 的 AIR 表示、schema/走查/打印、
+> 提交门防御检查与 LLVM 预扫/延迟 phi 支持；当前发射器仍只发 void label 与 `.void_value`
+> 分支，步骤 3 的 `BlockParams` 预物化与 `value_container` 退役尚未开始。以下记录实现取舍与
+> 需要用户过目的点。
+
+### 12.1 已落地形状
+
+- **`z_label(T)`**：`ty_pl.ty` 存 `T`（当前发射器传 `.void_type`），`Air.typeOfIndex(.z_label)` 返回
+  `ty_pl.ty.toType()`；`types_resolved` 检查类型 ref，`print` 打印类型 + id；`Operands` 的
+  `DefinitionVisibility` 不再把同块较早 `z_label` 视为不可见值定义（它现在是普通块参数值定义）。
+- **`z_br(label, arg)`**：schema 改为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`；旧
+  `ty_pl_z_br` payload form 退役。`pl_op.operand` 是分支实参，`pl_op.payload` 仍解码为
+  `Air.ZBr{ id }`；`print` 打印 operand + id；`types_resolved` 与 `Operands` 走查 operand。
+  `AirWriter.appendZLabel(label, ty)` 与 `appendZBr(label, operand)` 均无旧无参写法，现有六处
+  显式直落点及 exit tail 调用同步传 `.void_type`/`.void_value`。
+- **提交门防御**：`EmittedBody.checkFlatBranchArgs` 在 `assertFlatBlockShape` 后检查每条
+  `z_br` 目标存在、分支实参类型与 `z_label(T)` 精确相等（void 只接受 `.void_value`），并检查
+  `z_cond_br`/`z_switch_br` 的目标都是精确 void label。违规仍按内部形状不变量走
+  `abortCompilation`，不新增 `Failure.EmittedBodyViolation` token；`InstSchema` 的
+  `.pl_op_z_br` 同步进 `check-air-data-lockstep.py`。
+- **LLVM 后端**：`FuncGen` 在 `is_zfn` 时于 `genBody` 前预扫 flat main body，建立
+  `z_label_info: label id -> { T, has_value = T.isFnOrHasRuntimeBitsIgnoreComptime, incoming }`；
+  值为 `z_br` 入边计数，同时防御性拒绝重复/缺失 label、`z_br` 类型不匹配、控制分裂指向非精确
+  void label。`getZLabelBlock` 对 `has_value` label 以预扫 `incoming` 建块；`airZLabel` 在切换
+  cursor 后、cold/coverage marker 前创建并记录 `WipPhi`，把 phi 值登记到 `func_inst_table`；
+  `airZBr` 对 `has_value` 目标在分支点 `resolveInst(operand)` 并收集 `(value, predecessor block)`，
+  不重复 `incoming += 1`；`finishZLabelPhis` 在 `wip.finish()` 前统一 `WipPhi.finish`。未改动
+  `Builder.zig`，沿用其已预留的 phi extra 位置与 `incoming == branches` 断言。
+- **控制边防御**：`airZCondBr`/`airZSwitchBr` 通过 `getZControlLabelBlock` 取目标，若目标为
+  value-carrying/非精确 void label 则 panic；void/零宽 label 仍不建 phi，沿用原有动态 incoming
+  记账。
+
+### 12.2 实施取舍与待过目点
+
+1. **`z_br` 的 payload form 直接改名 `.pl_op_z_br`**：没有保留 `.ty_pl_z_br` 兼容别名，避免两套
+   schema/解码路径；所有现有调用者立即切到 `pl_op` + `.void_value`。若希望保留旧枚举名作为
+   过渡别名，会增加 gate/走查的重复分支，不建议。
+2. **校验通道继续用 `abortCompilation`**：分支实参类型/目标缺失/控制目标非 void 都是本 pass
+   自己发射体的不变量破裂，沿用 §11.3 的确认（不新增可回滚 `Failure` token）。后续步骤 3
+   如需把“无前驱的物化 join label”做成可回滚拒绝，需要在 `Failure`/schema 门中另立条目，当前
+   不在步骤 2 里新增。
+3. **步骤 2 暂不检查“每个物化 `z_label(T)` 至少一条入边”**：现有发射器所有 label 均有显式
+   前驱，但 `noreturn`/void 旧形状与后续预物化 join 的边界要在步骤 3 与 `BlockParams` 一起钉住；
+   若现在把所有 label 的无入边都升级为硬 abort，可能把合法的空 join/exit tail 形状提前拒掉。
+   步骤 3 应在 `BlockParams` 记录“属于哪个源容器”后只对物化 join 强制有入边（或确认所有 label
+   均适用）。
+4. **延迟 phi 尚无源码层端到端用例**：步骤 2 的发射器仍只产生 void label，`has_value` 分支
+   只能由步骤 3 的块参数生产者首先触发；因此本轮 862/150/158/65 只验证 void label 路径与
+   AIR/schema/走查/打印/防御检查。步骤 3 必须补：前向边 + 后向边/loop 回边的非 void `z_label(T)`、
+   零宽（不建 phi）、by-ref（指针 phi）、跨挂起 spill 的 IR 与 displacement/load 断言；若希望
+   在步骤 3 前先单独要一个合成后端单测，可另行批准（当前未在 `Builder.zig`/测试 harness 中
+   增加 LLVM 级单测）。
+5. **`z_label(T)` 定义可见性**：按“块参数定义在 label 处、读者在 label 之后”删除同块 label
+   不可见特例；因此同块 `z_label` 后读者现在按普通前序定义可见，跨块仍要求支配。若将来要禁止
+   同块 label 前读者，应在 AIR 校验层单独拒绝而不是复用 `DefinitionVisibility` 的旧特例。
+
+### 12.3 验证读数（2026-12-19）
+
+指纹 `967c218c8941a092f561b7581e350916885010c08c1b3188e6ea1357051d561a`：Debug 全量
+`run-tests.sh` **862/862 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
+`gates.sh` **pass=65 red=0 skip=0**。Release 定向（`-OReleaseFast`/`-OReleaseSmall`）本轮未重跑，
+不隐含通过。步骤 3 落地后补测的块参数端到端矩阵另记。

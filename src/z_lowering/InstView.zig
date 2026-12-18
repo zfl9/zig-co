@@ -274,10 +274,10 @@ fn payload(self: InstView) Payload {
             const label = AirView.headerOf(self.sema, Air.ZLabel, self.inst, ty_pl.payload).data;
             break :blk .{ .ty_pl_z_label = .{ .id = label.id } };
         },
-        .ty_pl_z_br => blk: {
-            const ty_pl = self.tyPl();
-            const jump = AirView.headerOf(self.sema, Air.ZBr, self.inst, ty_pl.payload).data;
-            break :blk .{ .ty_pl_z_br = .{ .id = jump.id } };
+        .pl_op_z_br => blk: {
+            const pl_op = self.plOp();
+            const jump = AirView.headerOf(self.sema, Air.ZBr, self.inst, pl_op.payload).data;
+            break :blk .{ .pl_op_z_br = .{ .operand = pl_op.operand, .id = jump.id } };
         },
         .ty_pl_z_call => blk: {
             const ty_pl = self.tyPl();
@@ -375,7 +375,7 @@ fn fixedHeader(self: InstView) ?AuditWindow {
         .pl_op_call_args,
         .ty_pl_z_call,
         .ty_pl_z_label,
-        .ty_pl_z_br,
+        .pl_op_z_br,
         .pl_op_z_cond_br,
         .ty_pl_aggregate,
         .ty_pl_asm,
@@ -429,7 +429,7 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
         .ty_pl_union_init,
         .vector_store_elem_bin,
         .ty_pl_z_label,
-        .ty_pl_z_br,
+        .pl_op_z_br,
         .pl_op_z_cond_br,
         => {},
         .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
@@ -1238,7 +1238,8 @@ const Payload = union(InstSchema.PayloadForm) {
     ty_pl_z_label: struct {
         id: u32,
     },
-    ty_pl_z_br: struct {
+    pl_op_z_br: struct {
+        operand: Air.Inst.Ref,
         id: u32,
     },
     ty_pl_aggregate: struct {
@@ -1376,7 +1377,7 @@ fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
         .data,
         .ty_pl_z_call,
         .ty_pl_z_label,
-        .ty_pl_z_br,
+        .pl_op_z_br,
         .pl_op_z_cond_br,
         .ty_pl_block,
         .ty_pl_dbg_inline_block,
@@ -2204,11 +2205,13 @@ test "payload decodes z label and jump records" {
     try std.testing.expectEqual(@as(u32, 7), payloadAs(&sema, @enumFromInt(0), .ty_pl_z_label).id);
 
     try sema.air_extra.append(gpa, 9);
-    try sema.air_instructions.append(gpa, .{ .tag = .z_br, .data = .{ .ty_pl = .{
-        .ty = @enumFromInt(0),
+    try sema.air_instructions.append(gpa, .{ .tag = .z_br, .data = .{ .pl_op = .{
+        .operand = .void_value,
         .payload = 1,
     } } });
-    try std.testing.expectEqual(@as(u32, 9), payloadAs(&sema, @enumFromInt(1), .ty_pl_z_br).id);
+    const decoded_jump = payloadAs(&sema, @enumFromInt(1), .pl_op_z_br);
+    try std.testing.expectEqual(@as(u32, 9), decoded_jump.id);
+    try std.testing.expectEqual(Air.Inst.Ref.void_value, decoded_jump.operand);
 
     const hints: Air.ZCondBr.BranchHints = .{
         .then_prong = .likely,

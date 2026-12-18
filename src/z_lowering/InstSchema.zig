@@ -61,7 +61,7 @@ pub const DataForm = enum {
 /// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies
 /// (`pl_op_z_switch` holds a label in place of each body); the z call form carries the site's
 /// cancel-cleanup range, an index window that may be empty; and the three pure label/jump records
-/// (`ty_pl_z_label`, `ty_pl_z_br`, `pl_op_z_cond_br`) carry label ids and prong hints, no
+/// (`ty_pl_z_label`, `pl_op_z_br`, `pl_op_z_cond_br`) carry label ids and prong hints, no
 /// references.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
@@ -81,7 +81,7 @@ pub const PayloadForm = enum {
     ty_pl_z_spawn,
     ty_pl_z_call,
     ty_pl_z_label,
-    ty_pl_z_br,
+    pl_op_z_br,
     ty_pl_aggregate,
     ty_pl_asm,
     ty_pl_shuffle_one,
@@ -334,7 +334,7 @@ const rows = [_]Row{
     .{ .tag = .z_resume, .data_form = .ty_pl, .payload_form = .ty_pl_bin },
     .{ .tag = .z_cancel, .data_form = .ty_pl, .payload_form = .ty_pl_bin },
     .{ .tag = .z_label, .data_form = .ty_pl, .payload_form = .ty_pl_z_label },
-    .{ .tag = .z_br, .data_form = .ty_pl, .payload_form = .ty_pl_z_br },
+    .{ .tag = .z_br, .data_form = .pl_op, .payload_form = .pl_op_z_br },
 
     // br
     .{ .tag = .br, .data_form = .br },
@@ -453,7 +453,6 @@ comptime {
             .ty_pl_z_spawn,
             .ty_pl_z_call,
             .ty_pl_z_label,
-            .ty_pl_z_br,
             .ty_pl_aggregate,
             .ty_pl_asm,
             .ty_pl_shuffle_one,
@@ -461,7 +460,7 @@ comptime {
             .ty_pl_block,
             .ty_pl_dbg_inline_block,
             => .ty_pl,
-            .pl_op_cond_br, .pl_op_z_cond_br, .pl_op_z_switch, .pl_op_try, .pl_op_switch => .pl_op,
+            .pl_op_cond_br, .pl_op_z_cond_br, .pl_op_z_br, .pl_op_z_switch, .pl_op_try, .pl_op_switch => .pl_op,
         };
         if (expected) |expected_data_form| {
             if (row.data_form != expected_data_form) {
@@ -509,7 +508,7 @@ test "payload forms name the extra records and windows the walk decodes" {
     try std.testing.expectEqual(PayloadForm.ty_pl_z_spawn, payloadForm(.z_spawn));
     try std.testing.expectEqual(PayloadForm.ty_pl_z_call, payloadForm(.z_call));
     try std.testing.expectEqual(PayloadForm.ty_pl_z_label, payloadForm(.z_label));
-    try std.testing.expectEqual(PayloadForm.ty_pl_z_br, payloadForm(.z_br));
+    try std.testing.expectEqual(PayloadForm.pl_op_z_br, payloadForm(.z_br));
     try std.testing.expectEqual(PayloadForm.pl_op_z_cond_br, payloadForm(.z_cond_br));
     try std.testing.expectEqual(PayloadForm.pl_op_z_switch, payloadForm(.z_switch_br));
     try std.testing.expectEqual(PayloadForm.ty_pl_aggregate, payloadForm(.aggregate_init));
@@ -537,6 +536,7 @@ test "every tag has a data form and every form has a tag" {
 test "the schema names the members the walk decodes through a tag switch" {
     try std.testing.expectEqual(DataForm.ty_pl, dataForm(.try_ptr));
     try std.testing.expectEqual(DataForm.ty_pl, dataForm(.z_label));
+    try std.testing.expectEqual(DataForm.pl_op, dataForm(.z_br));
     try std.testing.expectEqual(DataForm.pl_op, dataForm(.@"try"));
     try std.testing.expectEqual(DataForm.ty_op, dataForm(.struct_field_ptr_index_0));
     try std.testing.expectEqual(DataForm.bin_op, dataForm(.atomic_store_seq_cst));

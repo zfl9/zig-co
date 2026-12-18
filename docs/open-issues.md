@@ -7,17 +7,20 @@
 
 ## 1. 当前 open 条目
 
-> **落地顺序：** 块参数（显式 fallthrough 契约已落地，余下：基础、stack params、loop-switch
-> head）→ 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
+> **落地顺序：** 块参数（显式 fallthrough 契约与步骤 2 的 AIR schema/LLVM 后端支持已落地，余下：
+> 基础 lowering/BlockParams 与 `value_container` 退役、stack params、loop-switch head）
+> → 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 > 已落地的 call-result 收敛（仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据）、
 > callee `ret_ptr` 条件性 `ret_slot` 槽与终态复制（共享 `PointerFlow` 指针派生闭包）、
 > 跨挂起 TLS 冻结值语义与 `remat_defs` 删除见 `docs/discussions/2026-12-18-zcall-result-placement.md`
 > 与 git log；结果位置语义以 `docs/z-spec.md` §6 为准。
 
-### 扁平 zfn CFG 块参数：设计已定稿（待实施）
+### 扁平 zfn CFG 块参数：设计已定稿（步骤 2 已落地，lowering 主项待实施）
 
 **优先级：高（设计已由用户于 2026-12-18 确认，完整方案、取舍与实施顺序见
-`docs/discussions/2026-12-18-block-params.md`；实现待落）。**
+`docs/discussions/2026-12-18-block-params.md`；`z_label(T)`/`z_br(pl_op)` 的 AIR schema、走查、
+打印与 LLVM 预扫/延迟 phi 已于 2026-12-19 落地，见该档 §12；`BlockParams` 物化、
+`value_container` 退役与验收语料仍待实施）。**
 
 确定的边界与决策：
 

@@ -222,7 +222,7 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     alwaysAssert(TagSets.isFlatTerminator(previous_tag), "z_label {d} preceded by non-terminator {s}", .{
         id, @tagName(previous_tag),
     });
-    try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id, .void_type));
 }
 
 /// Close the flat body with its two native returns and the per-site yielded edges. The exit
@@ -235,9 +235,9 @@ fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
     // the last member from being credited with a branch its arm never wrote.
     try self.markFraming();
     try self.emitted_body.appendSlice(self.gpa, &.{
-        try self.writer.appendZLabel(self.done_label),
+        try self.writer.appendZLabel(self.done_label, .void_type),
         try self.writer.appendRet(self.base_refs.done_ref),
-        try self.writer.appendZLabel(self.yield_label),
+        try self.writer.appendZLabel(self.yield_label, .void_type),
         try self.writer.appendRet(self.base_refs.yielded_ref),
     });
     try self.flushYieldEdges();
@@ -263,7 +263,7 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
             self.frame_access.pc_ptr_inst.toRef(),
             edge.pc_value,
         ));
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label, .void_value));
     }
 }
 
@@ -516,12 +516,12 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             const tuple_const_ptr = try self.writer.appendBitcast(self.base_refs.const_anyopaque_ptr_ty_ref, setup_tuple_ptr.toRef());
             const tuple_opt = try self.writer.appendWrapOptional(self.base_refs.opt_const_anyopaque_ty_ref, tuple_const_ptr.toRef());
             const slot_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), tuple_opt.toRef());
-            const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}));
+            const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}), .void_value);
             try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, slot_store, setup_jump });
         } else {
             // Without a stack tuple the setup falls through to the continuation. Spell the edge
             // explicitly: the continuation label may only be entered by a terminated block.
-            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(continuation_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(continuation_label, .void_value));
         }
     }
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
@@ -534,7 +534,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         const null_store = try self.writer.appendStore(stack_slots.params_slot_alloc.toRef(), self.base_refs.null_opt_const_anyopaque_ref);
         try self.emitted_body.append(self.gpa, null_store);
         const merge = merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{});
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge, .void_value));
         try self.emitLabel(merge);
         const params_load = try self.writer.appendLoad(self.base_refs.opt_const_anyopaque_ty_ref, stack_slots.params_slot_alloc.toRef());
         try self.emitted_body.append(self.gpa, params_load);
@@ -703,7 +703,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
             const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
             try self.emitted_body.append(self.gpa, head);
-            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
             try self.emitLabel(head_label);
             const loaded = try self.writer.appendLoad(
                 Air.internedToRef(operand_ty.toIntern()),
@@ -715,18 +715,18 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
             // A zero-width operand took no slot, so the head holds no store and no load; the
             // fold above decides the case its branch goes to. The initial entry still needs an
             // explicit edge into the head label.
-            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
             try self.emitLabel(head_label);
         }
     }
     if (folded_case_body) |case_body| {
         // Straight to the case the operand's one value selects: a dispatch here would compare a
         // value with no bits, and every comparison it made would have come out true.
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(case_body)));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(case_body), .void_value));
     } else if (switch_plan.cases.items.len == 0) {
         // Nothing tests the operand, so the switch is the else path itself. A plain switch with
         // only an else body and a loop switch whose case list is empty both land here.
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(switch_plan.else_body_id)));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(switch_plan.else_body_id), .void_value));
     } else {
         // Both tags use one `z_switch_br`: a regular switch reads its operand where it stands,
         // and a loop switch reads the load the head laid down. The head's back edge makes the
@@ -821,7 +821,7 @@ fn emitChild(
     // Entering a container's child body is a control transfer even though the source AIR nests it
     // inline; branch to its entry label so the label opens a terminated block. The branch belongs
     // to the container's run, which is the transfer the suspension graph derives for this node.
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id)));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id), .void_value));
     try self.emitBody(child_id, falls_to);
     try self.markFraming();
     try self.emitLabel(join);
@@ -996,7 +996,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
     // the body, and arms inside it inherit the same target. The branch is always explicit so
     // every block the emitter lays down ends in a terminator.
     const target = join orelse self.done_label;
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, .void_value));
 }
 
 /// Lay down a conditional branch and the two arms it leads to.
@@ -1103,7 +1103,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     try self.emitLabel(try_join);
     // The error arm's join continues into the success continuation; the label pair cannot be
     // adjacent, so spell the edge between them.
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(cont));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(cont, .void_value));
     try self.emitLabel(cont);
     // The payload read stands at the head of the continuation, behind the branch: the error arm
     // has no consumer for it, and the pay for a value only the success path takes should not fall
@@ -1156,7 +1156,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitted_body.append(self.gpa, pc_store);
     // The park path leaves the body; the values a later segment reads are read where they are
     // used, on either path.
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label, .void_value));
     try self.emitLabel(continuation_label);
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
@@ -1174,7 +1174,7 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const loop_inst = InstView.dataAs(self.sema, inst, .repeat).loop_inst;
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-repeat"));
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id)));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id), .void_value));
 }
 
 /// Branch to a block, copying the carried value into the block's slot first when it has one.
@@ -1194,7 +1194,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     }
     const target = self.plan.join_label_of.get(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, .void_value));
 }
 
 /// Deliver a result and leave the body.
@@ -1238,7 +1238,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             },
             else => {},
         }
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value));
         return;
     }
     // A `void` or zero-width result has no bytes: the driver reads none, and a store through the
@@ -1263,7 +1263,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         };
         try self.emitted_body.append(self.gpa, store);
     }
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value));
 }
 
 /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
@@ -1287,11 +1287,11 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
         }
         try self.emitted_body.appendSlice(self.gpa, &.{
             try self.writer.appendStore(slot_ptr.toRef(), br.operand),
-            try self.writer.appendZBr(head_label),
+            try self.writer.appendZBr(head_label, .void_value),
         });
     } else {
         // A zero-width switch took no slot, so the re-dispatch carries nothing: the head it
         // returns to holds no comparison, and the branch is the whole instruction.
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
     }
 }
