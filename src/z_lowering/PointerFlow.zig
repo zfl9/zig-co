@@ -491,7 +491,7 @@ const Flow = struct {
                 // names the states that disagreed, so a real publication and a join that fell back
                 // are distinguishable in the transcript.
                 try self.events.append(self.sema.gpa, .{ .state_join = .{
-                    .inst = self.primaryRoot(),
+                    .inst = result,
                     .existing = existing,
                     .incoming = state,
                 } });

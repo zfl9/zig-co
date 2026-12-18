@@ -461,12 +461,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   拿它和 pre-opt IR 对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
-  `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
+  `result-location`、`resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
   发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
-  "带该事件的体"而不是"所有体"。每个 body 的打印顺序是 `alloc` → `call-result` →
+  "带该事件的体"而不是"所有体"。每个 body 的打印顺序固定为 `alloc` → `call-result` →
   `result-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
-  `frame-bytes` → `frame-padding`（与 `FrameSlotSource` 的成员序一致；`locals` 是聚合，排在所有
-  成员之后）。
+  `frame-bytes` → `frame-padding`；这是 `PlacementAudit.report` 的打印顺序，不由 `FrameSlotSource`
+  的成员序推导，`locals` 是聚合，排在所有成员事件之后。
 - placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
   `plan:`（那行在分析阶段打印，与块不邻接）。`frame-padding` 与 `emit:` 之间还会出现发射期诊断
   （`live-across-suspend`、`spill-rewrite`、`rewrite-unmodeled`），按函数统计放置时只能顺着
@@ -477,8 +477,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
 - `locals-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... max_slot_bytes=...` ——
-  每个落成的体上，上面六个逐类事件覆盖的**全部**值按放置分成 direct / stack / frame 三档，外加该帧
-  自己的帧字节与最大槽字节。`total` 就是六个 `total` 之和，`direct` / `stack` / `frame`
+  每个落成的体上，上面七个逐类事件覆盖的**全部**值按放置分成 direct / stack / frame 三档，外加该帧
+  自己的帧字节与最大槽字节。`total` 就是七个 `total` 之和，`direct` / `stack` / `frame`
   各自是相应事件的加和；`register_value` 的 `direct` 是唯一没有表可走的一项（它由该类 `total`
   减去已落槽数得到），源码在求和循环之后单独加一次。`frame` 就是**整个
   `locals` 组**：该帧每个局部字段都有唯一的产出判决（`FrameSlotSource`），所以这个数**就是**组内

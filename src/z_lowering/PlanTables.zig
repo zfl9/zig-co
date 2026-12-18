@@ -106,8 +106,9 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// (`instantiateGenericCall`): when a parameter is neither comptime nor inlined, Sema appends a
 /// `.alloc` carrying the argument's type so that later parameters can refer to it, and that
 /// instruction sits in no block at all. A body's members are a slice borrowed from its owner's
-/// `air_extra` range, so neither kind is reached by the tables walked here. `decidePlacement`
-/// asserts as much: an instruction outside the emission order aborts rather than being framed.
+/// `air_extra` range, so neither kind is reached by the tables walked here. `SlotLayout.promoteLocals`
+/// through `PointerFlow.Flow.init` asserts as much: an instruction outside the emission order aborts
+/// rather than being framed.
 ///
 /// The argument is a runtime one. A comptime-only argument (a `type`, say) takes the other
 /// branch: `param_is_comptime` covers it and it goes into the generic instantiation map directly,

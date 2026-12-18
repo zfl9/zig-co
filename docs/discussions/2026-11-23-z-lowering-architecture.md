@@ -69,7 +69,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 发射 | `Emitter` | 布局 | 平坦走查（体、调用点、开关、出口） |
 | 发射 | `AirWriter` | 叶子 | AIR append 原语工厂（`SpliceTables` 同层，只提供两张表） |
 | 装配 | `EmittedBody` | 记录 ＋ 布局 | 提交前的三道自检（成员/支配/槽对齐/出口对、放置重放、ABI 三区间） |
-| 装配 | `PlacementAudit` | 布局 | 七个放置事件（六个值族 ＋ `locals-placement`）与 `FrameLayout.local_sources` 的两半对账 |
+| 装配 | `PlacementAudit` | 布局 | 八个放置事件（七个值族 ＋ `locals-placement`）与 `FrameLayout.local_sources` 的两半对账 |
 | 装配 | `BodyPipeline` | 发射 | 一条 zfn 体的驱动：snapshot ＋ 九相位 |
 | 装配 | `TaskDrive` | 读取 | 两种体共用：`@resume`/`@cancel` 就地展开 |
 | 装配 | `TaskSpawn` | 记录 | 两种体：`@spawn` 展开 |
@@ -200,18 +200,19 @@ promotion / spill / placement"五行就是这张表。
 `SpillRecord.defs` 并停放在 `frame.locals` 槽，恢复后按普通 slot load 读回保存值；lowering 不做
 重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。其余值
 （call result / container / yield resume）的放置由 `SlotLayout.Placement.*` 判成 `.stack`/`.frame`
-（caller-result 委托是 `PlanTables` 的第四个来源，不建槽；loop-switch 操作数单独走 entry-zone 槽）。
+（caller-result 委托是 `PlanTables` 的第四个来源，不建槽；loop-switch 操作数单独走 entry-zone 槽；
+`ret_ptr` 结果位置由 `PlanTables.decideResultLocation` 判成 direct 或 `result_location` 帧槽）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout
 
 | 问题 | 谁回答 |
 |---|---|
 | 帧有哪些槽、组秩、对齐、尾随 padding | `FrameLayout`（数据结构 + `assertLayout` + 序言发射原语） |
-| 哪个值占哪个槽 | `SlotLayout`（`init` 里四个独立决策 + 五张栈表） |
-| 每个槽为什么存在 | `FrameSlotSource`（五成员，组内字段数 = 五者之和） |
+| 哪个值占哪个槽 | `SlotLayout`（有序布局相位 + 五张栈表） |
+| 每个槽为什么存在 | `FrameSlotSource`（六成员：`alloc` / `call_result` / `resume_value` / `value_container` / `result_location` / `register_value`；组内字段数 = 六者之和） |
 
 `FrameLayout` 有 22 个 `pub`（大半是 `append*Slot` 家族与序言发射原语），是本 pass 最大的导出面；
-`SlotLayout` 只有 4 个 `pub`，但 `init` 把四个独立的布局决策串成一条有序路径（203 行 / 124 code / 11 标签行）。
+`SlotLayout` 只有 4 个 `pub`，但 `init` 把一串有序的布局相位串成一条路径（203 行 / 124 code / 11 标签行）。
 `pub-visibility` 门是按"别的文件叫过这个名字吗"判的，所以 `FrameLayout` 的高导出面是**真的跨文件使用**，
 不是余量。
 
@@ -522,8 +523,8 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **注意导出面**：`.alloc` 根日志与槽落位集中在 `SlotLayout.promoteLocals`；`PointerFlow` 只导出
   `Placement`、`PromotionReason` 与需跨文件调用的入口，闭包内部词汇保持文件私有。
 #### `PlacementAudit.zig`（570 行，2 pub）
-- **职责**：放置的账：`report` 跑六个值族的事件（`alloc`／`call-result`／`resume-value`／
-  `value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
+- **职责**：放置的账：`report` 跑七个值族的事件（`alloc`／`call-result`／`result-location`／
+  `resume-value`／`value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
   两半对账是它自己的断言——每个事件的 placements 划分它所覆盖的值，帧那一半必须与
   `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
   两条（组分解与组间空隙），是诊断而不是判据。`reportFrameBytes` 留在布局相位；`report` 跟在 spawn
@@ -531,7 +532,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **不做**：判决（放置由 `PointerFlow`／`SlotLayout.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
   它只把已定的结论变成可读的计数，断言是它自己的证据链（两半不一致就不出数）。
 - **牵动**：`log-schema`（`<kind>-placement:` 七条与两条帧事件）、`placement-reach` 与
-  `frame-bytes.py`（读这些计数）、`FrameLayout.local_sources` 的五个来源。
+  `frame-bytes.py`（读这些计数）、`FrameLayout.local_sources` 的六个来源。
 - **第一处**：模块 doc 与 `report` 的两条 `alwaysAssert`（"两半一致时计数才是证据"就是它们）；
   再看 `alloc` 与 `locals-placement` 的形：一个是取值族，一个是帧组，不是同一把尺子。
 
@@ -660,11 +661,11 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
 4. **失败通道的四件事**：`Failure` 的类、`refuse` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
-5. **日志词汇**：41 处 `log.debug` 与 1 处 `log.err`，**35 个事件族**（`check-log-schema.py` 的 `EVENTS` 与
-   `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 80 个键）。放置家族是七个
-   （`alloc-placement`/`call-result-placement`/`locals-placement`/`register-value-placement`/
-   `value-container-placement`/`resume-value-placement`/`loop-switch-placement`），每个都是
-   `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
+5. **日志词汇**：56 处 `log.debug` 与 1 处 `log.err`，**41 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
+   `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 84 个键）。放置家族是八个
+   （`alloc-placement`/`call-result-placement`/`result-location-placement`/`locals-placement`/
+   `register-value-placement`/`value-container-placement`/`resume-value-placement`/`loop-switch-placement`），
+   每个都是 `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
 6. **`unreachable`／`.?`**：两者同一个承诺、同一个 release 行为（UB）。值位置写 `requirePresent`，
    其余写 `abortCompilation`/`alwaysAssert`；门 `unwrap` 扫整份 pass 源码并钉住两条。
 7. **上限值**：`max_body_nesting = 1024`、`z_hidden_param_count = 3`、`TagSets.count = 221`、
@@ -703,7 +704,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
 | `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `collectCancelTails` 是多余包装 |
-| `SlotLayout.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
+| `PointerFlow.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |

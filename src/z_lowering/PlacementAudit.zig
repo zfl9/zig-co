@@ -27,7 +27,7 @@ const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
-/// placement events, and naming them once is what keeps six events readable as one family: every
+/// placement events, and naming them once is what keeps seven events readable as one family: every
 /// event reports a subset of these, and the subset is the kind's business rather than a property of
 /// the vocabulary.
 ///
