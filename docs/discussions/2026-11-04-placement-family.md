@@ -333,7 +333,7 @@ zfn spill_example(v: u32) u32 {
 ### `register-value-placement` 的读法
 
 ```text
-register-value-placement: total=<值定义> direct=<就地读> frame=<槽位> direct_bytes=<字节> frame_bytes=<字节>
+register-value-placement: func=<函数> total=<值定义> direct=<就地读> frame=<槽位> direct_bytes=<字节> frame_bytes=<字节>
 ```
 
 - `total` 是发射顺序提供的**有运行期位的寄存器值定义**数（`isRegisterValue` 且

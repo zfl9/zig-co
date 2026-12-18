@@ -4,7 +4,7 @@
 // stores to the promoted local `a`. `var a: u32` lives in a frame `locals` slot; the source store
 // remains ordinary caller-tail code behind the site's guard, so cancel cuts before it.
 //
-// The lowering log for this shape is `call-result-placement: total=1 direct=0 stack=1 frame=0`.
+// The lowering log for this shape is `call-result-placement: func=... total=1 direct=0 stack=1 frame=0`.
 // The same caller-side slot rule covers global (`...-global-target.zig`), parameter
 // (`...-param-target.zig`) and thread-local (`...-threadlocal-target.zig`) destinations.
 // Expect: 42.

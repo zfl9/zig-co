@@ -6,7 +6,7 @@ Every placement rule asks the emitted control-flow graph whether a suspend point
 definition and a read. Most crossings sit between the two in emission order, and a linear reading of
 the emission order finds those. One shape it cannot: the read is written down *before* the suspension,
 and the loop is what carries it around to execute again on the far side. That shape is what costs the
-frame, and each site names it in a `live-across-suspend: kind=...` line when it decides on one: a
+frame, and each site names it in a `live-across-suspend: func=... kind=...` line when it decides on one: a
 register value that needs a slot, a z instruction result that cannot stay in its segment, a
 container slot that has to leave the stack, and an alloc that is promoted (the promotion reason
 `crosses_suspend` names the criterion itself).
@@ -61,8 +61,8 @@ CASES = (
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
 COUNT_KINDS = ("z_value", "value_container", "register_value", "alloc")
 CROSSES_REASON = "crosses_suspend"
-SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
-PROMOTION_LINE = re.compile(r"alloc-promotion: inst=\d+ (?:also_)?reason=(\w+)")
+SUSPEND_LINE = re.compile(r"live-across-suspend: func=\d+ kind=(\w+) ")
+PROMOTION_LINE = re.compile(r"alloc-promotion: func=\d+ inst=\d+ reason=(\w+)")
 
 
 def count_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:

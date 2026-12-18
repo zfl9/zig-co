@@ -110,7 +110,7 @@ CASES = (
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "branch"}
 EVENT = re.compile(
-    r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
+    r"register-value-load: func=\d+ def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
 BRANCH_TARGET = re.compile(r"\blabel %([A-Za-z_][-A-Za-z0-9_.$]*)")

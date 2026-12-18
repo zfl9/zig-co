@@ -2,6 +2,9 @@
 """Pin the on-demand `.alloc` storage placement reached by the derived-address and drive-argument
 shapes.
 
+The gate name describes the observable property, not a module: there is no `AllocStorage`
+module (its pointer-flow role lives in `PointerFlow` and `SlotLayout`).
+
 The `alloc` promotion rule is an optimization: an `.alloc` left in the frame still runs, so the value
 assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a
 safe derivation. These pins make the placement counts the observable. The same-segment case must keep
@@ -11,9 +14,10 @@ pointer value crossed a suspension first.
 
 The reason lines separate the shapes the counts cannot: `alloc-derived-address-loop-carried` is
 reached by a suspension the loop carries back around the read, which the lowering names in a
-`live-across-suspend: kind=alloc` line, while `alloc-derived-address-cross-segment` is reached by a
-suspension written between the two and reports no such line. Both end in the same promotion reason
-(`crosses_suspend`), so the event is what tells a loop-carried crossing from an ordinary one.
+`live-across-suspend: func=... kind=alloc` line, while `alloc-derived-address-cross-segment` is reached by a
+suspension written between the two and reports no such line. Both end in the same primary promotion
+reason (`reason=crosses_suspend`), while `also_reason=` records the secondary reasons separately,
+so the event is what tells a loop-carried crossing from an ordinary one.
 
 The counts are summed per case, not per zfn: a case may contain several independent shapes, and the
 pin is that each side of the rule is reached somewhere in the case.
@@ -75,9 +79,10 @@ CASES = (
     "alloc-switch-intptr-same-segment",
     "alloc-switch-intptr-cross-segment",
 )
-RUN_ROOT = "work/log/gate-alloc-storage-reach"
-ALLOC_LINE = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
-PROMOTION_LINE = re.compile(r"alloc-promotion: inst=\d+ (?:also_)?reason=(crosses_suspend|address_escape)\b")
+RUN_ROOT = "work/log/gate-alloc-placement-reach"
+ALLOC_LINE = re.compile(r"alloc-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+)")
+PROMOTION_LINE = re.compile(r"alloc-promotion: func=\d+ inst=\d+ reason=(crosses_suspend|address_escape)\b")
+LIVE_ACROSS_ALLOC = re.compile(r"live-across-suspend: func=\d+ kind=alloc\b")
 
 
 def promotion_count(text: str, reason: str) -> int:
@@ -160,12 +165,12 @@ def main() -> int:
     loop_text = pins.text("alloc-derived-address-loop-carried")
     if promotion_count(loop_text, "crosses_suspend") == 0:
         faults.append("alloc-derived-address-loop-carried: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=alloc" not in loop_text:
+    if LIVE_ACROSS_ALLOC.search(loop_text) is None:
         faults.append("alloc-derived-address-loop-carried: no crossing the loop carries back")
     cross_text = pins.text("alloc-derived-address-cross-segment")
     if promotion_count(cross_text, "crosses_suspend") == 0:
         faults.append("alloc-derived-address-cross-segment: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=alloc" in cross_text:
+    if LIVE_ACROSS_ALLOC.search(cross_text) is not None:
         faults.append("alloc-derived-address-cross-segment: crossing reported as loop-carried")
     if promotion_count(pins.text("alloc-call-return-address"), "address_escape") == 0:
         faults.append("alloc-call-return-address: address_escape reason not reached")
@@ -183,7 +188,7 @@ def main() -> int:
     # The event is the promotion's tag attribution; it is what makes "which use framed this local"
     # answerable from the transcript, so it is asserted rather than left to the log-schema text.
     if (
-        "alloc-escape: inst=" not in atomic_value
+        re.search(r"alloc-escape: func=\d+ inst=\d+ ", atomic_value) is None
         or "tag=atomic_store_seq_cst state=address" not in atomic_value
     ):
         faults.append("alloc-atomic-value-escape: no alloc-escape attribution for the value position")
@@ -200,7 +205,7 @@ def main() -> int:
     br_text = pins.text("alloc-br-block-result")
     if promotion_count(br_text, "crosses_suspend") == 0:
         faults.append("alloc-br-block-result: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=alloc" not in br_text:
+    if LIVE_ACROSS_ALLOC.search(br_text) is None:
         faults.append("alloc-br-block-result: no crossing the loop carries back")
     if "address_escape" in br_text:
         faults.append("alloc-br-block-result: a block result is still read as an escape")

@@ -1,6 +1,6 @@
-// One composite return path builds a struct literal through the result-location placeholder, while
+// One composite return path builds a struct literal through the ret-location placeholder, while
 // another returns a local value (`.ret`) in the same zfn. Both paths must deliver the same Pair
-// through one call site while the shared result-location slot is used only where needed.
+// through one call site while the shared ret-location slot is used only where needed.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

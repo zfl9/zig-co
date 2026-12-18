@@ -1,5 +1,5 @@
 // A one-byte ResumeArg overlaps only the low byte of `state.done` payload's first u64 field, so
-// this pins the partial (not whole-word) overlap: the result-location frame slot plus terminal
+// this pins the partial (not whole-word) overlap: the ret-location frame slot plus terminal
 // copy keeps Big{0x1122334455667788, 43} intact against `@resume(t, 42)` into `.resuming`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

@@ -2,7 +2,7 @@
 
 本文解释 `PointerFlow.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
-回归钉在 `tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-storage-reach`；跨挂起可达性本身
+回归钉在 `tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-placement-reach`；跨挂起可达性本身
 （`SuspensionGraph.classifyCrossing`，放置路径经 `liveAcrossSuspend` 消费）见
 `docs/discussions/2026-11-09-cfg-suspend-crossing.md`，本文只讲地址流这一半。
 
@@ -166,7 +166,7 @@ expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` �
 （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同 tag
 （`cmp_vector`／`cmp_vector_optimized`），四种组合都读地址位。漏掉 `_optimized` 或 `cmp_vector`
 不会让程序错（`else => escape` 会进帧），但会把一次跨段观察记成 `address_escape`，让
-`alloc-promotion: inst=... reason=` 的读数撒谎。
+`alloc-promotion: func=... inst=... reason=...` 的读数撒谎。
 
 ### carrier_field
 
@@ -367,8 +367,8 @@ while (round < 4) : (round += 1) {
 
 ## 测试与门
 
-门 `work/gates/check-alloc-storage-reach.py` 跑下列用例，按 `alloc-placement` 的
-精确计数断言 `stack` / `frame` 仍被命中，并断言 `alloc-promotion: inst=... reason=crosses_suspend`
+门 `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-placement` 的
+精确计数断言 `stack` / `frame` 仍被命中，并断言 `alloc-promotion: func=... inst=... reason=crosses_suspend`
 与 `address_escape` 都可达：
 
 * `tests/alloc-loop-exit-not-carried.zig`：循环在挂起后退出，环不携带任何访问；
@@ -378,7 +378,7 @@ while (round < 4) : (round += 1) {
 * `tests/alloc-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后，`frame`
   （含两个用户 cell 形状）；
 * `tests/alloc-derived-address-loop-carried.zig`：派生访问被回边带到挂起点之后，`frame`，
-  并打 `live-across-suspend: kind=alloc`；
+  并打 `live-across-suspend: func=... kind=alloc`；
 * `tests/alloc-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，新 task 只在本次 drive 内读；
   `stack`；
 * `tests/alloc-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
@@ -425,4 +425,4 @@ while (round < 4) : (round += 1) {
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；
-  `work/gates/check-alloc-storage-reach.py`。
+  `work/gates/check-alloc-placement-reach.py`。

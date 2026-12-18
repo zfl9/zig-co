@@ -338,7 +338,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
   添一条编译器形状的行。干净那条分支不写这一行（它走 `Diagnostics.reportFailure` 的 ICE 诊断，用户必须看到），
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
-- `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
+- `plan-audit-fail: func=... reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
   `internal.check.plan_audit` 的泛化措辞。
 
 已退役：`operand audit: ...` 随 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起删除；`zverifier` 门随
@@ -360,10 +360,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `drive-expansion-failures: failed_expansions=...` —— drive 展开循环里展开失败、留给 unlowered
   报告的 z 指令数；不写成 `failure:` 记录。
-- `frame-bytes: pc= params= locals= child= total= align=...` —— 帧字节计数
+- `frame-bytes: func=... pc= params= locals= child= total= align=...` —— 帧字节计数
   （`work/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
-- `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
+- `frame-padding: func=... pc= params= locals= child= tail=...` —— 每个分组的 padding。
 - 四个 `*_load` 事件（`param-load`／`register-value-load`／`resume-value-load`／`call-result-load`）共用
   `src/z_lowering/SlotLoads.zig` 的七项 `LoadAnchorKind` 枚举：`def_reader`／`continuation`／
   `body_first`／`cycle_container`／`entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
@@ -389,7 +389,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   census 读数；`param-load` 门按 `param-crossing` 区分两档钉落点。
   该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
   行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
-- `register-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
+- `register-value-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`readers` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
   相等就是 per-reader 回退，差值就是共享节省的条数——`readers/loads` 是 load 共享唯一的收益观测面
@@ -402,7 +402,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   一条 load 压在分支前；这个分支沿属主链穿过 `block`／`loop` body 找到，臂不需要直接持有锚点）。
   一个定义的 load 分处多个锚点时，这一行报最早的那一条，
   `loads` 仍然数全部。`check-register-value-load.py`（门 `register-value-load`）拿它和 pre-opt IR 里的静态 load 数对账。
-- `resume-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个 `@yield` resume
+- `resume-value-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个 `@yield` resume
   value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
   **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。无 emitted reader 的
@@ -430,7 +430,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
-- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
+- `call-result-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
   runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_frame_requests` 全体；
   委托站点没有我们的 load，见 `PlanTables.collectCallResults`/`call_result_delegated`），
   字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
@@ -443,7 +443,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   先 load 成普通值，再由 dispatch 自己的 store 写进 loop-switch 操作数槽。`readers/loads` 是收益
   观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
-- `value-container-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
+- `value-container-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
   按 def 一行（reader 可跨 body，事件不带 body 字段），与 `call-result-load` 同形：`.stack` 与
   `.frame` 两挡共用 `SlotLoads.serveSlotReads` 的同一条判据——普通 reader 共享同一 body 的最早
   reader 锚点，cleanup reader 走同一套 `anchorDominatesReader`/`anchorReachesInSegment` 证明——挡位仍由
@@ -455,7 +455,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   保留下来的 load 条数；这个窄规则不插入新 load，也不扩展 `anchor_kind` 闭集。不满足单 store、
   同段、无遮蔽写与无 spilled load 时没有这一行。`check-alloc-load.py`（门 `alloc-load`）
   拿它和 pre-opt IR 对账。
-- placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
+- placement 事件共享两件事：`func` 是所属 zfn 的 `InternPool.Index`，`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `ret-location`、`resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
   发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
@@ -463,15 +463,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `ret-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
   `frame-bytes` → `frame-padding`；这是 `PlacementAudit.report` 的打印顺序，不由 `FrameSlotSource`
   的成员序推导，`locals` 是聚合，排在所有成员事件之后。
-- placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
-  `plan:`（那行在分析阶段打印，与块不邻接）。`frame-padding` 与 `emit:` 之间还会出现发射期诊断
-  （`live-across-suspend`、`spill-rewrite`、`rewrite-unmodeled`），按函数统计放置时只能顺着
-  `emit:` 认领。
-- 字段顺序是消费者契约而不是排版：`check-placement-reach.py` 钉它读的放置计数（`call-result`
+- placement、frame 与 load 等逐函数事件都把 `func=` 紧跟事件头，归属直接按该字段认领，不再依赖
+  日志先后或后续 `emit: func=N` 的区块边界；同一函数的多行即使与其它函数的分析交错，也按 `func`
+  分组。`emit:` 仍只作为函数降层起止的阶段标记，不承担 placement 归属。
+- 字段顺序是消费者契约而不是排版：`func=` 固定是事件头后的第一个字段（与 `param-load`／
+  `alloc-load` 等一致）；`check-placement-reach.py` 钉它读的放置计数（`call-result`
   的 `direct` / `stack` / `frame`、`value-container` 的 `stack` / `frame`、`resume-value` 的
-  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`frame-bytes.py` 钉 `locals`
+  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`check-param-stack.py` 按 `func`
+  直接汇总 placement 行；`frame-bytes.py` 钉 `locals`
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
-- `locals-placement: total=... direct=... stack=... frame=...
+- `locals-placement: func=... total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... max_slot_bytes=...` ——
   每个落成的体上，上面七个逐类事件覆盖的**全部**值按放置分成 direct / stack / frame 三档，外加该帧
   自己的帧字节与最大槽字节。`total` 就是七个 `total` 之和，`direct` / `stack` / `frame`
@@ -481,28 +482,28 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   字段数；源码里 `alwaysAssert` 钉住这条分区等式，再印一个同值的别名字段只会让人以为有两个独立读数。
   `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/instruments/frame-bytes.py`
   聚合这行，槽字节与帧表对不上就退出。
-- `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
+- `alloc-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
-- `loop-switch-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
+- `loop-switch-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   loop-switch 操作数只走 entry-zone stack 放置：head 的 store/load 与 `switch_dispatch` 的 store
   都在同一个 drive 内，槽不需要跨挂起。`total` 是申请槽的非零宽操作数，`stack` 是拿到 entry-zone
   alloca 的，`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和
   （`total_bytes - stack_bytes`）；今天 `frame`/`frame_bytes` 恒为 0。这是从 operand 集合与
   stack 表推导的防回退读数，不是硬编码常量：若操作数拿不到 alloca，它会出现在 `frame` 里，
   `placement-reach` 门会失败。`total` 不含零宽操作数。
-- `register-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
+- `register-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在分母里，
   它永远拿不到槽），以及它们各自的去处：`direct` 是读者直接读产生它的那条指令（不额外分配任何存储
   —— 与 `call-result` / `resume-value` 的 `direct` 同一个意思），`frame` 是跨挂起时它停车的帧槽
   （`locals` 组里 `FrameSlotSource.register_value` 那些）。**没有 `stack`**：寄存器值没有 entry-zone
   alloca 这个可能的终点，只有"自己的指令"或"帧"。这行记在**落槽**的地方，不记在分析跑的地方：
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
-- `call-result-placement: total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
+- `call-result-placement: func=... total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
   frame_bytes=... stack_alloca_count=... stack_alloca_bytes=... stack_alloca_align=...` /
-  `ret-location-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
-  `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
-  `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
+  `ret-location-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
+  `value-container-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
+  `resume-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
   承载的类型的字节和（`work/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
   无 emitted reader 的有运行期位 `@yield` 仍计入 `resume-value-placement` 的 `direct`（空 reader 集跨不过
@@ -514,7 +515,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
   `frame` 是 `frame.locals` 的 `ret_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
   `ret_ptr` 的体不进入该事件。
-- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
+- `live-across-suspend: func=... kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
   （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`value_container`／`register_value`／`alloc`）。
@@ -526,8 +527,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （它在 cancel drive 里跑，而不是被环回带过挂起），不在这条计数里。
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
-- `alloc-promotion: inst=... reason=...`（首行主理由）与 `alloc-promotion: inst=... also_reason=...`（后续次理由行）/
-  `alloc-placement: total=... stack=... frame=...` —— 提升与按需放置两种分析要 grep 的分类行
+- `alloc-promotion: func=... inst=... reason=...`（首行主理由）与 `alloc-promotion: func=... inst=... also_reason=...`（后续次理由行）/
+  `alloc-placement: func=... total=... stack=... frame=...` —— 提升与按需放置两种分析要 grep 的分类行
   （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
   其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
@@ -536,12 +537,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
-- `alloc-state-join: inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
+- `alloc-state-join: func=... inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
   `PointerFlow.State`、且显式 `PointerFlow.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
   状态）时的记录：值可能两种形状都成立，局部必须进帧，放置理由仍是 `address_escape`，而事件
   点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `PointerFlow.State`
   的成员名。
-- `alloc-escape: inst=... use_inst=... tag=... state=...` —— 一条 use 把某个 `.alloc` 的地址送出
+- `alloc-escape: func=... inst=... use_inst=... tag=... state=...` —— 一条 use 把某个 `.alloc` 的地址送出
   闭包时逐条记录（`tag` 是那条 use 的 AIR tag，`state` 是判定时 tracked 值的 `PointerFlow.State`）。
   `alloc-promotion` 的首行 `reason=` 与后续行 `also_reason=` 给出主次理由关系，这一个给归因：同一个
   `address_escape` 可能来自普通 call、`ret`、loop-switch、原子操作的值位置或 `try_ptr`，修法各不相同，
@@ -550,7 +551,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 细节追踪
 
-- `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
+- `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: func=... context=... use_inst=...` / `spill-rewrite: func=... use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 
 <!-- log-schema-table: end -->

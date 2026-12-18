@@ -35,6 +35,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const AirView = @import("./AirView.zig");
@@ -60,6 +61,8 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 const SlotLoads = @This();
 
 sema: *Sema,
+/// The zfn being lowered, for the engine's own diagnostic events.
+func_index: InternPool.Index,
 gpa: std.mem.Allocator,
 failure_sink: *FailureChannel.FailureSink,
 writer: *AirWriter,
@@ -1082,7 +1085,7 @@ pub fn installGroupedLoads(
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     groups: *const ReaderGroups,
-    on_refuse: ?*const fn (reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
+    on_refuse: ?*const fn (func_index: InternPool.Index, reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
 ) FailureChannel.Error!LoadSummary {
     var walker: WritableWalker = .{ .sema = self.sema };
     const load_ty_ref = Air.internedToRef(def_ty.toIntern());
@@ -1100,7 +1103,7 @@ pub fn installGroupedLoads(
         }
         for (group.members.items) |user| {
             self.redirectRead(&walker, user, def, load.toRef()) catch |err| {
-                return if (on_refuse) |hook| hook(user, err) else err;
+                return if (on_refuse) |hook| hook(self.func_index, user, err) else err;
             };
         }
     }
@@ -1128,34 +1131,53 @@ pub fn installGroupedLoads(
 /// resumed drive can clobber the resume value before a later reader loads it. The load runs after
 /// the continuation label and before any body instruction of that drive. Direct placement
 /// guarantees every reader lies in the continuation's segment, so one register value serves them
-/// without paying for a frame slot.
-///
-/// Returns null when the point has no continuation instruction or the continuation is not ahead of
-/// the suspend point, leaving the caller on its ordinary grouping.
+/// without paying for a frame slot; a missing continuation, an anchor behind the suspend point, or
+/// a reader the anchor does not dominate is an internal invariant break rather than a reason to
+/// fall back to per-reader grouping, which would reopen the payload-overwrite window.
 pub fn installContinuationSnapshot(
     self: SlotLoads,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     readers: []const Air.Inst.Index,
-) FailureChannel.Error!?LoadSummary {
-    const anchor = self.deliveryPoint(def) orelse return null;
+) FailureChannel.Error!LoadSummary {
     const pos_of = &self.emission_order.pos_of;
+    const anchor = self.deliveryPoint(def) orelse abortCompilation(
+        "a direct resume-value snapshot has no continuation instruction: inst={d}",
+        .{@intFromEnum(def)},
+    );
     const site_node = pos_of.get(def) orelse
         abortCompilation("a continuation snapshot suspend point is not in the emission order: inst={d}", .{@intFromEnum(def)});
     const anchor_node = pos_of.get(anchor) orelse
         abortCompilation("a continuation snapshot anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
-    if (anchor_node <= site_node) return null;
-    if (!self.emission_order.anchorDominatesReader(def, anchor)) return null;
+    if (anchor_node <= site_node) abortCompilation(
+        "a continuation snapshot anchor is not ahead of its suspend point: inst={d} anchor={d}",
+        .{ @intFromEnum(def), @intFromEnum(anchor) },
+    );
+    if (!self.emission_order.anchorDominatesReader(def, anchor)) abortCompilation(
+        "a continuation snapshot anchor is not dominated by its suspend point: inst={d} anchor={d}",
+        .{ @intFromEnum(def), @intFromEnum(anchor) },
+    );
     var walker: WritableWalker = .{ .sema = self.sema };
     const load = try self.writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
     try self.loads_before.add(self.gpa, anchor, load);
     for (readers) |reader| {
         const reader_node = pos_of.get(reader) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
-        alwaysAssert(anchor_node <= reader_node, "a continuation snapshot anchor must precede its reader: anchor={d} reader={d}", .{
-            @intFromEnum(anchor), @intFromEnum(reader),
-        });
+        if (anchor_node > reader_node) abortCompilation(
+            "a continuation snapshot anchor is after its reader: anchor={d} reader={d}",
+            .{ @intFromEnum(anchor), @intFromEnum(reader) },
+        );
+        if (anchor_node < reader_node) {
+            if (!self.emission_order.anchorDominatesReader(anchor, reader)) abortCompilation(
+                "a continuation snapshot anchor does not dominate its reader: anchor={d} reader={d}",
+                .{ @intFromEnum(anchor), @intFromEnum(reader) },
+            );
+            if (!self.graph.anchorReachesInSegment(pos_of, anchor, reader)) abortCompilation(
+                "a continuation snapshot anchor does not reach its reader in one segment: anchor={d} reader={d}",
+                .{ @intFromEnum(anchor), @intFromEnum(reader) },
+            );
+        }
         try self.redirectRead(&walker, reader, def, load.toRef());
     }
     return .{

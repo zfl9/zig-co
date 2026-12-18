@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
@@ -62,6 +63,9 @@ const log = FailureChannel.log;
 const SuspensionGraph = @This();
 
 gpa: std.mem.Allocator,
+/// The zfn this graph describes; every suspension crossing belongs to one function body and
+/// the `live-across-suspend` line names it alongside the instruction pair.
+func_index: InternPool.Index,
 /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
 /// an instruction control does not leave.
 offsets: []u32 = &.{},
@@ -177,8 +181,8 @@ pub fn liveAcrossSuspend(
     // shape either: `classifyFromStart` places it by emission order alone, and the frame slot it needs
     // is the cancel drive's, so it is a crossing for the caller and no event here.
     if (answer.reachable and answer.crossing == .back_edge) {
-        log.debug("live-across-suspend: kind={s} use_inst={d} anchor={d}", .{
-            kind.token(), @intFromEnum(user), @intFromEnum(anchor),
+        log.debug("live-across-suspend: func={d} kind={s} use_inst={d} anchor={d}", .{
+            @intFromEnum(graph.func_index), kind.token(), @intFromEnum(user), @intFromEnum(anchor),
         });
     }
     return answer.crossing != .none;
@@ -239,12 +243,13 @@ const CrossingAnswer = struct {
 /// from them).
 fn initFields(
     gpa: std.mem.Allocator,
+    func_index: InternPool.Index,
     node_count: u32,
     suspend_count: usize,
 ) !SuspensionGraph {
     const row_words = (suspend_count + 63) / 64;
     const row_count = @as(usize, node_count) * row_words;
-    var graph: SuspensionGraph = .{ .gpa = gpa };
+    var graph: SuspensionGraph = .{ .gpa = gpa, .func_index = func_index };
     errdefer graph.deinit();
     graph.row_words = row_words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
@@ -295,7 +300,7 @@ pub fn deinit(self: *SuspensionGraph) void {
     gpa.free(self.cache.cut_rows);
     gpa.free(self.cache.cut_rows_unpruned);
     gpa.free(self.cache.cut_queued);
-    self.* = .{ .gpa = gpa };
+    self.* = .{ .gpa = gpa, .func_index = @enumFromInt(0) };
 }
 
 fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
@@ -1021,11 +1026,12 @@ pub fn build(
     sema: *Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    func_index: InternPool.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!SuspensionGraph {
     const node_count: u32 = @intCast(emission_order.order.items.len);
     const suspend_count: usize = emission_order.suspend_points.items.len;
-    var graph = try SuspensionGraph.initFields(gpa, node_count, suspend_count);
+    var graph = try SuspensionGraph.initFields(gpa, func_index, node_count, suspend_count);
     // A refusal below returns `error.ZLoweringFail`, so this release covers those paths as well as
     // the allocation errors.
     errdefer graph.deinit();
@@ -1267,7 +1273,7 @@ const SuspendCrossingFixture = struct {
         suspends: []const Suspend,
     ) !SuspendCrossingFixture {
         const node_count: u32 = @intCast(offsets.len - 1);
-        var graph = try SuspensionGraph.initFields(gpa, node_count, suspends.len);
+        var graph = try SuspensionGraph.initFields(gpa, @enumFromInt(0), node_count, suspends.len);
         errdefer graph.deinit();
         graph.offsets = try gpa.dupe(u32, offsets);
         graph.succ = try gpa.dupe(u32, edges);

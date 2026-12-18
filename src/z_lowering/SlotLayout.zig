@@ -114,6 +114,10 @@ yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// suspension or escape; null when all `ret_ptr` uses redirect straight to the hidden result
 /// location (or the result has no runtime bits). Only the `.frame` arm fills it.
 ret_slot: ?u32 = null,
+/// Field pointer `BodyPrologue.rewriteStorage` builds for `ret_slot`; the emitter loads through
+/// it at terminal `ret_load`. Null until the prologue builds it; kept beside the slot instead of
+/// inside `PlanTables.RetLocation` so the layout decision stays immutable.
+ret_slot_ptr: ?Air.Inst.Index = null,
 
 /// The two per-drive zcall argument-passing slots, present only when at least one `zcall` site has
 /// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
@@ -334,10 +338,11 @@ const LayoutBuild = struct {
             });
             defer result.deinit(gpa);
             for (result.events.items) |event| switch (event) {
-                .state_join => |join| log.debug("alloc-state-join: inst={d} existing={s} incoming={s}", .{
-                    @intFromEnum(join.inst), @tagName(join.existing), @tagName(join.incoming),
+                .state_join => |join| log.debug("alloc-state-join: func={d} inst={d} existing={s} incoming={s}", .{
+                    @intFromEnum(self.session.func_index), @intFromEnum(join.inst), @tagName(join.existing), @tagName(join.incoming),
                 }),
-                .escape => |escape| log.debug("alloc-escape: inst={d} use_inst={d} tag={s} state={s}", .{
+                .escape => |escape| log.debug("alloc-escape: func={d} inst={d} use_inst={d} tag={s} state={s}", .{
+                    @intFromEnum(self.session.func_index),
                     @intFromEnum(escape.inst),
                     @intFromEnum(escape.use_inst),
                     @tagName(escape.tag),
@@ -347,11 +352,15 @@ const LayoutBuild = struct {
             switch (result.placement) {
                 .stack => try self.layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {
-                    log.debug("alloc-promotion: inst={d} reason={s}", .{ @intFromEnum(inst), @tagName(reason) });
+                    log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
+                        @intFromEnum(self.session.func_index), @intFromEnum(inst), @tagName(reason),
+                    });
                     var fired_it = result.fired_reasons.iterator();
                     while (fired_it.next()) |also_reason| {
                         if (also_reason == reason) continue;
-                        log.debug("alloc-promotion: inst={d} also_reason={s}", .{ @intFromEnum(inst), @tagName(also_reason) });
+                        log.debug("alloc-promotion: func={d} inst={d} also_reason={s}", .{
+                            @intFromEnum(self.session.func_index), @intFromEnum(inst), @tagName(also_reason),
+                        });
                     }
                     const alloc_ty = InstView.dataAs(self.sema, inst, .ty);
                     const alloc_value_ty = alloc_ty.childType(zcu);
@@ -374,13 +383,13 @@ const LayoutBuild = struct {
     /// result type; the prologue redirects `ret_ptr` uses at its field pointer and the emitter
     /// copies it at terminal `ret_load`.
     fn placeRetSlot(self: *LayoutBuild) Zcu.SemaError!void {
-        const ret_frame = switch (self.tables.ret_location) {
-            .frame => |frame| frame,
+        const ret_ty = switch (self.tables.ret_location) {
+            .frame => |ty| ty,
             else => return,
         };
         const slot = try self.layout.frame.appendLocalSlot(
             self.sema.gpa,
-            ret_frame.ty.toIntern(),
+            ret_ty.toIntern(),
             .ret_slot,
         );
         self.layout.ret_slot = slot;

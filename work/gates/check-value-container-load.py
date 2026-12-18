@@ -121,11 +121,11 @@ CASES = (
 
 LABEL = re.compile(r"^[A-Za-z_][-A-Za-z0-9_.$]*:")
 PLACEMENT = re.compile(
-    r"value-container-placement: total=(\d+) stack=(\d+) frame=(\d+) "
+    r"value-container-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+) "
     r"stack_bytes=(\d+) frame_bytes=(\d+)"
 )
 EVENT = re.compile(
-    r"value-container-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
+    r"value-container-load: func=\d+ def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
     r"readers=(\d+) loads=(\d+)"
 )
 

@@ -505,14 +505,14 @@ const BodyEmission = struct {
         // locals group through the same boundaries. Check them against the slot list here, so a
         // mis-offset fails before either report derives counts from it.
         self.slot_layout.frame.assertLayout();
-        try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout);
+        try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout, self.func_index);
     }
 
     /// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
     /// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
     /// and its register-value denominator is the one the emitted body actually has.
     fn auditPlacement(self: *BodyEmission) FailureChannel.Error!void {
-        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
+        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill, self.func_index);
     }
 
     /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

@@ -1,4 +1,4 @@
-// A tagged union composite return whose payload uses a result-location write before `@yield`;
+// A tagged union composite return whose payload uses a ret-location write before `@yield`;
 // the `set_union_tag` and field pointer must hit the callee's frame result slot rather than the
 // caller's hidden result location. The task's later drive runs on a second thread. Expect 12.
 const std = @import("std");

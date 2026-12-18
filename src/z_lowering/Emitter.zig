@@ -1193,16 +1193,16 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // terminal copy is skipped.
     if (source_tag == .ret_load) {
         switch (self.tables.ret_location) {
-            .frame => |frame| {
+            .frame => |ty| {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
                 const slot_ptr = requirePresent(
-                    frame.slot_ptr,
+                    self.layout.ret_slot_ptr,
                     "a framed ret location has no slot pointer",
                     .{},
                 );
                 const loaded = try self.writer.appendLoad(
-                    Air.internedToRef(frame.ty.toIntern()),
+                    Air.internedToRef(ty.toIntern()),
                     slot_ptr.toRef(),
                 );
                 try self.emitted_body.append(self.gpa, loaded);

@@ -86,13 +86,13 @@ CASES = (
     "zcall-result-early-write-internal-compositor",
     "zcall-result-stack-shared",
     "zcall-result-no-reader",
-    "result-location-union-early-write",
-    "result-location-field-pointer-cross-suspend",
-    "result-location-terminal-direct",
-    "result-location-mixed-ret",
-    "result-location-cancel-before-copy",
-    "result-location-direct-resume-snapshot",
-    "result-location-delegated-resume-snapshot",
+    "ret-location-union-early-write",
+    "ret-location-field-pointer-cross-suspend",
+    "ret-location-terminal-direct",
+    "ret-location-mixed-ret",
+    "ret-location-cancel-before-copy",
+    "ret-location-direct-resume-snapshot",
+    "ret-location-delegated-resume-snapshot",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -111,19 +111,19 @@ CONTAINER_PLACEMENTS = ("stack", "frame")
 RESUME_VALUE_PLACEMENTS = ("direct", "frame")
 LOOP_SWITCH_PLACEMENTS = ("total", "stack", "frame", "stack_bytes", "frame_bytes")
 CALL_RESULT_LINE = re.compile(
-    r"call-result-placement: total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
+    r"call-result-placement: func=\d+ total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) stack_bytes=(\d+) frame_bytes=(\d+)"
     r" stack_alloca_count=(\d+) stack_alloca_bytes=(\d+) stack_alloca_align=(\d+)"
 )
 RET_LOCATION_LINE = re.compile(
-    r"ret-location-placement: total=\d+ direct=(\d+) frame=(\d+)"
+    r"ret-location-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) frame_bytes=(\d+)"
 )
-CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
-RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
-REGISTER_VALUE_LINE = re.compile(r"register-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
+CONTAINER_LINE = re.compile(r"value-container-placement: func=\d+ total=\d+ stack=(\d+) frame=(\d+)")
+RESUME_VALUE_LINE = re.compile(r"resume-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
+REGISTER_VALUE_LINE = re.compile(r"register-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
 LOOP_SWITCH_LINE = re.compile(
-    r"loop-switch-placement: total=(\d+) stack=(\d+) frame=(\d+)"
+    r"loop-switch-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
 EXACT_SHAPES = (
@@ -211,13 +211,13 @@ RET_LOCATION_SHAPES = (
     ("zcall-result-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("zcall-result-early-write-internal", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("zcall-result-early-write-internal-compositor", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
-    ("result-location-union-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
-    ("result-location-field-pointer-cross-suspend", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
-    ("result-location-terminal-direct", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
-    ("result-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
-    ("result-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
-    ("result-location-direct-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
-    ("result-location-delegated-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("ret-location-union-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("ret-location-field-pointer-cross-suspend", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("ret-location-terminal-direct", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("ret-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("ret-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("ret-location-direct-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("ret-location-delegated-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
 )
 
 
@@ -394,8 +394,11 @@ def main() -> int:
                 faults.append(f"{case}: ret-location {name}={got[name]}, want {expected}")
     for case in CASES:
         faults += alloca_faults(pins, case)
-    pointer_events = pins.text("zfor-pointer-operand-cross-suspend").count(
-        "live-across-suspend: kind=register_value"
+    pointer_events = len(
+        re.findall(
+            r"live-across-suspend: func=\d+ kind=register_value\b",
+            pins.text("zfor-pointer-operand-cross-suspend"),
+        )
     )
     print(f"zfor-pointer-operand-cross-suspend: register_value_events={pointer_events}")
     if pointer_events != 1:

@@ -63,7 +63,7 @@ CASES = (
     # under test exists twice; both copies take the same rule and each lays one load.
     ("cancel-cleanup-alloc-two-reads", 1, 1, "shared", (3, 2, 1), 2),
 )
-PLACEMENT = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
+PLACEMENT = re.compile(r"alloc-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+)")
 EVENT = re.compile(
     r"alloc-load: func=(\d+) def=(\d+) anchor=(\d+) readers=(\d+) loads=(\d+)"
 )

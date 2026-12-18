@@ -1,5 +1,5 @@
 // A caller assigns a composite zcall result into a global destination. The callee early-writes its
-// result-location frame slot before yielding, and the caller is cancelled while parked there. The
+// ret-location frame slot before yielding, and the caller is cancelled while parked there. The
 // cancel guard must cut the caller's source store before the destination copy; the global keeps its
 // pre-call value and the task ends `.canceled`.
 const std = @import("std");

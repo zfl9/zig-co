@@ -5,7 +5,7 @@ Frame minimization needs to know which group of the frame spends the bytes: the 
 written by the caller into the callee frame (and read back by the callee), so they are not
 removable without an ABI change, while the locals and the child region come from decisions the
 lowering makes. The lowering prints one line per frame
-(`frame-bytes: pc=... params=... ... total=...`), so this tool turns a run's per-case
+(`frame-bytes: func=... pc=... params=... ... total=...`), so this tool turns a run's per-case
 compile logs into group totals, per-group shares and the worst frames.
 
 Usage:
@@ -23,23 +23,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import newest_run_dir  # noqa: E402 (sibling helper, located by its own marker)
 
 LINE_RE = re.compile(
-    r"frame-bytes: pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) total=(\d+) align=(\d+)"
+    r"frame-bytes: func=\d+ pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) total=(\d+) align=(\d+)"
 )
 GROUPS = ("pc", "params", "locals", "child")
 # Padding is attributed to the group whose first field follows it, plus the frame's own tail. The
 # two are different currencies in a layout change: field alignment inside a group, the alignment of
 # the next group's first field, and the frame-level rounding at the end.
 PADDING_RE = re.compile(
-    r"frame-padding: pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) tail=(\d+)"
+    r"frame-padding: func=\d+ pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) tail=(\d+)"
 )
 PADDING_PARTS = (*GROUPS, "tail")
-LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
-PROMOTION_RE = re.compile(r"alloc-promotion: inst=\d+ (?:also_)?reason=(\w+)")
+LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: func=\d+ kind=(\w+)")
+PROMOTION_RE = re.compile(r"alloc-promotion: func=\d+ inst=\d+ reason=(\w+)")
 # Register-value placement. A definition whose readers all share its segment keeps `direct` (the
 # consumer reads the instruction that produced it); only the ones the reachability test separates
 # from a read take a frame slot.
 REGISTER_VALUE_RE = re.compile(
-    r"register-value-placement: total=(\d+) direct=(\d+) frame=(\d+) "
+    r"register-value-placement: func=\d+ total=(\d+) direct=(\d+) frame=(\d+) "
     r"direct_bytes=(\d+) frame_bytes=(\d+)"
 )
 # The same question for the locals group, in the order the lowering prints its own events: allocs,
@@ -47,7 +47,7 @@ REGISTER_VALUE_RE = re.compile(
 # asked for a slot against the ones that took a frame slot. The gap is direct delivery or an
 # entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
-    r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
+    r"locals-placement: func=\d+ total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
     r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) max_slot_bytes=(\d+)"
 )
 

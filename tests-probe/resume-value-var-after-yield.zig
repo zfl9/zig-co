@@ -1,8 +1,8 @@
 // The control for `resume-value-var-local.zig`: the value flow is the same (one yield, nothing but
 // the initializing store before the assignment), and the only thing that moved is where the `var` is
 // created -- after the yield instead of before it. The alloca's own position is what `PointerFlow.Flow`
-// asks the graph about (`noteCrossesSuspend` starts at `alloc_inst`), so here it stays on the stack
-// while the resume value is still direct.
+// asks the graph about (`noteCrossesSuspend` anchors on `Flow.primaryRoot()`, the `.alloc` root), so
+// here it stays on the stack while the resume value is still direct.
 const std = @import("std");
 
 pub const ZContext = struct {

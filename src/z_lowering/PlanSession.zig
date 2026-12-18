@@ -68,7 +68,7 @@ pub fn init(
         .plan = .{},
         .spill = .{},
         .emission_order = undefined,
-        .graph = .{ .gpa = pt.zcu.gpa },
+        .graph = .{ .gpa = pt.zcu.gpa, .func_index = func_index },
     };
     // Last, once the fields it borrows exist.
     session.emission_order = session.newEmissionOrder();
@@ -110,7 +110,7 @@ fn reset(session: *PlanSession) void {
     session.graph.deinit();
     session.body_tree.deinit(gpa);
     session.body_tree = .{};
-    session.graph = .{ .gpa = gpa };
+    session.graph = .{ .gpa = gpa, .func_index = session.func_index };
     session.emission_order = session.newEmissionOrder();
 }
 
@@ -165,7 +165,7 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
     }
     plan.* = try FlatPlan.build(sema, body_tree, &plan.lowered_try_of);
     if (checkPlan(session)) |audit_reason| {
-        log.debug("plan-audit-fail: reason={s}", .{audit_reason});
+        log.debug("plan-audit-fail: func={d} reason={s}", .{ @intFromEnum(session.func_index), audit_reason });
         return session.failure_sink.fail(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
     }
 }
@@ -189,7 +189,7 @@ pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
-    session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failure_sink);
+    session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.func_index, session.failure_sink);
     try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failure_sink);
 }
 

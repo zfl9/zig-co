@@ -37,10 +37,10 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `yield_frame_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
-/// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type) | the frame slot index and `ret_location.frame.slot_ptr` |
+/// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type; final and not rewritten after layout) | the frame slot index in `SlotLayout.ret_slot` and its prologue-built pointer in `SlotLayout.ret_slot_ptr` |
 /// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_frame_requests` | the stack/frame slot choice |
 /// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `ret_location.frame.slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
+/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `SlotLayout.ret_slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
 /// The invariants that make the phase split checkable:
@@ -165,34 +165,25 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 ///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
 ///   * `.direct: Type` redirects every `ret_ptr` use to the caller-supplied hidden result location,
 ///     carrying the resolved return value type used for byte accounting;
-///   * `.frame: Frame` reserves one `frame.locals` slot of the payload's type and copies it to the
-///     hidden location at terminal `.ret_load`; `rewriteStorage` fills the slot pointer at the
-///     prologue and the emitter loads through it in `emitRet`.
+///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through
+///     `SlotLayout.ret_slot` and copies it to the hidden location at terminal `.ret_load`;
+///     `rewriteStorage` builds the slot pointer into `SlotLayout.ret_slot_ptr` and the emitter
+///     loads through it in `emitRet`.
 pub const RetLocation = union(enum) {
     none,
     direct: Type,
-    frame: Frame,
-
-    /// The `.frame` arm's payload: the return value type plus the frame field pointer
-    /// `rewriteStorage` builds for the `.ret_ptr`/`.ret_load` mechanism. `slot_ptr` is null from
-    /// the decision (made before `SlotLayout`) until the prologue builds that pointer; `emitRet`
-    /// requires it present, and `FrameSignature` compares only tag and type.
-    const Frame = struct {
-        ty: Type,
-        slot_ptr: ?Air.Inst.Index = null,
-    };
+    frame: Type,
 
     /// The return value type carried by `.direct` and `.frame`; null for `.none`.
     pub fn valueType(self: RetLocation) ?Type {
         return switch (self) {
             .none => null,
             .direct => |ty| ty,
-            .frame => |frame| frame.ty,
+            .frame => |ty| ty,
         };
     }
 
-    /// Compare two decisions by tag and value type, ignoring the prologue slot pointer that is
-    /// filled after `SlotLayout` and is not part of the decision `FrameSignature` proves.
+    /// Compare two decisions by tag and value type.
     pub fn sameDecision(self: RetLocation, other: RetLocation) bool {
         return switch (self) {
             .none => switch (other) {
@@ -203,8 +194,8 @@ pub const RetLocation = union(enum) {
                 .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
                 else => false,
             },
-            .frame => |frame| switch (other) {
-                .frame => |other_frame| frame.ty.toIntern() == other_frame.ty.toIntern(),
+            .frame => |ty| switch (other) {
+                .frame => |other_ty| ty.toIntern() == other_ty.toIntern(),
                 else => false,
             },
         };
@@ -650,7 +641,7 @@ pub fn retLocationDecision(
     defer result.deinit(gpa);
     return switch (result.placement) {
         .stack => .{ .direct = ty },
-        .frame => .{ .frame = .{ .ty = ty } },
+        .frame => .{ .frame = ty },
     };
 }
 

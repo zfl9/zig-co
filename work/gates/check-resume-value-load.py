@@ -97,7 +97,7 @@ CASES = (
     ("zfn-resume-value-load-direct-one-reader", "direct", ((1, 1),), {"def_reader"}, "one_reader"),
     ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"cycle_container"}, "loop"),
     ("zfn-resume-value-load-direct-switch", "direct", ((2, 1),), {"delivery"}, "shared"),
-    ("result-location-direct-resume-snapshot", "direct", ((1, 1),), {"continuation"}, "snapshot"),
+    ("ret-location-direct-resume-snapshot", "direct", ((1, 1),), {"continuation"}, "snapshot"),
     ("zfn-resume-value-load-frame-body-first", "frame", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
     ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"cycle_container"}, "preheader"),
@@ -110,12 +110,12 @@ NO_READER_CASES = (
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "delivery"}
 EVENT = re.compile(
-    r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
+    r"resume-value-load: func=\d+ def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 PLACEMENT = re.compile(
-    r"resume-value-placement: total=(\d+) direct=(\d+) frame=(\d+) direct_bytes=(\d+) frame_bytes=(\d+)"
+    r"resume-value-placement: func=\d+ total=(\d+) direct=(\d+) frame=(\d+) direct_bytes=(\d+) frame_bytes=(\d+)"
 )
-FRAME_BYTES = re.compile(r"frame-bytes: pc=\d+ params=\d+ locals=(\d+) child=\d+ total=\d+ align=\d+")
+FRAME_BYTES = re.compile(r"frame-bytes: func=\d+ pc=\d+ params=\d+ locals=(\d+) child=\d+ total=\d+ align=\d+")
 VALUE = r"%[-A-Za-z$._0-9]+"
 GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds (.*?), ptr (" + VALUE + r"), i32 0, i32 (\d+)$"

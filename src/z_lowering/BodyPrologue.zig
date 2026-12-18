@@ -80,7 +80,7 @@ failure_sink: *FailureChannel.FailureSink,
 writer: *AirWriter,
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 tables: *PlanTables,
-layout: *const SlotLayout,
+layout: *SlotLayout,
 spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
@@ -95,6 +95,7 @@ store_by_def: *StoreByDef,
 fn slotLoads(self: *BodyPrologue) SlotLoads {
     return .{
         .sema = self.sema,
+        .func_index = self.func_index,
         .gpa = self.gpa,
         .failure_sink = self.failure_sink,
         .writer = self.writer,
@@ -311,14 +312,14 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // through it.
     if (self.layout.ret_slot) |slot| {
         switch (self.tables.ret_location) {
-            .frame => |*frame| {
+            .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
-                    Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, frame.ty)).toIntern()),
+                    Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),
                     slot,
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
-                frame.slot_ptr = slot_ptr;
+                self.layout.ret_slot_ptr = slot_ptr;
                 for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
@@ -685,7 +686,9 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             .replace = .{ .old = old, .new = new },
         });
         if (!outcome.ok) {
-            log.debug("rewrite-unmodeled: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
+            log.debug("rewrite-unmodeled: func={d} context={s} use_inst={d}", .{
+                @intFromEnum(self.func_index), context.token(), @intFromEnum(user),
+            });
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
@@ -780,7 +783,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
-        log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        log.debug("register-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+            @intFromEnum(self.func_index),
             @intFromEnum(def),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
@@ -793,8 +797,10 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
 /// Report the reader a spilled definition's rewrite could not decode, then hand the failure back.
 /// `spill-rewrite` is the only event that can name the use: the operand walk fails per instruction,
 /// and `SlotLoads.installGroupedLoads` is where that instruction is in hand.
-fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error {
-    if (err == error.ZLoweringFail) log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(reader)});
+fn refuseSpillRewrite(func_index: InternPool.Index, reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error {
+    if (err == error.ZLoweringFail) log.debug("spill-rewrite: func={d} use_inst={d}", .{
+        @intFromEnum(func_index), @intFromEnum(reader),
+    });
     return err;
 }
 
@@ -821,7 +827,8 @@ pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
         const slot_ptr = try self.valueContainerSlotPtr(block_inst, container_ty);
         if (try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items)) |outcome| {
             const summary = outcome.load;
-            log.debug("value-container-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+            log.debug("value-container-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(self.func_index),
                 @intFromEnum(block_inst),
                 @intFromEnum(summary.anchor),
                 summary.kind.token(),
@@ -928,7 +935,8 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         );
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
-        log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        log.debug("call-result-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+            @intFromEnum(self.func_index),
             @intFromEnum(z_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
@@ -1067,7 +1075,8 @@ fn serveGroupedYieldReads(
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
     summary.reader_count = @intCast(readers.len);
-    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+    log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        @intFromEnum(self.func_index),
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
@@ -1103,7 +1112,8 @@ fn serveGroupedYieldReads(
 /// reader loads it. Snapshot the payload once at the yield's continuation (after the continuation
 /// label, before any body instruction of that drive) instead of grouping loads at readers; direct
 /// placement guarantees every reader stays in that segment, so the snapshot is a plain value and
-/// needs no frame slot. Other direct resumes keep the ordinary reader grouping.
+/// needs no frame slot. A directly placed resume value in a function whose ret location is not
+/// `.direct` keeps the ordinary reader grouping.
 fn serveDirectYieldReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
@@ -1115,23 +1125,24 @@ fn serveDirectYieldReads(
     const engine = self.slotLoads();
     switch (self.tables.ret_location) {
         .direct => {
-            if (try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers)) |summary| {
-                log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-                    @intFromEnum(inst),
-                    @intFromEnum(summary.anchor),
-                    summary.kind.token(),
-                    summary.reader_count,
-                    summary.load_count,
-                });
-                return;
-            }
+            const summary = try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers);
+            log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(self.func_index),
+                @intFromEnum(inst),
+                @intFromEnum(summary.anchor),
+                summary.kind.token(),
+                summary.reader_count,
+                summary.load_count,
+            });
+            return;
         },
         else => {},
     }
     var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
-    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+    log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        @intFromEnum(self.func_index),
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),

@@ -15,10 +15,11 @@
 
 1. **`.caller_result`（日志 `direct`）**：唯一 laid-down reader 是紧跟站点的
    `.ret`/`.ret_safe`、两侧 UserRet 经 `TypeFacts.resolveInferredErrorSetUnion` 解析后精确相同、
-   caller 有运行期隐藏结果位置，且 callee 的结果指针写只发生在最后一次可达挂起之后。callee
+   caller 有运行期隐藏结果位置。callee 自己的 `RetLocation` 决定保证结果指针写只发生在终态
+   （`.direct`），或早写落在自己的 `ret_slot` 槽并在终态 `ret_load` 复制（`.frame`）；callee
    终态写 caller 的隐藏结果位置，caller 不建槽、不发射 load/store。它不是独立放置挡位。
-2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内且 callee 终态写结果
-   指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
+2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内，且 callee 按自己的
+   `RetLocation` 契约在终态写结果指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
 3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数
    `ret_slot` 槽与终态复制处理，不再改变调用站点档位。
 
@@ -174,8 +175,8 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   的结果交付。
 - **终态 taint 的两个漏判形状已由新方案和回归牙齿消除。** 旧检查在 `rewriteStorage` 之后读 live
   操作数，会漏掉直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生字段指针；新方案在 prologue 前
-  重算 `ret_ptr` 根，`result-location-union-early-write` 与
-  `result-location-field-pointer-cross-suspend` 钉住这两颗牙齿。
+  重算 `ret_ptr` 根，`ret-location-union-early-write` 与
+  `ret-location-field-pointer-cross-suspend` 钉住这两颗牙齿。
 - **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
   共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
   `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数门。
@@ -192,8 +193,8 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   result；root 的隐藏 result 是 `state.done` 载荷，与 `.resuming` 共用 union 字节，resume drive 里先写
   结果字段会覆盖尚未读取的 resume 参数。direct resume value 在该条件下于 yield 续点先发一条 payload
   load 并重定向全部 reader（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），
-  仍然不建 frame slot；`tests/result-location-direct-resume-snapshot.zig` 与
-  `tests/result-location-delegated-resume-snapshot.zig` 钉住 root 与委托 zcall 链两形状，
+  仍然不建 frame slot；快照入口不满足不变量时直接 abort，不回退旧分组；`tests/ret-location-direct-resume-snapshot.zig` 与
+  `tests/ret-location-delegated-resume-snapshot.zig` 钉住 root 与委托 zcall 链两形状，
   `check-placement-reach.py` 钉住 `ret-location direct=1 frame=0`。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

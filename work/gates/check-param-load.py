@@ -718,7 +718,7 @@ def main(argv: list[str]) -> int:
             anchors = {
                 int(match.group(1))
                 for match in re.finditer(
-                    r"call-result-load: def=\d+ anchor=(\d+) anchor_kind=cycle_container", log
+                    r"call-result-load: func=\d+ def=\d+ anchor=(\d+) anchor_kind=cycle_container", log
                 )
             }
             if int(event.group(4)) not in anchors:

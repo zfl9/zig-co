@@ -181,6 +181,7 @@ fn alloc(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     const alloc_total: usize = tables.alloc_insts.items.len;
     var alloc_counts: Placed = .{ .frame = frame.alloc };
@@ -208,7 +209,8 @@ fn alloc(
         .{ alloc_frame_bytes, frame.alloc.bytes },
     );
     if (alloc_total > 0) {
-        log.debug("alloc-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("alloc-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            @intFromEnum(func_index),
             alloc_total,
             alloc_counts.stack.count,
             alloc_counts.frame.count,
@@ -229,6 +231,7 @@ fn callResult(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var call: Placed = .{ .frame = frame.call_result };
     var requested_bytes: u64 = 0;
@@ -287,8 +290,9 @@ fn callResult(
     );
     if (call_total > 0) {
         log.debug(
-            "call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} stack_alloca_count={d} stack_alloca_bytes={d} stack_alloca_align={d}",
+            "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} stack_alloca_count={d} stack_alloca_bytes={d} stack_alloca_align={d}",
             .{
+                @intFromEnum(func_index),
                 call_total,
                 call.direct.count,
                 call.stack.count,
@@ -314,6 +318,7 @@ fn retLocation(
     pt: Zcu.PerThread,
     tables: *const PlanTables,
     frame: FrameSourceTallies,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var ret_location: Placed = .{ .frame = frame.ret_slot };
     const ty = tables.ret_location.valueType() orelse {
@@ -357,7 +362,8 @@ fn retLocation(
         "ret-location bytes disagree with the result type: placed={d} type={d}",
         .{ ret_location.direct.bytes + ret_location.frame.bytes, bytes },
     );
-    log.debug("ret-location-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+    log.debug("ret-location-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+        @intFromEnum(func_index),
         total,
         ret_location.direct.count,
         ret_location.frame.count,
@@ -376,6 +382,7 @@ fn resumeValue(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var resume_value: Placed = .{ .frame = frame.resume_value };
     var requested_bytes: u64 = 0;
@@ -399,7 +406,8 @@ fn resumeValue(
         .{ requested_bytes, resume_value.direct.bytes + resume_value.frame.bytes },
     );
     if (resume_total > 0) {
-        log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+        log.debug("resume-value-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+            @intFromEnum(func_index),
             resume_total,
             resume_value.direct.count,
             resume_value.frame.count,
@@ -421,6 +429,7 @@ fn valueContainer(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var value_container: Placed = .{ .frame = frame.value_container };
     var requested: usize = 0;
@@ -448,7 +457,8 @@ fn valueContainer(
         .{ requested_bytes, value_container.stack.bytes + value_container.frame.bytes },
     );
     if (value_container_total > 0) {
-        log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("value-container-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            @intFromEnum(func_index),
             value_container_total,
             value_container.stack.count,
             value_container.frame.count,
@@ -471,6 +481,7 @@ fn loopSwitch(
     pt: Zcu.PerThread,
     sema: *const Sema,
     layout: *const SlotLayout,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var loop_switch: Placed = .{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
@@ -501,7 +512,8 @@ fn loopSwitch(
         .bytes = layout.loop_switch_bytes - loop_switch.stack.bytes,
     };
     if (loop_switch_total > 0) {
-        log.debug("loop-switch-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("loop-switch-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            @intFromEnum(func_index),
             loop_switch_total,
             loop_switch.stack.count,
             loop_switch.frame.count,
@@ -526,7 +538,12 @@ fn loopSwitch(
 ///
 /// Reported here rather than in `SpillAnalysis.analyze` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
-fn registerValue(pt: Zcu.PerThread, spill: *const SpillRecord, frame: FrameSourceTallies) Zcu.SemaError!Event {
+fn registerValue(
+    pt: Zcu.PerThread,
+    spill: *const SpillRecord,
+    frame: FrameSourceTallies,
+    func_index: InternPool.Index,
+) Zcu.SemaError!Event {
     const register_value_total: usize = spill.total_count;
     var register_value: Placed = .{ .frame = frame.register_value };
     alwaysAssert(
@@ -563,8 +580,9 @@ fn registerValue(pt: Zcu.PerThread, spill: *const SpillRecord, frame: FrameSourc
     );
     if (register_value_total > 0) {
         log.debug(
-            "register-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}",
+            "register-value-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}",
             .{
+                @intFromEnum(func_index),
                 register_value_total,
                 register_value.direct.count,
                 register_value.frame.count,
@@ -602,17 +620,18 @@ pub fn report(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     spill: *const SpillRecord,
+    func_index: InternPool.Index,
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, layout);
-    const alloc_event = try alloc(pt, sema, tables, layout, frame_sources.by_source);
+    const alloc_event = try alloc(pt, sema, tables, layout, frame_sources.by_source, func_index);
 
-    const call_event = try callResult(pt, tables, layout, frame_sources.by_source);
-    const ret_location_event = try retLocation(pt, tables, frame_sources.by_source);
-    const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source);
-    const container_event = try valueContainer(pt, sema, tables, layout, frame_sources.by_source);
+    const call_event = try callResult(pt, tables, layout, frame_sources.by_source, func_index);
+    const ret_location_event = try retLocation(pt, tables, frame_sources.by_source, func_index);
+    const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source, func_index);
+    const container_event = try valueContainer(pt, sema, tables, layout, frame_sources.by_source, func_index);
 
-    const loop_switch_event = try loopSwitch(pt, sema, layout);
-    const register_value_event = try registerValue(pt, spill, frame_sources.by_source);
+    const loop_switch_event = try loopSwitch(pt, sema, layout, func_index);
+    const register_value_event = try registerValue(pt, spill, frame_sources.by_source, func_index);
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
     // took, plus the frame's own field count and bytes. `total` partitions into `direct`, `stack`
@@ -649,8 +668,9 @@ pub fn report(
     );
     if (total > 0) {
         log.debug(
-            "locals-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
+            "locals-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
             .{
+                @intFromEnum(func_index),
                 total,
                 direct.count,
                 stack.count,
@@ -708,7 +728,11 @@ const ReportedFrameGroups = struct {
 /// readings paired: `frame_ty` comes from `FrameLayout.tupleType` over the same slot list, and a
 /// frame with an equal field count but a different tuple would give `structFieldOffset` a plausible
 /// index while the group bytes silently described a layout that does not exist.
-pub fn reportFrameBytes(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!void {
+pub fn reportFrameBytes(
+    pt: Zcu.PerThread,
+    layout: *const SlotLayout,
+    func_index: InternPool.Index,
+) Zcu.SemaError!void {
     const frame = &layout.frame;
     const frame_ty = layout.frame_ty;
     const param_base = FrameLayout.paramSlotFieldAt(0);
@@ -743,10 +767,10 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaEr
     alwaysAssert(frame_alignment != .none, "frame tuple has no ABI alignment", .{});
     const frame_align_bytes = frame_alignment.toByteUnits() orelse
         abortCompilation("frame tuple has no ABI alignment", .{});
-    log.debug("frame-bytes: pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
-        reported.pc.size, reported.params.size, reported.locals.size, reported.child.size, frame_size, frame_align_bytes,
+    log.debug("frame-bytes: func={d} pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
+        @intFromEnum(func_index), reported.pc.size, reported.params.size, reported.locals.size, reported.child.size, frame_size, frame_align_bytes,
     });
-    log.debug("frame-padding: pc={d} params={d} locals={d} child={d} tail={d}", .{
-        reported.pc.padding, reported.params.padding, reported.locals.padding, reported.child.padding, tail,
+    log.debug("frame-padding: func={d} pc={d} params={d} locals={d} child={d} tail={d}", .{
+        @intFromEnum(func_index), reported.pc.padding, reported.params.padding, reported.locals.padding, reported.child.padding, tail,
     });
 }

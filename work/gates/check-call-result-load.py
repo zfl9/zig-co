@@ -138,7 +138,7 @@ CASES = (
 )
 ZERO_READER_CASES = ("zcall-result-no-reader",)
 EVENT = re.compile(
-    r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
+    r"call-result-load: func=\d+ def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 CALL = re.compile(r"^\s*(?:" + VALUE + r" = )?call [^@\n]*@([^\s(]+)\(([^)]*)\)")

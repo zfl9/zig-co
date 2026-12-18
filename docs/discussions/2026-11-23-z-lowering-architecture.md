@@ -113,7 +113,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`、`PlanTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
 | 4. emission order | `PlanSession.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
-| 5. delivery policy | `PlanTables.collectCallResults` | 投递策略要问"谁读这个结果" | 读到空 users 索引，答案恒 `null`（方向安全，但丢掉优化） |
+| 5. delivery policy / ret location | `PlanTables.decideRetLocation` → `PlanTables.collectCallResults` | 结果位置决策读原始 AIR 的 `ret_ptr` 根，投递策略要问"谁读这个结果" | 决策漏掉跨挂起/逃逸访问或投递读到空 users 索引，答案退化为错误档位或恒 `null` |
 | 6. layout | `SlotLayout.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
 | 7. publish | `zfn_frame_types.put` | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧 → 拒降 |
 | 8. expand | `TaskSpawn.expand` ＋ 重建 plan ＋ `FrameSignature.assertMatches` ＋ `PlacementAudit.report` | 展开改体，所以重建；签名证明重建仍要同一份帧；放置账取重建后的 spill 分母 | 重建后的 plan 与已分配尺寸不符 → 静默错版式；早于重建记账 → 日志描述展开前的体 |
@@ -320,7 +320,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
 | call-result 来源与共享槽计数漂移 | `placement-reach` 精确计数组（含 `zcall-result-stack-shared` 共享 alloca 字节/对齐、`threadlocal` 保存值放置） |
-| alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
+| alloc 存储闭包 | `alloc-placement-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
 | 源码注释指向 `discussions/` | `source-doc-refs` | 源码注释必须自足 |
@@ -498,11 +498,13 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 #### `SlotLayout.zig`
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
-  ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）＋ `FrameSignature`（重建对的证明）。
+  ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）与 `ret_slot_ptr`（prologue 填写的字段指针）
+  ＋ `FrameSignature`（重建对的证明）。
 - **不做**：判决理由（`PointerFlow`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  zcall stack params → value container → 局部提升 → ret_location 决策 → `collectCancelTails` →
-  call-result 放置 → yield 放置 → spill 槽 → child 槽。
+  zcall stack params → value container → 局部提升 (`promoteLocals`) → `placeRetSlot` →
+  `collectCancelTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽；`ret_location` 决策本身
+  在 `PlanTables.decideRetLocation`，不在 `init` 内。
   **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；`placeRetSlot` 把前置分析决定的
   `ret_slot` 槽放进 locals；call-result 放置只按读者跨挂起选择 `.stack`/`.frame`。`FrameSignature.assertMatches`
   的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引，并重算 `ret_ptr`
@@ -663,7 +665,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 4. **失败通道的四件事**：`Failure` 的类、`fail` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
 5. **日志词汇**：54 处 `log.debug`（当前无 `log.err`），**38 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
-   `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 127 个键）。放置家族是八个
+   `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 83 个键）。放置家族是八个
    （`alloc-placement`/`call-result-placement`/`ret-location-placement`/`locals-placement`/
    `register-value-placement`/`value-container-placement`/`resume-value-placement`/`loop-switch-placement`），
    每个都是 `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。

@@ -138,35 +138,28 @@ def check_non_empty_sites(body: str, case: str, callees: tuple[str, ...], empty:
 
 
 def worker_call_result_allocas(log: str) -> int:
-    """Sum call-result stack allocas only inside the call-site-bearing worker's log segment.
+    """Sum call-result stack allocas attributable to the call-site-bearing worker.
 
-    Placement lines carry no `func=` field: a function's placement block is the run of lines
-    ending at its `emit: func=N` line. This pin has one zcall-bearing zfn (the worker); the other
-    zfns only yield. Scope the sum to that function instead of summing every `call-result-placement`
-    line in the whole compile log.
+    Every placement line carries `func=N`, and `z-inst-counts` names the one zcall-bearing zfn
+    (the worker); the other zfns only yield. Sum the worker's `call-result-placement` lines
+    directly instead of inferring function ownership from surrounding `emit:` lines, so log
+    interleaving or parallel analysis cannot reassign a site to another function.
     """
     z_call_counts: dict[str, int] = {}
     for match in re.finditer(r"z-inst-counts: func=(\d+).*?\bz_call=(\d+)\b", log):
         z_call_counts[match.group(1)] = int(match.group(2))
-    blocks: dict[str, list[str]] = {}
-    pending: list[str] = []
-    for line in log.splitlines():
-        emit = re.search(r"\bemit: func=(\d+)\b", line)
-        if emit is not None:
-            blocks[emit.group(1)] = pending
-            pending = []
-        else:
-            pending.append(line)
-    callers = [func for func in blocks if z_call_counts.get(func, 0) > 0]
+    callers = [func for func, z_calls in z_call_counts.items() if z_calls > 0]
     if len(callers) != 1:
         sys.exit(
             "zstack-param-only-empty: expected exactly one call-site-bearing zfn (worker), "
             f"found {len(callers)}"
         )
+    caller = callers[0]
     return sum(
-        int(match.group(1))
-        for line in blocks[callers[0]]
-        for match in re.finditer(r"call-result-placement: .*? stack_alloca_count=(\d+)", line)
+        int(match.group(2))
+        for line in log.splitlines()
+        for match in re.finditer(r"call-result-placement: func=(\d+) .*? stack_alloca_count=(\d+)", line)
+        if match.group(1) == caller
     )
 
 
