@@ -8,12 +8,13 @@ the continuation reach the shared done exit, and the drive tail turns `.done` pl
 defer to unwind.
 
 This gate reads the pre-optimization IR of three pins:
-  * `tests/zcall-tail-cancel-pure.zig` -- scalar, direct-result (the callee writes the caller's
-    result location) and zero-width pure-return tails must have no `task.canceling` load;
-    `root_pure` is the positive control, because its continuation runs more calls after the first
-    site; `store_tail` and `store_tail_ptr` are store-delivery negative controls: a filled store
-    followed by a load plus `ret` keeps the guard, because only a `ret_load` continuation is
-    admitted;
+  * `tests/zcall-tail-cancel-pure.zig` -- the two admitted pure-return tail shapes are (1) a
+    caller-result delegated site whose continuation is a direct `ret`/`ret_safe` naming the site
+    (scalar or aggregate), and (2) a zero-width site whose continuation is that direct return or a
+    terminal `ret_load`. `root_pure` is the positive control, because its continuation runs more
+    calls after the first site; `store_tail` and `store_tail_ptr` are store-delivery negative
+    controls: a filled store followed by a load plus `ret` keeps the guard, because the
+    continuation contains caller instructions outside the two admitted shapes;
   * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
   * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
 

@@ -63,7 +63,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`ZFnAbi`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
 | 布局 | `PlanTables` | 记录 ＋ `CallSite` | 站点、call-result 委托/槽请求、取消尾判据 |
 | 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费（含共享 `.stack` alloca） |
-| 布局 | `AllocStorage` | 记录 | `alloc` 存储判决（独立命名空间） |
+| 布局 | `PointerFlow` | 记录 | `alloc` 存储判决（独立命名空间） |
 | 布局 | `PlanSession` | 记录 ＋ `FlatPlan` | 把上面几步合成"一次规划" |
 | 发射 | `BodyPrologue` | 布局 | 序言重写（形参/`alloc`/结果/容器/挂起值） |
 | 发射 | `Emitter` | 布局 | 平坦走查（体、调用点、开关、出口） |
@@ -182,13 +182,13 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 `unknown` 是唯一的保守答案，且**算作跨挂起**。图答不出来（一侧不在图里、挂起点没有 emitter 写过的续点）
 时不要试图补一个近似——补出来的近似只会把"看起来同 segment，实际跨挂起"留在后面。
 
-### 3.3 放置判据的三层：AllocStorage / SlotLayout / PlanTables
+### 3.3 放置判据的三层：PointerFlow / SlotLayout / PlanTables
 
 放置（placement）在代码里有三个**互不重叠**的判决对象，名字相近但范围不同：
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `AllocStorage.decidePlacement` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
+| `SlotLayout.promoteLocals` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
 | `SpillAnalysis.analyze` | 一个**寄存器值**是否跨挂起 | `SpillRecord.defs` | `locals` 组的槽（`FrameSlotSource.register_value`） |
 | `SlotLayout.Placement.*`（`SlotLayout`） | 非委托 call result / container / yield resume 的消费者在哪 | `stack` / `frame`（yield resume 另有 `direct`） | 共享 entry-zone `.stack` alloca 或 `locals` 组；call result 的 caller-result 委托由 `PlanTables` 决定且不建槽 |
 
@@ -255,7 +255,7 @@ promotion / spill / placement"五行就是这张表。
 `PlanSession` 持有 `body_tree/plan/emission_order/spill/graph`；`BodyEmission` **借用**它们，拥有本半段的
 `slot_layout/emitted_body/writer`、序言/发射状态（`base_refs`/`child_ty`/`frame_access`/`result_ptr`）
 和两张 splice 表 `loads_before`/`store_by_def`。这条分工的理由写在
-`BodyEmission` 的 doc 与 `SpliceTables` 的模块 doc 里：`BodyEmissionInputs` 的 `defer` 必须比
+`BodyEmission` 的 doc 与 `SpliceTables` 的模块 doc 里：`BodyEmissionInput` 的 `defer` 必须比
 `BodyEmission.deinit` 活得久，两张表由 prologue 写、emitter 读，所以类型归叶模块、实例归本半段。
 
 `zfn_frame_types` 与 `zfn_param_facts` 是 BodyPipeline 跨函数存活的发布表，**按实例键**（不是模板键）。回滚时 `dropPublication` 负责删它们的键，
@@ -283,7 +283,7 @@ promotion / spill / placement"五行就是这张表。
 
 ### 5.2 `else => .escape` / `else => {}` / `return false`
 
-`AllocStorage.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
+`PointerFlow.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
 代价是帧字节，不是错码（`maintenance.md` §1.1）。同名形状的 `TagSets.non_register` 那条
 `else` 才是 fail-open 面，由 `check-tag-placement.py` 与 `check-role-coverage.py` 双向对账。
 `return false` 多数是普通谓词；具体分布以源码为准，不是契约；只有“普通谓词不匹配 → `false`”这条规则是契约。
@@ -332,7 +332,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 ### 6.1 单测的定位
 
-50 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 5、`AllocStorage` 4、
+50 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 5、`PointerFlow` 4、
 `FailureChannel` 4、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
 "哪些指令算写者"），不代替语料：AIR 遍历/发射/运行期语义仍归 `run-tests`/`run-reject` 管
 （`conventions.md` §2.1）。所以看到"这个新分支没有单测"时，先问它是不是一条运行期语义。
@@ -414,7 +414,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
   （`leadingRefCount`）；`Air.UnionInit` 的 `Ref` 不在前置位，单独写臂。尾随表（call 实参、spawn
   init 实参、aggregate、assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
-- **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
+- **不做**：决定一个 use 意味着什么（那是 `PointerFlow`）。
 - **牵动**：`walk`（schema 的 form 表与上游 liveness 逐 tag 对表）、`air-data`、`role-coverage`。
 - **第一处**：`visit` 只剩两次 form 查询；要知道某个 tag 走哪半，读 `InstSchema.rows`，这里不会出现 tag。
 
@@ -484,10 +484,10 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `PlanTables.zig`
 - **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
-  （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + callee 终态写 → `call_result_delegated`；
-  其余 runtime-bit 站点进入 `call_result_frame_requests`，包括无 reader 站点）、`collectCallTails`
-  （cancel guard 是否冗余）、`collectStorage`。callee 结果位置的条件性 frame 槽与终态复制按
-  `docs/open-issues.md` 顶部待实施项落地（当前树仍保留过渡的 `resultLocationWritesTerminal`）。
+  （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + caller 有运行期结果位置 →
+  `call_result_delegated`；其余 runtime-bit 站点进入 `call_result_frame_requests`，包括无 reader 站点）、
+  `collectCallTails`（cancel guard 是否冗余）、`collectStorage`、`decideResultLocation` /
+  `resultLocationDecision`（`ret_ptr` 条件性 `result_location` 槽或 direct）。
 - **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），
   `collectCallTails` 在 `SlotLayout.init` 内缓存最终策略后调用；它们在同一个 session 上先后运行。
 - **不做**：发射 load/store（`BodyPrologue`/`Emitter`）。
@@ -497,13 +497,15 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 #### `SlotLayout.zig`
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
-  ＋ `FrameSignature`（重建对的证明）。
-- **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
+  ＋ `result_location_slot`（本函数 `ret_ptr` 的 frame 结果槽）＋ `FrameSignature`（重建对的证明）。
+- **不做**：判决理由（`PointerFlow`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  zcall stack params → value container → 局部提升 → `collectCancelTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。
-  **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；call-result 放置读取 `call_site_of` 的
-  结果位置按跨挂起/逃逸条件性进入 callee `frame.locals` 并共享一个 entry-zone alloca（待实施）。`FrameSignature.assertMatches`
-  的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引。
+  zcall stack params → value container → 局部提升 → result-location 槽 → `collectCancelTails` →
+  call-result 放置 → yield 放置 → spill 槽 → child 槽。
+  **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；`placeResultLocation` 把前置分析决定的
+  `result_location` 槽放进 locals；call-result 放置只按读者跨挂起选择 `.stack`/`.frame`。`FrameSignature.assertMatches`
+  的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引，并重算 `ret_ptr`
+  结果位置决定与发布时一致。
 
 #### `FrameLayout.zig`（599 行，22 pub，5 test）
 - **职责**：帧的数据结构（`types/values/aligns/local_sources`、组起点、秩）、`assertLayout`、
@@ -512,19 +514,13 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **不做**：决定哪个值占哪个槽（`SlotLayout`）。
 - **第一处**：`appendLocalSlot` 的签名（它带 `FrameSlotSource`，那是"为什么在这个组里"的唯一记录）。
 
-#### `AllocStorage.zig`（873 行，2 pub，4 test）
-- **职责**：一个 `.alloc` 局部的全部判据：`State`（值携带地址的形状）、`UseRole`（一次 use 的判决）、
-  `Flow`（派生闭包走查 ＋ 状态合并）、`Placement`/`PromotionReason`。
-- **注意导出面**：文件里只有两个 `pub`（`escapesByTagAlone`、`decidePlacement`），其余类型与
-  输入结构（`State`/`UseRole`/`Placement`/`PromotionReason`/`Flow`/`DecisionInput`）都是文件私有——
-  它们是**同一个论证的内部词汇**，外部的问法只有一个："这个局部放在哪、为什么"（`decidePlacement`）。
-  spawn 首驱集合由 `EmissionOrder.collectSpawnFirstCalls` 提供，不在本文件解码。主理由按严重度
-  `address_escape` > `crosses_suspend` 选取，其余理由进 `alloc-promotion-also`。
-- **不做**：值级 spill、投递。
-- **牵动**：`role-coverage`、`alloc-storage-reach`、`log-schema` 的 `PROMOTION_REASONS`。
-- **第一处**：`useRole` 的 tag 表（判决的第一个权威）与 `Flow.classify` 的逐 tag 表
-  （只补 `null`）。**两张表不是同一个问题**：前者按 tag，后者按状态。
-
+#### `PointerFlow.zig` 与 `SlotLayout.promoteLocals`
+- **职责**：`PointerFlow` 拥有共享指针派生闭包（`State`/`UseRole`/`Flow`/`FlowInput`/`Placement`/
+  `PromotionReason`/`RootKind`），同时服务 `.alloc` 与合并的 `.ret_ptr` 根；`SlotLayout.promoteLocals`
+  消费 `.alloc` 根并把 `alloc-state-join`/`alloc-escape`/`alloc-promotion`
+  集中记录在同一阶段，随后保留或分配 frame 槽。
+- **注意导出面**：`.alloc` 根日志与槽落位集中在 `SlotLayout.promoteLocals`；`PointerFlow` 只导出
+  `Placement`、`PromotionReason` 与需跨文件调用的入口，闭包内部词汇保持文件私有。
 #### `PlacementAudit.zig`（570 行，2 pub）
 - **职责**：放置的账：`report` 跑六个值族的事件（`alloc`／`call-result`／`resume-value`／
   `value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
@@ -532,7 +528,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
   `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
   两条（组分解与组间空隙），是诊断而不是判据。`reportFrameBytes` 留在布局相位；`report` 跟在 spawn
   重建之后，因为寄存器值的分母取重建后的 spill。
-- **不做**：判决（放置由 `AllocStorage`／`SlotLayout.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
+- **不做**：判决（放置由 `PointerFlow`／`SlotLayout.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
   它只把已定的结论变成可读的计数，断言是它自己的证据链（两半不一致就不出数）。
 - **牵动**：`log-schema`（`<kind>-placement:` 七条与两条帧事件）、`placement-reach` 与
   `frame-bytes.py`（读这些计数）、`FrameLayout.local_sources` 的五个来源。
@@ -599,7 +595,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **第一处**：`lowerZFnBodyInner` 的相位注释表——它是本文件的全部内容。
 
 #### `TaskDrive.zig`（580 行，1 pub，1 test）
-- **职责**：`@resume`/`@cancel` 的展开（普通函数与 zfn 共用）：`decodeInputs`、`emitDriveGuard`
+- **职责**：`@resume`/`@cancel` 的展开（普通函数与 zfn 共用）：`decodeDriveInput`、`emitDriveGuard`
   （按 build mode 决定 safety）、`emitSequence`、`emitDriveCalleeOperands`。
 - **不做**：zcall（那是 `Emitter.emitChildCall`）。
 - **第一处**：`emitDriveGuard` 的 doc——门卫合成与否只看函数级 optimizeMode。
@@ -657,8 +653,8 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 1. **tag 集合的四个副本**：`TagSets.body_container` / `InstView.childBodies` / `Emitter.emitBody` /
    `EmissionOrder.recordBody`。漏一处，后果按 `check-body-container-lockstep.py` 的 doc 分四档，
    最安静的一档是把 container 当叶子透传给后端。
-2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `AllocStorage.useRole`
-   （一次 use 的角色）/ `AllocStorage.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
+2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `PointerFlow.useRole`
+   （一次 use 的角色）/ `PointerFlow.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
    缺 arm 是 abort 而不是 escape。
 3. **`payload` 形状的两个副本**：`InstSchema.rows` 与 walker 的 arm（窗口宽度由前者推导）。
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
@@ -707,7 +703,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
 | `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `collectCancelTails` 是多余包装 |
-| `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
+| `SlotLayout.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
@@ -739,10 +735,10 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - 「`alwaysAssert` 应该改成返回错误」——见 §5.1。
 - 「`else => .escape` 是漏写」——见 §5.2。
 - 「`SlotLayout.init` 太长，应该拆」——它已是相位脚本（`appendPreambleSlots`/
-  `placeLoopSwitchOperands`/`placeValueContainers`/`promoteLocals`/`placeCallResults`/
-  `placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
+  `placeLoopSwitchOperands`/`placeValueContainers`/`promoteLocals`/`placeResultLocation`/
+  `collectCancelTails`/`placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
   四组决策彼此独立，不合并。
-- 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` /
+- 「`Operands.visit` / `PointerFlow.useRole` / `Flow.classify` / `SuspensionGraph.build` /
   `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskAbi.Head.resolve` / `expandSpawnOne` /
   `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」「`locateNextExpansionRec` /
   `locateInstRec` / `splitBodyParamInsts` 嵌得太深」——已退役：判词、读数与重开判据在

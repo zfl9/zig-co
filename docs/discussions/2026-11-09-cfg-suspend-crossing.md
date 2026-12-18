@@ -1,7 +1,7 @@
 # 跨挂起判据：SuspensionGraph 的 CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
-> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`AllocStorage.Flow`，以及
+> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`PointerFlow.Flow`，以及
 > 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`（现行规则都在这里与源码注释），已评估、不做的方向在
 > `docs/closed-issues.md`，纪律与命名在 `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
@@ -265,7 +265,7 @@ classifyCrossing(d, u).crossing =
 | 值级 spill（`SpillAnalysis.analyze` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
 | z 指令槽（`SlotLayout.Placement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
 | 容器槽（`SlotLayout.Placement.valueContainerStaysInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
-| alloc 局部（`AllocStorage.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
+| alloc 局部（`PointerFlow.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
 投递面锚在投递上而不是容器指令上：容器指令是“站在 body 前面”的头部，它从不写槽；而**读**做锚
@@ -293,7 +293,7 @@ use-before-def 检查，不是支配证明。cleanup 体的重复走查在落地
 
 ## 5. 层 2 的现状与封闭世界
 
-`AllocStorage.Flow` 的 `classify` 把地址的每种角色分成三类动作：`access`（存储访问）、
+`PointerFlow.Flow` 的 `classify` 把地址的每种角色分成三类动作：`access`（存储访问）、
 `borrow`（`@spawn`/`@resume`/`@cancel` 的全部操作数）、`escape`。前两类过层 1，第三类
 无条件进帧。问题在于 `escape` 这一列混着两种性质完全不同的东西：
 
@@ -414,12 +414,12 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `AllocStorage.decidePlacement` / `SlotLayout.Placement.zInstResultStaysInSegment` / `SlotLayout.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
+5. `SlotLayout.promoteLocals` / `SlotLayout.Placement.zInstResultStaysInSegment` / `SlotLayout.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
-6. `AllocStorage.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
+6. `PointerFlow.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
    不在发射序里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
@@ -532,7 +532,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | # | 组件 | 结论 |
 |---|---|---|
 | 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
-| 2 | `AllocStorage.Flow` 地址闭包（`AllocStorage.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
+| 2 | `PointerFlow.Flow` 地址闭包（`PointerFlow.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
 一个近似、五个所有者收敛成「一张 def-use 图 + 一条共存判据 + 一个捕获上界」。

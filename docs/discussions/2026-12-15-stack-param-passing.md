@@ -100,7 +100,7 @@ zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) =
 
 ### 3.2 决策函数
 
-`ParamFact.init` 与 `AllocStorage.decidePlacement` 同形，输入是当前 body 的
+`ParamFact.init` 与 `SlotLayout.promoteLocals` 同形，输入是当前 body 的
 `EmissionOrder`、`SuspensionGraph`、声明运行期用户参数类型和 `.arg` 序列，输出：
 
 - 按声明序的 `passing_modes`（含 `none`）；
@@ -282,12 +282,12 @@ merge_label:                         // 非空时；空 tuple 不需要
   之前写完，四条参数与 `Task.entry` 的类型一致。
 - `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
   宿主 `BodyPipeline` 把它们并入 `slot_layout.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
-  继续只由 `SlotLayout` 的 `appendPreambleSlots` 产生、只归 `AllocStorage` 与 `assertAllocPlacements`
+  继续只由 `SlotLayout` 的 `appendPreambleSlots` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
   管。zfn 的 flat emitter 在 `emitBody` 前把 `slot_layout.spawn_stack_allocs` 的 `.alloc` 一并铺进
   emitted body；普通函数 body 的展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst`
   把 `.alloc` 加入白名单，并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；
   `FrameSignature` 的展开后证明把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查同段使用。
-  这是对“把 `.alloc` 归 `alloc_stack`”的实现期调整：`alloc_stack` 已是 `AllocStorage` 的输入集合，
+  这是对“把 `.alloc` 归 `alloc_stack`”的实现期调整：`alloc_stack` 已是 `PointerFlow` 的输入集合，
   混入展开生成的栈 tuple 会让 `assertAllocPlacements` 与来源审计把一个非源码 alloc 当成帧候选。
 
 ### 5.4 resume／cancel
@@ -488,7 +488,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 - `stack` 字段 load 放置：读者在 `if` 臂里只在臂内 load；循环内读者按 preheader 可行性放在
   preheader 或读者锚点；同段多读共享一条；gate 断言 stack load 没有 `.entry` 锚点，字段指针不在
   entry dispatch 之前的序言，resume 路径不会执行对 null 的字段偏移／load。
-- `&a` 负向对照：地址逃逸进跨挂起使用仍按 `AllocStorage` 原规则提升 `a`，与 `ZFnParamFact.PassingMode` 是
+- `&a` 负向对照：地址逃逸进跨挂起使用仍按 `PointerFlow` 原规则提升 `a`，与 `ZFnParamFact.PassingMode` 是
   两条独立判据；单值参数仍走 `none`、不占任何传递路径、不占槽。
 - root 的 no-crossing 参数经 `@spawn` 首驱传入；`Task.entry` 四参校验与 `TaskSpawn`／
   `TaskDrive` 的 resume/cancel null 路径各有正反钉子（含 `task-entry-read` 类型更新、四参入口

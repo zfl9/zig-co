@@ -37,9 +37,9 @@ fn view_liveness_probe(sema: *Sema) void {
 @case
 def borrow_slash(ctx: Fixtures):
     root = ctx.clone_pass()
-    path = root / "z_lowering/AllocStorage.zig"
+    path = root / "z_lowering/PointerFlow.zig"
     text = path.read_text()
-    anchor = "fn escapesByTagAlone(tag: Air.Inst.Tag) bool {"
+    anchor = "pub fn escapesByTagAlone(tag: Air.Inst.Tag) bool {"
     if text.count(anchor) != 1:
         raise RuntimeError(f"{path}: the escapesByTagAlone anchor moved")
     brace = text.index("{", text.index(")", text.index(anchor)))
@@ -222,7 +222,7 @@ def log_schema_doc(ctx: Fixtures):
 @case
 def log_schema_promotion(ctx: Fixtures):
     root = ctx.clone_pass()
-    path = root / "z_lowering/AllocStorage.zig"
+    path = root / "z_lowering/PointerFlow.zig"
     text = path.read_text()
     start = text.index("const PromotionReason = enum {")
     end = text.index("\n};", start)
@@ -313,7 +313,7 @@ def graph_arm_table(ctx: Fixtures):
 @case
 def role_missing(ctx: Fixtures):
     root = ctx.clone_pass()
-    ctx.replace_once(root / "z_lowering/AllocStorage.zig",
+    ctx.replace_once(root / "z_lowering/PointerFlow.zig",
                      "        .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,",
                      "        .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,")
     return ExpectRed("no role and no allowlist line: is_null_ptr",

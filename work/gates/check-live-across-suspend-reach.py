@@ -62,7 +62,7 @@ RUN_ROOT = "work/log/gate-live-across-suspend-reach"
 COUNT_KINDS = ("z_value", "value_container", "register_value", "alloc")
 CROSSES_REASON = "crosses_suspend"
 SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
-PROMOTION_LINE = re.compile(r"alloc-promotion: reason=(\w+)")
+PROMOTION_LINE = re.compile(r"alloc-promotion: inst=\d+ (?:also_)?reason=(\w+)")
 
 
 def count_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:

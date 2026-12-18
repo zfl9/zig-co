@@ -580,7 +580,7 @@ caller 隐藏结果位置（仅 `.caller_result` 委托）或调用者侧结果�
 字节（按目标 ABI 与实测为准，不是语言硬门槛）的聚合/error union 结果，推荐改写成显式 out 指针
 参数，例如 `zfn f(out: *T, ...) void` 或只返回小 error 码/`E!void`：callee 直接写调用者提供的
 目标存储，lowering 保持透明（普通指针参数；返回 `void` 时无 call-result 槽，返回 error 时只保留
-小标量 error 结果；若 `out` 指向 caller 局部且跨挂起，现有地址逃逸/`AllocStorage` 规则会将该局部
+小标量 error 结果；若 `out` 指向 caller 局部且跨挂起，现有地址逃逸/`PointerFlow` 规则会将该局部
 提升进 frame）。取舍：out 写是 callee 的普通 store，不受 caller 站点 cancel guard 的“切断源 store”
 保护，取消时可能已写或部分写，需要 callee 协作检查 `canceling`；调用者承担初始化、对齐、别名及
 生命周期责任；`@spawn` 下 `out` 目标必须比 task 活得久，不能指向创建者的栈临时；小标量/小聚合
@@ -776,7 +776,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    store/ret/br 在 guard 之后复制。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；
    leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）。
    **result 写入的终态契约由每个 zfn 自己保证**：`ret_ptr`（return 的 pointer RL 占位）的派生/访问/逃逸
-   按与 `AllocStorage` 共用的指针派生闭包判定——无跨挂起访问、无逃逸且所有访问都在 terminal 段时，
+   按与 `.alloc` 共用 `PointerFlow` 的指针派生闭包判定——无跨挂起访问、无逃逸且所有访问都在 terminal 段时，
    `ret_ptr` uses 直接重定向到 caller 隐藏 `result` 位置（无槽、无 copy）；只要存在跨挂起访问或指针逃逸，
    就在本 zfn 的 `frame.locals` 开一个 `UserRet` 结果位置槽，所有 `ret_ptr` 派生指针指向它，终态返回时
    复制到隐藏 `result` 位置（`.ret`/`.ret_safe` 仍直接终态写 `result`）。因此 hidden `result` 指针对所有

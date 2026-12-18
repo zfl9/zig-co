@@ -163,12 +163,12 @@ frame。
 - **任务头**：`alloc_align: u16` 上限 32768 已落地；`Result=u32` 空 ctx 为 24 B，
   `void` 为 16 B，`u64` 为 32 B，ctx 0/4/8/12/16/24/32 B 对应头 24/32/32/40/40/48/56 B。
   本轮语料 84.7% 头为 24 B。头仍是每任务主要常驻字节，不是帧版式。
-- **按需跨挂起（`SuspensionGraph`/`AllocStorage`/`SpillAnalysis`）**：
+- **按需跨挂起（`SuspensionGraph`/`PointerFlow`/`SpillAnalysis`）**：
   - 只对真正跨挂起定义/读、loop-carried 回边或地址逃逸的存储分配帧槽；`live-across-suspend`
     回边事件只出现 298 行/116 例（alloc 288、value_container 4、register_value 4、z_value 2），
     说明绝大多数判定由本地/同段规则直接落位，没有大面积保守提升。
   - `.alloc` 共 901 个：stack 196（21.8%）、frame 705（78.2%）；主理由 `crosses_suspend` 606、
-    `address_escape` 99，`alloc-promotion-also` 追加 37 个 secondary `crosses_suspend`。
+    `address_escape` 99，同事件的 `also_reason=` 后续行追加 37 个 `crosses_suspend`。
     `address_escape` 的 tag 来源主要是普通 call（78）、z_call（52）、其余 store/ret/整数洗白等，
     属于无过程间分析时的 fail-closed 边界。
   - 值级放置：`call-result` 520 项 direct 89（17.1%）/stack 328（63.1%）/frame 103（19.8%）；
@@ -370,7 +370,7 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
   `rej-spawn-align-too-large` 在编译期拒绝 64 KiB。
 - `local-placement-buffer/aggregates`：只在首个挂起前使用的 1 KB buffer 留栈（`alloc_size=26`），
   跨挂起版本进帧（`1049`）；`spawn-arg-copy` 1 KB 参数无临时聚合副本（`alloc_size=1056`）。
-  这些与 `z-spec.md` §3.1 的 `AllocStorage.Flow`/segment 判据一致。
+  这些与 `z-spec.md` §3.1 的 `PointerFlow.Flow`/segment 判据一致。
 
 ---
 

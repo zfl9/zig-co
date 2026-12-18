@@ -4,9 +4,11 @@
 Call-result placement has three sources: `direct` here means caller-result delegation (the callee
 writes the caller's hidden result location; no slot, load or store is allocated for the result),
 `stack` is a typed pointer into the single shared entry-zone alloca for `.stack` sites, and `frame`
-is a locals slot for a read crossing a suspension or a callee whose composite return may write
-before a suspension. Every runtime-bit non-delegated site is counted, including a site with no
-laid-down reader (it still owns a stack/frame result pointer).
+is a locals slot for a read crossing a suspension. Every runtime-bit non-delegated site is counted,
+including a site with no laid-down reader (it still owns a stack/frame result pointer). The callee's
+own `ret_ptr` result location is counted by `result-location-placement`: `direct` redirects every
+use to the hidden result location, `frame` reserves one `result_location` locals slot and copies it
+at terminal `ret_load`.
 
 A value container takes `stack` or `frame` with no direct placement; a yield resume value takes
 `direct` (the driver-written payload) or `frame` (the resume save slot); a loop-switch operand
@@ -15,14 +17,18 @@ result types; `call-result-placement` additionally reports `stack_alloca_count`,
 `stack_alloca_bytes` and `stack_alloca_align` for the one shared `.stack` alloca so union reuse is
 distinguishable from the per-site byte sum.
 
-The exact pins cover the cases whose placement counts changed with the caller-result convergence:
-conditional return, store-target shapes, loop-switch dispatch operands, thread-local destinations,
-an early-writing callee forced to the frame, a two-site shared stack alloca, and a no-reader site
-whose slot is still allocated for its aligned result pointer.
+The exact pins cover the cases whose placement counts changed with the caller-result convergence
+and result-location split: conditional return, store-target shapes, loop-switch dispatch operands,
+thread-local destinations, early-writing callees with their own frame result slots, a two-site
+shared stack alloca, and a no-reader site whose slot is still allocated for its aligned result
+pointer. A second pin group covers the callee-side result-location decision: framed early writes
+(plain, tagged union, field pointer, cancel before copy) and direct terminal-only returns.
 
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies;
-  * counts are trusted to describe the lowering decisions;
+  * counts are trusted to describe the lowering decisions, except the shared stack alloca size and
+    alignment, which are cross-checked against the callees' result-pointer attributes and the
+    caller's emitted alloca in the pre-optimization IR;
   * exact pins cover a small set of representative shapes, while corpus-wide counts live in
     `docs/perf-baseline.md`.
 
@@ -80,6 +86,11 @@ CASES = (
     "zcall-result-early-write-internal-compositor",
     "zcall-result-stack-shared",
     "zcall-result-no-reader",
+    "result-location-union-early-write",
+    "result-location-field-pointer-cross-suspend",
+    "result-location-terminal-direct",
+    "result-location-mixed-ret",
+    "result-location-cancel-before-copy",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -101,6 +112,10 @@ CALL_RESULT_LINE = re.compile(
     r"call-result-placement: total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) stack_bytes=(\d+) frame_bytes=(\d+)"
     r" stack_alloca_count=(\d+) stack_alloca_bytes=(\d+) stack_alloca_align=(\d+)"
+)
+RESULT_LOCATION_LINE = re.compile(
+    r"result-location-placement: total=\d+ direct=(\d+) frame=(\d+)"
+    r" direct_bytes=(\d+) frame_bytes=(\d+)"
 )
 CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
 RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
@@ -171,20 +186,34 @@ EXACT_SHAPES = (
     ("zcall-store-delivery-vector-elem", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("zcall-result-early-write", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
-     {"direct": 0, "stack": 0, "frame": 2, "stack_alloca_count": 0, "stack_alloca_bytes": 0,
-      "stack_alloca_align": 0}),
+     {"direct": 1, "stack": 1, "frame": 0, "direct_bytes": 8, "stack_bytes": 8,
+      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 8,
+      "stack_alloca_align": 4}),
     ("zcall-result-early-write-internal", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
-     {"direct": 0, "stack": 0, "frame": 1, "frame_bytes": 8, "stack_alloca_count": 0,
-      "stack_alloca_bytes": 0, "stack_alloca_align": 0}),
+     {"direct": 1, "stack": 0, "frame": 0, "direct_bytes": 8, "stack_bytes": 0,
+      "frame_bytes": 0, "stack_alloca_count": 0, "stack_alloca_bytes": 0,
+      "stack_alloca_align": 0}),
     ("zcall-result-early-write-internal-compositor", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
-     {"direct": 0, "stack": 1, "frame": 1, "stack_bytes": 4, "frame_bytes": 8,
-      "stack_alloca_count": 1, "stack_alloca_bytes": 4, "stack_alloca_align": 4}),
+     {"direct": 1, "stack": 1, "frame": 0, "direct_bytes": 8, "stack_bytes": 4,
+      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
+      "stack_alloca_align": 4}),
     ("zcall-result-stack-shared", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 0, "stack": 2, "frame": 0, "stack_bytes": 10, "stack_alloca_count": 1,
       "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
     ("zcall-result-no-reader", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 0, "stack": 1, "frame": 0, "stack_bytes": 8, "stack_alloca_count": 1,
       "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
+)
+RESULT_LOCATION_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
+RESULT_LOCATION_SHAPES = (
+    ("zcall-result-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("zcall-result-early-write-internal", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("zcall-result-early-write-internal-compositor", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("result-location-union-early-write", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("result-location-field-pointer-cross-suspend", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    ("result-location-terminal-direct", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("result-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
+    ("result-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
 )
 
 
@@ -196,9 +225,102 @@ def count_totals(pins, case: str, pattern: re.Pattern, fields: int) -> list[int]
     return totals
 
 
+STACK_ALLOCA = re.compile(r"^\s*(%[-A-Za-z$._0-9]+) = alloca \[(\d+) x i8\], align (\d+)$", re.M)
+DEFINE = re.compile(r"^define [^\n]*@([^\s(]+)\(([^\n]*)\)[^\n]*\{$", re.M)
+CALL_ZFN = re.compile(r"\bcall [^@\n]*@([^\s(]+)\(([^)]*)\)")
+VALUE_TOKEN = re.compile(r"(%[-A-Za-z$._0-9]+|null)\s*$")
+
+
+def split_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index].strip())
+            start = index + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def result_align_from_params(params: list[str]) -> int:
+    if len(params) < 4:
+        return 0
+    result_param = params[-2]
+    match = re.search(r"\balign (\d+)\b", result_param)
+    return int(match.group(1)) if match is not None else 1
+
+
+def ir_stack_alloca_pairs(ir: str, case: str) -> set[tuple[int, int]]:
+    """Map each emitted stack result alloca's byte size to the max callee result alignment.
+
+    The hidden result pointer is the second-to-last parameter of every lowered zfn. A result
+    pointer passed directly from a caller's `alloca [N x i8]` names a stack result site; the shared
+    alloca's alignment must equal the strictest result alignment among those call sites.
+    """
+    zfn_align: dict[str, int] = {}
+    defines: list[tuple[int, int, str, str]] = []
+    for match in DEFINE.finditer(ir):
+        symbol = match.group(1)
+        body_start = ir.find("\n", match.end()) + 1
+        body_end = ir.find("\n}\n", match.end())
+        if body_end < 0:
+            continue
+        params = split_commas(match.group(2))
+        align = result_align_from_params(params)
+        if align == 0:
+            continue
+        zfn_align[symbol] = align
+        defines.append((body_start, body_end, symbol, ir[body_start:body_end]))
+    pairs: set[tuple[int, int]] = set()
+    faults: list[str] = []
+    for _, _, owner, body in defines:
+        allocas = {match.group(1): (int(match.group(2)), int(match.group(3))) for match in STACK_ALLOCA.finditer(body)}
+        if not allocas:
+            continue
+        expected: dict[str, int] = {name: 0 for name in allocas}
+        for line in body.splitlines():
+            call = CALL_ZFN.search(line)
+            if call is None:
+                continue
+            align = zfn_align.get(call.group(1), 0)
+            if align == 0:
+                continue
+            args = split_commas(call.group(2))
+            if len(args) < 4:
+                continue
+            token = VALUE_TOKEN.search(args[-2])
+            if token is None:
+                continue
+            name = token.group(1)
+            if name in expected:
+                expected[name] = max(expected[name], align)
+        for name, (size_bytes, alloca_align) in allocas.items():
+            if expected[name] == 0:
+                continue
+            if alloca_align != expected[name]:
+                faults.append(
+                    f"{case}: {owner} {name} alloca align {alloca_align} != site max abiAlignment {expected[name]}"
+                )
+            pairs.add((size_bytes, expected[name]))
+    if faults:
+        sys.exit("; ".join(faults))
+    return pairs
+
+
 def alloca_faults(pins, case: str) -> list[str]:
     """Check the shared stack alloca accounting on every call-result line of one case."""
     faults: list[str] = []
+    ir_path = pins.run_dir / f"t_{case}.pre.ll"
+    if not ir_path.is_file():
+        return [f"{case}: missing pre-optimization IR {ir_path}"]
+    valid_pairs = ir_stack_alloca_pairs(ir_path.read_text(errors="replace"), case)
     for match in CALL_RESULT_LINE.finditer(pins.text(case)):
         direct, stack, frame, direct_bytes, stack_bytes, frame_bytes, count, bytes_, align = map(
             int, match.groups()
@@ -214,13 +336,18 @@ def alloca_faults(pins, case: str) -> list[str]:
                 faults.append(
                     f"{case}: shared alloca bytes={bytes_} exceed per-site stack_bytes={stack_bytes}"
                 )
+            if (bytes_, align) not in valid_pairs:
+                faults.append(
+                    f"{case}: shared alloca [{bytes_} x i8] align {align} does not match the "
+                    f"callee result max alignment in IR (valid pairs={sorted(valid_pairs)})"
+                )
         elif bytes_ != 0 or align != 0:
             faults.append(f"{case}: no stack sites but shared alloca bytes={bytes_} align={align}")
     return faults
 
 
 def main() -> int:
-    pins = run_pins(CASES, RUN_ROOT, exact=True)
+    pins = run_pins(CASES, RUN_ROOT, exact=True, extra_env={"ZIG_CO_IR": "pre"})
     pins.require_pass()
     gaps: list[str] = []
     faults: list[str] = []
@@ -254,6 +381,13 @@ def main() -> int:
         for name, expected in want.items():
             if got[name] != expected:
                 faults.append(f"{case}: {name}={got[name]}, want {expected}")
+    for case, want in RESULT_LOCATION_SHAPES:
+        totals = count_totals(pins, case, RESULT_LOCATION_LINE, len(RESULT_LOCATION_FIELDS))
+        got = dict(zip(RESULT_LOCATION_FIELDS, totals))
+        print(f"{case}: result-location " + " ".join(f"{name}={got[name]}" for name in RESULT_LOCATION_FIELDS))
+        for name, expected in want.items():
+            if got[name] != expected:
+                faults.append(f"{case}: result-location {name}={got[name]}, want {expected}")
     for case in CASES:
         faults += alloca_faults(pins, case)
     pointer_events = pins.text("zfor-pointer-operand-cross-suspend").count(

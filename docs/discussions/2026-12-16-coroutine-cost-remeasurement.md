@@ -245,9 +245,9 @@ DebugAllocator 的 25.4 µs/任务由 `free` 逐页归还与 6 帧栈回溯主�
 | `local-placement-aggregates` scalar / aggregate / buffer / buffer_cross | 标量留栈（alloc 44）、聚合 80、buffer 1068、cross 1064 | **32 / 32 / 32 / 1049** |
 | `spawn-arg-copy` 1 KB 参数 | 1064 | **1056** |
 
-`transient` 的 1 KB buffer 只在首个挂起前使用，当前按同 segment 的 `AllocStorage.Flow` 留在栈上
+`transient` 的 1 KB buffer 只在首个挂起前使用，当前按同 segment 的 `PointerFlow.Flow` 留在栈上
 （任务 `alloc_size=26`，不再撑大帧）；跨挂起的同形仍按帧计费（1049）。这验证了旧档 §6.5 把旧
-`address_escape` 保守面标为“已被 `AllocStorage.Flow` 取代”后的实际收益。
+`address_escape` 保守面标为“已被 `PointerFlow.Flow` 取代”后的实际收益。
 
 ### 4.3 语料级帧与每任务占用
 

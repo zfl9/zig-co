@@ -801,6 +801,8 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
 
+**结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`SlotLayout.init(..., input: SlotLayoutInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`BodyEmission.init(input: BodyEmissionInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
+
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
 - `AIR` 新 `tag` 就是 `z_lowering.zig` 的输入契约，其余层只做防御透传；控制流展开不离开 lowering pass
@@ -994,12 +996,13 @@ x.right = try gpa.alloc(...);
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`AllocStorage.decidePlacement`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（五个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
-| `alloc` 局部进帧 | `promotion`（`AllocStorage.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`SlotLayout.promoteLocals`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
+| `alloc` 局部进帧 | `promotion`（`PointerFlow.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
-| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `register_value`；一个槽一个来源，组内字段数 = 五者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
+| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `result_location` / `register_value`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
+| 函数的输入参数集合 | `input: XxxInput`（类型名、参数名与局部量均用单数；字段名直接说明各输入） | `inputs`／`XxxInputs`；多个同类型位置参数并列 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
 | 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**value container**（结果投递进槽）用 `value_container_*`／`serveValueContainerReads`／`value-container-placement`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。三者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |

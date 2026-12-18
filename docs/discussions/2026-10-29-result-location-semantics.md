@@ -293,7 +293,7 @@ fn setBreakResultInfo(gz: *GenZir, parent_ri: AstGen.ResultInfo) void {
   - 取消 guard 位于源 AIR store 之前，禁止把 `p.*` 直接作为 callee 结果指针提前写，否则取消会
     改变目的地；无 `sret`/`noalias` 且指针逃逸到 callee 也使 LLVM 通常无法折叠；
   - 唯一能整体去掉 `.z_call` 的是 Sema 的纯尾站点内联（callee body 替换站点），不依赖 LLVM。
-  当前树只保留 caller-result 委托（唯一 immediate `.ret`/`.ret_safe`、两侧经同一错误集解析后 UserRet 精确相同、callee 终态写结果指针）；其余运行期位站点由 callee 写 caller-side 槽（共享 entry-zone `.stack` 或 `.frame`），caller 读回后在 guard 之后执行源 store/ret/br。实现见 `PlanTables.collectCallResults`、`SlotLayout.Placement.callResult` 与 `docs/z-spec.md` §4。大 `UserRet` 的显式 out 参数写法建议见 `z-spec.md` §5.2。
+  当前树只保留 caller-result 委托（唯一 immediate `.ret`/`.ret_safe`、两侧经同一错误集解析后 UserRet 精确相同、caller 有运行期结果位置；callee 的终态写入由 `PointerFlow` 判定的 `ret_ptr` 结果位置槽/终态复制保证）；其余运行期位站点由 callee 写 caller-side 槽（共享 entry-zone `.stack` 或 `.frame`），caller 读回后在 guard 之后执行源 store/ret/br。实现见 `PlanTables.collectCallResults`、`SlotLayout.Placement.callResult` 与 `docs/z-spec.md` §4。大 `UserRet` 的显式 out 参数写法建议见 `z-spec.md` §5.2。
 
 ### Sema：三条终局
 

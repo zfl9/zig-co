@@ -12,7 +12,7 @@ when that file selects its identifier as a member or callee. Comments and string
 keep a declaration public, and a call fact produced by a function declaration header is dropped (a
 definition is not a use). A member fact is evidence only when its receiver resolves to the
 declaration or cannot be resolved: a receiver that resolves to another declaration is not a use of
-this one, so `AllocStorage.Placement` is not evidence for the same-named container in another file.
+this one, so `PointerFlow.Placement` is not evidence for the same-named container in another file.
 Resolution is required everywhere, nested declarations included, because Zig's grammar already fixes
 how each kind is named: a static function, a container, and a `const`/`var` member are spelled
 `Namespace.name` at any depth (`instance.staticFn()` and `instance.entries` do not compile). The

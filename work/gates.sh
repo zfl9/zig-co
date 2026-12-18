@@ -679,7 +679,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # (container - lowered try) + branch + terminator + the two suspend tags
 # (work/gates/check-suspension-graph-arms.py).
 gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
-# Role coverage: the operand walk and the two AllocStorage tables answer different questions about
+# Role coverage: the operand walk and the two PointerFlow tables answer different questions about
 # the same tag set. `OperandWalker.visit` is kept in step with upstream by the `walk` gate, but a tag
 # present there and absent from `useRole`/`Flow.classify` falls through to `.escape`: the local is
 # promoted into the frame, the program still passes, and nothing moves except a placement count nobody

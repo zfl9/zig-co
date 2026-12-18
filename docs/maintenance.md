@@ -29,8 +29,8 @@
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
-`FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`PlanTables.zig`（计划表、call-result 委托与结果位置终态判定）、`PlanSession.zig`、
-`AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`PlanTables.zig`（计划表、call-result 委托与结果位置决策）、`PlanSession.zig`、
+`PointerFlow.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskAbi.zig`（task ABI 与尺寸测量）、`ZFnAbi.zig`（zfn ABI 常量与基类型派生）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。以 struct 为主角的文件把文件根当作该类型：
@@ -57,7 +57,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_frame_requests`）与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。
+`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.resultLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_frame_requests`）、结果位置决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `result_location`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -67,7 +67,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`classifyCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `SuspensionGraph.build` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
-3. **放置分类看见了吗？** `AllocStorage.Flow.classify` 给一个地址 use 一个 `AllocStorage.UseRole`：
+3. **放置分类看见了吗？** `PointerFlow.Flow.classify` 给一个地址 use 一个 `PointerFlow.UseRole`：
    access、borrow、observe、carrier_field、silent、derive 或 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
@@ -151,7 +151,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
   未知 helper 直接红，派生 body container 集必须等于 `TagSets.body_container`，图的臂必须恰好是
   （container − lowered try）+ branch + terminator + 两个挂起点，且每个 tag 只能被一条臂回答。
-- 新增携带 Ref 操作数的 tag 时再看两张角色表：`AllocStorage.useRole` 与 `Flow.classify`。两表都不
+- 新增携带 Ref 操作数的 tag 时再看两张角色表：`PointerFlow.useRole` 与 `Flow.classify`。两表都不
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`
   把“上游 tag 集里两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账（走查按 schema form
   解码全部 tag，所以参考集就是上游 tag 集），新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
@@ -200,13 +200,14 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   * 任何跨挂起保存的值——含 thread id、`&tls_var`、`runtime_nav_ptr` 派生链——都是普通的 spill value：
     `SpillAnalysis` 在定义点开 frame slot 存它，恢复后按普通 slot load 读回同一份保存值；lowering
     不做重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。
-  * call-result 的结果位置：按待实施的选定方案，`ret_ptr` 的派生/访问/逃逸与 `AllocStorage` 共用抽出的
-    指针派生模块；跨挂起或逃逸时由 callee 自己在 `frame.locals` 开结果位置槽，终态复制到隐藏 `result`。
-    该方案落地前，当前树仍保留过渡的 `call_result_delegated`/`resultLocationWritesTerminal` 检查。
+  * call-result 的结果位置：`ret_ptr` 的派生/访问/逃逸与 `.alloc` 共用 `PointerFlow` 的指针派生闭包；
+    访问可到达挂起或指针逃逸时由 callee 自己在 `frame.locals` 开 `result_location` 槽，终态由
+    `.ret_load` 复制到隐藏 `result`；否则 uses 直接重定向到 caller 隐藏结果位置。`collectCallResults`
+    不再有 callee terminal 特判，`.stack`／`.frame` 只按读者是否跨挂起选择。
   新增任何在续点之后才读取存储的形状时，要么改成在指令自己的发射位置读取（`SlotLoads`），要么把该值
   作为显式状态保存进 frame；不要在 `rewriteStorage` 后重新解码旧 AIR，也不要引入 reader 侧重放。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
-  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
+  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `PointerFlow.Flow` 会把它当未知。
   新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：`air-data` 门对账 `Air.zig`
   文档、`InstSchema` 的 Data 表与 walker 的 form 解码（每个 reflect 臂读的成员必须就是 form 的
   名字），`walk` 门再把 schema 的 form 与上游 liveness 逐 tag 对账，并覆盖固定 extra、
@@ -229,21 +230,21 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.4 新增 access / observe / carrier_field / derive AIR tag
 
-`AllocStorage.useRole` 的判决表是分类的第一权威；`AllocStorage.Flow.classify` 的逐 tag 表只补
+`PointerFlow.useRole` 的判决表是分类的第一权威；`PointerFlow.Flow.classify` 的逐 tag 表只补
 `null`（判决依赖状态的 tag），其 `else` 是 ICE。新增 tag 时先把它放进表里
 （`access`／`borrow`／`observe`／`carrier_field`／`silent`／`escape`／`null`），再决定它是否需要
 逐 tag 的细节：
 
 必须同步：
 
-- `AllocStorage.useRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
+- `PointerFlow.useRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
   tag，是 access；`is_null` 读寄存器里的值，是 observe。把两者混在一张表里是漏提升的
   经典来源（`alloc-storage-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
   能发现）。
 - **观察类的三种拼写要齐全**：`cmp_*` 的严格与 `_optimized` 是**不同的 AIR tag**
   （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同的 tag
   （`cmp_vector`／`cmp_vector_optimized`），四种组合都落在 `observe`。漏一种就会被 `else`
-  归为 `escape`：程序仍然正确（fail-closed 进帧），但 `alloc-promotion: reason=` 会把一次跨段
+  归为 `escape`：程序仍然正确（fail-closed 进帧），但 `alloc-promotion: inst=... reason=` 会把一次跨段
   观察错记成逃逸，污染 `frame-bytes.py` 的理由分布。
 - **`observe`、`carrier_field` 与 `silent` 三者不要合并**：`observe` 读的是地址**值**（比较、
   指针值形式谓词、`@prefetch`），`carrier_field` 读的是承载地址的聚合里**另一个字段**
@@ -252,9 +253,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   调试记录），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
   留栈或报 `emit-verify-dominance` ICE；把 `carrier_field` 并进 `observe` 则会让规则声称读了
   地址的位，而它读的是长度或 tag。
-- `AllocStorage.useRole` 是唯一的判决表：一次 use 只有一个 `AllocStorage.UseRole` 成员，不是一组可以
-  互相矛盾的 bool。它返回 `?AllocStorage.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
-  由 `AllocStorage.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
+- `PointerFlow.useRole` 是唯一的判决表：一次 use 只有一个 `PointerFlow.UseRole` 成员，不是一组可以
+  互相矛盾的 bool。它返回 `?PointerFlow.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
+  由 `PointerFlow.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
   表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape；两张表的 tag 集合由
   `role-coverage` 门直接对账，不能只靠运行期 ICE 发现缺臂。
 - **call 族的判决属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`）。表里
@@ -263,7 +264,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   表就能拒整个 call 族：展开已把所有首驱换成擦除入口调用，留在体里的 call 都是普通调用。这条
   成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
   钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。
-- `AllocStorage.State` 的合并：显式 `AllocStorage.joinState`；cell 与任何非 cell 是冲突，冲突记
+- `PointerFlow.State` 的合并：显式 `PointerFlow.joinState`；cell 与任何非 cell 是冲突，冲突记
   `address_escape` 并用 `alloc-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-alloc-storage-reach.py` 的精确计数
@@ -283,7 +284,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.5 改 carrier / cell
 
-`AllocStorage.State` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
+`PointerFlow.State` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
 
 必须同步：
 
@@ -305,9 +306,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.7 改 reason / log
 
-`AllocStorage.PromotionReason` 有两条：`crosses_suspend`、`address_escape`，两者都只由 `Flow`
-的用户走查产生。主理由按严重度选取：`address_escape` > `crosses_suspend`，其余已触发的理由进
-`alloc-promotion-also`。漏参考与读不懂的操作数不是 reason：
+`PointerFlow.PromotionReason` 有两条：`crosses_suspend`、`address_escape`，两者都只由 `Flow`
+的用户走查产生。主理由按严重度选取：`address_escape` > `crosses_suspend`，其余已触发的后续理由仍以同一 `alloc-promotion` 事件、`inst=... also_reason=...` 格式逐行列在首行之后。漏参考与读不懂的操作数不是 reason：
 `buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
 `alloc` 或它的使用不在发射序里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
@@ -319,7 +319,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `store-of-alloc` 的 `context` 是闭集（`StoreContext`）；spawn 参数槽不是其中一员：它的存入值是
   参数元组的 `struct_field_val`，不是 `alloc` 本身，检查没有可报的地址。加新 context 前先确认插入点
   存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
-- `alloc-promotion:` / `alloc-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
+- `alloc-promotion:` 的字段、首行 `reason=` / 后续行 `also_reason=` 主次约定与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifyCrossing` 的
   `.back_edge` 且 `reachable`；锚点根本到不了的读不进这一行）。`kind=z_value` 指一条 z 指令
   的产出（调用结果或 `@yield` resume 值）；`z_inst` 只指 `Air.Inst.Index` 的局部量
@@ -401,7 +401,7 @@ anchor。
   `SlotLayout` 在 entry zone 为 zcall 建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
   各自取最大）与共享 `params` 指针槽，`Emitter.emitChildCall` 在 setup/resume 汇合后只发一条 call；
   `@spawn` 每个站点自持普通栈 `.alloc`，登记在 `SlotLayout.spawn_stack_allocs`（源 alloc 的
-  `alloc_stack` 仍只归 `AllocStorage` 与 `assertAllocPlacements` 管），flat emitter 在 body 位置
+  `alloc_stack` 仍只归 `SlotLayout.promoteLocals` 与 `assertAllocPlacements` 管），flat emitter 在 body 位置
   铺下它，`FrameSignature` 的展开后证明只放行这些已登记的 `.alloc` 并检查其使用不跨挂起段；
   LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，循环内 spawn 只占静态槽。
 
@@ -684,7 +684,7 @@ anchor。
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
 | 形参 load 落点漂移 | `param-load`、`SuspensionGraph` 环/drive 根单测 |
-| 放置来源与共享槽计数漂移 | `check-placement-reach.py` 的精确计数组：委托正例（`zcall-result-placement`）、共享 stack 两站点与风险嵌套/循环、提前写结果指针的 callee 强制 frame（`zcall-result-early-write`）、store 目的地形状转为 stack/frame 的计数、`threadlocal` 目的地的保存值放置以及 packed/vector/under-aligned 结果尺寸；`call-result-placement` 尾部的 `stack_alloca_*` 字段由该门逐条校验 |
+| 放置来源与共享槽计数漂移 | `check-placement-reach.py` 的精确计数组：委托正例（`zcall-result-placement`）、共享 stack 两站点与风险嵌套/循环、`ret_ptr` 条件性结果位置槽（早写、tagged union、跨挂起字段指针、取消前复制与 terminal-only direct）、store 目的地形状转为 stack/frame 的计数、`threadlocal` 目的地的保存值放置以及 packed/vector/under-aligned 结果尺寸；`call-result-placement` 尾部的 `stack_alloca_*` 字段与 `result-location-placement` 计数由该门逐条校验 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：十个 pin，direct 5 ＋ frame 3 ＋ 无 reader 2；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状；无 reader 两个断言 IR 无 task-field／payload 指针、无 load 行、`frame-bytes locals=0`）＋ `tests/zfn-resume-value-load-*`、`tests/zfn-resume-value-no-reader.zig`、`tests/zfn-resume-value-void.zig`；`BodyPrologue.serveYieldReads` 的 emitted-reader 门控与 `serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 load pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，dispatch pin 为三个普通 reader 各自 load；按 preheader／兄弟臂／单 reader／block 与父体的覆盖与拒绝／恢复点（`delivery`）形状钉住；另加一个 no-reader pin 验证共享 `.stack` 槽的 8 字节 align 8 ABI 指针且无 load；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`、`tests/zcall-result-no-reader.zig`；`BodyPrologue.serveCallResultReads` 与 `SlotLoads.groupReaders`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
@@ -754,7 +754,7 @@ anchor。
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
 | `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |
-| `src/z_lowering/AllocStorage.zig` | 新记录保持 `silent` |
+| `src/z_lowering/PointerFlow.zig` / `SlotLayout.zig` | 新记录在 `PointerFlow` 角色表保持 `silent`；`SlotLayout.promoteLocals` 消费 `.alloc` 根并记录 alloc 事件 |
 | `src/codegen/llvm.zig` | `airDbgParamPtr`（源码序 `arg_no`）、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表（跳过 comptime）、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
 | `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |

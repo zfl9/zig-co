@@ -462,9 +462,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
-  发射条件：六个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
+  发射条件：七个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
   "带该事件的体"而不是"所有体"。每个 body 的打印顺序是 `alloc` → `call-result` →
-  `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
+  `result-location` → `resume-value` → `value-container` → `loop-switch` → `register-value` → `locals` →
   `frame-bytes` → `frame-padding`（与 `FrameSlotSource` 的成员序一致；`locals` 是聚合，排在所有
   成员之后）。
 - placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
@@ -504,6 +504,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
 - `call-result-placement: total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
   frame_bytes=... stack_alloca_count=... stack_alloca_bytes=... stack_alloca_align=...` /
+  `result-location-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
   `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
@@ -513,7 +514,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   调用结果的 `direct` 只计 caller-result 委托（写 caller 隐藏结果位置，0 槽 0 load 0 store）；
   `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`stack_alloca_count`
   （0/1）、`stack_alloca_bytes`、`stack_alloca_align` 描述那一个物理共享槽，与逐站点字节和
-  `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。
+  `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`result-location-placement` 记一个
+  zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
+  `frame` 是 `frame.locals` 的 `result_location` 槽加终态 `ret_load` 复制；没有 runtime-bit
+  `ret_ptr` 的体不进入该事件。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
@@ -526,7 +530,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （它在 cancel drive 里跑，而不是被环回带过挂起），不在这条计数里。
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
-- `alloc-promotion: reason=...` / `alloc-promotion-also: inst=... reason=... also_reason=...` /
+- `alloc-promotion: inst=... reason=...`（首行主理由）与 `alloc-promotion: inst=... also_reason=...`（后续次理由行）/
   `alloc-placement: total=... stack=... frame=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
@@ -535,18 +539,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   不是 `alloc` 本身，检查没有可报的地址。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
   `address_escape`，主理由按严重度 `address_escape` > `crosses_suspend` 选取；其余已触发的
-  理由进 `alloc-promotion-also`。`log-schema` 的
+  后续行仍用 `alloc-promotion` 事件与同一格式（`inst` 相同，字段为 `also_reason`）。`log-schema` 的
   `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
 - `alloc-state-join: inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
-  `AllocStorage.State`、且显式 `AllocStorage.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
+  `PointerFlow.State`、且显式 `PointerFlow.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
   状态）时的记录：值可能两种形状都成立，局部必须进帧，放置理由仍是 `address_escape`，而事件
-  点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `AllocStorage.State`
+  点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `PointerFlow.State`
   的成员名。
 - `alloc-escape: inst=... use_inst=... tag=... state=...` —— 一条 use 把某个 `.alloc` 的地址送出
-  闭包时逐条记录（`tag` 是那条 use 的 AIR tag，`state` 是判定时 tracked 值的 `AllocStorage.State`）。
-  `alloc-promotion`/`alloc-promotion-also` 只给理由与主次关系，这一个给归因：同一个
+  闭包时逐条记录（`tag` 是那条 use 的 AIR tag，`state` 是判定时 tracked 值的 `PointerFlow.State`）。
+  `alloc-promotion` 的首行 `reason=` 与后续行 `also_reason=` 给出主次理由关系，这一个给归因：同一个
   `address_escape` 可能来自普通 call、`ret`、loop-switch、原子操作的值位置或 `try_ptr`，修法各不相同，
   看 tag 就知道是哪一类。同一 alloc 的每个逃逸 use 各一行；不合并成计数，因为“哪条 use”正是
   要查的东西。

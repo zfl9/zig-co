@@ -47,9 +47,9 @@ LangRef（`research/llvm/alias/LangRef-noalias-and-based-on.rst`）：
 
 三条与 `frame` 有关的现状，都在文档与用例里：
 
-1. **取址逃逸的局部进帧**。`AllocStorage.PromotionReason` 只有两档：`crosses_suspend` 与
+1. **取址逃逸的局部进帧**。`PointerFlow.PromotionReason` 只有两档：`crosses_suspend` 与
    `address_escape`；后者不需要挂起——地址进普通调用、进不透明存储、经整数丢 provenance，
-   都会让局部落进 `Frame.locals`（`src/z_lowering/AllocStorage.zig`）。
+   都会让局部落进 `Frame.locals`（`src/z_lowering/SlotLayout.zig`）。
 2. **自引用局部**。`docs/discussions/2026-10-26-self-referential-locals-across-suspend.md` §3.3：
    发射前把 `&node` 改写成帧槽地址，`node.next = &node` 实际写入的是帧地址；跨挂起读回它，
    再经它访问 `node`。§3.4 的"帧地址在 task 生命周期内不变"正是这种指针能活过挂起的根据。
@@ -107,7 +107,7 @@ call void @llvm.memcpy...(..., ptr %6, ...)   ; 第二次按值拷贝 node
 1. **帧地址不再跨内存往返**：不允许取址逃逸与自引用局部，不允许把父帧地址作为 `zcall` 实参
    存进子帧，不允许 yield/resume 带回帧地址。这是语言改动，和现有用例、文档、以及"帧地址稳定"
    这条核心不变式冲突。
-2. **按 body 证明**没有帧地址进内存。`AllocStorage` 现在把"存进被建模的 cell、再读回"当作
+2. **按 body 证明**没有帧地址进内存。`PointerFlow` 现在把"存进被建模的 cell、再读回"当作
    derivation（`State.cell_address`），自引用局部正是这个分类；它没有"帧地址被存进内存"这一
    判定，补一个就是新的 soundness 关键分析，只为一个未测到的收益。
 3. **指令级 `!alias.scope`/`!noalias` 元数据**：唯一能保留逃逸合法性的声形，因为它只对两边都

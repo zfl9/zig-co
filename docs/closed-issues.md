@@ -72,7 +72,7 @@
 
 **判词与依据：** **不做：剩下的读数是形状，不是未完成的工作。**
 
-长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状，25 arm）、`AllocStorage.useRole`／`Flow.classify`（tag 角色，8／26 arm）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类，8／7 arm）、`SuspensionGraph.build`（控制流边，12 arm）、`TaskAbi.Head.resolve`（head 字段逐条对表）。
+长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状，25 arm）、`PointerFlow.useRole`／`Flow.classify`（tag 角色，8／26 arm）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类，8／7 arm）、`SuspensionGraph.build`（控制流边，12 arm）、`TaskAbi.Head.resolve`（head 字段逐条对表）。
 
 ② 发射相位／线性序 —— `expandSpawnOne`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录，22 arm）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（30 条拒绝，拆开要跳转）。
 

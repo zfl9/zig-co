@@ -71,7 +71,7 @@ extra: std.ArrayListUnmanaged(u32),
 ### 边界（非目标）
 
 - 不把 `Air.zig` 改成 `union(enum)`、不把 `Air.extra` 改成 per-instruction slice、不引入 AoS 指令对象。
-- 不替代 `TagSets` 的语义分类（body container／suspend point／non-register）、`AllocStorage.useRole`
+- 不替代 `TagSets` 的语义分类（body container／suspend point／non-register）、`PointerFlow.useRole`
   的角色表、`EmissionOrder`／`SuspensionGraph` 的控制流判断。
 - 不证明 Sema/上游 writer 写出的每条指令都合法。投影只解码并在不合法时拒绝；writer 侧的正确性
   仍由上游与现有自检负责。
@@ -224,7 +224,7 @@ pub const Payload = union(InstSchema.PayloadForm) {
 
 - 这是按 **form** 分组的 union，不是 per-tag variant；variant 名与 `PayloadForm` 同名。精确的
   `Air.Inst.Tag` 仍由 `AirView.tagOf`（以及 `InstSchema.dataForm`/`payloadForm`）回答
-  （`AllocStorage.useRole` 等语义表需要它）。`tagOf` 留在 raw 面是裁定（见 §9）：读 tag 没有类型风险；
+  （`PointerFlow.useRole` 等语义表需要它）。`tagOf` 留在 raw 面是裁定（见 §9）：读 tag 没有类型风险；
   `Data` 的成员读收进 `InstView.rawData`（私有），raw union 不在 raw 层的导出面。
 - 一个 variant 可以同时携带 `Data` 字段与 extra 窗口，例如 `ty_pl_try_ptr` 的 `ty` + `ptr` + `body`。
 - `Data` 与 `Payload` 的窗口是内部实现或低层 accessor；pass 代码按 tag/form 调 `payloadAs`/`dataAs`，
@@ -333,7 +333,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 2. `InstView.payloadAs`/`dataAs`：把表变成合并的 `Payload` 或一个由 schema 校验的 `Data` 成员；
    唯一 raw 成员读是 `InstView.rawData`（私有，`data()` 的输入），原始 extra 读取仍走 `AirView`。
 
-`Operands`、`AirChecks`、`EmissionOrder.buildUsersIndex`、`AllocStorage`、`BodyPrologue`、
+`Operands`、`AirChecks`、`EmissionOrder.buildUsersIndex`、`PointerFlow`、`BodyPrologue`、
 `SlotLayout`、`TaskSpawn`、`InstLoc` 等各自只按 form 读，不再维护 tag→payload 的 switch。“读错成员”
 “漏一个 extra 字段”的检查点因此收敛到 `InstSchema` 与 `InstView` 的解码。
 
@@ -392,7 +392,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `check-walk-lockstep.py` | schema form vs 上游 liveness/`Air.zig`；trailing 表由 schema 的窗口角色表达；空槽由 `Sema.zig` 的 writer 证明 |
 | `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 窗口由 `dataMemberBytes` 定界，extra operand/trailing 窗口由 schema 枚举；日志带 `payload_kind`/`u32` word offset（见 §6） |
 | `AirChecks.checkLowered` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk`；拒绝点与日志 origin 不变 |
-| `AllocStorage.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
+| `PointerFlow.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口由 schema 的 `IndexWindow`/`Switch` 提供；语义容器集合仍由 `TagSets` 决定 |
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
 | `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数钉住）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
@@ -400,7 +400,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `failure-handling.md` / `log-schema` | `operand-walk-miss` 带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
 | `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `InstSchema`/`InstView` 与 lockstep 门 |
 
-注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `AllocStorage.useRole`
+注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `PointerFlow.useRole`
 回答的是**语义**，不是载荷形状。视图只解码操作数，不回答 role/container/suspend。
 
 ## 6. 漏参考审计
@@ -476,7 +476,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 | `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `conventions.md` §7.1 |
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
-| 语义分类被误当成载荷形状 | `TagSets`/`AllocStorage.useRole` 回答语义；视图只解码操作数 |
+| 语义分类被误当成载荷形状 | `TagSets`/`PointerFlow.useRole` 回答语义；视图只解码操作数 |
 | 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵读数见 `perf-baseline.md` §2.0（各读数带自己的水线，不与其它 stamp 拼成一条） |
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状，`Air.Inst.Ref` slice 与 `Window.get` anchor 在同一套规则里 |
 | 两套窗口口径漂移 | Data 窗口与 extra 半边都从 schema 推导，没有第二套路径 |
@@ -563,7 +563,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   citation）、`data_entries`、`payload_entries`、`dataForm`、`payloadForm`。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。
 - `src/z_lowering/AirChecks.zig` / `EmittedBody.zig`：`scanMissedRefs` 的两个消费点。
-- `src/z_lowering/AllocStorage.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。
+- `src/z_lowering/SlotLayout.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。
 - `src/z_lowering/BodyPrologue.zig`：`redirectUses`/`auditUses`（替换后检查）。
 - `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `SlotLayout.zig` / `InstLoc.zig`：
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。

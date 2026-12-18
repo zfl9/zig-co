@@ -121,7 +121,7 @@ zfn h() u32 {
 把地址交给闭包跟不出的持有者，理由为 `address_escape`。仅“取地址”不足以进帧：同段内可跟踪的
 派生访问仍可留栈（`alloc-derived-address-same-segment`）。
 
-完整判据是 `AllocStorage.decidePlacement` 的两条反向条件（`AllocStorage.PromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `SlotLayout.promoteLocals` 的两条反向条件（`PointerFlow.PromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -454,9 +454,10 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `SlotLayout.Placement.callResult` / `SlotLayout.Placement.valueContainer` / `PlacementAudit.callResult`
   / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或
-  `.frame` 槽（无 reader 仍建槽）。callee 自己的 `ret_ptr` 条件性结果位置槽与终态复制见
-  `docs/open-issues.md` 顶部待实施项；`PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
-- `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
+  `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
+  `result_location` 槽 + 终态复制，`result-location-placement` 报告其 direct/frame 决定；
+  `PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
+- `SlotLayout.promoteLocals` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。

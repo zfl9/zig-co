@@ -77,7 +77,7 @@
   lowering 把它们并入 `SlotLayout.spawn_stack_allocs`，flat emitter 在 body 走查中按源码位置铺下
   这些 `.alloc`；LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，所以展开式
   在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `SlotLayout.alloc_stack`：后者是
-  `AllocStorage` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
+  `PointerFlow` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
   放置来源审计。
 - `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `SlotLayout.spawn_stack_allocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
   `FrameSignature` 把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查其使用不跨挂起 segment。
@@ -106,7 +106,7 @@
   字段中读取。call-result 部署使用 `call_result_frame_requests` / `call_result_delegated`，
   源 store 目的地不再由准入逻辑重放。`stack` 参数
   拒绝（没有持久 home，且防御性地避免 `.arg` 误落到 `.constant_or_abi_arg`）。地址逃逸 `&a`
-  仍由 `AllocStorage` 独立决定是否提升 alloc，与 `ParamFact` 是两条判据。
+  仍由 `PointerFlow` 独立决定是否提升 alloc，与 `ParamFact` 是两条判据。
 
 ### 2.6 调试信息：首驱值记录与源码序 `arg_no`
 

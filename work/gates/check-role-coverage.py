@@ -5,7 +5,7 @@
 `InstSchema` form tables, so its coverage is the upstream tag set; the `walk` gate keeps those
 forms in step with upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same
 change. Two tables then answer what the walk means for an address tracked from an `.alloc`:
-`AllocStorage.useRole` answers the role when the tag alone decides it, and `Flow.classify` answers
+`PointerFlow.useRole` answers the role when the tag alone decides it, and `Flow.classify` answers
 the site-dependent half (a `load`, a `store`, a call). A tag in neither table falls through
 `useRole`'s `else => .escape`.
 

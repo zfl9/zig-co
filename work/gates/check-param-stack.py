@@ -137,6 +137,39 @@ def check_non_empty_sites(body: str, case: str, callees: tuple[str, ...], empty:
     return faults
 
 
+def worker_call_result_allocas(log: str) -> int:
+    """Sum call-result stack allocas only inside the call-site-bearing worker's log segment.
+
+    Placement lines carry no `func=` field: a function's placement block is the run of lines
+    ending at its `emit: func=N` line. This pin has one zcall-bearing zfn (the worker); the other
+    zfns only yield. Scope the sum to that function instead of summing every `call-result-placement`
+    line in the whole compile log.
+    """
+    z_call_counts: dict[str, int] = {}
+    for match in re.finditer(r"z-inst-counts: func=(\d+).*?\bz_call=(\d+)\b", log):
+        z_call_counts[match.group(1)] = int(match.group(2))
+    blocks: dict[str, list[str]] = {}
+    pending: list[str] = []
+    for line in log.splitlines():
+        emit = re.search(r"\bemit: func=(\d+)\b", line)
+        if emit is not None:
+            blocks[emit.group(1)] = pending
+            pending = []
+        else:
+            pending.append(line)
+    callers = [func for func in blocks if z_call_counts.get(func, 0) > 0]
+    if len(callers) != 1:
+        sys.exit(
+            "zstack-param-only-empty: expected exactly one call-site-bearing zfn (worker), "
+            f"found {len(callers)}"
+        )
+    return sum(
+        int(match.group(1))
+        for line in blocks[callers[0]]
+        for match in re.finditer(r"call-result-placement: .*? stack_alloca_count=(\d+)", line)
+    )
+
+
 def pre_checks(pins) -> list[str]:
     faults: list[str] = []
     values_ir = (pins.run_dir / "t_zstack-param-values.pre.ll").read_text(errors="replace")
@@ -148,10 +181,7 @@ def pre_checks(pins) -> list[str]:
     empty_ir = (pins.run_dir / "t_zstack-param-only-empty.pre.ll").read_text(errors="replace")
     worker = function_body(empty_ir, "zstack-param-only-empty.worker")
     empty_log = pins.text("zstack-param-only-empty")
-    call_result_allocas = sum(
-        int(match.group(1))
-        for match in re.finditer(r"call-result-placement: .*? stack_alloca_count=(\d+)", empty_log)
-    )
+    call_result_allocas = worker_call_result_allocas(empty_log)
     if ALLOCA_PTR.search(worker) is not None or len(ALLOCA_BYTES.findall(worker)) != call_result_allocas:
         faults.append(
             "zstack-param-only-empty.worker: empty-tuple sites still allocate params storage or a pointer slot "

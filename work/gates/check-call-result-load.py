@@ -162,6 +162,44 @@ def function_body(ir: str, symbol: str) -> str | None:
     return ir[match.end():end]
 
 
+def parameter_names(define_line: str) -> list[str]:
+    """Return the LLVM parameter names of one `define` line in order."""
+    start = define_line.find("(")
+    end = define_line.rfind(")")
+    if start < 0 or end <= start:
+        sys.exit(f"malformed function definition line: {define_line[:80]}")
+    entries: list[str] = []
+    depth = 0
+    part = ""
+    for char in define_line[start + 1:end]:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if char == "," and depth == 0:
+            entries.append(part.strip())
+            part = ""
+        else:
+            part += char
+    if part.strip():
+        entries.append(part.strip())
+    names: list[str] = []
+    for entry in entries:
+        match = re.search(r"(%[-A-Za-z$._0-9]+)\s*$", entry)
+        if match is None:
+            sys.exit(f"parameter has no value name: {entry[:80]}")
+        names.append(match.group(1))
+    return names
+
+
+def result_pointer_param(define_line: str, symbol: str) -> str:
+    """The hidden result pointer is the second-to-last parameter; `params` follows it."""
+    params = parameter_names(define_line)
+    if len(params) < 4:
+        sys.exit(f"{symbol}: lowered zfn signature has only {len(params)} parameter(s): {define_line[:120]}")
+    return params[-2]
+
+
 def storage_keys(body: str) -> dict[str, str]:
     """Map each pointer value to what it names, so a re-derived pointer compares equal.
 
@@ -556,6 +594,13 @@ def main(argv: list[str]) -> int:
         callee = function_body(ir, f"{case}.produce")
         if worker is None or callee is None:
             sys.exit(f"{case}: missing worker or produce body in the pre-opt module")
+        callee_define = next(
+            (line for line in ir.splitlines() if re.search(r"^define .*@" + re.escape(f"{case}.produce") + r"\(", line)),
+            None,
+        )
+        if callee_define is None:
+            sys.exit(f"{case}: missing produce definition line in the pre-opt module")
+        result_param = result_pointer_param(callee_define, f"{case}.produce")
         slot = re.search(r"^\s*(%[-A-Za-z$._0-9]+) = alloca \[8 x i8\], align 8$", worker, re.M)
         if slot is None:
             sys.exit(f"{case}: the worker has no 8-byte align-8 shared stack slot for the u64 result")
@@ -571,9 +616,15 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: the callee call does not receive the shared stack slot pointer")
         if re.search(r"\bload [^\n]*ptr " + re.escape(slot_value) + r"\b", worker):
             sys.exit(f"{case}: a load reads the shared slot even though the result has no reader")
-        if not re.search(r"store i64 [^\n]*ptr %3, align 8", callee):
-            sys.exit(f"{case}: the callee does not store its u64 result through the aligned result pointer")
-        print(f"{case}: no_reader slot={slot_value} bytes=8 align=8 call_arg=ok callee_store_align=8")
+        if not re.search(r"store i64 [^\n]*ptr " + re.escape(result_param) + r", align 8", callee):
+            sys.exit(
+                f"{case}: the callee does not store its u64 result through the aligned result "
+                f"pointer {result_param}"
+            )
+        print(
+            f"{case}: no_reader slot={slot_value} bytes=8 align=8 call_arg=ok "
+            f"result_param={result_param} callee_store_align=8"
+        )
     return 0
 
 

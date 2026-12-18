@@ -260,7 +260,7 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
 - **value container**：不是单写，是“每条离开 body 的路径都投递一次”。Sema 拒绝 fall-through
   （`incompatible types: 'T' and 'void'`），所以“容器执行过”与“某个投递写过槽”是同一事实。
 - **用户 `alloc` 的对照**：`&local` 是用户可见地址，`rewriteStorage` 把它的每个 use 重定向到
-  槽指针，用户可以把它存进全局、传给函数、放进 slice，任意路径写它。那属于 `AllocStorage` 的
+  槽指针，用户可以把它存进全局、传给函数、放进 slice，任意路径写它。那属于 `PointerFlow` 的
   逃逸／跨挂起分析，不是本引擎；alloc 转发只接受直接 load/store，任何其他 use（派生指针、
   调用实参、指针比较）都拒绝（§5.5）。
 

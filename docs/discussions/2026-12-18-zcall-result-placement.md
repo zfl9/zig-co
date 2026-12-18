@@ -3,7 +3,9 @@
 > 记录日期：2026-12-18。适用实现：编译器指纹
 > `7508a7a2a092d0a00f2acead3ff541778abec8dd72cbe2da966bc93f02afabf0`（stage3 ReleaseSafe）。
 > 范围：`zcall` 结果放置、取消 guard 判据、共享 `.stack` 槽与 Release 验证；块参数与 root
-> `state.done` 载荷与 `.resuming` 载荷共享存储的问题不在本次实现内。
+> `state.done` 载荷与 `.resuming` 载荷共享存储的问题不在本次初始实现内。同日后续方案已把每个
+> zfn 的 `ret_ptr` 结果位置条件性放进 frame（`PointerFlow` 共享闭包 + 终态复制）并删除整套
+> `remat_defs`/`emitRematPlace`，现行语义以 `docs/z-spec.md` §6 与 `docs/maintenance.md` 为准。
 
 ## 1. 决定
 
@@ -17,7 +19,8 @@
    终态写 caller 的隐藏结果位置，caller 不建槽、不发射 load/store。它不是独立放置挡位。
 2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内且 callee 终态写结果
    指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
-3. **`.frame`**：任一 reader 跨挂起，或 callee 可能提前写结果指针时，callee 写 `locals` 槽。
+3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数
+   `result_location` 槽与终态复制处理，不再改变调用站点档位。
 
 `.store`/`.store_safe` 目的地、`.value_container`（`br` 进入容器）与 `.switch_dispatch`
 （loop-switch 操作数槽）三种 direct 投递全部删除；源 AIR 的 store/ret/br 都是普通 reader。
@@ -31,10 +34,10 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 `bitcast`/错误集 wrapper 会成为站点结果的额外 reader，委托自然拒绝；两侧 `Type` 在解析后精确
 比较（`resolveInferredErrorSetUnion`）避免 inferred error set 的 interned 形式漏判。
 
-### 1.2 终态写入契约（`zfn_result_writes_terminal`，已裁定删除的过渡实现）
+### 1.2 终态写入契约（`zfn_result_writes_terminal`，已删除的过渡实现记录）
 
-> 用户裁定（2026-12-18）：按 `docs/open-issues.md` 顶部方案改为 callee result location 条件性进 frame
-> + 终态复制；本节记录 7508 指纹上的过渡实现，相关表与调用点待删除。
+> 用户裁定（2026-12-18）：改为 callee result location 条件性进 frame + 终态复制；本节只记录
+> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `PlanTables.ResultLocation`）。
 
 `ret_ptr` 是 return 结果位置的指针占位。`PlanTables.resultLocationWritesTerminal` 从所有
 `ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload
@@ -90,17 +93,17 @@ ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 gua
 负向对照与 `cancel-cleanup-reads-result-location` 按新语义更新（cleanup 读到源目的地调用前的
 7，而非 callee 槽内容）。
 
-### 1.5 跨挂起 TLS 指针按普通 spill value（2026-12-18 用户裁定，待实施）
+### 1.5 跨挂起 TLS 指针按普通 spill value（2026-12-18 用户裁定，已实施）
 
 本指纹的实现曾用 `remat_defs`/`emitRematPlace` 在 crossing reader 前重发纯 TLS place 链。
 用户裁定（2026-12-18）废除该机制：zfn body 等价于显式结构体状态 + 普通函数，挂起是保存状态并
 return，resume 是按保存状态继续执行。任何在挂起前求值/保存的 thread id、`&tls_var` 或
 `runtime_nav_ptr` 派生链都只是普通 spill value：lowering 在定义点放入 `frame.locals`，恢复后
 读回同一份保存值，**不做**重定位、修补或 replay。需要当前 drive 的线程上下文时，用户应在
-操作点显式调用线程 API／实时访问 TLS 变量。当前树仍保留旧 remat 代码，按
-`docs/open-issues.md` 顶部条目删除并同步语料；届时 `tests/zcall-store-delivery-threadlocal-*`
-与 `tests/zcall-threadlocal-folded-const.zig` 等跨线程钉子改为冻结值预期，另补挂起后实时访问
-TLS 的钉子。
+操作点显式调用线程 API／实时访问 TLS 变量。旧 remat 机制已删除；
+`tests/zcall-store-delivery-threadlocal-*` 与 `tests/zcall-threadlocal-folded-const.zig` 等跨线程
+钉子已改为冻结值预期，并新增 `tests/threadlocal-live-cross-thread.zig` 与
+`tests/zcall-threadlocal-projection-frozen.zig`。
 
 ## 2. 取舍与未采用方向
 
@@ -164,15 +167,15 @@ TLS 的钉子。
 
 ## 4. 值得回看的点
 
-- **终态契约已由用户裁定（2026-12-18）改为迁移到选定的 root 方案。** 本文件 §1.2 的
+- **终态契约已由用户裁定（2026-12-18）迁移到 root 方案并实施。** 本文件 §1.2 的
   `PlanTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
-  `CallSite.callee_result_writes_terminal` 是待移除的过渡实现；实施采用 `docs/open-issues.md`
-  的“callee result location 条件性进 frame + 终态复制”，由 `AllocStorage` 抽出的共享指针派生模块
-  判定 `ret_ptr` 的跨挂起访问/逃逸，并统一 spawn/resume/cancel/zcall 的结果交付。
-- **当前终态 taint 已确认存在漏判。** 它在 `BodyPrologue.rewriteStorage` 之后读 live 操作数，
-  以 `lhs == def` 判定 `.store`/`.set_union_tag`，会漏掉直写 `ret_ptr` 的形状；又只看 write，
-  不覆盖 `ret_ptr` 派生指针的跨挂起访问/逃逸（字段指针在 yield 前派生、后使用会被误判 terminal）。
-  两个形状都能复现 caller 后续 drive 使用失效 `.stack` 槽指针；由新方案和语料牙齿一并消除。
+  `CallSite.callee_result_writes_terminal` 已删除；现行方案由 `PointerFlow` 共享指针派生闭包
+  判定 `ret_ptr` 的跨挂起访问/逃逸，`result_location` 槽 + 终态复制统一 spawn/resume/cancel/zcall
+  的结果交付。
+- **终态 taint 的两个漏判形状已由新方案和回归牙齿消除。** 旧检查在 `rewriteStorage` 之后读 live
+  操作数，会漏掉直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生字段指针；新方案在 prologue 前
+  重算 `ret_ptr` 根，`result-location-union-early-write` 与
+  `result-location-field-pointer-cross-suspend` 钉住这两颗牙齿。
 - **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
   共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
   `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数门。
@@ -183,8 +186,7 @@ TLS 的钉子。
   恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。
 - **取消语义与跨挂起 TLS 指针的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
   源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6.9 的冻结值语义
-  更新；用户裁定（2026-12-18）删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
-  所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。改动时需同步
-  `SpillAnalysis`/`SpillRecord`/`BodyPrologue` 与全部 `threadlocal` 语料。
+  更新；用户裁定（2026-12-18）已删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
+  所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；
   本轮水线以 `docs/open-issues.md` §2 记录的指纹与计数为准。

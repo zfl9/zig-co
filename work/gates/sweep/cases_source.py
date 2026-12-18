@@ -384,12 +384,12 @@ AIR_DATA_REPLACES = {
                      ".un_op => walker.visitMemberOperands(&data.bin_op, ctx),",
                      "operand walk reads bin_op"),
     "airdata_raw": ("z_lowering/TaskDrive.zig",
-                    "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
-                    "    const drive_inputs = AirView.headerOf(sema, Air.Bin, z_inst, InstView.dataAs(sema, z_inst, .ty_pl).payload).data;",
+                    "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
+                    "    const drive_input = AirView.headerOf(sema, Air.Bin, z_inst, InstView.dataAs(sema, z_inst, .ty_pl).payload).data;",
                     "reads Bin with the raw helper"),
     "airdata_unmodeled": ("z_lowering/TaskDrive.zig",
-                          "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
-                          "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
+                          "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
+                          "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
                           "    _ = AirView.headerOf(sema, Air.ShuffleOneMask, z_inst, 0);",
                           "no payload form models it"),
     "airdata_append_literal": ("z_lowering/TaskDrive.zig",
@@ -401,14 +401,14 @@ AIR_DATA_REPLACES = {
                       "        try site.init_args.appendSlice(zcu.gpa, @as([]const Air.Inst.Ref, @ptrCast(sema.air_extra.items[spawn.init_args.off..][0..init_args_len])));",
                       "takes a slice of air_extra"),
     "airdata_extra_alias": ("z_lowering/TaskDrive.zig",
-                            "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
-                            "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
+                            "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
+                            "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
                             "    const leaked_words = sema.air_extra.items;\n"
                             "    if (leaked_words.len != 0 and leaked_words[0] == 0) return error.OutOfMemory;",
                             "takes air_extra"),
     "airdata_extra_length": ("z_lowering/TaskDrive.zig",
-                             "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
-                             "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
+                             "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
+                             "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);\n"
                              "    if (sema.air_extra.items.len == 0) return error.OutOfMemory;",
                              None),
     "airdata_extra_stale": ("z_lowering/AirChecks.zig",
