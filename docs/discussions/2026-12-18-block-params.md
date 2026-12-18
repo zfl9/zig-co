@@ -141,7 +141,9 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - `pl_op.payload` 指向原有的 `Air.ZBr{ id: u32 }`（`ZLabel` 的别名）。
 - schema 行改为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`；旧的
   `ty_pl_z_br` 形式退役。
-- `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参；基础范围内它们的目标必须是 `T=void` label。
+- `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参；基础范围内它们的目标必须是精确
+  `T=void` label（按精确类型判断，不是 `!hasRuntimeBits`：`Empty` 等零宽类型也算非 void，
+  必须走 `z_br` 带分支实参，不能被 `z_cond_br`/`z_switch_br` 指向）。
 - `Air.typeOfIndex(.z_br)` 仍是 `noreturn`；`types_resolved` 增加对 `pl_op.operand`
   的引用检查。
 
@@ -395,7 +397,8 @@ Emitter：
   void/零宽 label 不建 phi，仍沿用动态 `incoming` 记账。
 
 基础范围内所有 label 只由 `z_br` 或 `z_cond_br`/`z_switch_br` 进入；
-`z_cond_br`/`z_switch_br` 目标必须是 `T=void` label（预扫/防御检查可拒绝其他形状）。
+`z_cond_br`/`z_switch_br` 目标必须精确为 `T=void` label（预扫/防御检查拒绝零宽、`noreturn`、
+有运行期位的非 void 目标；这不是 `has_value=false` 的等价条件）。
 因此每个 `has_value` label 的 `incoming` 就是指向它的 `z_br` 静态条数；每条 `z_br` 恰好生成一条
 LLVM `br`（同一 LLVM 基本块不会发两个 terminator）。若未来把带参边扩展到 `z_cond_br`/
 `z_switch_br`，必须把 switch 降级拆分出的 range/间接边计入，不能直接复用这个简单计数。
@@ -448,8 +451,8 @@ LLVM `br`（同一 LLVM 基本块不会发两个 terminator）。若未来把带
   `Value`；非 `has_value`（零宽/void）label 不写该表，若零宽读者引用 label index，
   `resolveInst` 走现有 one-possible-value 路径返回常量；`z_br` 的分支实参在 branch 点求值，
   回边也不要求 AIR 前向引用。
-- `airZCondBr`/`airZSwitchBr` 的目标必须是 `T=void` label；若有非 void 目标则按 lowering
-  contract violation 报错（基础范围外）。
+- `airZCondBr`/`airZSwitchBr` 的目标必须精确为 `T=void` label；若目标是零宽（如 `Empty`）、
+  `noreturn` 或有运行期位类型，按 lowering contract violation 响亮报错（不能按 `!has_value` 放行）。
 
 ## 6. 校验、拒绝与错误归属
 
@@ -462,7 +465,8 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    - `typeOf(operand) == typeOfIndex(target)` 精确相等；`T=void` 时只接受 `.void_value`，
      零宽 `T` 时接受该类型的唯一值常量/ref，有运行期位/fn 的 `T` 时接受同类型常量或指令 ref；
    - 所有 `z_br` 都统一携带 operand，不存在“无参 z_br”形态；
-   - `z_cond_br`/`z_switch_br` 的 target 在基础范围内必须是 `T=void` label，且它们不携带分支实参；
+   - `z_cond_br`/`z_switch_br` 的 target 在基础范围内必须精确为 `T=void` label（零宽/`noreturn`/
+     有运行期位均拒绝），且它们不携带分支实参；
    - 拒绝重复的 `z_br` 边来自同一基本块 / 无标签的直落边（结合显式 fallthrough 契约）。
 3. **无非法 fallthrough**：每个非首指令前的 label 前驱必须是显式 terminator；任何 label
    不允许由隐式直落进入（校验器在 scanBlocks 后检查前一条是否为 terminator / 是否

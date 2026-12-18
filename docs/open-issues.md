@@ -179,7 +179,8 @@ ref，`add` 与 `z_br` 等后续指令序列不变。`%r` 就是该 `z_label(T)`
 2. **`z_br` 用 `pl_op.operand` 携带分支实参。** 目标由 `pl_op.payload` 的 `Air.ZBr{ id }` 指定；
    `operand` 总是存在且类型与目标 `T` 精确相等：void 写 `.void_value`，零宽写唯一值常量，
    有运行期位/fn 写同类型常量或指令 ref；schema 为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`。
-   `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参且基础范围内只指向 `T=void` label。
+   `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参且基础范围内只指向精确 `T=void` label
+  （零宽/`noreturn`/有运行期位均拒绝，不能按 `!hasRuntimeBits` 放行）。
 3. **只复刻 block + br 的合并投递，不泛化其他分支。** `.block`/`.dbg_inline_block`/wrapper `.loop`
    的 break 值拍成 `z_br(join_label, value)` 与 `z_label(T)`；`z_cond_br`/`z_switch_br` 目标与
    loop header/`.repeat` 保持 void；循环携带变量仍用源码 `.alloc`/`.load`/`.store`；出口随
@@ -211,7 +212,8 @@ loop-switch head（见 `loop-switch head 参数化（块参数第二消费者）
   `z_br` 的 operand 存在且类型与目标 `T` 精确相等（void 即 `.void_value`，零宽即唯一值常量）；
   所有实际 CFG 入边都带正确分支实参（含 entry dispatch/fallthrough 限制）；分支实参的
   def-use/支配按**源块 branch 点**检查（分支实参是 `z_br` 处的使用，不是目标 label 处的使用）；
-  `z_cond_br`/`z_switch_br` 目标必须为 `T=void` label 且无分支实参；重复边（主要为将来
+  `z_cond_br`/`z_switch_br` 目标必须为精确 `T=void` label 且无分支实参（零宽/noreturn/运行期位
+  目标拒绝）；重复边（主要为将来
   `z_switch_br` 多 case 指向同一 label）需要 edge split 或逐边 incoming 规则。放在
   `AirChecks`/`EmittedBody` 或专门的平面 CFG 终检，codegen 只做防御性断言。
 - **块参数定义归属**：`z_label(T)` 定义块参数值，定义点是 label，分支实参是 branch 点使用。
