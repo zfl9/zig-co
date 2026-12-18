@@ -1,7 +1,6 @@
 //! Operand traversal and replacement in the lowering pass.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -127,7 +126,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     // that read is in bounds because every operand index names an AIR
                     // instruction; it is not evidence that the definition is visible, so the log
                     // line does not name it.
-                    log.debug("self-check: dangling-operand inst=%{d}", .{operand_inst});
+                    log.debug("operand-walk: dangling-operand inst=%{d}", .{operand_inst});
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
@@ -143,7 +142,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .replace => |replacement| {
                     if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
                     const dest_ptr = ptr orelse {
-                        log.debug("self-check: replace-on-read-only-walker inst=%{d}", .{operand_inst});
+                        log.debug("operand-walk: replace-on-read-only-walker inst=%{d}", .{operand_inst});
                         return .{ .ok = false, .found = false };
                     };
                     dest_ptr.* = replacement.new;
@@ -642,15 +641,15 @@ fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) Payload
 }
 
 /// Locate the payload word whose `Ref` encoding names `target`, and answer its source and word
-/// offset (the values `reportMissedRef` prints), or null when the payload names no live instruction
-/// equal to `target`. A hit means the word decodes as such a reference; it does not prove that the
-/// word is an operand field the walk enumerates. Callers therefore use it only after a walk miss and
-/// take their conservative action there (keep the local in the frame, refuse the body), so a hit
-/// never admits a placement.
+/// offset (the values the missed-ref failure records), or null when the payload names no live
+/// instruction equal to `target`. A hit means the word decodes as such a reference; it does not
+/// prove that the word is an operand field the walk enumerates. Callers therefore use it only after
+/// a walk miss and take their conservative action there (keep the local in the frame, refuse the
+/// body), so a hit never admits a placement.
 ///
-/// Reachability: the whole-body counterpart is `scanMissedRefs`, which records flags and refuses
-/// every flagged instruction inside a walked body. Callers check the flag first because this probe
-/// is target-specific and can reach flagged material outside the walked bodies.
+/// Reachability: the whole-body counterpart is `scanMissedRefs`, which records the missed refs and
+/// refuses every recorded instruction inside a walked body. Callers check the record first because
+/// this probe is target-specific and can reach recorded material outside the walked bodies.
 pub fn findRefPayloadOffset(
     sema: *const Sema,
     user: Air.Inst.Index,
@@ -680,7 +679,7 @@ const FindRefContext = struct {
 /// with no external user.
 const PayloadHit = struct {
     target: Air.Inst.Index,
-    /// Source and word offset from the start of that source, as `reportMissedRef` prints them.
+    /// Source and word offset from the start of that source, as the missed-ref failure records them.
     location: InstView.PayloadLocation,
 };
 
@@ -736,34 +735,18 @@ pub fn findPayloadRefIn(
     return finder.found;
 }
 
-/// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
-/// liveness and spill rules decide on, so a hit is an internal invariant break: the caller takes its
-/// conservative action on the same hit, and this reports it. The level is `err` rather than `warn`
-/// because the compiler's own log level is `.err` in a ReleaseSmall build, where a warning is
-/// dropped; staying quiet about a break is the one outcome this family of checks exists to prevent.
-pub fn reportMissedRef(
-    sema: *const Sema,
-    user: Air.Inst.Index,
+/// One payload reference the operand walk did not enumerate: the target instruction and the
+/// decoded word's location, kept so the refusal can name both halves.
+pub const MissedRef = struct {
     target: Air.Inst.Index,
     location: InstView.PayloadLocation,
-) void {
-    // The unit runner fails a test that logs at error level, so the test that asserts the flag
-    // cannot also print the line: the flag is the verdict, the line is the in-compile diagnostic.
-    if (builtin.is_test) return;
-    log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_kind={s} payload_offset={d}", .{
-        @intFromEnum(user),
-        @tagName(AirView.tagOf(sema, user)),
-        @intFromEnum(target),
-        @tagName(location.source),
-        location.offset,
-    });
-}
+};
 
 const MissedRefScan = struct {
     sema: *const Sema,
     user: Air.Inst.Index,
     walker: *ReadOnlyWalker,
-    flags: []bool,
+    missed_refs: []?MissedRef,
     inst_idx: usize,
 
     fn record(
@@ -774,8 +757,9 @@ const MissedRefScan = struct {
     ) Zcu.SemaError!void {
         const found = try walk(self.walker, user, .{ .find = target });
         if (!found.ok or found.found) return;
-        self.flags[self.inst_idx] = true;
-        reportMissedRef(self.sema, user, target, location);
+        if (self.missed_refs[self.inst_idx] == null) {
+            self.missed_refs[self.inst_idx] = .{ .target = target, .location = location };
+        }
     }
 
     fn recordExtra(
@@ -787,17 +771,18 @@ const MissedRefScan = struct {
     }
 };
 
-/// One read-only pass over the instructions, flagging the ones whose payload names a reference the
-/// operand walk does not report. The Data member and the schema's extra operand windows supply only
-/// words that decode as live instruction references; asking the walk about each candidate is what
-/// marks a real miss, since an interned type, a switch item or a body index never reaches the
-/// candidate filter. The two checking families read the walk's answer as a check, so a flagged
-/// instruction makes that check unsound and they refuse instead of trusting it.
-pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
+/// One read-only pass over the instructions, recording the first missed-ref payload per
+/// instruction: its payload names a reference the operand walk does not report. The Data member and
+/// the schema's extra operand windows supply only words that decode as live instruction references;
+/// asking the walk about each candidate is what marks a real miss, since an interned type, a switch
+/// item or a body index never reaches the candidate filter. The two checking families read the
+/// walk's answer as a check, so a recorded instruction makes that check unsound and they refuse
+/// instead of trusting it.
+pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![]?MissedRef {
     const live_count: u32 = @intCast(sema.air_instructions.len);
-    const missed_ref_flags = try gpa.alloc(bool, live_count);
-    errdefer gpa.free(missed_ref_flags);
-    @memset(missed_ref_flags, false);
+    const missed_refs = try gpa.alloc(?MissedRef, live_count);
+    errdefer gpa.free(missed_refs);
+    @memset(missed_refs, null);
     var walker: ReadOnlyWalker = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
@@ -805,7 +790,7 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
             .sema = sema,
             .user = user,
             .walker = &walker,
-            .flags = missed_ref_flags,
+            .missed_refs = missed_refs,
             .inst_idx = inst_idx,
         };
         var refs = payloadRefs(sema, user, live_count);
@@ -814,7 +799,7 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
         }
         try InstView.forEachExtraOperandRef(sema, user, live_count, &scan, MissedRefScan.recordExtra);
     }
-    return missed_ref_flags;
+    return missed_refs;
 }
 
 /// Walk `user`'s operands under `ctx` (find, replace, check, collect), the argument table of the
@@ -972,7 +957,7 @@ test "the extra audit skips uninitialized body slots" {
     const flags = try scanMissedRefs(&sema, gpa);
     defer gpa.free(flags);
     try std.testing.expectEqual(@as(usize, 1), flags.len);
-    try std.testing.expect(!flags[0]);
+    try std.testing.expect(flags[0] == null);
 }
 
 test "the missed-ref audit flags a payload reference the walk skips" {
@@ -999,8 +984,8 @@ test "the missed-ref audit flags a payload reference the walk skips" {
     const flags = try scanMissedRefs(&sema, gpa);
     defer gpa.free(flags);
     try std.testing.expectEqual(@as(usize, 2), flags.len);
-    try std.testing.expect(!flags[0]);
-    try std.testing.expect(flags[1]);
+    try std.testing.expect(flags[0] == null);
+    try std.testing.expect(flags[1] != null);
 }
 
 test "definition visibility answers dominance, block order and the label exception" {

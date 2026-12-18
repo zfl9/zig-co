@@ -427,7 +427,7 @@ fn refuseRecord(
 /// by the caller: they need this order complete but own their own state.
 pub fn build(
     self: *EmissionOrder,
-    missed_refs: []const bool,
+    missed_refs: []const ?Operands.MissedRef,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     try self.prepare();
@@ -667,17 +667,17 @@ fn recordStandInBodies(self: *EmissionOrder) void {
 ///
 /// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
 /// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
-/// value that does not get its slot. The other is `missed_refs`, the per-instruction flags
-/// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
+/// value that does not get its slot. The other is `missed_refs`, the per-instruction records
+/// `scanMissedRefs` wrote at plan audit: a recorded instruction names a reference its payload holds
 /// and the walk does not report, so its edges are short for the same reason. `scanMissedRefs` only
-/// records flags; `checkPlan` does not consume them, so this is the first refusal on the normal path.
+/// records them; `checkPlan` does not consume them, so this is the first refusal on the normal path.
 /// `EmittedBody.check` and `AirChecks.checkLowered` ask the same question again on the finished body,
 /// but placement has already read this index by then, so those later checks are not a substitute.
 /// A failed allocation is neither: `walk` carries it out as `error.OutOfMemory` before `ok` is read,
 /// so it never reaches the wording above.
 fn buildUsersIndex(
     self: *EmissionOrder,
-    missed_refs: []const bool,
+    missed_refs: []const ?Operands.MissedRef,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const sema = self.sema;
@@ -690,10 +690,12 @@ fn buildUsersIndex(
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!self.pos_of.contains(user)) continue;
-        if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return sink.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
-                @tagName(AirView.tagOf(sema, user)), inst_idx,
-            }));
+        if (inst_idx < missed_refs.len) {
+            if (missed_refs[inst_idx]) |miss| {
+                return sink.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                    @tagName(AirView.tagOf(sema, user)), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
+                }));
+            }
         }
         collected.clearRetainingCapacity();
         const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });

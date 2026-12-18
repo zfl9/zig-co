@@ -215,7 +215,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 的唯一性与 sticky 守卫，以及 `.failure` 值返回与 `FailureOr` 不得复现；新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
-拒绝点的细节行（`verify-operand …`、`rewrite-unmodeled …`、`walk-unmodeled …`、`spill-rewrite …`）不带
+拒绝点的细节行（`rewrite-unmodeled …`、`walk-unmodeled …`、`spill-rewrite …`）不带
 `failure:` 事件头：它们是同一个失败记录的旁注，不是另一个 failure。
 
 ## 借用纪律：AIR 表 append 会搬家
@@ -288,7 +288,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 ### 词法
 
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`alloc-promotion:`、
-  `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
+  `operand-walk:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
   `spawn-refusal: alignment-too-large`、`abi-size-fail: drive-arg-size err=...`、
   `self-check: unlowered-z-inst tag=...`。subject 是单个
@@ -319,16 +319,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
   `Failure`，所以不属于 `failure:` 家族；subject 由 `TaskAbi.SizeSite` 枚举给出。
-- `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
-  只有不变量真的破了才打。`violation` 是封闭 token：两条独立检查（`dangling-operand`、
-  `replace-on-read-only-walker`），加上 `LoweredAirViolation` 的八个 token（七个 `lowered-*` 加
-  `unlowered-z-inst`）——这八个由 `logLoweredAirViolation` 一个助手写出并原样返回
+- `self-check: <violation> ...` —— lowered 体的八条不动量自检失败。只有不变量真的破了才打。
+  `violation` 是封闭 token：`LoweredAirViolation` 的八个 token（七个 `lowered-*` 加
+  `unlowered-z-inst`）——由 `logLoweredAirViolation` 一个助手写出并原样返回
   `LoweredAirViolation`，调用方再把它放进 `Failure`；所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、
   `lowered-structural-ref-absent`、`unlowered-z-inst`、`lowered-operand-walk-missed-ref`、
-  `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`dangling-operand` 则只给索引——索引正是被怀疑悬垂的
-  东西，读它就是这条检查不能做的动作。
+  `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`lowered-operand-walk-missed-ref` 另带
+  `target_inst=`／`payload_kind=`／`payload_offset=`（来自 `Operands.scanMissedRefs` 的记录）。
+- `operand-walk: <violation> inst=...` —— 操作数走查自身的不变量检查：`dangling-operand`（`check`
+  可见性作用域不包含该操作数）与 `replace-on-read-only-walker`（没有可写槽却收到替换）。它和 lowered
+  AIR 的 `self-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
 - `rollback: func=...` —— `AirChecks.checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `AirChecks.checkLowered` 的失败路径写一行；`EmittedBody.check`／
   `EmittedBody.checkSlotAlign`／`PlanSession.checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
@@ -339,13 +341,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
   `internal.check.plan_audit` 的泛化措辞。
-
-常开的失败信号（`log.err`，绝不靠环境变量）：
-
-- `operand-walk-miss: use_inst=... use_tag=... target_inst=... payload_kind=data|extra payload_offset=...` ——
-  操作数走查漏掉一个引用。`payload_kind` 说明该词在 Data 成员还是共享 extra 表中；`payload_offset`
-  是来源内的 `u32` word index，不是字节偏移。命中即内部不变量破坏，调用方同时采取保守动作。
-  **不要**在没有门盯着的情况下加 `log.err` 行。
 
 已退役：`operand audit: ...` 随 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起删除；`zverifier` 门随
 `ZIG_CO_ZVERIFY_MUTATE` 一起删除。操作数走查的静态覆盖仍由 `check-walk-lockstep.py` 与
@@ -556,12 +551,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 细节追踪
 
-- `verify-operand: candidate_inst=... candidate_tag=... use_tag=... use_pos=...` —— 发射体检查里
-  一个操作数在定义前不可见时，点名候选与使用者。
-- `verify-store: inst=... air_len=... ptr_tag=... value_tag=...` —— emit-verify 里的 store 落位记录：
-  交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。操作数是常量时
-  两个 tag 槽写 `const`：常量没有 tag，这个值是“不是指令”的声明，不要当 tag 名解析。
-- `verify-dominance: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
 - `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 

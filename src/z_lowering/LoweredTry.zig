@@ -128,7 +128,8 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
         const hit = (try Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items)) orelse continue;
-        Operands.reportMissedRef(sema, user, hit.target, hit.location);
-        return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
+        return session.failures.refuse(FailureChannel.decodeAirFailureFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+            @tagName(AirView.tagOf(sema, user)), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
+        }));
     }
 }

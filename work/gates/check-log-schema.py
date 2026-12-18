@@ -2,10 +2,11 @@
 """Keep the z_lowering debug transcript on one vocabulary.
 
 The pass writes one class of lines that tools parse (failure origins, count events, the
-operand walk's always-on error) and one class that only a reader follows. Both are useless if the
+operand walk's diagnostic checks) and one class that only a reader follows. Both are useless if the
 event header or the field spelling changes per author, so this gate pins the lexical contract:
 
-  * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
+  * every `log.debug` line starts with a known kebab-case event and a colon; any other log level
+    is rejected;
   * the failure and self-check events put one kebab subject (or `{s}` placeholder) after the colon;
   * every field key is lower snake_case and comes from the declared vocabulary;
   * the promotion vocabulary is closed: `PointerFlow.PromotionReason` members, the `.note` producers and
@@ -59,7 +60,7 @@ EVENTS = {
     "alloc-promotion",
     "alloc-state-join",
     "locals-placement",
-    "operand-walk-miss",
+    "operand-walk",
     "param-crossing",
     "param-load",
     "plan",
@@ -80,9 +81,6 @@ EVENTS = {
     "body-tree",
     "value-container-load",
     "value-container-placement",
-    "verify-operand",
-    "verify-dominance",
-    "verify-store",
     "walk-unmodeled",
     "resume-value-placement",
     "z-inst-counts",
@@ -90,7 +88,7 @@ EVENTS = {
 # These events put their subject before the fields: `failure: decode`, `self-check: unlowered-z-inst`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
-SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
+SUBJECT_EVENTS = {"abi-size-fail", "failure", "operand-walk", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
@@ -187,7 +185,6 @@ FIELD_KEYS = {
     "def_pos",
     "use_pos",
     "def_block",
-    "use_block",
     "pos",
     "block",
     # shared-exit check: the two native returns, an unexpected return spelling, and the labels
@@ -207,7 +204,8 @@ FIELD_KEYS = {
 # `emittedBodyFailure(.y, "b={d}", ...)` both put an enum first.
 FMT_HELPERS = ("decodeAirFailureFmt", "decodeDriveFailure", "emittedBodyFailure", "logLoweredAirViolation")
 FMT_ARGUMENT = 1
-LOG_CALLEES = ("debug", "err", "info", "warn")
+LOG_CALLEES = ("debug",)
+OTHER_LOG_CALLEES = ("err", "info", "warn")
 # A key starts a word, so the byte before it is anything but an identifier byte. Anchoring on `^`
 # or whitespace was not enough: in a literal run joined by `++` the next token's first key follows a
 # `"` (`... total={d} " ++ "align={d}"`), and that key was silently dropped.
@@ -281,9 +279,12 @@ def check_events(record, source, problems):
     seen_keys = set()
     for fact in call_facts(record):
         callee = source.collapsed(fact["name"])
+        line_no = line_of(source, fact["span"]["start"])
+        if callee in OTHER_LOG_CALLEES:
+            problems.append(f"{line_no}: log.{callee} is not allowed; the pass logs only through log.debug")
+            continue
         if callee not in LOG_CALLEES:
             continue
-        line_no = line_of(source, fact["span"]["start"])
         if not fact["arg_literals"]:
             problems.append(f"{line_no}: log call without a literal format string")
             continue

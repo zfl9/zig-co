@@ -689,9 +689,8 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
-            Operands.reportMissedRef(self.sema, user, old, location);
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
-                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user),
+            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
             }));
         }
     }

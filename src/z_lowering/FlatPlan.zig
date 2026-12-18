@@ -64,9 +64,9 @@ loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 lowered_try_of: LoweredTry.Table = .empty,
 /// One past the highest label issued; labels are dense over [0, label_count).
 label_count: u32 = 0,
-/// Per-instruction flag: the payload names a reference the operand walk does not report, so that
+/// Per-instruction record: the payload names a reference the operand walk does not report, so that
 /// instruction's operand list is short and a verification built on the walk cannot be trusted.
-/// `build` scans the AIR as it stands for these flags, so the slice covers every instruction that
+/// `build` scans the AIR as it stands for these records, so the slice covers every instruction that
 /// existed when the plan was built: the Sema-era body on the first build, and the expansion's own
 /// appends as well on a rebuild, because the scan sizes itself against the live instruction count.
 /// Only instructions appended *after* the plan (`AirWriter`'s emission material) lie past the end,
@@ -74,7 +74,7 @@ label_count: u32 = 0,
 /// sound by construction rather than by accident, because those instructions are built by
 /// `AirWriter`, which lays down each tag's canonical payload -- so a miss there could only be a
 /// writer bug, the one class of miss this tripwire cannot cover.
-missed_refs: []bool = &.{},
+missed_refs: []?Operands.MissedRef = &.{},
 
 pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
     gpa.free(self.missed_refs);

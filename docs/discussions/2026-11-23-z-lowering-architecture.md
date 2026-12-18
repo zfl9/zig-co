@@ -140,7 +140,8 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 配套的三个细节：
 
 - 重指走 `Operands.walk` 的 `.replace` 上下文，`outcome.found` 同时回答“找到了吗”。一次换掉两问
-  是为了不再跑一遍成员预走查；`found = false` 且 `findRefPayloadOffset` 命中 ⇒ `reportMissedRef` ＋ 拒绝。
+  是为了不再跑一遍成员预走查；`found = false` 且 `findRefPayloadOffset` 命中 ⇒ 把 target/location
+  写进 missed-ref 的 `failure:` 记录并拒绝。
 - 替身的 payload 读是**新的值定义**，所以它进入发射序、获得节点，跨挂起分析看到的是普通值。
 - 重建 plan 时替身表留在 session 的 `plan.lowered_try_of` 里，由 `PlanSession.rebuild()` 经
   `resetPlanPreservingTries` 保留，再由 `FlatPlan.build` 接管：替身已经在 AIR 里，不应被重新发现一遍。

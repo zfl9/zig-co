@@ -1290,10 +1290,15 @@ const PayloadSource = enum { data, extra };
 
 /// Where one decoded payload reference sits. `offset` is a `u32` word index from the start of the
 /// named source, not a byte offset: `air_extra` is a `[]u32`, and using one unit keeps the Data
-/// member and the shared extra table comparable in the missed-ref log.
+/// member and the shared extra table comparable in the missed-ref failure records.
 pub const PayloadLocation = struct {
     source: PayloadSource,
     offset: u32,
+
+    /// The log token for the source (`data` or `extra`).
+    pub fn sourceToken(self: PayloadLocation) []const u8 {
+        return @tagName(self.source);
+    }
 };
 
 const AuditWindowRole = enum { operand_ref, non_operand_ref, index, mask };

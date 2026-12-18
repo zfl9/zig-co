@@ -24,10 +24,9 @@ const DefinitionVisibility = Operands.DefinitionVisibility;
 const Failure = FailureChannel.Failure;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
-const log = FailureChannel.log;
 
 /// The state of the rollback-capable `check` verification: the body slice, the frame and result
-/// instructions the alignment rule reads, the two shared-exit labels, the operand-walk miss flags,
+/// instructions the alignment rule reads, the two shared-exit labels, the operand-walk missed-refs,
 /// and the allocator. The private checks it calls take a pointer to it rather than repeating those
 /// values as positional parameters. The `assert*` entry points are namespace-level invariant
 /// checks over the same body slice: they abort on internal contradictions and carry no `FailureSink`,
@@ -40,7 +39,7 @@ frame_base_inst: Air.Inst.Index,
 result_ptr_inst: ?Air.Inst.Index,
 done_label: u32,
 yield_label: u32,
-missed_refs: []const bool,
+missed_refs: []const ?Operands.MissedRef,
 gpa: std.mem.Allocator,
 /// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
 /// inside the emitter's transaction, and the reason has to reach the boundary's report.
@@ -610,12 +609,14 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
         while (pos < hi) : (pos += 1) {
             const inst = self.body[pos];
             const inst_idx = @intFromEnum(inst);
-            // A flagged instruction names an operand the walk does not report, so the check below
+            // A recorded instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
-            if (inst_idx < self.missed_refs.len and self.missed_refs[inst_idx]) {
-                return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
-                    @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos,
-                }));
+            if (inst_idx < self.missed_refs.len) {
+                if (self.missed_refs[inst_idx]) |miss| {
+                    return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                        @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
+                    }));
+                }
             }
             visibility.at_pos = @intCast(pos);
             const result = try Operands.walk(&walker, inst, .{ .check = .{ .visibility = &visibility } });
@@ -654,39 +655,37 @@ fn explainInvisibleOperand(
         if (visibility.contains(AirView.tagOf(self.sema, candidate), candidate)) continue;
         const hit = try Operands.walk(walker, inst, .{ .find = candidate });
         if (!hit.found) continue;
-        log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
-            candidate_usize, @tagName(AirView.tagOf(self.sema, candidate)), @tagName(AirView.tagOf(self.sema, inst)), pos,
-        });
         // A store names two operands and the walker may read only one of them, so the shape it was
         // handed has to be on the record: a low AIR index is a source instruction, one past the end
         // of the body at plan time is material the pass built that captured an operand before the
         // redirect ran.
-        switch (AirView.tagOf(self.sema, inst)) {
-            .store, .store_safe => {
-                const bin = InstView.dataAs(self.sema, inst, .bin_op);
-                log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
-                    @intFromEnum(inst),
-                    self.sema.air_instructions.len,
-                    if (bin.lhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
-                    if (bin.rhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
-                });
-            },
-            else => {},
-        }
         const def = pos_of.get(candidate);
         const def_pos: u32 = def orelse @intCast(self.body.len);
         const def_block: u32 = if (def) |at| blocks.block_of_pos[at] else no_block;
         evidence = .{ .inst = candidate, .def_pos = def_pos, .def_block = def_block };
-        log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
-            def_pos, pos, def_block, block,
-        });
         break;
     }
     if (evidence) |found| {
+        const use_tag = AirView.tagOf(self.sema, inst);
+        switch (use_tag) {
+            .store, .store_safe => {
+                const bin = InstView.dataAs(self.sema, inst, .bin_op);
+
+                return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
+                    "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d} " ++
+                    "inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
+                    @tagName(use_tag),                                                                 pos,                                                                               block,
+                    @intFromEnum(found.inst),                                                          @tagName(AirView.tagOf(self.sema, found.inst)),                                    found.def_pos,
+                    found.def_block,                                                                   @intFromEnum(inst),                                                                self.sema.air_instructions.len,
+                    if (bin.lhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const", if (bin.rhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
+                });
+            },
+            else => {},
+        }
         return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
             "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
-            @tagName(AirView.tagOf(self.sema, inst)), pos,                                            block,
-            @intFromEnum(found.inst),                 @tagName(AirView.tagOf(self.sema, found.inst)), found.def_pos,
+            @tagName(use_tag),        pos,                                            block,
+            @intFromEnum(found.inst), @tagName(AirView.tagOf(self.sema, found.inst)), found.def_pos,
             found.def_block,
         });
     }
@@ -716,7 +715,7 @@ const CheckOptions = struct {
     result_ptr_inst: ?Air.Inst.Index,
     done_label: u32,
     yield_label: u32,
-    missed_refs: []const bool,
+    missed_refs: []const ?Operands.MissedRef,
     gpa: std.mem.Allocator,
     failures: *FailureChannel.FailureSink,
 };

@@ -166,9 +166,9 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker: ReadOnlyWalker = .{ .sema = sema };
-    const missed_ref_flags = try Operands.scanMissedRefs(sema, gpa);
-    defer gpa.free(missed_ref_flags);
-    return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_ref_flags, 0);
+    const missed_refs = try Operands.scanMissedRefs(sema, gpa);
+    defer gpa.free(missed_refs);
+    return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_refs, 0);
 }
 
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
@@ -194,7 +194,7 @@ fn checkEmitOrder(
     body_members: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     walker: *ReadOnlyWalker,
-    missed_ref_flags: []const bool,
+    missed_refs: []const ?Operands.MissedRef,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     // Same nesting limit as the collection pass, the z instruction DFS and the emitter's walker:
@@ -219,10 +219,14 @@ fn checkEmitOrder(
                 });
             }
         }
-        // A flagged instruction names an operand the walk does not report, so this order check runs
-        // on a short operand list and can pass a shape it cannot see.
-        if (inst_idx < missed_ref_flags.len and missed_ref_flags[inst_idx]) {
-            return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+        // A recorded instruction names an operand the walk does not report, so this order check
+        // runs on a short operand list and can pass a shape it cannot see.
+        if (inst_idx < missed_refs.len) {
+            if (missed_refs[inst_idx]) |miss| {
+                return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                    @tagName(tag), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
+                });
+            }
         }
         const outcome = try walker.visitOwnPayload(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
@@ -239,11 +243,11 @@ fn checkEmitOrder(
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                if (try checkEmitOrder(sema, switch_case.body.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+                if (try checkEmitOrder(sema, switch_case.body.get(), body_members, seen, walker, missed_refs, depth + 1)) |violation| {
                     return violation;
                 }
             }
-            if (try checkEmitOrder(sema, switch_payload.cases.elseBody().get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+            if (try checkEmitOrder(sema, switch_payload.cases.elseBody().get(), body_members, seen, walker, missed_refs, depth + 1)) |violation| {
                 return violation;
             }
             continue;
@@ -257,7 +261,7 @@ fn checkEmitOrder(
             ),
             .decoded => |decoded| for (decoded.bodies) |maybe_child| {
                 const child = maybe_child orelse continue;
-                if (try checkEmitOrder(sema, child.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+                if (try checkEmitOrder(sema, child.get(), body_members, seen, walker, missed_refs, depth + 1)) |violation| {
                     return violation;
                 }
             },

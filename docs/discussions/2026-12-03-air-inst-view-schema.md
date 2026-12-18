@@ -397,7 +397,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
 | `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数钉住）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
 | `TagSets` | 语义集合 + `count` pin；与无 `else` 的 `InstView` form switch 并存，各管一层 |
-| `failure-handling.md` / `log-schema` | `operand-walk-miss` 带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
+| `failure-handling.md` / `log-schema` | missed-ref 失败记录带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
 | `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `InstSchema`/`InstView` 与 lockstep 门 |
 
 注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `PointerFlow.useRole`
@@ -410,8 +410,9 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 - `scanMissedRefs`：逐指令先扫 `Air.Inst.Data` 的 active 成员窗口（`InstView.dataMemberBytes`，
   宽度来自 `InstSchema.rows` 的 `DataForm`），再通过 `InstView.forEachExtraOperandRef` 扫 schema
   声明的 extra operand 窗口；每个候选 u32 解码为 live `Ref` 后，用 `walk(.find)` 问 walker 是否报告。
-  未报告就置 `missed_refs[inst]`，并按 `payload_kind`/`payload_offset` 写 `operand-walk-miss`；
-  `EmissionOrder.buildUsersIndex` 见到 flag 就拒绝。
+  未报告就把该指令的 `missed_refs` 记成该 ref 的 target 与 payload location；消费点把
+  `payload_kind`/`payload_offset` 写进 missed-ref 的 failure 行；`EmissionOrder.buildUsersIndex`
+  见到记录就拒绝。
 - `findRefPayloadOffset`：同样的 Data + extra operand 窗口扫描，返回
   `!?InstView.PayloadLocation`；`redirectUses` 在结构化替换后用它确认没有残留。
 - `findPayloadRefIn`：多目标版本，Data + extra 一次扫完；`LoweredTry` 的重指使用它。
@@ -458,10 +459,11 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 
 ### 6.5 日志与接口
 
-- `operand-walk-miss` 带 `payload_kind=data|extra` 与 `payload_offset=<u32 word index>`；offset 从
+- missed-ref 的 failure 行带 `payload_kind=data|extra` 与 `payload_offset=<u32 word index>`；offset 从
   Data 成员或 `air_extra` 起点按 word 计，不是 Data 字节偏移。
 - `PayloadLocation` 是 `{ source: data|extra, offset: u32 }`；`findRefPayloadOffset` 与
-  `findPayloadRefIn` 返回它（后者在 `PayloadHit.location`），调用方原样传给 `reportMissedRef`。
+  `findPayloadRefIn` 返回它（后者在 `PayloadHit.location`），调用方把 target/location 写进
+  missed-ref 的 failure 记录。
 - `failure-handling.md` 与 `check-log-schema.py` 的 `FIELD_KEYS` 收 `payload_kind`。
 - `non_operand_ref`（switch items/ranges）只做 schema 标注完整性检查，不报 miss；角色在
   `InstView.AuditWindow` 上区分，不用一个字段兼表两种问题。
@@ -547,7 +549,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   `SwitchBr`/`TryPtr`/`StructField`/`Bin`/`FieldParentPtr`/`UnionInit`/`Asm`/`Shuffle*`/`Z*`。
 - `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/
   `visitDataHalf`/`visitExtraHalf`/`visitFixedRefs`、`scanMissedRefs`、
-  `findRefPayloadOffset`、`findPayloadRefIn`、`reportMissedRef`。
+  `findRefPayloadOffset`、`findPayloadRefIn`。
 - `src/z_lowering/AirView.zig`：`of`/`tagOf`/`windowFits`/`assertExtraWindowFits`/
   `headerWordCount`/`headerOf`（`assertHeaderFits` 私有）/`BodyRef`/`BodyCursor`/`borrowBody`/
   `mainBodyRef`。`switchPayloadFits`/`switchFold`/`childBodies` 在 `InstView`。
@@ -568,5 +570,5 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 - `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `SlotLayout.zig` / `InstLoc.zig`：
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。
 - `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
-  `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 `operand-walk-miss`；
+  `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 missed-ref failure 字段；
   `docs/conventions.md` §7.1；`docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
