@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`（含 `z_call` cleanup slot）软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（顶层 Index/Ref u32 词布局 pin；typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`（含 `z_call` cleanup slot）软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
@@ -83,7 +83,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 运行期还有第四道：`EmittedBody.assertGraphEdges` 在提交门前把派生边集与发射体实际做的转移按 run 对拍
 （每个 position 的归属来自 emitter 的 origin mark），不一致即 `abortCompilation`。静态门回答“臂与 tag 集合
 是否一致”，这道断言回答“臂连到的后继是否与 emitter 真发出的一致”——两者都缺一不可，因为前者对
-“集合不变、目标连错”完全无感。它开在所有构建模式上（`debugAssert` 不承担这里的判据）。
+“集合不变、目标连错”完全无感。它开在所有构建模式上。
 
 这道断言成立的前提有两条，都不是“门已经保证”而是它自己的判据：
 

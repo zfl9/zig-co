@@ -20,6 +20,25 @@ const InstView = @This();
 sema: *const Sema,
 inst: Air.Inst.Index,
 
+// AIR word layout pin: `air_extra` stores u32 words, and the pass reinterprets slices of those
+// words as `Air.Inst.Index` / `Air.Inst.Ref` at its cast sites. Both enums are u32-tagged
+// (4 bytes, align 4) and the `[2]` checks pin the two-element payload shapes; a backing-type
+// change must fail the build here instead of silently corrupting extra traffic.
+comptime {
+    if (@sizeOf(Air.Inst.Index) != @sizeOf(u32) or
+        @alignOf(Air.Inst.Index) != @alignOf(u32) or
+        @sizeOf([2]Air.Inst.Index) != @sizeOf([2]u32))
+    {
+        @compileError("Air.Inst.Index must match a u32 word and a two-element payload shape");
+    }
+    if (@sizeOf(Air.Inst.Ref) != @sizeOf(u32) or
+        @alignOf(Air.Inst.Ref) != @alignOf(u32) or
+        @sizeOf([2]Air.Inst.Ref) != @sizeOf([2]u32))
+    {
+        @compileError("Air.Inst.Ref must match a u32 word and a two-element payload shape");
+    }
+}
+
 fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
     return .{ .sema = sema, .inst = inst };
 }

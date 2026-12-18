@@ -780,7 +780,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **import 风格**：模块一律作为 namespace 导入，写成 `const AirView = @import("./AirView.zig");`，调用点写
 `AirView.tagOf(...)`、`Operands.walk(...)`，让 owner 在阅读处可见。只有名字本身已经足够自明、namespace 只是
-噪音的原语可以保留直接 alias：`abortCompilation`、`alwaysAssert`、`log`、`debugAssert`。大写类型与类型构造器
+噪音的原语可以保留直接 alias：`abortCompilation`、`alwaysAssert`、`log`。大写类型与类型构造器
 可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureSink = FailureChannel.FailureSink;`，因为类型名本身就是契约；
 其余 `const tagOf = ...`、`const airViewOf = ...` 这类函数 alias 不再使用。
 
@@ -1085,7 +1085,7 @@ x.right = try gpa.alloc(...);
 
 | 动词 | 语义 | 失败通道 |
 |---|---|---|
-| `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
+| `alwaysAssert` | 断言原语：always-on 布尔不变量 | 失败走 `abortCompilation` |
 | `require*` | 值位置必有值的解包（目前只有 `requirePresent`：查表想必命中的 optional） | 缺失走 `abortCompilation`；它是 `.?` 的唯一替代，`.?` 本 pass 禁用 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
 | `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时 `return sink.refuse(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
@@ -1115,8 +1115,6 @@ x.right = try gpa.alloc(...);
   不变量能在崩溃现场印出对不上的那两个值。
 - `.?` 与 `unreachable` 同禁：`x.?` 就是 `x orelse unreachable`，release 构建下同样是 UB。查表站位的
   解包写 `requirePresent(x, "...", .{})`，其余写 `abortCompilation`。门 `unwrap` 钉住这两条。
-- `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on
-  守卫；它不得承担编译器安全网。`comptime` 块使用它是合法的，因为不生成运行期检查。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
 - `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
   调用点已经判定 z 指令未被降时用 `failZUnlowered`，不要写成 `failIfZUnlowered`。

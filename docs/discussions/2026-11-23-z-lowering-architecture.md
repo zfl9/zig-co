@@ -350,15 +350,14 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `FailureChannel.zig`（556 行，13 pub，4 test）
 - **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
-  `requirePresent`/`debugAssert`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
+  `requirePresent`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
   `operandWalkFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
   把值原样返回）。
   `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件。
 - **上游**：`Air.zig`、`Zcu.zig`。
 - **下游**：全 pass（29 个文件）。
 - **不做**：诊断成文（`Diagnostics`）、回滚（`AirChecks`）、分类决策。
-- **牵动**：`failure-origins`、`log-schema`、`failure-handling.md` 的诊断保留清单；顶层 `comptime`
-  布局 pin（`@sizeOf(Inst.Index)` 等）与 `@ptrCast` 站点同生共死。
+- **牵动**：`failure-origins`、`log-schema`、`failure-handling.md` 的诊断保留清单。
 - **第一处**：`Failure` 的 doc——它写明"两类、内部分 check/decode"这一整套；再看 `FailureSink.first`。
 
 #### `AirView.zig`（14 pub，0 test）

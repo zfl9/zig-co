@@ -13,7 +13,6 @@
 | `alwaysAssert(ok, why, args)` | 62 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 96 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `requirePresent(optional, why, args)` | 22 | `alwaysAssert` 的值位置形态：查表想必命中的 optional 解包。命中给值，未命中走 `abortCompilation` 并印出 `why`。它是 `.?` 的**唯一**替代拼法（见下两行）。 | 任意表达式位置 |
-| `debugAssert(ok)` | 6 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | 目前只有 `FailureChannel` 的 `comptime` 布局 pin |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
@@ -25,7 +24,6 @@
 ```
 grep -rho 'return false;' src/z_lowering src/z_lowering.zig | wc -l
 grep -rhcE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering src/z_lowering.zig | awk '{s+=$1} END{print s}'
-grep -rho 'debugAssert(' src/z_lowering | wc -l
 grep -rho 'requirePresent(' src/z_lowering | wc -l
 grep -rhoE '\.refuse\(|\.absorb\(' src/z_lowering | wc -l
 ```
@@ -108,8 +106,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 子帧按值内联进父帧，环需要无限帧类型。守卫入口逐字传整句（`zFnScopeTopOrFail`），守卫清点
 才看得见它们。
 
-`abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
-`debugAssert` 只是 `std.debug.assert` 的别名，不承担安全网。没有独立的 gate 门面：
+`abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它。没有独立的 gate 门面：
 “gate 已经保证不可能”这一层语义只写在具体报文里，值位置由 `abortCompilation` 直接承担。
 `check*` 自检族**故意不 panic**：回滚已经把体还原，定位报告仍然拿得到，而且一个坏体不会把整个
 编译的其余部分藏起来。其余所有出口都是拒绝。
@@ -253,9 +250,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   就写进报文，没有参数时给空元组 `.{}`。
 - `requirePresent(optional, why, args)` —— **值位置**的同一档：查表想必命中的 optional 解包。命中给
   值，未命中走 `abortCompilation`，`why`/`args` 与上面两个同形。它是 `.?` 的唯一替代（见下一段）。
-- `debugAssert(ok)` —— `std.debug.assert` 的透明别名，是这条规则的**显式例外**：只用于编译期，
-  或明确测量过、且 release 下另有 always-on 守卫兜底的热路径。ReleaseFast 下没有检查，因此它
-  不能承担编译器安全网。
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。**`.?` 是同一件事的另一种拼法**（`x.?` 即 `x orelse unreachable`），同样禁用：

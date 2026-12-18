@@ -14,20 +14,6 @@ const Zcu = @import("../Zcu.zig");
 
 pub const log = std.log.scoped(.z_lowering);
 
-// Memory layout pin: AIR extra stores u32 words, and the pass reinterprets those words as
-// Inst.Index/Inst.Ref slices at its cast sites. Both enums are u32-tagged (4 bytes, align 4)
-// by construction; pin that assumption at compile time in the leaf every reader imports so a
-// future tag-type change fails loudly here instead of silently corrupting extra traffic. The
-// array sizes pin the two-element payload shapes as well; equal element size alone would not.
-comptime {
-    debugAssert(@sizeOf(Air.Inst.Index) == 4);
-    debugAssert(@sizeOf(Air.Inst.Ref) == 4);
-    debugAssert(@alignOf(Air.Inst.Index) == @alignOf(u32));
-    debugAssert(@alignOf(Air.Inst.Ref) == @alignOf(u32));
-    debugAssert(@sizeOf([2]Air.Inst.Index) == @sizeOf([2]u32));
-    debugAssert(@sizeOf([2]Air.Inst.Ref) == @sizeOf([2]u32));
-}
-
 /// Abort the current compilation with a loud internal compiler error. This is the only
 /// always-on, `noreturn` exit for states that must never occur: continuing would risk a silent
 /// miscompile, and `unreachable` is undefined behavior in a Release-built compiler. It is also
@@ -48,9 +34,8 @@ pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 ///
 /// Naming: `abortCompilation`, `alwaysAssert` and `requirePresent` are the exported assertion
 /// primitives, and higher-level helpers may keep the `assert*` prefix (`assertBodyShape`,
-/// `assertMatches`). `debugAssert` is the file-local alias described below, not part of that export
-/// surface until a pass module has a real caller. `assert*` says "this must hold or the compiler is
-/// broken"; `check*` says "decide, and the caller answers with a failure on a no".
+/// `assertMatches`). `assert*` says "this must hold or the compiler is broken"; `check*` says
+/// "decide, and the caller answers with a failure on a no".
 pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
     if (!ok) abortCompilation(why, args);
 }
@@ -69,14 +54,6 @@ pub fn requirePresent(optional: anytype, comptime why: []const u8, args: anytype
     };
     return optional orelse abortCompilation(why, args);
 }
-
-/// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
-/// path and a release build still has an always-on guard for the same invariant; compile-time
-/// blocks may also use it because no runtime code is produced. It deliberately does not route
-/// through `abortCompilation`: routing it there would make it always-on. It stays file-local while
-/// no pass module calls it: `pub-visibility` rejects an export without an external caller, so the
-/// alias becomes a public primitive together with the first real call site.
-const debugAssert = std.debug.assert;
 
 /// Why the pass gave up on a body. The top-level split is **who can fix it**: a shape failure names
 /// something the program can change, while an internal failure says the compiler could not account
