@@ -140,7 +140,7 @@ slot_pos += 1
 站点共享的 entry-zone tuple 存储（`SlotLayout.placeZcallStackParams`：max `abiSize` 与 max
 `abiAlignment` 分别取最大）与一个 `?*const anyopaque` 指针槽铺在 entry zone，setup 路径存
 tuple 指针、resume 续体路径存 null，两条边在 merge label 汇合后 load 一次指针槽并只发一条
-call（`CallSite.appendStackParamStores` 写 tuple 字段）。没有非空 tuple 的站点直接传 typed null。
+call（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）。没有非空 tuple 的站点直接传 typed null。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
 进入，label 之前 `setup_child_ptr` 的定义不支配它。但**参数不再 reload**：
@@ -267,7 +267,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | `.arg` 的产生 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner`（`typeHasOnePossibleValue`） |
 | 原型 / 调试类型 | `iterateParamTypes`；`lowerDebugType` 的 `.@"fn"`（跳过 comptime） |
 | callee 侧 `undef` | `airArg` |
-| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendStackParamStores`、`placeZcallStackParams` |
+| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`placeZcallStackParams` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |

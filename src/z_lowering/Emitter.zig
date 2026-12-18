@@ -487,6 +487,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         const param_slot_count = try CallSite.appendUserParamStores(
             &self.writer,
             self.pt,
+            .frame,
             setup_child_typed.toRef(),
             site.user_args.items,
             self.emitted_body,
@@ -497,11 +498,11 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             const tuple_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, tuple_ty)).toIntern());
             const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_slots.storage_alloc.toRef());
             try self.emitted_body.append(self.gpa, setup_tuple_ptr);
-            const stack_field_count = try CallSite.appendStackParamStores(
+            const stack_field_count = try CallSite.appendUserParamStores(
                 &self.writer,
                 self.pt,
+                .stack,
                 setup_tuple_ptr.toRef(),
-                tuple_ty,
                 site.user_args.items,
                 self.emitted_body,
                 .call_param,

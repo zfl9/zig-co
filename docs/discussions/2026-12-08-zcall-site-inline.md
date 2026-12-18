@@ -25,7 +25,7 @@
 
 lowered zfn 的机器签名固定为 `(task, frame, result, params)`，用户实参按 `ZFnParamFact.PassingMode`
 分两档传递（`z-spec.md` §3.1「参数的传递档位」与 §4.1）：`frame` 参数的每个占槽实参由 caller
-store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来（`CallSite.appendUserParamStores`）；
+store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来（`CallSite.appendUserParamStores` 的 `.frame` 区段）；
 `stack` 参数打包进 per-drive `StackParams` tuple，经第四参 `params` 传入。两档在 `zcall` 层都发生
 一次单向拷贝，`frame` 那份是**跨 drive 恢复的持久状态**，首入后永不重写，lower 侧消不掉。本节
 下面的读数是堆叠参数落地前的 measurement waterline，保留原数；`stack` 档的收益另见

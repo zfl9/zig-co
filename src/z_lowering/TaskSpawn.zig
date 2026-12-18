@@ -859,6 +859,7 @@ fn emitSpawnFrame(
     const param_slot_count = try CallSite.appendUserParamStores(
         writer,
         pt,
+        .frame,
         frame_typed_ptr_inst.toRef(),
         site.user_args.items,
         out,
@@ -889,11 +890,11 @@ fn emitSpawnParams(
     const alloc_inst = try writer.appendAlloc(tuple_ptr_ty);
     try out.append(gpa, alloc_inst);
     if (expansion_out) |record| try record.stack_allocs.append(gpa, alloc_inst);
-    const field_count = try CallSite.appendStackParamStores(
+    const field_count = try CallSite.appendUserParamStores(
         writer,
         pt,
+        .stack,
         alloc_inst.toRef(),
-        tuple_ty,
         site.user_args.items,
         out,
         null,

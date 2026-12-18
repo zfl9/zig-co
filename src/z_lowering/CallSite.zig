@@ -189,16 +189,29 @@ pub fn decode(
     return site;
 }
 
-/// Write a frame's parameter section: spawn writes the root frame and the emitter writes a child
-/// frame. One store per declared runtime parameter that needs a
-/// slot, in declaration order, and return how many slots were written. Spawn's root frame and the
-/// emitter's child frame come through here, because the
-/// count has to be the `.arg` sequence the callee's prologue reads back;
-/// `assertPrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
-/// parameter can be missing.
+/// Which parameter section `appendUserParamStores` writes. The values mirror the
+/// `ZFnParamFact.PassingMode` members that select a store destination; `none` has no section
+/// because a single-valued parameter is never stored.
+const ParamSection = enum {
+    /// Frame parameter slots, numbered through `FrameLayout.paramSlotFieldAt`.
+    frame,
+    /// `StackParams` tuple fields, numbered from zero in declaration order.
+    stack,
+};
+
+/// Write one parameter section's stores in declaration order and return how many slots or fields
+/// were written. `.frame` writes the frame parameter slots of every `passing_mode == frame`
+/// argument (spawn's root frame and the emitter's child frame); `.stack` writes the `StackParams`
+/// tuple fields of every `passing_mode == stack` argument. The caller passes the destination base
+/// pointer the section names, and the returned count is what its coverage check
+/// (`assertPrologueSlotsWritten` or `assertStackParamFieldsWritten`) compares against the
+/// destination layout.
 ///
-/// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
-/// slot and must not shift the ones behind it.
+/// `written` walks slots or fields while the loop walks declared arguments: a parameter outside
+/// the selected section has no slot in it and must not shift the ones behind it. The frame section
+/// maps its cursor through `FrameLayout.paramSlotFieldAt`; the stack section uses the cursor as the
+/// tuple field index directly.
+///
 /// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent.
 /// `logAllocStore` checks the stored value (`arg.ref`), not the destination pointer. Sema unpacks
 /// `@spawn` arguments from their tuple in `Sema.tupleFieldValByIndex`, so that value is a
@@ -208,68 +221,36 @@ pub fn decode(
 pub fn appendUserParamStores(
     writer: *AirWriter,
     pt: Zcu.PerThread,
-    frame_ptr_ref: Air.Inst.Ref,
+    section: ParamSection,
+    base_ptr_ref: Air.Inst.Ref,
     user_args: []const CallArg,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     log_context: ?StoreContext,
 ) Zcu.SemaError!usize {
     const gpa = pt.zcu.gpa;
-    var slot_pos: usize = 0;
+    var written: usize = 0;
     for (user_args) |arg| {
-        switch (arg.passing_mode) {
-            .none, .stack => continue,
-            .frame => {},
-        }
-        const param_ptr = try writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
-            frame_ptr_ref,
-            FrameLayout.paramSlotFieldAt(slot_pos),
-        );
-        const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
-        if (log_context) |context| AirWriter.logAllocStore(writer.sema, arg.ref, context);
-        try out.appendSlice(gpa, &.{ param_ptr, param_store });
-        slot_pos += 1;
-    }
-    return slot_pos;
-}
-
-/// Write the `stack` arguments into the callee's `StackParams` tuple through `tuple_ptr_ref` (a
-/// pointer to that tuple in caller-side per-drive storage), in declaration order, and return how
-/// many fields were written. `tuple_ty` is the callee's published tuple type; its field count must
-/// match the `stack` arguments. The companion coverage check reads the same stores back.
-pub fn appendStackParamStores(
-    writer: *AirWriter,
-    pt: Zcu.PerThread,
-    tuple_ptr_ref: Air.Inst.Ref,
-    tuple_ty: Type,
-    user_args: []const CallArg,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    log_context: ?StoreContext,
-) Zcu.SemaError!usize {
-    const gpa = pt.zcu.gpa;
-    var field_pos: usize = 0;
-    for (user_args) |arg| {
-        switch (arg.passing_mode) {
-            .stack => {},
-            .none, .frame => continue,
-        }
+        const included = switch (arg.passing_mode) {
+            .none => false,
+            .frame => section == .frame,
+            .stack => section == .stack,
+        };
+        if (!included) continue;
+        const field_idx: usize = switch (section) {
+            .frame => FrameLayout.paramSlotFieldAt(written),
+            .stack => written,
+        };
         const field_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
-            tuple_ptr_ref,
-            field_pos,
+            base_ptr_ref,
+            field_idx,
         );
         const field_store = try writer.appendStore(field_ptr.toRef(), arg.ref);
         if (log_context) |context| AirWriter.logAllocStore(writer.sema, arg.ref, context);
         try out.appendSlice(gpa, &.{ field_ptr, field_store });
-        field_pos += 1;
+        written += 1;
     }
-    const tuple_fields = tuple_ty.structFieldCount(pt.zcu);
-    if (field_pos != tuple_fields) {
-        abortCompilation("StackParams tuple has {d} fields but {d} stack arguments were written", .{
-            tuple_fields, field_pos,
-        });
-    }
-    return field_pos;
+    return written;
 }
 
 /// A call site copies its operands into the child frame from the plan, and the emitter reads that

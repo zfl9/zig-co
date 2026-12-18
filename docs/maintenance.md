@@ -397,7 +397,7 @@ anchor。
   debug 的首驱值记录随后也在每个组的同一锚点各登记一条（`param_stack_loads` 记录 anchor/load 对），
   保证所有首驱读取路径都有位置记录。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
   字段指针和 load 不得落在 `Entry`（序言）里，resume 路径 `params` 为 null，不执行字段偏移。
-  `CallSite.appendStackParamStores`／`TaskSpawn.emitSpawnParams` 在 caller 侧打包 tuple；
+  `CallSite.appendUserParamStores`（`.stack`）／`TaskSpawn.emitSpawnParams` 在 caller 侧写 tuple 字段；
   `SlotLayout` 在 entry zone 为 zcall 建共享存储（site 最大 `abiSize` 与最大 `abiAlignment`
   各自取最大）与共享 `params` 指针槽，`Emitter.emitChildCall` 在 setup/resume 汇合后只发一条 call；
   `@spawn` 每个站点自持普通栈 `.alloc`，登记在 `SlotLayout.spawn_stack_allocs`（源 alloc 的

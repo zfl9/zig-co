@@ -189,13 +189,12 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 
 ### 5.1 caller 写帧与写 tuple 的分工
 
-`CallSite.appendUserParamStores` 从“每个多值参数都写帧槽”改为只写 `passing_mode == frame` 的参数：
-按声明序检查每个 `CallArg`，`none` 跳过，`stack` 跳过并留给 tuple 打包，`frame` 写进
-`FrameLayout.paramSlotFieldAt(frame_slot)`，`frame_slot` 游标只在 `frame` 成员上递增。
-
-新增 `appendStackParamStores`：按声明序把 `passing_mode == stack` 的实参 store 进
-`StackParams` tuple 的 `stack_field` 字段（字段指针类型为字段声明类型的自然指针），
-`stack_field` 游标只在 `stack` 成员上递增；返回写入的字段数。两处 caller 都调用它并断言：
+`CallSite.appendUserParamStores` 用 `ParamSection` 指定写哪个区段：`.frame` 只写
+`passing_mode == frame` 的参数，按声明序 store 进 `FrameLayout.paramSlotFieldAt(frame_slot)`，
+`frame_slot` 游标只在 `frame` 成员上递增；`.stack` 只写 `passing_mode == stack` 的参数，
+按声明序 store 进 `StackParams` tuple 的 `stack_field` 字段（字段指针类型为字段声明类型的
+自然指针），`stack_field` 游标只在 `stack` 成员上递增。`none` 与另一区段的参数都跳过且不
+推进游标，返回写入的槽或字段数。两处 caller 都按区段调用并断言：
 
 - `FrameLayout.assertPrologueSlotsWritten` 的参数槽计数只覆盖 `frame` 参数；
 - 新增的 stack tuple 覆盖断言逐字段核对 `StackParams` 的每个字段都有一次匹配类型的 store
@@ -223,7 +222,7 @@ setup path:
   frame param stores（只写 frame 参数）
   [非空 stack tuple:]
     bitcast 共享存储地址到本站点 *StackParams
-    写 stack 字段（appendStackParamStores）
+    写 stack 字段（appendUserParamStores 的 .stack 区段）
     bitcast tuple 指针到 *const anyopaque，wrap optional
     store 到 params 指针槽
     z_br merge_label
@@ -270,7 +269,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 `SpawnSite.decode` 在读取 callee 发布帧类型的同时读取 `ZFnParamFact`（复制 `passing_modes` 切片、
 取得 `stack_params_ty`），并随站点释放。展开时：
 
-- `emitSpawnFrame` 只写 `frame` 参数的槽（`appendUserParamStores` 按 `passing_mode` 过滤），`param_slot_count`
+- `emitSpawnFrame` 只写 `frame` 参数的槽（`appendUserParamStores` 的 `.frame` 区段），`param_slot_count`
   只数 frame 槽；
 - callee 有 stack 参数时，为**这个 spawn 站点**新建一个普通栈 `.alloc`（`*StackParams` 类型，
   自然对齐来自 tuple 类型），在 task prologue 指令段内写 stack 字段；用 tuple 指针 bitcast 到
@@ -423,8 +422,8 @@ merge_label:                         // 非空时；空 tuple 不需要
    - 仍然所有用户参数从 `frame.params` 读，只改变签名与调用实参数；确认四参入口、resume/cancel
      的 null 路径和现有全部行为不变。此步把 ABI 改动与 `params` 真实使用分开，出问题容易定位。
 3. **启用 `stack` 传参路径**：
-   - 帧版式只给 `frame` 参数 `appendParamSlot`；`appendUserParamStores` 只写 frame、
-     `appendStackParamStores` 写 tuple、两条覆盖断言。
+   - 帧版式只给 `frame` 参数 `appendParamSlot`；`appendUserParamStores` 按 `.frame`／`.stack`
+     区段分别写帧槽与 tuple 字段、两条覆盖断言。
    - `SlotLayout` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并建共享
      `StackParams` 存储与 `params` 指针槽；`Emitter.emitChildCall` 落地 setup／resume null／merge
      单 `.call`（空 tuple 走 null 捷径）；`TaskSpawn` 每站点建栈 tuple `.alloc`，`Expansion` 把
@@ -457,7 +456,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/TaskAbi.zig` | `TaskAbi.Head.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
 | `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
 | `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储与 params 指针槽（size/align 独立 max）；`spawn_stack_allocs` 集合 |
-| `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 只写 frame；`appendStackParamStores`；缺表即 decode 拒绝 |
+| `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 以 `ParamSection` 写 frame 槽或 stack tuple 字段；缺表即 decode 拒绝 |
 | `src/z_lowering/TaskSpawn.zig` | 解码 callee `passing_modes`；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
 | `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume/merge 单 call/空 tuple 捷径；params 指针槽 load/store；铺下 `spawn_stack_allocs`；debug 记录保留臂 |

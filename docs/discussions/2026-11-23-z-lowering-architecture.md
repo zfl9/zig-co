@@ -468,10 +468,10 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `CallSite.zig`（222 行，5 pub）
 - **职责**：一个 `.z_call` 的解码结果（`CallArg` 配对、`frame_ty`、`callee_result_ty`）、
-  `appendUserParamStores`（子帧形参区的唯一写者）、`relinkArg`（把重指后的操作数同步进站点拷贝）。
+  `appendUserParamStores`（子帧形参区与 `StackParams` tuple 的唯一写者）、`relinkArg`（把重指后的操作数同步进站点拷贝）。
 - **不做**：结果投递策略（`PlanTables`/`SlotLayout`）、帧的分配（`SlotLayout.ChildSlot`）。
 - **第一处**：`CallArg` 的 doc——"用 callee 声明的类型而不是实参自己的类型"这条，是站点与 callee
-  问同一个问题的全部理由；然后 `appendUserParamStores` 的 doc（`slot_pos` 与声明位置的区别）。
+  问同一个问题的全部理由；然后 `appendUserParamStores` 的 doc（`written` 游标与声明位置的区别）。
 - **易误判**：`relinkArg` 只重指**单个**站点。别把它改成扫全部站点：另一个站点的读可能在
   terminator 之后或另一条臂上，写进去就是给它一个不支配它的操作数。
 
