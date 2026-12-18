@@ -994,7 +994,7 @@ x.right = try gpa.alloc(...);
 1. **构造器与归属明确的 helper 收进返回类型的命名空间。** 返回具名类型 `T` 的构造函数与
    分类 helper（例如产生 `Failure` 的函数）声明在 `T` 内；调用点在期望类型为 `T` 的位置写
    `.name(args...)`。不再把它写成文件级自由函数，再由调用点重复类型名或重复已经由命名空间
-   表达的限定词（例如 `Failure` 词根）。例如 `sink.refuse(...)` 的形参类型是 `Failure`，因此：
+   表达的限定词（例如 `Failure` 词根）。例如 `sink.fail(...)` 的形参类型是 `Failure`，因此：
 
    ```zig
    pub const Failure = union(enum) {
@@ -1002,10 +1002,10 @@ x.right = try gpa.alloc(...);
        pub fn decodeAir(comptime origin: []const u8) Failure { ... }
    };
 
-   return sink.refuse(.decodeAir("body-walk-br-join"));
+   return sink.fail(.decodeAir("body-walk-br-join"));
    ```
 
-   不写成 `return sink.refuse(Failure.decodeAir("body-walk-br-join"));`：期望类型已经给出
+   不写成 `return sink.fail(Failure.decodeAir("body-walk-br-join"));`：期望类型已经给出
    `Failure` 命名空间，调用点不必重复 `Failure.`，声明名也不再带 `Failure` 词根。
 
 2. **命名空间承担类型名，声明名只表达动作或分类。** `T.name` 的 `name` 不重复 `T` 的名字或
@@ -1074,6 +1074,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
 | 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `ret_slot` / `register_value`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
 | 函数的输入参数集合 | `input: XxxInput`（类型名、参数名与局部量均用单数；字段名直接说明各输入） | `inputs`／`XxxInputs`；多个同类型位置参数并列 |
+| 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
 | `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Frame { ty, slot_ptr }`；布局槽仍为 `SlotLayout.ret_slot` / `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
@@ -1160,7 +1161,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | `alwaysAssert` | 断言原语：always-on 布尔不变量 | 失败走 `abortCompilation` |
 | `require*` | 值位置必有值的解包（目前只有 `requirePresent`：查表想必命中的 optional） | 缺失走 `abortCompilation`；它是 `.?` 的唯一替代，`.?` 本 pass 禁用 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
-| `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时 `return sink.refuse(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
+| `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时 `return sink.fail(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
@@ -1168,17 +1169,17 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | `place<值>` | 决定并记录一个值的放置（`placeCallResults` 等） | 不写诊断；放置决定进表 |
 | `serve<reader>Reads` | 把每个 reader 接到它该读的值上：铺 load，或（zero-width）指向类型唯一值 | 不写诊断；`insertSlotLoads` 是其中的共享插入，不产生 load 的回退也用此动词 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`AirChecks.logViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
-| `.decodeAir` / `.decodeAirFmt` / `.decodeCallee` / `.operandWalk` / `.decodeDrive` / `.emittedBody` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个是 `Failure` 命名空间内的 `pub` 声明，调用点在期望类型为 `Failure` 处按 decl literal 写成 `sink.refuse(.decodeAir(...))`（§7.6），直接返回 `Failure`；`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag。第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`.decodeCallee` 写 `.decode.callee`，`.operandWalk` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
+| `.decodeAir` / `.decodeAirFmt` / `.decodeCallee` / `.operandWalk` / `.decodeDrive` / `.emittedBody` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个是 `Failure` 命名空间内的 `pub` 声明，调用点在期望类型为 `Failure` 处按 decl literal 写成 `sink.fail(.decodeAir(...))`（§7.6），直接返回 `Failure`；`spawnRefusal` 把它交给 `sink.fail` 并返回 tag。第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`.decodeCallee` 写 `.decode.callee`，`.operandWalk` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
 `log*` 只写调试 transcript（如 `air-check`），删掉它不改变任何消费者。
 `note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
-- **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.refuse(failure)`；编译器自检走 `check*` + 回滚，
-  拒绝同样经 `refuse`；内部不变量或门后不可能走 `abortCompilation`。
+- **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.fail(failure)`；编译器自检走 `check*` + 回滚，
+  拒绝同样经 `fail`；内部不变量或门后不可能走 `abortCompilation`。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是普通判定，语义不同，可以并存。
-- 拒绝不是值：`Failure` 只作为 `refuse` 的实参和一个 `?Failure` 槽（`FailureSink.first`）；真正的 absence
+- 拒绝不是值：`Failure` 只作为 `fail` 的实参和一个 `?Failure` 槽（`FailureSink.first`）；真正的 absence
   用 `?T`，不要让 null 兼表拒绝，也不要为 spawn 另开一套结果联合（旧的 `FailureOr(T)` 已退役：
   值返回会让 `errdefer` 失效）。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、

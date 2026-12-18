@@ -144,7 +144,7 @@ pub fn analyze(
         if (!needs_slot) continue;
         // `noreturn` never yields a value to hand a reader: there is no one-valued shape to redirect
         // to, so it stays in the `spill-type` family instead of the zero-width one below.
-        if (def_ty.toIntern() == .noreturn_type) return sink.refuse(.decodeAir("spill-type"));
+        if (def_ty.toIntern() == .noreturn_type) return sink.fail(.decodeAir("spill-type"));
         // One-valued types have no bits to park: `Sema.resolveValue` answers the type's one possible
         // value for any ref whose type has one, so every runtime consumer of a zero-width operand is
         // folded away before the pass sees it and the definition reaches this walk without users.
@@ -153,14 +153,14 @@ pub fn analyze(
         // which is a failed read of the body Sema handed over. This is a recorded refusal, not a
         // panic, so the body boundary can roll back and report the construct.
         if (!has_bits) {
-            return sink.refuse(.decodeAirFmt(
+            return sink.fail(.decodeAirFmt(
                 "spill-zero-width",
                 "inst={d} tag={s}",
                 .{ @intFromEnum(def), @tagName(AirView.tagOf(sema, def)) },
             ));
         }
         if (!isFrameSlotType(def_ty.zigTypeTag(zcu))) {
-            return sink.refuse(.decodeAir("spill-type"));
+            return sink.fail(.decodeAir("spill-type"));
         }
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);

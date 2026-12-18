@@ -505,7 +505,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 4. **生命周期**：`Window` 是 `BodyRef` 式 handle，绑过 growth 安全；`get()` 的结果不得绑名，
    不允许把 `[]Ref` 跨 append 持有；`check-borrow-lifetimes.py` 的 `Air.Inst.Ref` 类型与
    `Window.get` anchor 覆盖这条规则。
-5. **失败通道**：schema 未知/窗口越界/审计命中走 `refuse`；`OutOfMemory` 与 `AnalysisFail` 原样传播；
+5. **失败通道**：schema 未知/窗口越界/审计命中走 `fail`；`OutOfMemory` 与 `AnalysisFail` 原样传播；
    `failure-origins` 与 `log-schema` 同守这条分类。
 6. **语料**：`run-tests`／`run-reject`／`run-unit`／`run-shape` 覆盖行为；负例由单测或
    `tests-bug` 钉住；`release-lowering` 覆盖 `Air.Inst.Data` 读写面的 Release 形状。

@@ -84,7 +84,7 @@ const AirSnapshot = struct {
 
 /// Rollback hygiene: drop this function's published frame type and parameter facts, so a later
 /// call site that asks for a failed callee finds no layout or stale facts instead of an abandoned
-/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers refuse on it, so the
+/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers fail on it, so the
 /// removal is a second line of defence rather than the answer a reader relies on.
 fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
@@ -112,7 +112,7 @@ fn splitBodyParamInsts(
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
     }
     if (arg_count < ZFnAbi.z_hidden_param_count) {
-        return sink.refuse(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
+        return sink.fail(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
     // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
@@ -211,7 +211,7 @@ pub fn lowerZFnBody(
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
         dropPublication(pt, func_index);
-        return sink.refuse(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
+        return sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
 }
 
@@ -275,16 +275,16 @@ fn lowerZFnBodyInner(
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-        return sink.refuse(.decodeAir("plan-drive-status-missing"));
+        return sink.fail(.decodeAir("plan-drive-status-missing"));
     const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
-        return sink.refuse(.decodeAir("no-ret-ty")));
+        return sink.fail(.decodeAir("no-ret-ty")));
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and fail loudly while it is still open.
     if (try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
-        return sink.refuse(.decodeAir("plan-ies-unresolved"));
+        return sink.fail(.decodeAir("plan-ies-unresolved"));
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
@@ -298,7 +298,7 @@ fn lowerZFnBodyInner(
     try main_owned.appendSlice(gpa, AirView.mainBodyRef(sema).get());
     const main = main_owned.items;
     if (main.len == 0) {
-        return sink.refuse(.decodeAir("empty-main"));
+        return sink.fail(.decodeAir("empty-main"));
     }
     var param_insts = try splitBodyParamInsts(sema, main, gpa, sink);
     defer param_insts.deinit(gpa);
@@ -373,7 +373,7 @@ fn lowerZFnBodyInner(
     emission.init(.{
         .pt = pt,
         .sema = sema,
-        .failures = sink,
+        .failure_sink = sink,
         .func_index = func_index,
         .session = &session,
         .tables = &tables,
@@ -399,7 +399,7 @@ fn lowerZFnBodyInner(
 const BodyEmissionInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
-    failures: *FailureChannel.FailureSink,
+    failure_sink: *FailureChannel.FailureSink,
     func_index: InternPool.Index,
     session: *PlanSession,
     tables: *PlanTables,
@@ -419,7 +419,7 @@ const BodyEmission = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     gpa: std.mem.Allocator,
-    failures: *FailureChannel.FailureSink,
+    failure_sink: *FailureChannel.FailureSink,
     func_index: InternPool.Index,
 
     // Plan outputs, borrowed from the driver. The driver's `defer`s outlive this object's.
@@ -453,7 +453,7 @@ const BodyEmission = struct {
             .pt = input.pt,
             .sema = input.sema,
             .gpa = input.pt.zcu.gpa,
-            .failures = input.failures,
+            .failure_sink = input.failure_sink,
             .func_index = input.func_index,
             .session = input.session,
             .tables = input.tables,
@@ -559,7 +559,7 @@ const BodyEmission = struct {
         defer signature.deinit(self.gpa);
         var expansion: TaskSpawn.Expansion = .{};
         defer expansion.deinit(self.gpa);
-        try TaskSpawn.expand(self.pt, self.sema, self.failures, &expansion);
+        try TaskSpawn.expand(self.pt, self.sema, self.failure_sink, &expansion);
         for (expansion.stack_allocs.items) |alloc_inst| {
             try self.slot_layout.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
         }
@@ -629,7 +629,7 @@ const BodyEmission = struct {
             .result_ptr = result_ptr,
             .loads_before = &self.loads_before,
             .store_by_def = &self.store_by_def,
-            .failures = self.failures,
+            .failure_sink = self.failure_sink,
         };
         try body_prologue.rewriteStorage();
         try body_prologue.emitSpills();
@@ -698,7 +698,7 @@ const BodyEmission = struct {
             .pt = self.pt,
             .sema = self.sema,
             .gpa = gpa,
-            .failures = self.failures,
+            .failure_sink = self.failure_sink,
             .writer = self.writer,
             .body_tree = &self.session.body_tree,
             .plan = &self.session.plan,
@@ -742,7 +742,7 @@ const BodyEmission = struct {
             .yield_label = self.session.plan.label_count + 1,
             .missed_refs = self.session.plan.missed_refs,
             .gpa = gpa,
-            .failures = self.failures,
+            .failure_sink = self.failure_sink,
         });
         EmittedBody.assertZFnFlatControl(sema, self.emitted_body.items);
         // The placement was decided before the spawn prologue and the emitter's appends existed; this

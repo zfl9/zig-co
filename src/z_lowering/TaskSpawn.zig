@@ -125,8 +125,8 @@ inline fn spawnRefusal(
     limit: ?Failure.Shape.SpawnLimit,
 ) FailureChannel.Error {
     log.debug("spawn-refusal: {s}", .{origin});
-    if (limit) |info| return sink.refuse(.{ .shape = .{ .spawn = info } });
-    return sink.refuse(.{ .internal = .{ .decode = .{ .spawn = origin } } });
+    if (limit) |info| return sink.fail(.{ .shape = .{ .spawn = info } });
+    return sink.fail(.{ .internal = .{ .decode = .{ .spawn = origin } } });
 }
 
 /// One spawn site, decoded from the z instruction and the two instructions Sema emitted around
@@ -155,7 +155,7 @@ const SpawnSite = struct {
     state_union_ty: Type,
     state_tag_ty: Type,
     /// The compilation's DriveStatus enum, read during decode so the yielded comparison cannot
-    /// refuse after the prologue has already been appended.
+    /// fail after the prologue has already been appended.
     drive_status_ty: Type,
     /// The allocator try-unwrap join's success value (`[]u8`). This is `Air.ZSpawn.allocation`
     /// decoded, and the `alloc_*` prefix is the task head's own word for the shape (`alloc_align` is
@@ -305,7 +305,7 @@ const SpawnSite = struct {
         // frame-align-only form).
         const frame_start: u64 = std.mem.alignForward(u64, head_size, alloc_align);
         // The head stores the allocation size in 32 bits, so a task that does not fit has no
-        // representation there: refuse loudly instead of truncating.
+        // representation there: fail loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
         if (allocation_size > std.math.maxInt(u32)) {
             return spawnRefusal(sink, "frame-too-large", .{ .frame_too_large = .{
@@ -988,7 +988,7 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
 /// is opaque to it, so the head's coverage rested on an argument in prose (`entry`, `alloc_align`,
 /// `alloc_size`, `state`, `canceling`). The fields are a property of the head layout the expansion
 /// itself published, never of the shape of the user code, so a miss means the emitter disagrees with
-/// its own layout -- panic rather than refuse, because a refusal would hide the broken prologue
+/// its own layout -- panic rather than fail, because a refusal would hide the broken prologue
 /// behind the fallback lowering.
 ///
 /// A union tag write counts like a store: the head's state field is written as a tag

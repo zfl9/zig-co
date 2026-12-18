@@ -65,20 +65,20 @@ pub fn decode(
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     if (AirView.tagOf(sema, z_inst) != .z_call) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     // The `z_call` header holds no operand reference (an inner `.call` index, a count and the
     // cleanup range), so the decoded payload is read only for the index.
     const inner_call_inst = InstView.payloadAs(sema, z_inst, .ty_pl_z_call).inner_call;
     const callee_result_ty: Type = InstView.dataAs(sema, z_inst, .ty_pl).ty.toType();
     if (AirView.tagOf(sema, inner_call_inst) != .call) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     // The window decode proves the argument table fits, so only its count needs a rule here.
     const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
     const extra_idx: usize = call.args.len;
     if (extra_idx < ZFnAbi.z_hidden_param_count) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     // The argument table is read after the callee is brought up to date below, not here: that call
     // re-enters Sema (`ensureFuncBodyUpToDate`), and a slice of `air_extra` held across it would be
@@ -91,28 +91,28 @@ pub fn decode(
     // before the callee is analyzed (`TypeFacts.singleValueRef` states the same premise), so the
     // message names the broken invariant instead of inventing a refusal.
     const callee_value = (sema_mut.resolveValue(callee_ref) catch |err| switch (err) {
-        error.AnalysisFail => return sink.refuse(.decodeAir("decode")),
+        error.AnalysisFail => return sink.fail(.decodeAir("decode")),
         error.OutOfMemory => return error.OutOfMemory,
         error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
             "resolveValue reached a comptime frame while decoding a zcall site",
             .{},
         ),
-    }) orelse return sink.refuse(.decodeAir("decode"));
+    }) orelse return sink.fail(.decodeAir("decode"));
     const interned_index = callee_value.toIntern();
     const callee_key = ip.indexToKey(interned_index);
     if (callee_key != .func) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     const callee_ty = Type.fromInterned(callee_key.func.ty);
-    const callee_info = zcu.typeToFunc(callee_ty) orelse return sink.refuse(.decodeAir("decode"));
+    const callee_info = zcu.typeToFunc(callee_ty) orelse return sink.fail(.decodeAir("decode"));
     if (callee_info.comptime_bits != 0) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     if (callee_info.param_types.len < ZFnAbi.z_hidden_param_count) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     if (user_arg_len != callee_info.param_types.len - ZFnAbi.z_hidden_param_count) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     var site: CallSite = .{
         .callee_ref = callee_ref,
@@ -137,7 +137,7 @@ pub fn decode(
     // recorded as a transitive failure and kept out of codegen. So this refusal can only reach the
     // diagnostic when nothing else failed, which is the case no source change can reach.
     pt.ensureFuncBodyUpToDate(interned_index) catch |err| switch (err) {
-        error.AnalysisFail => return sink.refuse(.decodeCallee("callee-analysis")),
+        error.AnalysisFail => return sink.fail(.decodeCallee("callee-analysis")),
         error.OutOfMemory => return error.OutOfMemory,
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
@@ -147,7 +147,7 @@ pub fn decode(
     // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
     // slot).
     if (try TypeFacts.resolveInferredErrorSetUnion(pt, callee_result_ty) == null) {
-        return sink.refuse(.decodeCallee("callee-ies-unresolved"));
+        return sink.fail(.decodeCallee("callee-ies-unresolved"));
     }
     {
         zcu.comp.mutex.lock();
@@ -159,15 +159,15 @@ pub fn decode(
             // compilation failing before this refusal can reach a user, and the instance key is the
             // only one a frame is published under, so no second lookup could answer for another
             // body.
-            return sink.refuse(.decodeAir("decode"));
+            return sink.fail(.decodeAir("decode"));
         };
         site.frame_ty = Type.fromInterned(frame_ty);
         const param_fact = zcu.zfn_param_facts.get(interned_index) orelse
-            return sink.refuse(.decodeAir("decode"));
+            return sink.fail(.decodeAir("decode"));
         site.param_fact = try param_fact.dupe(gpa);
     }
     if (site.param_fact.passing_modes.len != user_arg_len) {
-        return sink.refuse(.decodeAir("decode"));
+        return sink.fail(.decodeAir("decode"));
     }
     // The argument list is filled last because nothing before this point reads it; if a refusal or
     // an allocation error follows, the `errdefer` above releases it. The cursor re-derives the table

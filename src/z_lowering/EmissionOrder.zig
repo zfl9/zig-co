@@ -412,11 +412,11 @@ fn refuseRecord(
     failure: RecordFailure,
 ) FailureChannel.Error {
     if (failure.inst) |inst| {
-        return sink.refuse(.decodeAirFmt(origin, "body_id={d} reason={s} inst={d}", .{
+        return sink.fail(.decodeAirFmt(origin, "body_id={d} reason={s} inst={d}", .{
             failure.body_id, @tagName(failure.reason), @intFromEnum(inst),
         }));
     }
-    return sink.refuse(.decodeAirFmt(origin, "body_id={d} reason={s}", .{ failure.body_id, @tagName(failure.reason) }));
+    return sink.fail(.decodeAirFmt(origin, "body_id={d} reason={s}", .{ failure.body_id, @tagName(failure.reason) }));
 }
 
 /// Size every table this module owns, record every body the plan holds, and fill the reverse-edge
@@ -690,7 +690,7 @@ fn buildUsersIndex(
         if (!self.pos_of.contains(user)) continue;
         if (inst_idx < missed_refs.len) {
             if (missed_refs[inst_idx]) |miss| {
-                return sink.refuse(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                return sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                     @tagName(AirView.tagOf(sema, user)), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                 }));
             }
@@ -699,7 +699,7 @@ fn buildUsersIndex(
         const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
             log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return sink.refuse(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+            return sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
         }
         // A user reads a definition once whatever its operand list says: the placement passes lay
         // down one load per user, not per mention, so a repeated operand must not become a repeated

@@ -115,7 +115,7 @@ fn decodeDriveInput(
     // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
-        return sink.refuse(.decodeDrive("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
+        return sink.fail(.decodeDrive("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
             @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
         }));
     }
@@ -170,7 +170,7 @@ fn emitSequence(
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
         // the flow type first, so a miss would mean the front end changed that order.
-        return sink.refuse(.decodeDrive("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_input.task_ref)}));
+        return sink.fail(.decodeDrive("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_input.task_ref)}));
     const gpa = pt.zcu.gpa;
     var writer: AirWriter = .{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;

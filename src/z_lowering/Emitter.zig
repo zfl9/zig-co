@@ -39,7 +39,7 @@ const requirePresent = FailureChannel.requirePresent;
 /// the shared result location. A shape needing a second value slot, an
 /// unplanned container, or a call result as a branch/switch operand is refused; the caller rolls
 /// the body back untouched and fails the compilation with the refusal named. Every step records
-/// its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the caller
+/// its refusal in the boundary's `failure_sink` and returns `error.ZLoweringFail`, so the caller
 /// decides what to do with the body -- the walk itself owns no rollback.
 ///
 /// The production entry is `finish`: it walks the entry body and closes the flat body with the
@@ -55,7 +55,7 @@ sema: *Sema,
 gpa: std.mem.Allocator,
 /// The body boundary's ledger. The emitter runs inside the boundary's transaction, so its
 /// refusals land in the same slot the boundary reports.
-failures: *FailureChannel.FailureSink,
+failure_sink: *FailureChannel.FailureSink,
 writer: AirWriter,
 body_tree: *const BodyTree,
 plan: *const FlatPlan,
@@ -414,7 +414,7 @@ fn redirectSaveReaders(
         const outcome = try Operands.walk(&walker, reader, .{
             .replace = .{ .old = inst, .new = payload_load.toRef() },
         });
-        if (!outcome.ok) return self.failures.refuse(.operandWalk("operand-walk", AirView.tagOf(self.sema, reader)));
+        if (!outcome.ok) return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, reader)));
         alwaysAssert(outcome.found, "a resume save reader holds no reference to the yield: reader={d}", .{
             @intFromEnum(reader),
         });
@@ -439,16 +439,16 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 /// next member. The continuation comes from the plan instead, because only a wake-up enters it.
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChannel.Error!void {
     const site = self.tables.call_site_of.get(z_inst) orelse
-        return self.failures.refuse(.decodeAir("call-site"));
+        return self.failure_sink.fail(.decodeAir("call-site"));
     // `collectSites` already refused a call site without a task type; this is the emitter's
     // re-read of the same plan entry, so it reports the same failed read instead of panicking
     // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
     const task_ty = self.tables.task_ty orelse
-        return self.failures.refuse(.decodeAir("task-ty"));
+        return self.failure_sink.fail(.decodeAir("task-ty"));
     const continuation_label = self.plan.continuation_label_of.get(z_inst) orelse
-        return self.failures.refuse(.decodeAir("call-cont"));
+        return self.failure_sink.fail(.decodeAir("call-cont"));
     const child_slot_ty = self.child_slot_ty orelse
-        return self.failures.refuse(.decodeAir("call-child"));
+        return self.failure_sink.fail(.decodeAir("call-child"));
     const child_mut_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, child_slot_ty)).toIntern());
     const child_mut_site_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.frame_ty)).toIntern());
     const setup_begin = self.emitted_body.items.len;
@@ -470,7 +470,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     const has_stack_params = site.param_fact.hasStackParams();
     const zcall_stack: ?SlotLayout.ZcallStackParams = if (has_stack_params) blk: {
         break :blk self.layout.zcall_stack_params orelse
-            return self.failures.refuse(.decodeAir("call-stack-params-layout"));
+            return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;
     const merge_label: ?u32 = if (has_stack_params) blk: {
         const label = self.next_label;
@@ -562,7 +562,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
     const suspend_ordinal = self.plan.suspend_ordinal_of.get(z_inst) orelse
-        return self.failures.refuse(.decodeAir("call-suspend-ordinal"));
+        return self.failure_sink.fail(.decodeAir("call-suspend-ordinal"));
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
     // laid down after the body walk (`emitExitTail`), behind the exit pair, where it keeps
@@ -656,7 +656,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         // delivery location of its own first. Everything else arrives as a real
         // value, a read the operand rewrite placed included.
         if (self.tables.call_site_of.contains(operand_inst)) {
-            return self.failures.refuse(.decodeAir("body-walk-switch-operand"));
+            return self.failure_sink.fail(.decodeAir("body-walk-switch-operand"));
         }
     }
     // A zero-width operand has no dispatch to make: its case list folds to the one case the
@@ -667,7 +667,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
     var folded_case_body: ?u32 = null;
     switch (try InstView.switchFold(self.sema, inst)) {
         .none => {},
-        .refuse_valueless => return self.failures.refuse(.decodeAir("body-walk-switch-zero-width")),
+        .refuse_valueless => return self.failure_sink.fail(.decodeAir("body-walk-switch-zero-width")),
         .case_idx => |case_idx| {
             alwaysAssert(case_idx < switch_plan.cases.items.len, "a folded switch case is outside the plan: case_idx={d} cases={d}", .{
                 case_idx, switch_plan.cases.items.len,
@@ -753,7 +753,7 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
     var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {
         const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
-            return self.failures.refuse(.decodeAir("body-walk-switch-case"));
+            return self.failure_sink.fail(.decodeAir("body-walk-switch-case"));
         try plan.cases.append(self.gpa, .{
             .body_id = case_body,
             .hint = switch_payload.cases.hint(switch_case.index),
@@ -773,7 +773,7 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
         }
     }
     plan.else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-        return self.failures.refuse(.decodeAir("body-walk-switch-else"));
+        return self.failure_sink.fail(.decodeAir("body-walk-switch-else"));
     plan.else_hint = switch_payload.cases.elseHint();
     return plan;
 }
@@ -795,9 +795,9 @@ fn emitChild(
 ) FailureChannel.Error!void {
     const origin = comptime body_kind.bodyContainerToken();
     const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
-        return self.failures.refuse(.decodeAir("body-walk-" ++ origin ++ "-body"));
+        return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-body"));
     const join = self.plan.join_label_of.get(inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-" ++ origin ++ "-join"));
+        return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
     const falls_to = if (body_kind == .loop_body) self.bodyLabel(child_id) else join;
     try self.emitBody(child_id, falls_to);
     try self.markFraming();
@@ -826,7 +826,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
         try self.emitLabel(self.bodyLabel(body_id));
     }
     const members = self.bodyRef(body_id) orelse
-        return self.failures.refuse(.decodeAir("body-walk"));
+        return self.failure_sink.fail(.decodeAir("body-walk"));
     // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
     // loop never holds a borrowed slice across an append.
     var members_cursor = members.cursor();
@@ -936,7 +936,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
                 // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                 // refusal list, and the check names the ones it finds missing.
                 if (TagSets.isBodyContainer(inst_tag)) {
-                    return self.failures.refuse(.decodeAirFmt("body-walk-container", "tag={s}", .{@tagName(inst_tag)}));
+                    return self.failure_sink.fail(.decodeAirFmt("body-walk-container", "tag={s}", .{@tagName(inst_tag)}));
                 }
                 // Keep this selector distinct from the dispatch's `inst_tag`: the body-container
                 // lockstep check finds the dispatch by that exact condition text, and
@@ -961,7 +961,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
                     .z_resume,
                     .z_cancel,
                     => {
-                        return self.failures.refuse(.decodeAirFmt("body-walk-tag", "tag={s}", .{@tagName(inst_tag)}));
+                        return self.failure_sink.fail(.decodeAirFmt("body-walk-tag", "tag={s}", .{@tagName(inst_tag)}));
                     },
                     else => try self.layDefinition(inst),
                 }
@@ -986,15 +986,15 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
 /// ordinary backend emits at the start of its arm block.
 fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
-        return self.failures.refuse(.decodeAir("body-walk-then-body"));
+        return self.failure_sink.fail(.decodeAir("body-walk-then-body"));
     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
-        return self.failures.refuse(.decodeAir("body-walk-else-body"));
+        return self.failure_sink.fail(.decodeAir("body-walk-else-body"));
     const source = InstView.payloadAs(self.sema, inst, .pl_op_cond_br);
     const cond = source.operand;
     if (cond.toIndexAllowNone()) |cond_inst| {
         // A cross-suspend value would need a load this walk cannot place.
         if (self.tables.call_site_of.contains(cond_inst)) {
-            return self.failures.refuse(.decodeAir("body-walk-cond-call-site"));
+            return self.failure_sink.fail(.decodeAir("body-walk-cond-call-site"));
         }
     }
     // The prong hints travel as values: a view may not be held across the append below.
@@ -1029,11 +1029,11 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
 /// returns, so its delivery is the walk's usual `ret` rewrite.
 fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureChannel.Error!void {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-try-lowered"));
+        return self.failure_sink.fail(.decodeAir("body-walk-try-lowered"));
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
-        return self.failures.refuse(.decodeAir("body-walk-try-body"));
+        return self.failure_sink.fail(.decodeAir("body-walk-try-body"));
     const try_join = self.plan.join_label_of.get(inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-try-join"));
+        return self.failure_sink.fail(.decodeAir("body-walk-try-join"));
     const cont = self.next_label;
     self.next_label += 1;
     // The stand-ins are not body members, so the reads the analysis placed for them arrive with
@@ -1113,15 +1113,15 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
 fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const continuation_label = self.plan.continuation_label_of.get(inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-yield-cont"));
+        return self.failure_sink.fail(.decodeAir("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
     const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_frame.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
-        return self.failures.refuse(.decodeAir("body-walk-yield-value"));
+        return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
     const suspend_ordinal = self.plan.suspend_ordinal_of.get(inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-yield-suspend-ordinal"));
+        return self.failure_sink.fail(.decodeAir("body-walk-yield-suspend-ordinal"));
     const pc_value = try self.resumePcRef(suspend_ordinal);
     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
     // The constant needs no instruction of its own, exactly as the entry store does not: the
@@ -1137,7 +1137,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         // `collectStorage` refused a framed yield without a task type, so this re-read
         // reports the same failure instead of a second, differently named one.
         const task_ty = self.tables.task_ty orelse
-            return self.failures.refuse(.decodeAir("yield-task-ty"));
+            return self.failure_sink.fail(.decodeAir("yield-task-ty"));
         try self.emitYieldResumeSave(task_ty, inst, slot);
     }
 }
@@ -1146,7 +1146,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const loop_inst = InstView.dataAs(self.sema, inst, .repeat).loop_inst;
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-repeat"));
+        return self.failure_sink.fail(.decodeAir("body-walk-repeat"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id)));
 }
 
@@ -1166,7 +1166,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         }
     }
     const target = self.plan.join_label_of.get(target_block) orelse
-        return self.failures.refuse(.decodeAir("body-walk-br-join"));
+        return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
 }
 
@@ -1195,7 +1195,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         switch (self.tables.ret_location) {
             .frame => |frame| {
                 const result_ptr = self.result_ptr orelse
-                    return self.failures.refuse(.decodeAir("body-walk-ret-result"));
+                    return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
                 const slot_ptr = requirePresent(
                     frame.slot_ptr,
                     "a framed ret location has no slot pointer",
@@ -1229,7 +1229,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     };
     if (needs_store) {
         const result_ptr = self.result_ptr orelse
-            return self.failures.refuse(.decodeAir("body-walk-ret-result"));
+            return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
         const store = switch (source_tag) {
             .ret => try self.writer.appendStore(result_ptr.ref, operand),
             .ret_safe => try self.writer.appendStoreSafe(result_ptr.ref, operand),
@@ -1250,13 +1250,13 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const br = InstView.dataAs(self.sema, inst, .br);
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
-        return self.failures.refuse(.decodeAir("body-walk-dispatch-head"));
+        return self.failure_sink.fail(.decodeAir("body-walk-dispatch-head"));
     if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;
-            // refuse it instead of storing a result ref the backend cannot lower as a value.
+            // reject it instead of storing a result ref the backend cannot lower as a value.
             if (self.tables.call_site_of.contains(operand_inst)) {
-                return self.failures.refuse(.decodeAir("body-walk-dispatch-operand"));
+                return self.failure_sink.fail(.decodeAir("body-walk-dispatch-operand"));
             }
         }
         try self.emitted_body.appendSlice(self.gpa, &.{

@@ -46,8 +46,8 @@ pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
 /// and `x.?` is exactly `x orelse unreachable`, so every "this lookup cannot miss" site spells the
 /// miss here instead: the caller passes the fact that would have made the value present, and the
 /// crash names it. `check*` sites whose miss is a program shape keep returning `null` and letting
-/// the caller refuse -- this helper is for the other half, where the shape is already proved and a
-/// miss means two of the pass's own tables disagree.
+/// the caller reject it -- this helper is for the other half, where the shape is already proved and
+/// a miss means two of the pass's own tables disagree.
 pub fn requirePresent(optional: anytype, comptime why: []const u8, args: anytype) @typeInfo(@TypeOf(optional)).optional.child {
     comptime switch (@typeInfo(@TypeOf(optional))) {
         .optional => {},
@@ -123,7 +123,7 @@ pub const Failure = union(enum) {
         /// listing the possibilities.
         pub const Check = union(enum) {
             /// A check of the body while the emitter builds it: the operand walk's users index and the
-            /// prologue's use rewrite can refuse there, and so can the commit gate
+            /// prologue's use rewrite can fail there, and so can the commit gate
             /// (`check`/`checkSlotAlign`), which runs once on the flat body the emitter
             /// produced, immediately before that body becomes the AIR main block.
             emitted_body: EmittedBodyViolation,
@@ -288,7 +288,7 @@ pub const Failure = union(enum) {
     }
 
     // Constructors for the `.internal` refusals live in `Failure`'s namespace so call sites pass
-    // them as decl literals: `sink.refuse(.decodeAir("body-walk"))`, with the expected `Failure`
+    // them as decl literals: `sink.fail(.decodeAir("body-walk"))`, with the expected `Failure`
     // parameter selecting the declaration. Every `failure:` line in this file is written by one of
     // these helpers: the log keeps the origin for the debug transcript, the returned `Failure`
     // carries it as debug detail and chooses the wording, and one writer per channel keeps the two
@@ -376,15 +376,15 @@ pub const FailureSink = struct {
     /// Record `failure` and yield the tag that returns it through the error union. The parameter is
     /// not optional: a refusal without a reason cannot be spelled, so no site can write its origin
     /// in the debug log and forget the payload. The result is an error *set* value, which is what
-    /// lets a call site write `return sink.refuse(.decodeAir("body-walk"))` and keep the reason
+    /// lets a call site write `return sink.fail(.decodeAir("body-walk"))` and keep the reason
     /// and the tag on one line.
-    pub fn refuse(self: *FailureSink, failure: Failure) Error {
+    pub fn fail(self: *FailureSink, failure: Failure) Error {
         if (self.first == null) self.first = failure;
         return error.ZLoweringFail;
     }
 
     /// End one step's error at the boundary: `error.ZLoweringFail` stops here, because its reason is
-    /// already in `first`, while `OutOfMemory` and `AnalysisFail` keep travelling. `refuse` is the
+    /// already in `first`, while `OutOfMemory` and `AnalysisFail` keep travelling. `fail` is the
     /// only site that starts a refusal; the expansion loops and the body pipeline only re-raise a
     /// tag they caught, so a missing reason means the tag came back through a path that never
     /// recorded one. The assertion is always on, because the report below would otherwise reach the
@@ -508,7 +508,7 @@ test "every emitted-body verdict has its own family token" {
     try std.testing.expectEqual(@as(usize, 6), count);
 }
 
-// The sink is the only stateful contract here. Expansion loops refuse at several sites and keep
+// The sink is the only stateful contract here. Expansion loops fail at several sites and keep
 // walking, so a later refusal must not replace the one the boundary reports, and `absorb` must stop
 // only the tag whose reason the sink already holds.
 test "failure sink keeps the first failure and absorbs only the lowering tag" {
@@ -516,8 +516,8 @@ test "failure sink keeps the first failure and absorbs only the lowering tag" {
     const first: Failure = .{ .internal = .{ .decode = .{ .air = "first-origin" } } };
     const later: Failure = .{ .shape = .nesting_limit };
 
-    const first_refusal: Error!void = sink.refuse(first);
-    const later_refusal: Error!void = sink.refuse(later);
+    const first_refusal: Error!void = sink.fail(first);
+    const later_refusal: Error!void = sink.fail(later);
     try std.testing.expectError(error.ZLoweringFail, first_refusal);
     try std.testing.expectError(error.ZLoweringFail, later_refusal);
 

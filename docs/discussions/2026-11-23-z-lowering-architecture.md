@@ -221,14 +221,14 @@ promotion / spill / placement"五行就是这张表。
 
 - `Failure` 顶层只有两类：`shape`（用户能改）与 `internal`（编译器自己的产出没过检查）。
   `internal.check` / `internal.decode` 是**归咎对象**，不是运输方式（`failure-handling.md` 裁定 2026-11-15）。
-- `FailureSink.first` 是唯一的 `?Failure` 槽，`refuse` 只在槽空时写（sticky，最早胜出），
+- `FailureSink.first` 是唯一的 `?Failure` 槽，`fail` 只在槽空时写（sticky，最早胜出），
   `absorb` 是 body 边界唯一的消费者。
 - 拒绝走 `error.ZLoweringFail`，所以 `errdefer` 在每条拒绝路径上都生效。**这是选择 error 而不是
   值返回的全部理由**（`.failure` 值返回与 `FailureOr(T)` 已退役）。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转给它。
   `unreachable` 本 pass **禁用**（release 下是 UB）。
 
-阅读时按这张表核对每个新分支：普通谓词→`false`；嵌套 step 无法继续→`refuse`；自检失败→`check*`
+阅读时按这张表核对每个新分支：普通谓词→`false`；嵌套 step 无法继续→`fail`；自检失败→`check*`
 （回滚）；内部不变量→`alwaysAssert`/`abortCompilation`。**同一事实只能有一个通道**。
 
 ---
@@ -660,7 +660,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
    缺 arm 是 abort 而不是 escape。
 3. **`payload` 形状的两个副本**：`InstSchema.rows` 与 walker 的 arm（窗口宽度由前者推导）。
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
-4. **失败通道的四件事**：`Failure` 的类、`refuse` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
+4. **失败通道的四件事**：`Failure` 的类、`fail` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
 5. **日志词汇**：54 处 `log.debug`（当前无 `log.err`），**38 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
    `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 127 个键）。放置家族是八个
@@ -680,7 +680,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 1. **先读这张卡片**（§7）确认职责边界，再看 §3 相应行确认它不该回答什么。
 2. **按“线”读**：这个文件在 §2 的哪个相位被调用？它之前/之后各是什么？顺序错会怎样（§2 表的第四列）。
-3. **按"通道"读错误路径**：每个 `refuse`/`abortCompilation`/`alwaysAssert` 都问一句"用户能改吗、
+3. **按"通道"读错误路径**：每个 `fail`/`abortCompilation`/`alwaysAssert` 都问一句"用户能改吗、
    能带回去吗"（§3.5）。把误读写成结论，结论本身就成了缺陷。
 4. **按"对表"读 tag 相关的 switch**：它属于 §8 的哪一组副本？同组还有哪些枚举？
 5. **按"借用"读循环与长函数**：循环体内是否 append？视图是否跨语句？`BodyRef.get()` 的结果是否被

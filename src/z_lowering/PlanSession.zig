@@ -36,7 +36,7 @@ sema: *Sema,
 func_index: InternPool.Index,
 /// The body boundary's ledger. Every step this session drives records a refusal there rather than
 /// in a session field, so the first recorded failure is the same one the boundary reports.
-failures: *FailureChannel.FailureSink,
+failure_sink: *FailureChannel.FailureSink,
 
 body_tree: BodyTree,
 plan: FlatPlan,
@@ -57,13 +57,13 @@ pub fn init(
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
-    failures: *FailureChannel.FailureSink,
+    sink: *FailureChannel.FailureSink,
 ) void {
     session.* = .{
         .pt = pt,
         .sema = sema,
         .func_index = func_index,
-        .failures = failures,
+        .failure_sink = sink,
         .body_tree = .{},
         .plan = .{},
         .spill = .{},
@@ -152,7 +152,7 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
         if (body_tree.audit != .none) {
-            return session.failures.refuse(.{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } });
+            return session.failure_sink.fail(.{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } });
         } else {
             const shape: Failure.Shape = switch (body_tree.reason) {
                 // The reason and the user-facing shape name the same fact; the switch stays exhaustive
@@ -160,13 +160,13 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
                 .nesting_limit => .nesting_limit,
                 .none => abortCompilation("body-tree walk failed without a recorded failure", .{}),
             };
-            return session.failures.refuse(.{ .shape = shape });
+            return session.failure_sink.fail(.{ .shape = shape });
         }
     }
     plan.* = try FlatPlan.build(sema, body_tree, &plan.lowered_try_of);
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
-        return session.failures.refuse(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
+        return session.failure_sink.fail(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
     }
 }
 
@@ -184,13 +184,13 @@ pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const emission_order = &session.emission_order;
     const spill = &session.spill;
     const gpa = pt.zcu.gpa;
-    try emission_order.build(session.plan.missed_refs, session.failures);
+    try emission_order.build(session.plan.missed_refs, session.failure_sink);
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
-    session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failures);
-    try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failures);
+    session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failure_sink);
+    try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failure_sink);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every

@@ -60,7 +60,7 @@ UNREACHABLE = re.compile(r"\bunreachable\b")
 
 FIX_OPTIONAL = (
     '`x.?` is `x orelse unreachable`; spell FailureChannel.requirePresent(x, "...", .{}) '
-    'for a lookup the pass proved present, or return/refuse on the optional'
+    'for a lookup the pass proved present, or return/fail on the optional'
 )
 FIX_UNREACHABLE = (
     "`unreachable` is undefined behaviour in a Release-built compiler; spell "

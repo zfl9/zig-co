@@ -134,7 +134,7 @@ pub fn lowerFnBody(
     // The body's failure ledger. The expansions, the plan walk and the emitter record their
     // refusals into it and return `error.ZLoweringFail`; `first` wins because several sites can
     // refuse before this boundary runs, and a recorded failure alone is enough to reject the body.
-    var failures: FailureChannel.FailureSink = .{};
+    var sink: FailureChannel.FailureSink = .{};
 
     // The z instructions are expanded before the body is laid down. An ordinary function expands both
     // families here, in place: drive and spawn share no z instruction, the rewrites are append-only
@@ -167,23 +167,23 @@ pub fn lowerFnBody(
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
         // and drops the publication. The Pass only records whether this zfn body was laid down;
         // it never rolls a zfn back here.
-        if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &failures)) |_| {
+        if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &sink)) |_| {
             record.is_zfn_lowered = true;
         } else |err| {
-            try failures.absorb(err);
+            try sink.absorb(err);
         }
     } else {
         // An ordinary body has no frame and no snapshot: both expansions rewrite it in place. Drive
         // and spawn touch disjoint z instructions, so their order is not a dependency; a refusal
         // leaves the z instruction and its recorded reason for the exit check below.
         if (record.z_resume_count > 0 or record.z_cancel_count > 0) {
-            TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
+            TaskDrive.expand(pt, sema, &sink) catch |err| try sink.absorb(err);
         }
         if (record.z_spawn_count > 0) {
             // An ordinary body has no plan to rebuild and no published frame to prove, so it passes
             // `null`: the expansion skips the record, while the in-place rewrites and the recorded
             // refusal are the same either way.
-            TaskSpawn.expand(pt, sema, &failures, null) catch |err| try failures.absorb(err);
+            TaskSpawn.expand(pt, sema, &sink, null) catch |err| try sink.absorb(err);
         }
     }
 
@@ -201,11 +201,11 @@ pub fn lowerFnBody(
     // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
     // pure verdict below pins that rule.
     const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
-    const verdict = exitVerdict(record.is_zfn_lowered, unlowered.count, failures.first != null);
+    const verdict = exitVerdict(record.is_zfn_lowered, unlowered.count, sink.first != null);
     if (verdict.needs_report) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
-            const failure_tag: []const u8 = if (failures.first) |failure| failure.debugTag() else "-";
-            const failure_detail: []const u8 = if (failures.first) |failure| failure.debugDetail() else "-";
+            const failure_tag: []const u8 = if (sink.first) |failure| failure.debugTag() else "-";
+            const failure_detail: []const u8 = if (sink.first) |failure| failure.debugDetail() else "-";
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
@@ -224,7 +224,7 @@ pub fn lowerFnBody(
                 unlowered.subject_tag orelse abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;
-            return Diagnostics.reportFailure(sema, fn_src, failures.first, unlowered_tag);
+            return Diagnostics.reportFailure(sema, fn_src, sink.first, unlowered_tag);
         }
     }
     // A successful ordinary body carries no inserted z tag: the label graph is the zfn pipeline's

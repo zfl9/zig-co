@@ -43,7 +43,7 @@ missed_refs: []const ?Operands.MissedRef,
 gpa: std.mem.Allocator,
 /// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
 /// inside the emitter's transaction, and the reason has to reach the boundary's report.
-failures: *FailureChannel.FailureSink,
+failure_sink: *FailureChannel.FailureSink,
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_cond_br`, every case and else label of a `z_switch_br`, or simply the next block when the
@@ -431,7 +431,7 @@ const Blocks = struct {
 
 fn verify(self: *const EmittedBody) FailureChannel.Error!void {
     // The exit pair is the premise every scan below relies on, so check it first. For an empty body
-    // that is also the only check that can refuse without reading the AIR: an empty body is
+    // that is also the only check that can fail without reading the AIR: an empty body is
     // malformed, not a fast path, and it leaves here with `native_ret=0` instead of passing the
     // commit gate silently.
     try self.checkExitPair();
@@ -448,7 +448,7 @@ fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
     if (scan.duplicate_label) |id| {
         // The scan found the contradiction; the channel that reports it is this gate's.
         scan.deinit(self.gpa);
-        return self.failures.refuse(.emittedBody(.label_id_duplicate, "label_id={d}", .{id}));
+        return self.failure_sink.fail(.emittedBody(.label_id_duplicate, "label_id={d}", .{id}));
     }
     return scan.blocks;
 }
@@ -515,7 +515,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
             // verbatim -- the same mis-emission as a third return. Refuse on sight instead of
             // counting a tag the exit pair can never accept.
             .ret_safe, .ret_load => {
-                return self.failures.refuse(.emittedBody(
+                return self.failure_sink.fail(.emittedBody(
                     .exit_pair,
                     "native_ret={d} ret_pos={d} ret_tag={s}",
                     .{ native_ret_count, pos, @tagName(tag) },
@@ -530,24 +530,24 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
         }
     }
     if (native_ret_count != 2) {
-        return self.failures.refuse(.emittedBody(.exit_pair, "native_ret={d}", .{native_ret_count}));
+        return self.failure_sink.fail(.emittedBody(.exit_pair, "native_ret={d}", .{native_ret_count}));
     }
     const done_at = done_pos orelse
-        return self.failures.refuse(.emittedBody(.exit_pair, "done_label={d} absent", .{self.done_label}));
+        return self.failure_sink.fail(.emittedBody(.exit_pair, "done_label={d} absent", .{self.done_label}));
     const yield_at = yield_pos orelse
-        return self.failures.refuse(.emittedBody(.exit_pair, "yield_label={d} absent", .{self.yield_label}));
+        return self.failure_sink.fail(.emittedBody(.exit_pair, "yield_label={d} absent", .{self.yield_label}));
     // The equality tests below index the instruction after each terminal label. State the bounds
     // first so the index is proved safe before the structural comparison reads it; a label at the
     // end of the body is a malformed emitted body, not a reason to trust the following test.
     if (done_at + 1 >= self.body.len or yield_at + 1 >= self.body.len) {
-        return self.failures.refuse(.emittedBody(
+        return self.failure_sink.fail(.emittedBody(
             .exit_pair,
             "done_label={d} yield_label={d} body_len={d}",
             .{ done_at, yield_at, self.body.len },
         ));
     }
     if (native_ret_positions[0] != done_at + 1 or native_ret_positions[1] != yield_at + 1) {
-        return self.failures.refuse(.emittedBody(
+        return self.failure_sink.fail(.emittedBody(
             .exit_pair,
             "done_label={d} yield_label={d} ret_pos={d},{d}",
             .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
@@ -564,7 +564,7 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
     try pos_of.reset(self.gpa, @intCast(self.sema.air_instructions.len));
     for (self.body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return self.failures.refuse(.emittedBody(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
+            return self.failure_sink.fail(.emittedBody(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
         }
         pos_of.set(inst, @intCast(pos), "pos_of");
     }
@@ -613,7 +613,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < self.missed_refs.len) {
                 if (self.missed_refs[inst_idx]) |miss| {
-                    return self.failures.refuse(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+                    return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                         @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                     }));
                 }
@@ -622,7 +622,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             const result = try Operands.walk(&walker, inst, .{ .check = .{ .visibility = &visibility } });
             if (!result.ok) {
                 const failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst);
-                return self.failures.refuse(failure);
+                return self.failure_sink.fail(failure);
             }
         }
     }
@@ -717,7 +717,7 @@ const CheckOptions = struct {
     yield_label: u32,
     missed_refs: []const ?Operands.MissedRef,
     gpa: std.mem.Allocator,
-    failures: *FailureChannel.FailureSink,
+    failure_sink: *FailureChannel.FailureSink,
 };
 
 pub fn check(options: CheckOptions) FailureChannel.Error!void {
@@ -730,7 +730,7 @@ pub fn check(options: CheckOptions) FailureChannel.Error!void {
         .yield_label = options.yield_label,
         .missed_refs = options.missed_refs,
         .gpa = options.gpa,
-        .failures = options.failures,
+        .failure_sink = options.failure_sink,
     };
     return checker.verify();
 }
@@ -922,7 +922,7 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return self.failures.refuse(.emittedBody(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
+            return self.failure_sink.fail(.emittedBody(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
         }
     }
 }
@@ -1472,7 +1472,7 @@ test "an empty emitted body is refused at the exit-pair check" {
         .yield_label = 1,
         .missed_refs = &.{},
         .gpa = std.testing.allocator,
-        .failures = &sink,
+        .failure_sink = &sink,
     };
     try std.testing.expectError(error.ZLoweringFail, emitted.verify());
     try std.testing.expectEqualStrings("emit-verify-exit-pair", sink.first.?.debugDetail());

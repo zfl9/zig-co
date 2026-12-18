@@ -12,7 +12,7 @@ The rule this gate enforces is structural:
   * every such helper returns a classified `Failure` (shape or internal);
   * spawn refusal logs come from the spawn refusal helper, and that helper records a spawn
     failure through the sink (its `limit` argument is the class switch, so it returns the tag);
-  * the pass has one first-failure ledger and one writer: `FailureSink.refuse` fills `first` only
+  * the pass has one first-failure ledger and one writer: `FailureSink.fail` fills `first` only
     while it is empty, which is what makes the earliest refusal win however many steps run after
     it. `FailureSink.absorb` is the one consumer, and it asserts the reason exists;
   * a refusal is never carried as a value: `.failure` returns and `FailureOr(T)` are retired, so a
@@ -60,13 +60,13 @@ SPAWN_REFUSAL_HELPERS = {
 
 FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
-# The single ledger and its single writer. `refuse` records and yields the tag; the guard is what
+# The single ledger and its single writer. `fail` records and yields the tag; the guard is what
 # makes the record sticky, and dropping it would let a later step overwrite the reported failure.
 SINK_WRITER = "self.first = failure"
 SINK_WRITER_GUARD = "if (self.first == null)"
-SINK_WRITER_OWNER = ("FailureChannel.zig", "refuse")
+SINK_WRITER_OWNER = ("FailureChannel.zig", "fail")
 # The single consumer. The boundary ends the tag here, and the assertion is the always-on check
-# that a tag can never arrive without a reason -- `refuse` starts every refusal, and the expansion
+# that a tag can never arrive without a reason -- `fail` starts every refusal, and the expansion
 # loops and the body pipeline only re-raise a tag they caught, so a missing one means the tag
 # travelled through a path that did not record it.
 SINK_CONSUMER_OWNER = ("FailureChannel.zig", "absorb")
@@ -186,13 +186,13 @@ def main():
             if retired in line and not line.lstrip().startswith("//"):
                 problems.append(
                     f"{where(i)}: retired refusal channel `{retired}`; "
-                    "return the tag through `sink.refuse(failure)` and keep absence in `?T`"
+                    "return the tag through `sink.fail(failure)` and keep absence in `?T`"
                 )
 
     bodies = declared_bodies(
         record,
         source,
-        set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS) | {"refuse", "absorb"},
+        set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS) | {"fail", "absorb"},
     )
     for name, family in FAILURE_HELPERS.items():
         if name not in bodies:
@@ -212,20 +212,20 @@ def main():
         if SPAWN_LOG not in body:
             problems.append(f"{path.name}: `{name}` does not write the spawn refusal record")
         if (
-            "sink.refuse(.{ .shape = .{ .spawn" not in body
-            and "sink.refuse(.{ .internal = .{ .decode = .{ .spawn" not in body
+            "sink.fail(.{ .shape = .{ .spawn" not in body
+            and "sink.fail(.{ .internal = .{ .decode = .{ .spawn" not in body
         ):
             problems.append(f"{path.name}: `{name}` does not record a spawn Failure")
 
-    refuse_body = bodies.get("refuse")
-    if refuse_body is None:
-        problems.append(f"{path.name}: `FailureSink.refuse` is gone; update this gate")
+    fail_body = bodies.get("fail")
+    if fail_body is None:
+        problems.append(f"{path.name}: `FailureSink.fail` is gone; update this gate")
     else:
-        if SINK_WRITER not in refuse_body:
-            problems.append(f"{path.name}: `refuse` does not record the failure")
-        if SINK_WRITER_GUARD not in refuse_body:
+        if SINK_WRITER not in fail_body:
+            problems.append(f"{path.name}: `fail` does not record the failure")
+        if SINK_WRITER_GUARD not in fail_body:
             problems.append(
-                f"{path.name}: `refuse` records without the `{SINK_WRITER_GUARD}` guard; "
+                f"{path.name}: `fail` records without the `{SINK_WRITER_GUARD}` guard; "
                 "a later refusal would overwrite the one the boundary reports"
             )
     absorb_body = bodies.get("absorb")

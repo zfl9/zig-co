@@ -1042,11 +1042,11 @@ pub fn build(
         // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
         const flag_node = emission_order.pos_of.get(entry.value_ptr.flag_inst) orelse
-            return sink.refuse(.decodeAirFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
+            return sink.fail(.decodeAirFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         const payload_node = emission_order.pos_of.get(entry.value_ptr.payload_inst) orelse
-            return sink.refuse(.decodeAirFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
+            return sink.fail(.decodeAirFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
-            return sink.refuse(.decodeAirFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
+            return sink.fail(.decodeAirFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         // A second claimant would overwrite one try's edges with another's. The stand-ins are
         // pass-owned, so a duplicate is an internal invariant, not a user shape.
         const flag = try try_stand_ins.getOrPut(gpa, flag_node);
@@ -1074,12 +1074,12 @@ pub fn build(
                 .flag => |flag| {
                     try appendEdge(&edges, gpa, flag.payload);
                     const entry = bodyContainerEntry(sema, body_tree, emission_order, node, flag.error_body) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(flag.try_inst)}));
+                        return sink.fail(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(flag.try_inst)}));
                     try appendEdge(&edges, gpa, entry);
                 },
                 .payload => |try_inst| {
                     const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(try_inst)}));
+                        return sink.fail(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(try_inst)}));
                     try appendEdge(&edges, gpa, continuation);
                 },
             }
@@ -1090,7 +1090,7 @@ pub fn build(
             // read the same question from; `check-suspension-graph-arms.py` holds the two equal.
             .z_yield, .z_call => {
                 const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
                 graph.resume_of[node] = continuation;
                 try appendEdge(&edges, gpa, continuation);
                 // A zcall also owns a cancel arm: the guard branches into the cleanup child when
@@ -1101,7 +1101,7 @@ pub fn build(
                 if (tag == .z_call) {
                     if (body_tree.childBodyId(inst, .cleanup_body, .none)) |cleanup_body| {
                         const entry = bodyContainerEntry(sema, body_tree, emission_order, node, cleanup_body) orelse
-                            return sink.refuse(.decodeAirFmt("suspension-graph-cleanup", "inst={d}", .{@intFromEnum(inst)}));
+                            return sink.fail(.decodeAirFmt("suspension-graph-cleanup", "inst={d}", .{@intFromEnum(inst)}));
                         try appendEdge(&edges, gpa, entry);
                     }
                 }
@@ -1116,21 +1116,21 @@ pub fn build(
                 // the body tree: no child body means the two disagree, and the arm would otherwise
                 // leave the container's whole body out of the graph.
                 const child = body_tree.childBodyId(inst, body_kind, .none) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
+                    return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
                 const entry = bodyContainerEntry(sema, body_tree, emission_order, node, child) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
+                    return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
                 try appendEdge(&edges, gpa, entry);
             },
             .cond_br => {
                 const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
                 const then_entry = bodyContainerEntry(sema, body_tree, emission_order, node, then_body) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, then_entry);
                 const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
                 const else_entry = bodyContainerEntry(sema, body_tree, emission_order, node, else_body) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, else_entry);
             },
             .switch_br, .loop_switch_br => {
@@ -1150,9 +1150,9 @@ pub fn build(
                         if (folded != switch_case.index) continue;
                     }
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
+                        return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     const entry = bodyContainerEntry(sema, body_tree, emission_order, node, child) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
+                        return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     try appendEdge(&edges, gpa, entry);
                 }
                 // A folded switch never enters its else arm. The `refuse_valueless` answer keeps the
@@ -1161,9 +1161,9 @@ pub fn build(
                     // The body tree tables a `switch_else_body` for every switch, empty or not, so a miss is the
                     // body tree and this graph disagreeing rather than a switch without an else arm.
                     const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
+                        return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
                     const else_entry = bodyContainerEntry(sema, body_tree, emission_order, node, else_body) orelse
-                        return sink.refuse(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
+                        return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
                     try appendEdge(&edges, gpa, else_entry);
                 }
             },
@@ -1171,7 +1171,7 @@ pub fn build(
             // in the block's own body.
             .br => {
                 const join = bodyContainerContinuation(sema, body_tree, emission_order, InstView.dataAs(sema, inst, .br).block_inst) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, join);
             },
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
@@ -1181,9 +1181,9 @@ pub fn build(
                 // node of its loop body would drop it, and a read the loop carries back past a suspension
                 // would then look like a same-segment read.
                 const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
                 const entry = repeatBackEdgeEntry(emission_order, child) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
                 try appendEdge(&edges, gpa, entry);
             },
             // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
@@ -1194,14 +1194,14 @@ pub fn build(
             // already written.
             .switch_dispatch => {
                 const head = emission_order.pos_of.get(InstView.dataAs(sema, inst, .br).block_inst) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, head);
             },
             // Terminators: control does not continue in this function.
             .ret, .ret_safe, .ret_load, .trap, .unreach => {},
             else => {
                 const next = fallThrough(sema, body_tree, emission_order, node) orelse
-                    return sink.refuse(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
+                    return sink.fail(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, next);
             },
         }
@@ -1221,7 +1221,7 @@ pub fn build(
         // the record and the node table disagreeing. Skipping the seed would leave every query about
         // this point answering for a suspension the graph does not know exists.
         const node = emission_order.pos_of.get(suspend_point) orelse
-            return sink.refuse(.decodeAirFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}));
+            return sink.fail(.decodeAirFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}));
         // One node, one bit. A second claim would overwrite the first, and the first bit's own-suspension
         // subtraction would then silently stop matching the node it was recorded for.
         alwaysAssert(graph.suspend_bit[node] == no_suspend_bit, "suspend point recorded twice: inst={d} node={d}", .{

@@ -7,9 +7,9 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `Failure` + `error.ZLoweringFail` | — | 嵌套 decoder/expansion 拒绝时把原因交给 `sink.refuse`，并返回 `error.ZLoweringFail`；tag 只承担控制流，原因走侧通道（与 Sema 的 `error.AnalysisFail` + `zcu.failed_analysis` 同形）。这样拒绝走的是真错误路径，`errdefer` 在每条拒绝路径上都生效。 | 任意步骤 |
+| `Failure` + `error.ZLoweringFail` | — | 嵌套 decoder/expansion 拒绝时把原因交给 `sink.fail`，并返回 `error.ZLoweringFail`；tag 只承担控制流，原因走侧通道（与 Sema 的 `error.AnalysisFail` + `zcu.failed_analysis` 同形）。这样拒绝走的是真错误路径，`errdefer` 在每条拒绝路径上都生效。 | 任意步骤 |
 | `return false` | 51 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `sink.refuse(failure)` / `sink.absorb(err)` | 113 / 8 | `refuse` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）持 `*FailureSink` 指向它。 | `FailureChannel.FailureSink` |
+| `sink.fail(failure)` / `sink.absorb(err)` | 113 / 8 | `fail` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）的字段名统一为 `failure_sink`（与类型 `FailureSink` 同名），局部量与参数统一命名 `sink`。 | `FailureChannel.FailureSink` |
 | `alwaysAssert(ok, why, args)` | 62 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 96 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `requirePresent(optional, why, args)` | 22 | `alwaysAssert` 的值位置形态：查表想必命中的 optional 解包。命中给值，未命中走 `abortCompilation` 并印出 `why`。它是 `.?` 的**唯一**替代拼法（见下两行）。 | 任意表达式位置 |
@@ -25,7 +25,7 @@
 grep -rho 'return false;' src/z_lowering src/z_lowering.zig | wc -l
 grep -rhcE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering src/z_lowering.zig | awk '{s+=$1} END{print s}'
 grep -rho 'requirePresent(' src/z_lowering | wc -l
-grep -rhoE '\.refuse\(|\.absorb\(' src/z_lowering | wc -l
+grep -rhoE '\.fail\(|\.absorb\(' src/z_lowering | wc -l
 ```
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
@@ -33,7 +33,7 @@ grep -rhoE '\.refuse\(|\.absorb\(' src/z_lowering | wc -l
 本表取自 2026-11-26 的上述 grep，2026-11-19 的历史读数不再保留。`unreachable` 与 `.?` 的 0 由门
 `unwrap` 证明，不靠 grep。）
 
-决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → `return sink.refuse(failure)`，原因与 tag 同一行；
+决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → `return sink.fail(failure)`，原因与 tag 同一行；
 body 边界 → 用 `sink.absorb(err)` 收下 tag，终端报告读 `sink.first`；自产出的不变量 → `check*`（回滚并返回
 `internal.check`）；内部不变量或门已保证不可能 → 语句位置 `alwaysAssert`、值位置 `requirePresent` 或
 `abortCompilation`。某个检查该落哪一档，由下面那张分桶表与“判定流程”决定。门上的那些 `return false`
@@ -80,7 +80,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.refuse(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.fail(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`PlanSession.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop publication，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
@@ -180,12 +180,12 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 
 ### 失败原点：日志与返回值出自同一个助手
 
-失败在两个地方留痕：`log.debug("failure: decode")` 给 debug transcript，`Failure` 值给调用方（`refuse` 把它记进 sink）。
+失败在两个地方留痕：`log.debug("failure: decode")` 给 debug transcript，`Failure` 值给调用方（`fail` 把它记进 sink）。
 两处分开写，日志就会点名一个报文永远拿不到的原点，而用户看到的是没有原因的 `internal compiler error`。
 原点不是装饰，它是“哪一步拒的”的唯一记录。
 
 所以规则是结构性的：**本文件里的每一行 `failure:` 都由失败助手写出，每个助手都返回一个已分类的
-`Failure`（`spawnRefusal` 经 `sink.refuse` 记录同一个值并产出 tag）**。助手是封闭集合：
+`Failure`（`spawnRefusal` 经 `sink.fail` 记录同一个值并产出 tag）**。助手是封闭集合：
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
@@ -195,10 +195,10 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 | `Failure.operandWalk`（调用点 `.operandWalk(...)`） | `internal.check.operand_walk{tag}` | 原点能点名指令时，ICE note 用 tag；origin 只进日志 |
 | `Failure.decodeDrive`（调用点 `.decodeDrive(...)`） | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `Failure.emittedBody`（调用点 `.emittedBody(...)`） | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
-| `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.refuse` 并返回 tag；带尺寸或对齐的那两档才进 shape |
+| `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.fail` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
 表中的六个声明属于 `Failure` 命名空间，按 §7.6 的 decl literal 规则在期望类型为 `Failure` 的
-位置书写（`sink.refuse(.decodeAir("..."))`）；需要完整命名空间时写 `Failure.decodeAir(...)`。
+位置书写（`sink.fail(.decodeAir("..."))`）；需要完整命名空间时写 `Failure.decodeAir(...)`。
 上表的 `origin` 形参全部是 `comptime`（`.decodeAir`、`.decodeAirFmt`、`.decodeCallee`、
 `.operandWalk`、`.decodeDrive`、`spawnRefusal`）：日志记录与 `Failure` 载荷取自同一个静态
 串，运行时拼出的 origin 编译不过。`.emittedBody` 不接 origin，它的 token 来自 `violation`。
@@ -208,7 +208,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 
 操作数走查的调用点直接使用 `.operandWalk("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
-第一个失败的记账只有一处：body 边界的 `FailureSink`。`sink.refuse(failure)` 是它唯一的写入者，并且
+第一个失败的记账只有一处：body 边界的 `FailureSink`。`sink.fail(failure)` 是它唯一的写入者，并且
 只在槽空时写（sticky），所以最早那次拒绝胜出；`TaskDrive.expand`/`TaskSpawn.expand` 这两个 expansion
 循环把每个站点的拒绝交给 sink，扫完剩余站点后若本轮有站点被拒再 `return error.ZLoweringFail`——扫描
 不停是为了不让拒绝顺序改变未降 `z_spawn` 的集合，而 tag 必须回传，否则调用方会拿含未展开指令的体继续
@@ -599,13 +599,13 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 ## 返回约定
 
 - `bool`：true = 收了/降了；false = 普通谓词的“不”或 append 前的无原因判定。嵌套步骤的拒绝不用
-  布尔侧信道报告，也不塞进返回值：调用点 `return sink.refuse(failure)` 同时交出原因与 tag；
+  布尔侧信道报告，也不塞进返回值：调用点 `return sink.fail(failure)` 同时交出原因与 tag；
   不变量破坏用 `abortCompilation`，不要用 false。
 - `?T`：真正的可选查找；null = “没有这个对象”，**永远不携带失败**。当前的例子是
   `resolveTerminalHook`（没有 hook）与 `callResultLocation`（没有投递目标）；真正的 absence 不要为了
   统一改写成 `Failure` 承载的类型。
 - `FailureChannel.Error!T`（= `Zcu.SemaError || error{ZLoweringFail}`）：pass 内部可失败步骤的唯一形状。
-  拒绝返回 `error.ZLoweringFail`，原因由 `sink.refuse` 记在该 body 的 `FailureSink.first`；
+  拒绝返回 `error.ZLoweringFail`，原因由 `sink.fail` 记在该 body 的 `FailureSink.first`；
   `OutOfMemory`／`AnalysisFail` 原样传播，边界 `absorb` 收下 tag。`Failure` 已经区分 `shape`／`internal`，
   tag 不再承载类别。
 - `Zcu.SemaError!T` / `!?T`：对外的可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
