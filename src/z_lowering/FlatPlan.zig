@@ -62,7 +62,9 @@ loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// The stand-ins a lowered try was given, keyed by the try instruction. `LoweredTry` owns the
 /// table type and its producer; the session preserves it across resets because it resets the plan.
 lowered_try_of: LoweredTry.Table = .empty,
-/// One past the highest label issued; labels are dense over [0, label_count).
+/// One past the highest plan label issued; plan labels are dense over [0, label_count). The
+/// emitter reserves three more structural labels above this range: `done` at `label_count`,
+/// `yield` at `label_count + 1`, and the entry dispatch's miss arm at `label_count + 2`.
 label_count: u32 = 0,
 /// Per-instruction record: the payload names a reference the operand walk does not report, so that
 /// instruction's operand list is short and a verification built on the walk cannot be trusted.
@@ -75,6 +77,31 @@ label_count: u32 = 0,
 /// `AirWriter`, which lays down each tag's canonical payload -- so a miss there could only be a
 /// writer bug, the one class of miss this tripwire cannot cover.
 missed_refs: []?Operands.MissedRef = &.{},
+
+/// Number of structural labels the emitter reserves directly above the plan range.
+const reserved_label_count: u32 = 3;
+
+/// Label marking a normally completed drive.
+pub fn doneLabel(plan: *const FlatPlan) u32 {
+    return plan.label_count;
+}
+
+/// Label marking a suspended drive.
+pub fn yieldLabel(plan: *const FlatPlan) u32 {
+    return plan.label_count + 1;
+}
+
+/// Label an out-of-range entry-dispatch index lands on.
+pub fn missLabel(plan: *const FlatPlan) u32 {
+    return plan.label_count + 2;
+}
+
+/// First label id available to site-local emitter blocks and synthetic block-parameter heads.
+/// Materialized synthetic block parameters claim this range first; `Emitter.next_label` starts
+/// past them (`BlockParams.firstFreeLabel`).
+pub fn localLabelStart(plan: *const FlatPlan) u32 {
+    return plan.label_count + reserved_label_count;
+}
 
 pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
     gpa.free(self.missed_refs);
@@ -102,10 +129,11 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// order, and the plan does not need it to be: a label is a unique name handed to the emitter, never
 /// a position, and what the rest of the pass consumes is the count -- the plan's own labels are
 /// dense over [0, label_count), and the ids above them are structural, so nothing may assume the
-/// plan's range and the body's range are the same. Emission takes three of those structural ids:
-/// `done` at `label_count`, `yield` at `label_count + 1`, and the entry dispatch's miss arm at
-/// `label_count + 2` (`BodyPipeline.emit`). The emitter's site-local blocks start at
-/// `label_count + 3`: a cancel guard, a yielded edge, a loop-switch head, a continuation.
+/// plan's range and the body's range are the same. The three reserved ids are `done`, `yield` and
+/// the entry dispatch's miss arm (`doneLabel`/`yieldLabel`/`missLabel`). Synthetic block-parameter
+/// labels materialized by `BlockParams` then take ids from `localLabelStart`, and the emitter's
+/// site-local blocks start at `BlockParams.firstFreeLabel` (a cancel guard, a yielded edge, a
+/// loop-switch void head, a continuation).
 ///
 /// `lowered_try_of` is the stand-in provenance the session owns: empty on the first build, and
 /// preserved across the reset that follows a spawn expansion, where the stand-ins are already in

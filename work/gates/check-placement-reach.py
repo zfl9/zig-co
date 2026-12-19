@@ -10,9 +10,10 @@ own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redi
 use to the hidden result location, `frame` reserves one `ret_slot` locals slot and copies it
 at terminal `ret_load`.
 
-A block parameter — a materialized container join or a synthetic loop-switch head — takes
-`direct` (no slot) or `frame` (a spill slot) with no stack placement; a yield resume value takes
-`direct` (the driver-written payload) or `frame` (the resume save slot). The per-site
+A block parameter - a materialized container join, a synthetic loop-switch head, or a
+stack-parameter merge - takes `direct` (no slot) or `frame` (a spill slot) with no stack
+placement; a yield resume value takes `direct` (the driver-written payload) or `frame` (the
+resume save slot). The per-site
 `*_bytes` fields sum delivered result types; `call-result-placement` additionally reports `stack_alloca_count`,
 `stack_alloca_bytes` and `stack_alloca_align` for the one shared `.stack` alloca so union reuse is
 distinguishable from the per-site byte sum.
@@ -131,8 +132,10 @@ EXACT_SHAPES = (
      {"direct": 0, "stack": 1, "frame": 0}),
     ("switch-continue-call-result-operand-cross-suspend", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 1}),
+    # The two source joins (one direct 4-byte, one framed 4-byte) plus the direct 8-byte merge
+    # block parameter of the stack-parameter zcall site in `crossing`.
     ("block-param-placement", CONTAINER_LINE, BLOCK_PARAM_FIELDS,
-     {"direct": 1, "frame": 1, "direct_bytes": 4, "frame_bytes": 4}),
+     {"direct": 2, "frame": 1, "direct_bytes": 12, "frame_bytes": 4}),
     ("loop-switch-head-placement", CONTAINER_LINE, BLOCK_PARAM_FIELDS,
      {"direct": 1, "frame": 0, "direct_bytes": 4, "frame_bytes": 0}),
     ("switch-continue-call-result-operand-outside-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,

@@ -184,8 +184,8 @@ const SlotReadSummary = struct {
 /// instructions (`mergeBranchGroups` / `mergeDeliveryGroups`), so `LoadAnchor.inst` carries them.
 /// `branch` is the conditional branch that opens the arms a group's readers stand in: the one anchor
 /// an arm reader and a reader behind the join share, which the body grouping cannot name (an arm
-/// body is not single-entry, so its reader does not dominate the join). A value container reaches
-/// this anchor through the same container-dominance proof the preheader uses. `delivery` is the
+/// body is not single-entry, so its reader does not dominate the join). A block-parameter value
+/// reaches this anchor through the same container-dominance proof the preheader uses. `delivery` is the
 /// instruction a suspend point resumes at: where a delivered value (`zcall` result, `@yield` resume
 /// value) first holds in its storage, and where a load runs on every drive that resumes at the
 /// point. Either token appears only when the load it names replaces at least two loads.
@@ -540,8 +540,7 @@ pub fn groupReaders(
 /// the members it already has, so choosing a later one never drops a load that some reader still
 /// needs.
 ///
-/// `delivered_by` no longer exists: the loop-switch slot is no longer a call-result delivery
-/// target, so every grouped source shares the one segment proof.
+/// Every grouped source shares the one segment proof.
 fn groupByBody(
     self: SlotLoads,
     readers: []Air.Inst.Index,
@@ -923,10 +922,11 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
 /// a property of this file; moving either side of it makes equality as unsafe as a root further in.
 ///
 /// The head member (`member == container`) is exempt from both proofs. A loop-switch head can be one
-/// of its own readers: `switch (n)` reads `n` at the initial store, in front of the head label, and a
-/// dispatch jumps to that label without re-running the store; a drive resuming at a continuation
-/// inside a case body never re-executes the head, so the preheader load has run on every path that
-/// reads the value. The read-to-read proof would be a self-query with nothing to prove.
+/// of its own readers: `switch (n)` reads `n` at the initial branch, in front of the head label,
+/// and a dispatch jumps to that label without re-evaluating the initial operand; a drive resuming
+/// at a continuation inside a case body never re-executes the head, so the preheader load has run
+/// on every path that reads the value. The read-to-read proof would be a self-query with nothing
+/// to prove.
 ///
 /// What a refusal costs depends on the caller, and only the entry-available source needs the
 /// exemption: it falls back to the entry load, a different instruction. Every other source keeps the

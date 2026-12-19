@@ -5,7 +5,7 @@
 //! bookkeeping: each event's placements partition the values it covers, and the frame half agrees
 //! with `FrameLayout.local_sources`. The assertions are part of the report -- a tally is evidence
 //! only when both readings of the same slots agree. The namespace keeps the event names (`alloc`,
-//! `callResult`, …) from reading as general-purpose helpers at file scope.
+//! `callResult`, ...) from reading as general-purpose helpers at file scope.
 
 const std = @import("std");
 const InternPool = @import("../InternPool.zig");
@@ -26,9 +26,9 @@ const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
-/// placement events, and naming them once is what keeps seven events readable as one family: every
-/// event reports a subset of these, and the subset is the kind's business rather than a property of
-/// the vocabulary.
+/// placement events, and naming them once is what keeps the event family readable: every event
+/// reports a subset of these, and the subset is the kind's business rather than a property of the
+/// vocabulary.
 ///
 /// `direct` is the consumer's own location -- no storage of the pass's, so the reader loads the
 /// instruction that produced the value or reads the delivery the producer already wrote. For a
@@ -417,12 +417,12 @@ fn resumeValue(
     return .{ .covered = resume_total, .placed = resume_value };
 }
 
-/// Block-parameter placement: a materialized `z_label(T)` with runtime bits — a container join or
-/// a synthetic loop-switch head — is either used directly by its readers (`direct`, no slot) or
-/// parked in a frame slot when a read crosses a suspension (`frame`, source
-/// `FrameSlotSource.block_param`). The denominator is the block-param count the spill analysis
-/// recorded over the emission order plus the loop-switch head labels; the frame half is read from
-/// the layout's own source tally, and the byte readings are compared for both halves.
+/// Block-parameter placement: a materialized `z_label(T)` with runtime bits is either used
+/// directly by its readers (`direct`, no slot) or parked in a frame slot when a read crosses a
+/// suspension (`frame`, source `FrameSlotSource.block_param`). The denominator is every
+/// materialized entry in `BlockParams` with runtime bits -- source container joins, loop-switch
+/// heads and stack-parameter merges; the frame half is read from the layout's own source tally,
+/// and the byte readings are compared for both halves.
 fn blockParam(
     pt: Zcu.PerThread,
     spill: *const SpillRecord,

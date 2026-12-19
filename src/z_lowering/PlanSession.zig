@@ -1,6 +1,7 @@
 //! Plan session and emission analysis in the lowering pass.
 
 const std = @import("std");
+const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -127,9 +128,9 @@ fn reset(session: *PlanSession) void {
 /// step resets the table it re-derives, so the session can be rebuilt again without a caller moving
 /// identity across the boundary. Callers only bring the frame-signature proof that the result still
 /// fits the published layout.
-pub fn rebuild(session: *PlanSession) FailureChannel.Error!void {
+pub fn rebuild(session: *PlanSession, stack_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     session.reset();
-    try session.build();
+    try session.build(stack_merge_sites);
     try session.buildEmissionAnalysis();
 }
 
@@ -149,8 +150,10 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 /// pure data over the current AIR, which is why a rebuild can reuse this step after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run, because their
 /// stand-ins stay in `plan.lowered_try_of` and are adopted here. The plan is reset first, so a
-/// second call replaces its tables instead of leaking them.
-pub fn build(session: *PlanSession) FailureChannel.Error!void {
+/// second call replaces its tables instead of leaking them. `stack_merge_sites` are the
+/// stack-tuple `z_call` sites from `PlanTables`, passed unchanged so rebuild materialization sees
+/// the same synthetic block-parameter sites.
+pub fn build(session: *PlanSession, stack_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     session.resetPlanPreservingTries();
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -181,7 +184,13 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
     // first build `started` is still false: the lowered-try stand-ins are appended before the
     // initial materialization, which the pipeline runs explicitly.
     if (session.block_params.started) {
-        try session.block_params.materialize(sema, body_tree, plan, session.failure_sink);
+        try session.block_params.materialize(
+            sema,
+            body_tree,
+            plan,
+            stack_merge_sites,
+            session.failure_sink,
+        );
     }
 }
 

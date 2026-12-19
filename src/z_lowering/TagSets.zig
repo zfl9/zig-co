@@ -22,10 +22,11 @@ const body_container = [_]Air.Inst.Tag{
 };
 
 /// Source body containers whose join result materializes as a block-parameter `z_label(T)`:
-/// structured blocks, loops, and inlined debug blocks. Control-flow-only containers (`cond_br`,
-/// the `try` family, switches) carry no source join value; a runtime-bit `loop_switch_br` head is
-/// the separate synthetic block-parameter source, not a member of this set.
-const block_param_container = [_]Air.Inst.Tag{ .block, .loop, .dbg_inline_block };
+/// structured blocks and inlined debug blocks. A loop's result is always `noreturn`, so it never
+/// materializes a join; control-flow-only containers (`cond_br`, the `try` family, switches) carry
+/// no source join value. Runtime-bit loop-switch heads and stack-parameter merges are synthetic
+/// block parameters registered by `BlockParams` outside this source-tag set.
+const block_param_container = [_]Air.Inst.Tag{ .block, .dbg_inline_block };
 
 /// Tags that own a child body, with or without a join position. `z_call` owns its cancel cleanup
 /// but no ordinary join: the cleanup is a terminal child entered from the cancel arm, so it must
@@ -379,10 +380,10 @@ test "records that lay no runtime instruction down are the markers and debug rec
     try std.testing.expect(!laysNoRuntimeInstruction(.z_call));
 }
 
-test "block-param containers are the value-producing source containers" {
+test "block-param containers are the source containers that materialize joins" {
     try std.testing.expect(isBlockParamContainer(.block));
-    try std.testing.expect(isBlockParamContainer(.loop));
     try std.testing.expect(isBlockParamContainer(.dbg_inline_block));
+    try std.testing.expect(!isBlockParamContainer(.loop));
     try std.testing.expect(!isBlockParamContainer(.cond_br));
     try std.testing.expect(!isBlockParamContainer(.@"try"));
     try std.testing.expect(!isBlockParamContainer(.switch_br));

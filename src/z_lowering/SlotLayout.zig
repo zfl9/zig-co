@@ -380,7 +380,7 @@ const LayoutBuild = struct {
     fn placeResumeValues(self: *LayoutBuild) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const frame = &self.layout.frame;
-        // A yield's resume value takes the same placements the call results and the container slots
+        // A yield's resume value takes the same placements the call results and the spill slots
         // take. The driver writes the argument into the task's `.resuming` payload before
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot

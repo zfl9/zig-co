@@ -40,8 +40,8 @@ const FrameSignature = @This();
 /// that same set in order over a frame that is not rebuilt, so an equal list means the carried
 /// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
 /// type, which the comparison does not read; that is safe because the expansion preserves the type
-/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `z_call` becomes a tag that carries
-/// no value) and appends nothing a spill set can contain.
+/// of every instruction it rewrites (`z_spawn` keeps its `Eu` as a `wrap_errunion_payload`) and
+/// appends nothing a spill set can contain.
 ///
 /// The operand check has two sources: instructions appended after the capture, which must come from
 /// `TaskSpawn.isExpansionInst`, and the Sema-era indices whose `z_spawn` was rewritten in place,

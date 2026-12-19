@@ -103,27 +103,17 @@ pub fn analyze(
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
     spill.resetPreservingSlots(gpa);
-    // The block-parameter placement denominator is independent of suspension count: a runtime-bit
-    // materialized label is direct until a crossing spill claims a frame slot. Count it first so a
-    // suspension-free body still reports its block-parameter placements.
+    // The block-parameter placement denominator covers every materialized `z_label(T)` with
+    // runtime bits, whether a source container join or a synthetic loop-switch/stack-merge
+    // label. Count it first so a suspension-free body still reports its placements. Synthetic
+    // labels have no source readers, so only laid-down source labels reach the spill loop below.
     var block_param_count: u32 = 0;
     var block_param_bytes: u64 = 0;
-    for (emission_order.order.items) |def| {
-        if (AirView.tagOf(sema, def) != .z_label) continue;
-        const def_ty = view.typeOfIndex(def, ip);
-        if (!try def_ty.hasRuntimeBitsSema(pt)) continue;
-        block_param_count += 1;
-        block_param_bytes += try def_ty.abiSizeSema(pt);
-    }
-    // A loop-switch head is a synthetic block parameter whose label is laid down by the emitter
-    // rather than as a source body member; it still belongs to the same block-parameter placement
-    // denominator. It has no source readers, so it never enters the spill set.
     for (0..block_params.entryCount()) |index| {
-        if (!block_params.isLoopSwitch(index)) continue;
-        const def_ty = view.typeOfIndex(block_params.labelAt(index), ip);
-        if (!try def_ty.hasRuntimeBitsSema(pt)) continue;
+        const label_ty = view.typeOfIndex(block_params.labelAt(index), ip);
+        if (!try label_ty.hasRuntimeBitsSema(pt)) continue;
         block_param_count += 1;
-        block_param_bytes += try def_ty.abiSizeSema(pt);
+        block_param_bytes += try label_ty.abiSizeSema(pt);
     }
     spill.block_param_count = block_param_count;
     spill.block_param_bytes = block_param_bytes;
@@ -141,6 +131,11 @@ pub fn analyze(
         const tag = AirView.tagOf(sema, def);
         const is_block_param = tag == .z_label;
         if (!is_block_param and !TagSets.isRegisterValue(tag)) continue;
+        if (is_block_param) alwaysAssert(
+            block_params.isLabel(def),
+            "a laid-down z_label is not a materialized block parameter: inst={d}",
+            .{@intFromEnum(def)},
+        );
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.

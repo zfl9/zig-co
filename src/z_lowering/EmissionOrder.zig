@@ -65,9 +65,10 @@ body_tree: *const BodyTree,
 gpa: std.mem.Allocator,
 /// What a lowered try put in its place, so the order records the pair rather than the try.
 lowered_try_of: *const LoweredTry.Table,
-/// Materialized block-parameter labels. A container with one records its label as the next
+/// Materialized block-parameter labels. A source container join records its label as the next
 /// member of the parent body after the child body, so the join is a real node in the graph with
-/// its own fall-through successor. Optional only for the small order fixtures that do not record
+/// its own fall-through successor; synthetic loop-switch and stack-merge labels are not members
+/// and run inside their site's node. Optional only for the small order fixtures that do not record
 /// a container; the session always supplies it.
 block_params: ?*const BlockParams = null,
 order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -360,7 +361,7 @@ pub fn instAt(self: *const EmissionOrder, node: u32) Air.Inst.Index {
 
 /// The outermost cycle container that encloses the reader and can carry its preheader load.
 /// A loop-switch head with no outer cycle is its own cycle container: the member hook emits the load
-/// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
+/// before the switch's initial branch and head label, and a dispatch jumps back past it. Callers
 /// ask only about a reader the structural CFG cycle query (`SuspensionGraph.inCycle`) reports, so
 /// the answer is always an enclosing loop (or the reader itself); a broken owner chain is an
 /// internal invariant break.
@@ -552,42 +553,29 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                     if (try self.recordBody(child)) |failure| return failure;
                 }
             },
-            .block => {
+            .block, .dbg_inline_block, .loop => {
+                // Every source container with a block-parameter join has the same shape here: the
+                // container member, its child body, then the materialized join label as the next
+                // member of this body. `dbg_inline_block` carries an inline debug scope and the
+                // loop body its repeat tail; both hand control back through the same join label.
                 try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{
+                const container_tag = AirView.tagOf(self.sema, inst);
+                const child_kind: BodyTree.BodyKind = switch (container_tag) {
+                    .block => .block_body,
+                    .dbg_inline_block => .inline_body,
+                    .loop => .loop_body,
+                    else => abortCompilation("a non-container reached the container child walk: inst={d} tag={s}", .{
+                        @intFromEnum(inst), @tagName(container_tag),
+                    }),
+                };
+                const child = self.body_tree.childBodyId(inst, child_kind, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
                 if (try self.recordBody(child)) |failure| return failure;
                 if (self.block_params) |params| {
-                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
-                }
-            },
-            .dbg_inline_block => {
-                // An inlined call is a block whose body carries the inline debug scope: lay
-                // the body down here and let it hand control back through the same join.
-                try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .inline_body, .none) orelse return .{
-                    .body_id = body_id,
-                    .inst = inst,
-                    .reason = .child_body,
-                };
-                if (try self.recordBody(child)) |failure| return failure;
-                if (self.block_params) |params| {
-                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
-                }
-            },
-            .loop => {
-                try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .loop_body, .none) orelse return .{
-                    .body_id = body_id,
-                    .inst = inst,
-                    .reason = .child_body,
-                };
-                if (try self.recordBody(child)) |failure| return failure;
-                if (self.block_params) |params| {
-                    if (params.labelOfContainer(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
+                    if (params.labelOf(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
                 }
             },
             .cond_br => {
@@ -673,10 +661,10 @@ fn recordStandInBodies(self: *EmissionOrder) void {
     }
     // A materialized block-parameter label is not a source body member, so the body tree's
     // `body_of` has no entry for it. Map it here so `bodyOfInst` answers its owner's body for the
-    // label: a container join's owner is the container, a loop-switch head's owner is the switch.
+    // label; this covers source container joins, loop-switch heads and stack-merge labels alike.
     if (self.block_params) |params| {
         for (0..params.entryCount()) |index| {
-            const owner = params.containerAt(index);
+            const owner = params.ownerAt(index);
             const label = params.labelAt(index);
             const body_id = self.body_tree.body_of.get(owner) orelse
                 abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(owner)});

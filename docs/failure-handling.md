@@ -506,8 +506,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
   `frame` 是 `frame.locals` 的 `ret_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
   `ret_ptr` 的体不进入该事件。`block-param-placement` 的分母覆盖 `BlockParams` 物化的全部有
-  运行期位标签：源容器 join 与合成 loop-switch head；loop-switch head 没有源读者，必为 `direct`，
-  不产生 `block-param-load` 或帧槽。
+  运行期位标签：源容器 join、合成 loop-switch head 与 stack 参数 merge；后两者没有源读者，
+  必为 `direct`，不产生 `block-param-load` 或帧槽。
 - `live-across-suspend: func=... kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**

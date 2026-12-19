@@ -14,7 +14,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
-const InstWriter = @import("./InstWriter.zig");
 const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -232,34 +231,20 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id, .void_type));
 }
 
-/// Open a label that defines a block parameter value of type `ty`. The caller has already laid
-/// the explicit branch into the label; this returns the label instruction's value ref for the
-/// block's readers.
-fn emitBlockParamLabel(self: *Emitter, id: u32, ty: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Ref {
-    self.assertLabelCanEnter(id);
-    const label_inst = try self.writer.appendZLabel(id, ty);
-    try self.emitted_body.append(self.gpa, label_inst);
-    return label_inst.toRef();
-}
-
-/// Lay down a materialized join label. The label instruction itself is the definition of the
-/// block parameter value and is the node `EmissionOrder` recorded after the container's child
-/// body; its spill store, when the block parameter crosses a suspension, follows the definition
-/// exactly like every other spilled definition.
+/// Lay down a materialized block-parameter label. Source container joins are member nodes of
+/// `EmissionOrder`, so they open their own run here; synthetic loop-switch heads and stack-merge
+/// labels execute inside their owner's run and keep its origin. A spilled block parameter's store
+/// follows its definition and its reader loads follow that, exactly like any other definition.
 fn emitMaterializedLabel(self: *Emitter, label_inst: Air.Inst.Index) FailureChannel.Error!void {
     const id = InstView.payloadAs(self.sema, label_inst, .ty_pl_z_label).id;
     self.assertLabelCanEnter(id);
-    try self.mark(label_inst);
+    if (self.block_params.isJoinLabel(label_inst)) try self.mark(label_inst);
     try self.emitted_body.append(self.gpa, label_inst);
     if (self.store_by_def.get(label_inst)) |store| {
         try self.emitted_body.append(self.gpa, store);
         self.stores_laid += 1;
     }
     try self.emitLoadsFor(label_inst);
-}
-
-fn fallthroughArg(self: *const Emitter, label: u32) FailureChannel.Error!Air.Inst.Ref {
-    return self.block_params.fallthroughArg(self.sema, label);
 }
 
 /// Whether a source container's own result type is `noreturn`. Its child body cannot fall
@@ -499,11 +484,17 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         break :blk self.layout.zcall_stack_params orelse
             return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;
-    const merge_label: ?u32 = if (has_stack_params) blk: {
-        const label = self.next_label;
-        self.next_label += 1;
-        break :blk label;
-    } else null;
+    const merge_label_inst: ?Air.Inst.Index = if (has_stack_params)
+        self.block_params.labelOf(z_inst) orelse abortCompilation(
+            "a stack-tuple call site has no materialized merge block parameter: inst={d}",
+            .{@intFromEnum(z_inst)},
+        )
+    else
+        null;
+    const merge_label: ?u32 = if (merge_label_inst) |label_inst|
+        InstView.payloadAs(self.sema, label_inst, .ty_pl_z_label).id
+    else
+        null;
     {
         // Prologue coverage for the child frame: the program counter and every frame parameter slot
         // are written here, before the call. A resume re-enters past this setup at the continuation
@@ -548,8 +539,10 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     var params_arg: Air.Inst.Ref = self.base_refs.null_opt_const_anyopaque_ref;
     if (zcall_stack != null) {
         const merge = merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{});
+        const merge_inst = merge_label_inst orelse abortCompilation("a stack tuple resume path has no merge label", .{});
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge, self.base_refs.null_opt_const_anyopaque_ref));
-        params_arg = try self.emitBlockParamLabel(merge, self.base_refs.opt_const_anyopaque_ty_ref);
+        try self.emitMaterializedLabel(merge_inst);
+        params_arg = merge_inst.toRef();
     }
     const child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
@@ -707,27 +700,27 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChann
     // no parameter and keeps a void head label; the switch the head emits is the same
     // `z_switch_br` a regular switch uses.
     if (AirView.tagOf(self.sema, inst) == .loop_switch_br) {
-        const head_label = self.next_label;
-        self.next_label += 1;
-        try self.loop_switch_head.put(self.gpa, inst, head_label);
         if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
-            // The label was materialized with the block-parameter table before analysis; assign
-            // its site-local id here because source AIR never references it by label id.
-            const label_inst = self.block_params.labelOfLoopSwitch(inst) orelse abortCompilation(
+            // The head label was materialized by `BlockParams` with the operand type and a unique
+            // id before analysis; this site only lays it down and uses its value ref.
+            const label_inst = self.block_params.labelOf(inst) orelse abortCompilation(
                 "a runtime-bit loop switch has no materialized head label: inst={d}",
                 .{@intFromEnum(inst)},
             );
-            InstWriter.setZLabelId(self.sema, label_inst, head_label);
+            const head_label = InstView.payloadAs(self.sema, label_inst, .ty_pl_z_label).id;
+            try self.loop_switch_head.put(self.gpa, inst, head_label);
             // The initial edge carries the source operand; switch_dispatch carries each next
             // operand on its back edge, and the label's value ref replaces the source operand below.
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, switch_operand));
-            self.assertLabelCanEnter(head_label);
-            try self.emitted_body.append(self.gpa, label_inst);
+            try self.emitMaterializedLabel(label_inst);
             switch_operand = label_inst.toRef();
         } else {
             // A zero-width operand has no block parameter and no dispatch value; the fold above
             // decides the case its branch goes to. The initial entry still needs an explicit edge
             // into the void head label.
+            const head_label = self.next_label;
+            self.next_label += 1;
+            try self.loop_switch_head.put(self.gpa, inst, head_label);
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, .void_value));
             try self.emitLabel(head_label);
         }
@@ -833,21 +826,22 @@ fn emitChild(
     const join = self.plan.join_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
     const exit: BodyExit = if (body_kind == .loop_body)
-        .{ .join = self.bodyLabel(child_id) }
+        .{ .void_label = self.bodyLabel(child_id) }
     else if (self.containerIsNoreturn(inst))
         .terminal
     else
-        .{ .join = join };
+        .{ .block_param = join };
     // Entering a container's child body is a control transfer even though the source AIR nests it
     // inline; branch to its entry label so the label opens a terminated block. The branch belongs
     // to the container's run, which is the transfer the suspension graph derives for this node.
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id), .void_value));
     try self.emitBody(child_id, exit);
-    if (self.block_params.labelOfContainer(inst)) |label_inst| {
+    if (self.block_params.labelOf(inst)) |label_inst| {
         try self.emitMaterializedLabel(label_inst);
     } else if (!self.containerIsNoreturn(inst)) {
-        try self.markFraming();
-        try self.emitLabel(join);
+        abortCompilation("a non-noreturn block-parameter container has no materialized label: inst={d}", .{
+            @intFromEnum(inst),
+        });
     }
 }
 
@@ -872,6 +866,7 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
         try self.markFraming();
         try self.emitLabel(self.bodyLabel(body_id));
     }
+    const body_code_start = self.emitted_body.items.len;
     const members = self.bodyRef(body_id) orelse
         return self.failure_sink.fail(.decodeAir("body-walk"));
     // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
@@ -1020,19 +1015,42 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
     }
     // A child body hands control back to its exit, which the caller names. The function body
     // and a zcall cleanup finish at the shared done label; a normal child continues at its
-    // container's join; a child of a noreturn container has no continuation and closes with a
-    // flat terminator of its own. Every path is explicit so every block the emitter lays down
-    // ends in a terminator.
-    try self.emitBodyExit(body_id, exit);
+    // materialized block-parameter join; a loop body falls back to its own entry; a child of a
+    // noreturn container has no continuation and closes with a flat terminator of its own. Every
+    // path is explicit so every block the emitter lays down ends in a terminator.
+    try self.emitBodyExit(body_id, exit, body_code_start);
 }
 
-fn emitBodyExit(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!void {
+fn emitBodyExit(
+    self: *Emitter,
+    body_id: u32,
+    exit: BodyExit,
+    body_code_start: usize,
+) FailureChannel.Error!void {
     switch (exit) {
         .done => try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value)),
-        .join => |target| try self.emitted_body.append(
+        .void_label => |target| try self.emitted_body.append(
             self.gpa,
-            try self.writer.appendZBr(target, try self.fallthroughArg(target)),
+            try self.writer.appendZBr(target, .void_value),
         ),
+        .block_param => |target| {
+            if (try self.block_params.fallthroughArg(self.sema, target)) |arg| {
+                try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, arg));
+                return;
+            }
+            // A body with no runtime instruction after its entry label cannot carry a value to a
+            // runtime-bit block parameter. The shape Sema leaves is the empty else arm of an
+            // exhaustive switch when safety is off; that edge is dead, so close it with `unreach`.
+            const emitted = self.emitted_body.items[body_code_start..];
+            for (emitted) |inst| {
+                if (TagSets.laysNoRuntimeInstruction(AirView.tagOf(self.sema, inst))) continue;
+                abortCompilation(
+                    "fallthrough into runtime-bit block parameter label {d}: body={d} inst={d} tag={s}",
+                    .{ target, body_id, @intFromEnum(inst), @tagName(AirView.tagOf(self.sema, inst)) },
+                );
+            }
+            try self.emitted_body.append(self.gpa, try self.writer.appendUnreach());
+        },
         .terminal => {
             // Valid source AIR makes this bottom unreachable for a noreturn container: Sema
             // asserts the child body ends in a no-return instruction, and every no-return tag
@@ -1057,16 +1075,18 @@ fn emitBodyExit(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Err
 
 /// Where an emitted body continues when its member loop runs out of instructions.
 ///
-/// Keeping the three answers in one closed union makes the bottom of the walk explicit: the
-/// shared done label, a materialized or synthetic join label, or no successor at all for a child
-/// of a noreturn container. A noreturn container materializes no join label, so the terminal
-/// answer is what keeps the bottom from branching to a label that does not exist.
+/// Keeping the answers in one closed union makes the bottom of the walk explicit: the shared done
+/// label, a materialized block-parameter label, a plain void label, or no successor at all for a
+/// child of a noreturn container. A noreturn container materializes no join label, so the terminal
+/// answer keeps the bottom from branching to a label that does not exist.
 const BodyExit = union(enum) {
     /// Finish at the shared done label: the entry body and a zcall cleanup child.
     done,
-    /// Continue at the named label. A materialized join carries the label type's fallthrough
-    /// argument; a synthetic void label such as a loop head or try continuation takes `.void_value`.
-    join: u32,
+    /// Continue at a materialized block-parameter label, supplying the label type's fallthrough
+    /// argument.
+    block_param: u32,
+    /// Continue at a void label the plan or emitter created without a block parameter.
+    void_label: u32,
     /// No successor: the body belongs to a container whose result is `noreturn`.
     terminal,
 };
@@ -1170,7 +1190,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
         arm.hints,
     );
     try self.emitted_body.append(self.gpa, branch);
-    try self.emitBody(try_body_id, .{ .join = try_join });
+    try self.emitBody(try_body_id, .{ .void_label = try_join });
     try self.markFraming();
     try self.emitLabel(try_join);
     // The error arm's join continues into the success continuation; the label pair cannot be

@@ -5,6 +5,8 @@
 // because a labeled block with a single break is folded away by Sema and never reaches the lowering,
 // and the operand order is part of the pin: operands are evaluated left to right, so the block
 // has to stand in the left operand for the branch to precede the call site that follows it.
+// `suspend_once`'s unused multi-valued parameter is still stack-passed, so its zcall site's merge
+// block parameter adds one more direct 8-byte entry to `block-param-placement`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

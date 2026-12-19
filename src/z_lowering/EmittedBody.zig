@@ -484,16 +484,20 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 /// Assert the flat branch/label type contract. `z_label(T)` declares the block parameter type;
 /// every `z_br` edge supplies a branch argument whose type exactly equals the target label's `T`
 /// (`void` is exactly `.void_value`), and `z_cond_br`/`z_switch_br` may only target exact void
-/// labels. `noreturn` has no block parameter value and is refused as a label type. A materialized
-/// join label must be present and have at least one incoming edge. The pass's own shape
-/// violations abort here rather than reaching the LLVM backend.
+/// labels. `noreturn` has no block parameter value and is refused as a label type. Every
+/// materialized block-parameter label must be present at its declared id and have at least one
+/// incoming edge. The pass's own shape violations abort here rather than reaching the LLVM backend.
 fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     const sema = self.sema;
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
     const view = AirView.of(sema);
     const void_ty = Type.fromInterned(.void_type);
-    var label_types: std.AutoHashMapUnmanaged(u32, Type) = .empty;
+    const LabelInfo = struct {
+        inst: Air.Inst.Index,
+        ty: Type,
+    };
+    var label_types: std.AutoHashMapUnmanaged(u32, LabelInfo) = .empty;
     defer label_types.deinit(self.gpa);
     var incoming: std.AutoHashMapUnmanaged(u32, u32) = .empty;
     defer incoming.deinit(self.gpa);
@@ -508,22 +512,22 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
         );
         const gop = try label_types.getOrPut(self.gpa, id);
         if (gop.found_existing) abortCompilation("duplicate z_label id {d} in flat body", .{id});
-        gop.value_ptr.* = label_ty;
+        gop.value_ptr.* = .{ .inst = inst, .ty = label_ty };
     }
     for (self.body) |inst| {
         switch (AirView.tagOf(sema, inst)) {
             .z_br => {
                 const jump = InstView.payloadAs(sema, inst, .pl_op_z_br);
-                const target_ty = label_types.get(jump.id) orelse abortCompilation(
+                const target = label_types.get(jump.id) orelse abortCompilation(
                     "z_br target label {d} is absent from the flat body",
                     .{jump.id},
                 );
                 const arg_ty = view.typeOf(jump.operand, ip);
-                if (!Type.eql(arg_ty, target_ty, zcu)) abortCompilation(
+                if (!Type.eql(arg_ty, target.ty, zcu)) abortCompilation(
                     "z_br branch argument type does not match z_label(T) {d}",
                     .{jump.id},
                 );
-                if (Type.eql(target_ty, void_ty, zcu) and jump.operand != .void_value) abortCompilation(
+                if (Type.eql(target.ty, void_ty, zcu) and jump.operand != .void_value) abortCompilation(
                     "z_br to void label {d} must carry .void_value",
                     .{jump.id},
                 );
@@ -533,11 +537,11 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
             .z_cond_br => {
                 const cond = InstView.payloadAs(sema, inst, .pl_op_z_cond_br);
                 for ([_]u32{ cond.then_label, cond.else_label }) |id| {
-                    const target_ty = label_types.get(id) orelse abortCompilation(
+                    const target = label_types.get(id) orelse abortCompilation(
                         "z_cond_br target label {d} is absent from the flat body",
                         .{id},
                     );
-                    if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                    if (!Type.eql(target.ty, void_ty, zcu)) abortCompilation(
                         "z_cond_br target label {d} is not exact void",
                         .{id},
                     );
@@ -549,11 +553,11 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                 const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
                 var case_it = switch_payload.cases.caseCursor();
                 while (case_it.next()) |case| {
-                    const target_ty = label_types.get(case.label) orelse abortCompilation(
+                    const target = label_types.get(case.label) orelse abortCompilation(
                         "z_switch_br case label {d} is absent from the flat body",
                         .{case.label},
                     );
-                    if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                    if (!Type.eql(target.ty, void_ty, zcu)) abortCompilation(
                         "z_switch_br case label {d} is not exact void",
                         .{case.label},
                     );
@@ -561,11 +565,11 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                     entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + 1 else 1;
                 }
                 const else_label = switch_payload.cases.elseLabel();
-                const target_ty = label_types.get(else_label) orelse abortCompilation(
+                const target = label_types.get(else_label) orelse abortCompilation(
                     "z_switch_br else label {d} is absent from the flat body",
                     .{else_label},
                 );
-                if (!Type.eql(target_ty, void_ty, zcu)) abortCompilation(
+                if (!Type.eql(target.ty, void_ty, zcu)) abortCompilation(
                     "z_switch_br else label {d} is not exact void",
                     .{else_label},
                 );
@@ -578,9 +582,13 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     for (0..self.block_params.entryCount()) |index| {
         const label = self.block_params.labelAt(index);
         const id = InstView.payloadAs(sema, label, .ty_pl_z_label).id;
-        if (!label_types.contains(id)) abortCompilation(
+        const found = label_types.get(id) orelse abortCompilation(
             "materialized z_label id {d} is absent from the flat body: inst={d}",
             .{ id, @intFromEnum(label) },
+        );
+        if (found.inst != label) abortCompilation(
+            "materialized z_label id {d} names a different instruction in the flat body: expected={d} found={d}",
+            .{ id, @intFromEnum(label), @intFromEnum(found.inst) },
         );
         if ((incoming.get(id) orelse 0) == 0) abortCompilation(
             "materialized z_label id {d} has no incoming branch: inst={d}",

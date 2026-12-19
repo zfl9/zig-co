@@ -98,9 +98,10 @@ append_rank: AppendRank = .pc,
 /// over one local, a data-flow test over one definition and its readers), so they are different
 /// slots to the reader who is asked which rule costs what.
 ///
-/// A loop switch's operand is deliberately absent: its slot is an entry-zone alloca, which is the
-/// `stack` placement and never a frame field. A member for it could only ever count zero, and a
-/// source that cannot occur is the same mistake as a placement for values that have no storage.
+/// Synthetic loop-switch heads and stack-parameter merges have no source readers, so they never
+/// cross a suspension and never enter this enum: they stay direct block-parameter values. Listing
+/// a source that can never produce a slot is the same mistake as inventing placement for a value
+/// with no storage.
 pub const FrameSlotSource = enum {
     /// A `.alloc` local the promotion decision moved out of the native stack.
     alloc,
@@ -226,11 +227,11 @@ pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPoo
 }
 
 /// Append a slot to the locals group: frame-resident local storage, meaning every cell whose
-/// identity has to outlive a suspension -- a promoted `alloc`, a call result, a container
-/// result, a yield resume value, a spilled register value. The name covers compiler temporaries
+/// identity has to outlive a suspension -- a promoted `alloc`, a call result, a spilled block
+/// parameter, a yield resume value, a spilled register value. The name covers compiler temporaries
 /// as well as source `var`s, the same way `params` covers only the parameters that need a slot.
-/// A loop switch's operand is not one of them: it takes an entry-zone alloca, never a frame field
-/// (see `FrameSlotSource`).
+/// Synthetic loop-switch heads and stack-parameter merges have no crossing readers and never take
+/// a frame field (see `FrameSlotSource`).
 ///
 /// `source` names the decision that asked for the slot; the layout does not branch on it. It is
 /// the argument rather than a comment because the counts and the instrument both read the group

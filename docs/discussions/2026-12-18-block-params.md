@@ -901,6 +901,9 @@ ReleaseSmall `run-tests-1219-033731`。
 
 ## 14. 独立消费者一落地：stack params merge_label 改为块参数（2026-12-19）
 
+> 后续调整见 §17：merge label 已登记进统一 `BlockParams` 并计入 `block-param-placement`；本节保留
+> 当日实现记录与读数。
+>
 > 状态：按 §10 把 `zcall` 非空 stack params 的 merge 指针槽改为 merge `z_label(?*const
 > anyopaque)` 块参数；共享 `StackParams` 存储保留，空 tuple 路径不变。以下记录实施取舍与验证读数。
 
@@ -1020,6 +1023,9 @@ ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
 
 ## 16. 后续调整：loop-switch head 并入 block-param 家族（2026-12-19）
 
+> 后续调整见 §17：合成 head 的 label id 改由 `BlockParams` 统一分配并刷新，stack merge 也并入
+> 同一表与分母；本节保留当日实现记录与读数。
+>
 > 状态：按用户要求删除独立 `loop-switch-placement` 事件；非零宽 loop-switch head 的
 > `z_label(T)` 与源容器 join 一样登记进 `BlockParams` 表并计入 `block-param-placement`。AIR/LLVM
 > 程序语义不变，head 没有源读者，必为 `direct`（非 crossing），不产生帧槽或 load 行。
@@ -1141,3 +1147,64 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   emission order 中的 head label，`SpillAnalysis` 多传一个 `BlockParams` 指针并显式累加其分母。
   日志消费者不能再读 `loop-switch-placement`（门/文档已同步，历史 `perf-baseline` 读数保留原事件名）。
   综合看，维护性和一致性明显优于原先独立事件，没有增加语义风险。
+
+## 17. stack params merge 并入统一 `BlockParams` 模型（2026-12-19）
+
+> 状态：按用户要求把 stack 参数 zcall 站点的 merge `z_label(?*const anyopaque)` 也登记进
+> `BlockParams`，与源容器 join、loop-switch head 使用同一套物化、id 分配/刷新、发射与
+> `block-param-placement` 分母；帧放置与 lowered AIR/LLVM IR 形状不变，merge 仍为 direct
+> 块参数、不占槽。§14.2 的“不进入 BlockParams 分母”和 §16.2 的两阶段 id 例外由本节取代。
+
+### 17.1 已落地形状
+
+- **统一表与三类来源**：`BlockParams` 的 `EntryKind` 为 `container`（源 `.block`/`.dbg_inline_block`
+  join）、`loop_switch`（runtime-bit `loop_switch_br` head）、`call_merge`（非空 stack tuple 的
+  `z_call` merge）；每条记录 `{owner, label, kind}`。`owner` 原称 `container`（歧义覆盖 loop-switch
+  owner），改为 `owner` 后所有调用方用 `labelOf(owner)`；移除 `label_of_container` /
+  `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
+  `kind_of_label` + 完整 `label_by_id`。
+- **物化与 id 归属**：`materialize` 在 `LoweredTry.lower` 后扫描 body tree 物化源容器 join 与
+  runtime-bit loop-switch head，并按 `PlanTables.stack_merge_sites`（`collectSites` 按 body 成员
+  顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
+  `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
+  源 join id 取 rebuilt `FlatPlan.join_label_of`，合成 head/merge id 从
+  `FlatPlan.localLabelStart()`（`label_count + 3`）顺序分配；`refreshLabelIds` 每次物化/rebuild
+  重写所有 label id、重建 `label_by_id` 并发布 `firstFreeLabel` 给 `Emitter.next_label`。AIR 中不再
+  存在临时 `id = 0` 的合成 label，也不再由 `Emitter` 调用 `InstWriter.setZLabelId`。
+- **发射与校验**：`Emitter.emitMaterializedLabel` 统一铺下三类物化 label；只有源容器 join
+  （`isJoinLabel`，即 `EmissionOrder` 成员节点）打开独立 origin run，合成 head/merge 留在所属
+  站点 run 内。`Emitter.emitSwitch` 从 `BlockParams.labelOf` 取 head label 与 id（只有零宽
+  void head 仍由 emitter 现场分配）；`Emitter.emitChildCall` 从 `BlockParams.labelOf` 取 merge
+  label 与 id，在 resume 分支后铺下并把 label value ref 直接作为 call 第四参；
+  `emitBlockParamLabel` 删除。`BodyExit` 拆成 `done` / `block_param` / `void_label` / `terminal`，
+  fallthrough 只在 `block_param` 目标查 `BlockParams`，未知 id 直接 ICE；runtime-bit 目标返回
+  `null`，空体（`-OReleaseFast` 下穷尽 switch 的空 else 臂）以 `unreach` 收尾，非空体直落仍
+  报内部不变量违约；`SuspensionGraph.bodyContainerEntry` 同步把落到 runtime-bit `z_label` 的
+  空子体视为 terminal，避免图凭空派生一条不可兑现的直落边；未知物化 label 的
+  `Emitter.emitChild` 回退分支删除。`checkFlatBranchArgs`
+  除存在性与入边外，还要求每个表项的指令 index 就是 body 中该 id 的 `z_label` 指令本身。
+- **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
+  分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
+  跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`PlanTables`
+  新增 `stack_merge_sites`；`PlanSession.build/rebuild` 接收该列表并传给 `materialize`。
+- **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
+  恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
+  注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`
+  精确计数（非空站点每例 2 direct × 8B，空 tuple 无表项）并断言无 `block-param-load`；
+  `check-placement-reach.py` 的 `block-param-placement` 精确 pin 纳入 zcall 的 8B merge（direct
+  由 1/4B 变为 2/12B）；`check-release-lowering.sh` 增加 `zfn-loop-switch-break-value` 钉住
+  safety-off 空 else 臂的 `unreach` 收尾。新增 `tests/zfn-block-param-unified.zig` 在同一函数
+  内组合源 join 跨挂起、loop-switch head 与两个 stack merge；BlockParams 单测覆盖三类表项混合
+  id 分配与 rebuild 重编号，删除依赖 Sema 内部调用的 fallthrough 单测（该调用会拉入
+  translate-c 单元测试链接面）。
+
+
+### 17.2 验证读数（2026-12-19）
+
+指纹 `32fe269986f0e60a0cf2e262b7ee53a7b726d301ccc555b3b163ef03f6ed314f`：`./work/build.sh`
+BUILD OK（`work/log/build-1219-175138.log`）；Debug 全量 `run-tests.sh` **867/867 PASS**
+（`run-tests-1219-180255`）、`run-reject.sh` **150/150 REJECT**（`run-reject-1219-180325`）、
+`run-unit.sh` **160/160 PASS**（`run-unit-1219-180210`）、`gates.sh` **pass=65 red=0 skip=0**
+（`run-gates-1219-180341`）。Release 定向（`ZIG_CO_NO_BATCH=1`）：`-OReleaseFast` **31/31 PASS**
+（`run-tests-1219-180106`）、`-OReleaseSmall` **31/31 PASS**（`run-tests-1219-180152`），覆盖
+`zstack-param`、`block-param`、`loop-switch` 与新增 `zfn-block-param-unified`。

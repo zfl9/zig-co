@@ -38,7 +38,7 @@ once per task. Fifteen pins state those shapes:
     twice in the case body before the dispatch. The loop back edge passes the call's suspend point,
     so the general grouping gives each reader its own load at its own site (`readers=3 loads=3`,
     `def_reader`). The dispatch load feeds the head block parameter's `phi` incoming on the back
-    edge; the head has no loop-switch slot, and the phi consumes the value at the predecessor
+    edge; the head has no dedicated slot, and the phi consumes the value at the predecessor
     branch rather than at its textual position;
   * `zfn-call-result-load-labeled-block`: a reader inside a labeled block stands before the only
     `break`, and a second reader follows the block. The block reader's load dominates the parent

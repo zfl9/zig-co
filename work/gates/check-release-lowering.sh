@@ -50,6 +50,7 @@ CASES=(
     zst-loop-switch-one-enum-suspend  # same fold, with a suspension inside the case body
     zst-loop-switch-u0-range          # same fold, range case instead of an item
     cancel-cleanup-labeled-switch     # cleanup entry: stripped AIR has no dbg_stmt to stop the chain
+    zfn-loop-switch-break-value       # valued loop-switch block join: safety-off empty else arm is dead
 )
 MODES=(
     -fstrip           # stripped module, Debug safety: no dbg_stmt in the AIR

@@ -32,9 +32,10 @@ total_count: u32 = 0,
 /// frame half, which the layout records: the two sides are measured independently, so the
 /// subtraction is a reading rather than a restatement.
 total_bytes: u64 = 0,
-/// Materialized `z_label(T)` block-parameter definitions with runtime bits — container joins and
-/// loop-switch heads — the independent denominator of `block-param-placement`. A block parameter
-/// whose readers stay in one segment (or a loop-switch head with no source readers) needs no slot.
+/// Materialized `z_label(T)` block-parameter definitions with runtime bits: source container
+/// joins, loop-switch heads and stack-parameter merges. This is the independent denominator of
+/// `block-param-placement`. A block parameter whose readers stay in one segment, and every
+/// synthetic head or merge (which has no source readers), needs no slot.
 block_param_count: u32 = 0,
 block_param_bytes: u64 = 0,
 ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,

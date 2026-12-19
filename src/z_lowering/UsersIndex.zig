@@ -2,7 +2,7 @@
 //!
 //! Reverse edges of the operand walk: for each instruction, the instructions whose operand list
 //! names it. Every placement consumer asks "which instructions read this definition" -- the spill
-//! analysis, the address-flow closure, the delivery placements (call result, value container, yield
+//! analysis, the address-flow closure, the delivery placements (call result, block parameter, yield
 //! value), the parameter prologue's readers, and `emitSpills` -- and one build answers all of them.
 //! The walk is the one those callers used, so an operand it does not report yields no edge;
 //! `EmissionOrder.build` is where that reach is checked. Each `(def, user)` pair is one edge:

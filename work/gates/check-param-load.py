@@ -10,8 +10,8 @@ parameter still paid the load. The placement rule now has three outcomes, one pe
     anchor lies on a structural CFG cycle is offered to its container's preheader when every drive
     root that reaches the container stands at or before it and no suspend point stands between the
     container and the reader. The head reader (`user == container`) is exempt from the root proof:
-    its parameter read is the initial store before the head label, and a dispatch jumps to that
-    label without re-running the store;
+    its parameter read is the initial branch operand before the head label, and a dispatch jumps
+    to that label without re-evaluating the initial operand;
   * a structural-cycle group whose preheader proof fails falls back to one entry load when the
     source is available at entry, laid down before the entry dispatch: it runs once per drive
     instead of once per iteration. The refused group records
@@ -69,8 +69,8 @@ two ways can be right on either side and wrong as a rule. `loop-after-zcall` rea
 call result in one loop behind a call: both halves must name the same container, and the gate
 compares the parameter's `param-load` anchor with the result's `call-result-load` anchor.
 `loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in an arm:
-the continuation reaches the head while standing past it, but the head's read is the initial store
-before the head label, which the dispatch does not re-run, so the head takes the preheader
+the continuation reaches the head while standing past it, but the head's read is the initial branch
+operand before the head label, which the dispatch does not re-evaluate, so the head takes the preheader
 (`anchor_kind=cycle_container reason=admissible`). The gate also requires the switch instruction to consume
 the load's result, which is what keeps the head shape distinct from a reader in the arm. The root
 proof still guards every non-head reader; its independent work is pinned by
@@ -83,7 +83,7 @@ loads observe a different value than the load that filled them.
 
 The frame prints its parameter slots after the `i8` program counter and its padding field, so the
 slots of a case with P parameters are fields 2 .. 2+P-1 in declaration order; the case table carries
-P and a load through any other field (a value container) is not a parameter read. A rename of the
+P and a load through any other field (a local or block-parameter slot) is not a parameter read. A rename of the
 case or its worker fails the symbol lookup rather than passing silently.
 
 Usage:
@@ -160,8 +160,8 @@ ENTRY_REUSE_EXPECT = {
     "zfn-param-cleanup-multi-root": (5, 1),
 }
 # The frame prints its parameter slots after the pc and its padding field, so the slots of a case
-# with P parameters are fields 2 .. 2+P-1, in declaration order. Later fields are value containers,
-# not parameters, and are deliberately not matched.
+# with P parameters are fields 2 .. 2+P-1, in declaration order. Later fields are locals, not
+# parameters, and are deliberately not matched.
 PARAM_FIELD_BASE = 2
 PARAM_GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$"

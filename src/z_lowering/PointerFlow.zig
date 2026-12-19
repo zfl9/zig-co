@@ -245,8 +245,8 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
         // access to the storage the address names, while an address in the value/expected/new
         // position is written into memory. A plain switch is here for its operand's state: an
         // integer key derived from the address is an observation, a union value's tag read is a
-        // sibling-field read. The loop-switch spellings stay in the escape arm below, because
-        // their operand is delivered through a slot this pass does not prove drive-local.
+        // sibling-field read. The loop-switch spellings stay in the escape arm below: their
+        // operand feeds a synthetic block parameter this closure does not model as a derive target.
         .br,
         .load,
         .ptr_elem_val,
@@ -587,7 +587,7 @@ const Flow = struct {
                 // falling back to the container keeps the analysis closed over an unlowered or
                 // noreturn target that has no label.
                 const target = if (self.emission_order.block_params) |params|
-                    params.labelOfContainer(branch.block_inst) orelse branch.block_inst
+                    params.labelOf(branch.block_inst) orelse branch.block_inst
                 else
                     branch.block_inst;
                 return .{ .derive = .{ .state = tracked_state, .target = target } };

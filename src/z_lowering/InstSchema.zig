@@ -60,9 +60,10 @@ pub const DataForm = enum {
 /// carry their trailing Ref/mask windows; the block/try/cond forms carry their body index
 /// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies
 /// (`pl_op_z_switch` holds a label in place of each body); the z call form carries the site's
-/// cancel-cleanup range, an index window that may be empty; and the three pure label/jump records
-/// (`ty_pl_z_label`, `pl_op_z_br`, `pl_op_z_cond_br`) carry label ids and prong hints, no
-/// references.
+/// cancel-cleanup range, an index window that may be empty; and the label/jump records carry label
+/// ids and prong hints. `ty_pl_z_label` and `pl_op_z_cond_br` add no reference beyond their `Data`
+/// operand, while `pl_op_z_br` carries its branch argument as the `Data.pl_op.operand` reference
+/// and reads the target label id from the payload word.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
 pub const PayloadForm = enum {

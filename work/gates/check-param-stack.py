@@ -14,6 +14,9 @@ Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack
   * each non-empty site's merge `z_label(?*const anyopaque)` lowers to a `phi ptr` choosing the
     tuple pointer on setup and `null` on resume, and the single call takes that phi directly; the
     empty-tuple site passes the typed `null` directly and touches neither the merge nor storage;
+  * the two non-empty merge labels are materialized block parameters: `block-param-placement`
+    counts both in `direct` with `frame=0` and no `block-param-load`, while empty-only sites have
+    no merge entry and no placement line;
   * a function whose only sites are empty tuples has no `alloca ptr` and no byte-array storage
     alloca beyond the call-result `.stack` slots its own result sites own;
   * a zfn host spawning a stack-parameter callee inside a loop owns one per-site tuple alloca,
@@ -48,6 +51,11 @@ ALLOCA_BYTES = re.compile(r"^\s*" + VALUE + r"\s*=\s*alloca \[\d+ x i8\]", re.M)
 LOAD_PTR = re.compile(r"^\s*(" + VALUE + r")\s*=\s*load ptr, ptr (" + VALUE + r")\b", re.M)
 STORE_PTR = re.compile(r"^\s*store ptr ([^,\n]+), ptr (" + VALUE + r")\b", re.M)
 PHI_PTR_NULL = re.compile(r"^\s*(" + VALUE + r")\s*=\s*phi ptr [^\n]*\bnull\b", re.M)
+PLACEMENT = re.compile(
+    r"block-param-placement: func=\d+ total=(\d+) direct=(\d+) frame=(\d+) "
+    r"direct_bytes=(\d+) frame_bytes=(\d+)"
+)
+BLOCK_PARAM_LOAD = re.compile(r"block-param-load:")
 
 
 def function_body(ir: str, symbol: str) -> str:
@@ -150,6 +158,18 @@ def worker_call_result_allocas(log: str) -> int:
     )
 
 
+def check_merge_placement(text: str, case: str, want: tuple[int, int, int, int, int]) -> list[str]:
+    placements = [tuple(map(int, match.groups())) for match in PLACEMENT.finditer(text)]
+    if placements != [want]:
+        return [
+            f"{case}: merge block-parameter placements={placements}, want {want} "
+            "(two direct 8-byte ?*const anyopaque labels, no frame half)"
+        ]
+    if BLOCK_PARAM_LOAD.search(text) is not None:
+        return [f"{case}: merge block parameters produced a block-param-load"]
+    return []
+
+
 def pre_checks(pins) -> list[str]:
     faults: list[str] = []
     values_ir = (pins.run_dir / "t_zstack-param-values.pre.ll").read_text(errors="replace")
@@ -157,6 +177,11 @@ def pre_checks(pins) -> list[str]:
     if re.search(r"alloca \[24 x i8\], align 16", caller) is None:
         faults.append("zstack-param-values.caller: shared storage is not the max-size/max-align [24 x i8] align 16")
     faults += check_non_empty_sites(caller, "zstack-param-values", ("big_leaf", "vec_leaf"), ("empty_leaf",))
+    faults += check_merge_placement(
+        pins.text("zstack-param-values"),
+        "zstack-param-values",
+        (2, 2, 0, 16, 0),
+    )
 
     empty_ir = (pins.run_dir / "t_zstack-param-only-empty.pre.ll").read_text(errors="replace")
     worker = function_body(empty_ir, "zstack-param-only-empty.worker")
@@ -171,12 +196,19 @@ def pre_checks(pins) -> list[str]:
         calls = call_arguments(worker, f"zstack-param-only-empty.{callee}")
         if len(calls) != 1 or calls[0][-1] != "null":
             faults.append(f"zstack-param-only-empty.worker: {callee} does not pass a null params argument")
+    if PLACEMENT.search(empty_log) is not None:
+        faults.append("zstack-param-only-empty: empty-tuple sites still materialized a merge block parameter")
 
     opt_ir = (pins.run_dir / "t_zstack-param-opt.pre.ll").read_text(errors="replace")
     opt_worker = function_body(opt_ir, "zstack-param-opt.worker")
     if ALLOCA_BYTES.search(opt_worker) is None:
         faults.append("zstack-param-opt.worker: missing the shared StackParams storage alloca")
     faults += check_non_empty_sites(opt_worker, "zstack-param-opt", ("keep_leaf", "inline_leaf"), ())
+    faults += check_merge_placement(
+        pins.text("zstack-param-opt"),
+        "zstack-param-opt",
+        (2, 2, 0, 16, 0),
+    )
 
     spawn_ir = (pins.run_dir / "t_zstack-param-spawn-zfn.pre.ll").read_text(errors="replace")
     spawn_parent = function_body(spawn_ir, "zstack-param-spawn-zfn.parent")
@@ -254,7 +286,7 @@ def main() -> int:
         faults += opt_checks(pins, mode)
     if faults:
         sys.exit("stack parameter passing shape broken: " + "; ".join(faults))
-    print("param-stack: pre-opt slot/storage/single-call and optimized phi/one-copy pins hold")
+    print("param-stack: pre-opt slots/merge placements, optimized phi and one-copy pins hold")
     return 0
 
 

@@ -9,7 +9,8 @@
 
 > **落地顺序：** 块参数（显式 fallthrough 契约、步骤 2 的 AIR schema/LLVM 后端支持、步骤 3 的
 > `BlockParams` 物化、`value_container` 退役、stack params merge_label 与 loop-switch head
-> 均已落地；讨论与实施记录见 `docs/discussions/2026-12-18-block-params.md` §11–§15）→
+> 均已落地并统一登记进 `BlockParams` 与 `block-param-placement`；讨论与实施记录见
+> `docs/discussions/2026-12-18-block-params.md` §11–§17）→
 > 独立优化与延后候选 → 参考基线条目 → 两个最低优先级上游 bug。
 > 已落地的 call-result 收敛（仅 caller-result 委托、共享 `.stack` alloca、cancel guard 判据）、
 > callee `ret_ptr` 条件性 `ret_slot` 槽与终态复制（共享 `PointerFlow` 指针派生闭包）、

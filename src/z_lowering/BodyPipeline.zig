@@ -221,31 +221,32 @@ pub fn lowerZFnBody(
 /// The stages below run in the only order that works, and each one names what breaks when it moves,
 /// because the order is this function's content rather than its presentation:
 ///
-///   . plan layer     — the body tree, plan and audit describe the body before this function
+///   . plan layer     -- the body tree, plan and audit describe the body before this function
 ///                      appends anything, so they run first; the body list is copied out for the same
 ///                      reason, since a later append moves the storage a live slice points into.
-///   . scope gate     — refusals here cost nothing: this function has not appended anything yet, so
+///   . scope gate     -- refusals here cost nothing: this function has not appended anything yet, so
 ///                      a refusal leaves the instruction stream exactly as the caller's snapshot will
 ///                      restore it.
-///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
-///                      like any other definition, so they must exist before it starts.
-///   . layout         — the frame asks the emission order for its evidence (the segment a value lives in,
+///   . first growth   -- the try stand-ins appear here and never earlier; block-parameter
+///                      materialization follows the try lowering, and both must exist before the
+///                      emission order walks the body.
+///   . layout         -- the frame asks the emission order for its evidence (the segment a value lives in,
 ///                      derived from emission position) and takes its spill slots from the plan, so
 ///                      both have to be
 ///                      complete; the slot maps it fills are what the prologue rewrites through.
-///   . publish        — the frame is registered before the spawn sites expand, because a site sizes
+///   . publish        -- the frame is registered before the spawn sites expand, because a site sizes
 ///                      the spawned task's allocation from the target frame, and that is also what lets
 ///                      a worker spawn its own type.
-///   . expand         — expansion mutates bodies, so the plan is rebuilt over the new AIR and
+///   . expand         -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout.
 ///                      The placement audit follows that rebuild: its register-value denominator
 ///                      comes from the rebuilt spill record, not the layout-time one.
-///   . prologue       — the shared material is laid down after the expansion (it must describe the
+///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
 ///                      argument definitions and the frame access come first for that reason.
-///   . emission       — the walk lays down every plan body, then the two terminal tails: a body that
+///   . emission       -- the walk lays down every plan body, then the two terminal tails: a body that
 ///                      runs off its end falls through into the tail that follows it.
-///   . verification   — the finished body is checked before it is committed, and the cleanup contract
+///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
 fn lowerZFnBodyInner(
     pt: Zcu.PerThread,
@@ -271,7 +272,9 @@ fn lowerZFnBodyInner(
     var session: PlanSession = undefined;
     PlanSession.init(&session, pt, sema, func_index, sink);
     defer session.deinit();
-    try PlanSession.build(&session);
+    // The first build runs before `PlanTables` exists, so it cannot materialize stack-merge
+    // block parameters yet. `started` is still false, so this call only builds the plan.
+    try PlanSession.build(&session, &.{});
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
@@ -338,11 +341,18 @@ fn lowerZFnBodyInner(
         );
     }
     try LoweredTry.lower(&session, &tables);
-    // Materialize one `z_label(T)` per source container whose result is not `noreturn`, re-point
-    // the container's value readers at it, then keep the call-site copies in step. This is the
-    // first growth after the lowered tries: both happen inside the caller's snapshot, and the
-    // join labels take their ids from the plan just built.
-    try session.block_params.materialize(sema, &session.body_tree, &session.plan, sink);
+    // Materialize one `z_label(T)` per source container whose result is not `noreturn`, per
+    // runtime-bit loop-switch head, and per stack-merge call site; re-point container readers at
+    // their labels, then keep the call-site copies in step. This is the next growth after the
+    // lowered tries: all of it happens inside the caller's snapshot and refreshes label ids from
+    // the plan just built.
+    try session.block_params.materialize(
+        sema,
+        &session.body_tree,
+        &session.plan,
+        tables.stack_merge_sites.items,
+        sink,
+    );
     tables.relinkBlockParams(&session.block_params);
     try PlanSession.buildEmissionAnalysis(&session);
     // The parameter facts are classified from the finished emission order and suspension graph,
@@ -561,7 +571,7 @@ const BodyEmission = struct {
             try self.slot_layout.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
         }
         if (expansion.count != 0) {
-            try self.session.rebuild();
+            try self.session.rebuild(self.tables.stack_merge_sites.items);
             self.tables.relinkBlockParams(&self.session.block_params);
             try signature.assertMatches(.{
                 .session = self.session,
@@ -573,7 +583,7 @@ const BodyEmission = struct {
     }
 
     /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
-    /// result pointers, the parameter reads, the spill stores and the container/call/yield reads.
+    /// result pointers, the parameter reads, the spill stores and the block-param/call/yield reads.
     /// It runs after the expansion (it must describe the final bodies) and before any body is
     /// emitted, because the bodies use it.
     fn prologue(self: *BodyEmission) FailureChannel.Error!void {
@@ -670,10 +680,9 @@ const BodyEmission = struct {
                 .{@intFromEnum(suspend_point)},
             ));
         }
-        // A dispatch miss is a structural invariant, not a program shape; the plan leaves label
-        // `label_count + 2` for it (done is `+0`, yield `+1`) and the emitter's own labels start
-        // past it.
-        const miss_label = self.session.plan.label_count + 2;
+        // A dispatch miss is a structural invariant, not a program shape; the plan reserves its
+        // label id above the plan range.
+        const miss_label = self.session.plan.missLabel();
         const entry = try FrameLayout.emitEntryDispatch(
             &self.writer,
             self.frame_access.pc_ptr_inst.toRef(),
@@ -706,9 +715,9 @@ const BodyEmission = struct {
             .child_slot_ty = self.child_ty,
             .task_arg_ref = self.param_insts.task.toRef(),
             .child_slot = child_slot,
-            .done_label = self.session.plan.label_count,
-            .yield_label = self.session.plan.label_count + 1,
-            .next_label = self.session.plan.label_count + 3,
+            .done_label = self.session.plan.doneLabel(),
+            .yield_label = self.session.plan.yieldLabel(),
+            .next_label = self.session.block_params.firstFreeLabel(),
             .tables = self.tables,
             .layout = &self.slot_layout,
             .emitted_body = &self.emitted_body,
@@ -736,8 +745,8 @@ const BodyEmission = struct {
             .body = self.emitted_body.items,
             .frame_base_inst = self.frame_access.frame_ptr_inst,
             .result_ptr_inst = if (self.result_ptr) |rp| rp.resultPtrInst() else null,
-            .done_label = self.session.plan.label_count,
-            .yield_label = self.session.plan.label_count + 1,
+            .done_label = self.session.plan.doneLabel(),
+            .yield_label = self.session.plan.yieldLabel(),
             .block_params = &self.session.block_params,
             .missed_refs = self.session.plan.missed_refs,
             .gpa = gpa,

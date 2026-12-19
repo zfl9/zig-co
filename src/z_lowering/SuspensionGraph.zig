@@ -153,7 +153,7 @@ const LiveAcrossSuspendKind = enum {
 ///
 /// `user` is the instruction whose storage access has to reach the anchor -- the
 /// definition for a local and a spilled value, the delivering instruction for a call result and a
-/// container. The answer is `true` for every crossing, `unknown` included: the caller decides what a
+/// block parameter. The answer is `true` for every crossing, `unknown` included: the caller decides what a
 /// crossing costs, but none of them may disagree about what counts as one.
 ///
 /// This is the placement family's entry point, not a general graph query. The event is part of the
@@ -871,8 +871,11 @@ fn bodyContainerContinuation(
     return fallThrough(sema, body_tree, emission_order, payload_node);
 }
 
-/// The node a container's child body starts at, falling through to the container's join when the body
-/// is empty. A noreturn block container has no join: an empty child still has no successor.
+/// The node a container's child body starts at, falling through to the container's join when the
+/// body is empty. A noreturn block container has no join: an empty child still has no successor.
+/// An empty child whose fall-through node is a runtime-bit `z_label` is likewise terminal: no
+/// branch argument exists to enter that block parameter, and the shape Sema leaves is the dead
+/// else arm of an exhaustive switch when safety is off, which the emitter closes with `unreach`.
 fn bodyContainerEntry(
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -887,7 +890,15 @@ fn bodyContainerEntry(
     if ((tag == .block or tag == .dbg_inline_block) and InstView.containerIsNoreturn(sema, container)) {
         return EmissionOrder.no_node;
     }
-    return fallThrough(sema, body_tree, emission_order, node);
+    const continuation = fallThrough(sema, body_tree, emission_order, node) orelse return null;
+    if (continuation != EmissionOrder.no_node) {
+        const next_inst = emission_order.order.items[continuation];
+        if (AirView.tagOf(sema, next_inst) == .z_label) {
+            const next_ty = InstView.dataAs(sema, next_inst, .ty_pl).ty.toType();
+            if (next_ty.hasRuntimeBits(sema.pt.zcu)) return EmissionOrder.no_node;
+        }
+    }
+    return continuation;
 }
 
 /// The node a `.repeat` branches back to. Unlike an empty container child, which falls through to

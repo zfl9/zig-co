@@ -26,7 +26,7 @@
 内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（顶层 Index/Ref u32 词布局 pin；typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`（含 `z_call` cleanup slot）软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
-`TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`BlockParams.zig`（块参数物化、容器→label 映射与 id 同步）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
+`TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`BlockParams.zig`（统一块参数表：源容器 join、loop-switch head 与 stack 参数 merge 的物化、`owner→label` 映射、label id 分配与刷新）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
 `FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`PlanTables.zig`（计划表、call-result 委托与结果位置决策）、`PlanSession.zig`、
@@ -57,7 +57,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。`BlockParams.zig` 依赖 `BodyTree`／`FlatPlan`／`Operands`／`AirWriter`／`InstWriter`，在 `LoweredTry.lower` 后物化 `z_label(T)` 并重指容器值读者；`PlanSession` 持有其生命周期，`EmissionOrder` 把 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型，`EmittedBody` 校验物化 label 的入边。
+`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。`BlockParams.zig` 依赖 `BodyTree`／`FlatPlan`／`Operands`／`AirWriter`／`InstWriter`，在 `LoweredTry.lower` 后为源容器 join、runtime-bit loop-switch head 与 stack 参数 merge 物化 `z_label(T)` 并重指容器值读者；`PlanSession` 持有其生命周期，`EmissionOrder` 把源容器 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型并铺下所有物化 label，`EmittedBody` 校验每个物化 label 的 id/指令身份与入边。`BlockParams` 统一分配合成 label id 并从 rebuilt plan 刷新全部 id；`SpillAnalysis` 以表内全部有运行期位条目作为 `block-param-placement` 分母，只有发射序中的源容器 label 会进入跨挂起 spill。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -101,7 +101,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   默认带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
 
 这两类形状都只在矩阵不构建的模式里出现，门 `release-lowering` 是它们的自动面：
-用两种模式各编一遍钉住的形状，见 `work/gates/check-release-lowering.sh`。
+用两种模式各编一遍钉住的形状（含 valued loop-switch 的 runtime-bit join 在 safety-off 空 else
+臂下的 `unreach` 收尾），见 `work/gates/check-release-lowering.sh`。
 
 ### 1.2 按变更面
 
@@ -489,7 +490,7 @@ anchor。
   `driveRootsAtOrBefore(entry_root, container_node)`（每个能到达容器的 drive 入口都站在容器之前），
   以及 `anchorReachesInSegment(container, member)` 对每个非容器自身组员成立。
   `loop_switch_br` 自己是容器时该组员跳过这两条查询：head 的 reader 是初入分支实参（`switch (n)`
-  在 head 前读 `n`），而 head `z_label(T)` 由 `emitSwitch` 在 `loads_before` 的 load **之后**发出，
+  在 head 前读 `n`），而物化 head `z_label(T)` 由 emitter 在 `loads_before` 的 load **之后**铺下，
   dispatch 以 `z_br(head, next)` 回边只把新值送入 phi incoming，不重跑初始 reader 或 preheader load；
   臂内的续点同样不重执行 head，所以 preheader load 在每条读该值的路径上都已执行。非头 reader 的
   root 判据仍由 `zfn-register-value-load-root-in-loop` 钉住。
@@ -540,10 +541,10 @@ anchor。
   块参数的定义点是物化的 `z_label(T)`，读者直接引用 label 指令 index；需要槽时由 `BodyPrologue.emitSpills`
   在 label 处铺 store（`StoreByDef`），并按 `groupReaders(.{ .at = def })` 把读者分组到 label／preheader／
   分支锚点，load 通过 `block-param-load` 事件报告（`def` 是 label 指令，字段与 `register-value-load` 相同）。
-  放置事件 `block-param-placement` 报 `total`（有运行期位的物化 label 数，包含源容器 join 与
-  合成 loop-switch head）、`direct`（无槽）、`frame`（`FrameSlotSource.block_param` 槽数）及
-  `direct_bytes`/`frame_bytes`；loop-switch head 没有源读者，必为 `direct`，不产生 `block-param-load`；
-  零宽/void 块参数不进分母、不建槽。
+  放置事件 `block-param-placement` 报 `total`（有运行期位的物化 label 数，包含源容器 join、
+  合成 loop-switch head 与 stack 参数 merge）、`direct`（无槽）、`frame`（`FrameSlotSource.block_param`
+  槽数）及 `direct_bytes`/`frame_bytes`；loop-switch head 与 stack merge 没有源读者，必为 `direct`，
+  不产生 `block-param-load`；零宽/void 块参数不进分母、不建槽。
   门 `work/gates/check-block-param-load.py` 读九个语料 case 的放置/load 事件与 pre-opt IR：direct 组要求
   LLVM `phi` 存在且 phi 结果不写入帧槽，frame 组要求 phi 结果在 label 处 store 到帧字段，且该字段的 load
   数与 use 数分别匹配事件 `loads`/`readers`；cleanup 内定义的块参数按克隆数得到两个 phi、不占帧槽。

@@ -75,7 +75,7 @@ RECORD_WALK = "recordBody"
 INST_LOC_WALKS = ("locateNextExpansionRec", "locateInstRec")
 INST_LOC_HELPER = "singleBodyWindow"
 # Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
-# cleanup body has no tag of its own: its host is the z_call site, which is not a value container.
+# cleanup body has no tag of its own: its host is the z_call site, which is not a body container.
 INST_LOC_EXCLUDED = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
 # The switch-payload decode every walk performs inside the branch the predicate decides. Requiring
 # it is what separates "the predicate decides this branch" from "the predicate is mentioned here".

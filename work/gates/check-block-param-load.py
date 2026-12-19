@@ -3,10 +3,12 @@
 
 A source `.block(T)`/`.dbg_inline_block(T)` join becomes a `z_label(T)` defining the block
 parameter value and each `z_br` carries the branch argument. The placement event
-`block-param-placement` reports the materialized labels with runtime bits: `direct` when readers
-name the label/SSA value directly, `frame` when a read crosses a suspension and the label spills
-into a `FrameSlotSource.block_param` frame slot. `block-param-load` reports the grouped loads for
-the frame case, one line per spilled definition.
+`block-param-placement` reports every materialized block parameter with runtime bits (source
+joins plus the synthetic loop-switch heads and stack-parameter merges): `direct` when readers name
+the label/SSA value directly, `frame` when a read crosses a suspension and the label spills into a
+`FrameSlotSource.block_param` frame slot. `block-param-load` reports the grouped loads for the
+frame case, one line per spilled definition. These nine source cases have no synthetic labels, so
+their placement totals equal the source joins; `param-stack` pins the synthetic merge totals.
 
 The pre-optimization IR pins the same decisions:
   * a direct case has one LLVM `phi` at the materialized label and no store of that phi into a

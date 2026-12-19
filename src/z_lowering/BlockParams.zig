@@ -13,173 +13,215 @@ const InstWriter = @import("./InstWriter.zig");
 const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// What a materialized block-parameter label belongs to. A container entry's label is its join
-/// value and container readers are re-pointed at it; a loop-switch entry is the synthetic head
-/// block parameter whose label is emitted inside the switch lowering. The mapping survives a
-/// spawn rebuild; only container label ids are refreshed from the plan.
+/// What a materialized block-parameter label belongs to.
 const EntryKind = enum {
+    /// A source `.block` or `.dbg_inline_block` join. Its label is a member node of the parent
+    /// body in `EmissionOrder`, and source container readers are re-pointed at it.
     container,
+    /// The synthetic head parameter of a runtime-bit `loop_switch_br`. Its label is emitted
+    /// inside the switch lowering and is not referenced by source AIR.
     loop_switch,
+    /// The synthetic merge parameter of a `z_call` site with non-empty stack parameters. Its
+    /// label is emitted inside the call-site lowering, between the setup and resume edges, and
+    /// is not referenced by source AIR.
+    call_merge,
 };
 
-/// One materialized block parameter: its owning container or loop-switch instruction and the
-/// `z_label(T)` instruction the pass appended. `container` is the owner for both kinds; loop-switch
-/// labels are never referenced by source AIR, while container labels replace their container refs.
+/// One materialized block parameter: the owning instruction, the `z_label(T)` instruction the
+/// pass appended, and the origin kind. The owner is a container for `.container`, a
+/// `loop_switch_br` for `.loop_switch`, and a `z_call` for `.call_merge`.
 const Entry = struct {
-    container: Air.Inst.Index,
+    owner: Air.Inst.Index,
     label: Air.Inst.Index,
-    kind: EntryKind = .container,
+    kind: EntryKind,
 };
 
-/// The block-parameter table of one planning session. It owns the container-to-label map, the
-/// loop-switch-to-head-label map, and the reverse lookup the emitter uses to find the branch
-/// argument type when a body falls through into a materialized join. `started` records that the
-/// initial materialization ran after the lowered tries were laid down; a rebuild then materializes
-/// only containers and loop-switch heads the spawn expansion added and refreshes container label
-/// ids from the rebuilt plan.
+/// The block-parameter table of one planning session. Every materialized `z_label(T)` -- source
+/// container joins, loop-switch heads and stack-parameter merges -- is one entry here, so
+/// ownership, id assignment, emission lookup and accounting read the same table. The table
+/// survives a spawn rebuild; `materialize` refreshes every id from the rebuilt plan and leaves
+/// instruction indices and mappings intact.
+///
+/// `label_by_id` is complete for every materialized label. Source container labels take their id
+/// from `FlatPlan.join_label_of`; synthetic labels take consecutive ids from
+/// `FlatPlan.localLabelStart`, and `first_free_label` is the first id left for the emitter's
+/// site-local labels.
 const BlockParams = @This();
 
 entries: std.ArrayListUnmanaged(Entry) = .empty,
-label_of_container: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-label_of_loop_switch: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Every materialized block-parameter label maps back to its owner (container or loop-switch).
-container_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Container join ids refresh from the plan; loop-switch head ids are assigned by the emitter and
-/// never enter this map.
+label_of_owner: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+kind_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, EntryKind) = .empty,
 label_by_id: std.AutoHashMapUnmanaged(u32, Air.Inst.Index) = .empty,
+first_free_label: u32 = 0,
 started: bool = false,
 
 pub fn deinit(self: *BlockParams, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
-    self.label_of_container.deinit(gpa);
-    self.label_of_loop_switch.deinit(gpa);
-    self.container_of_label.deinit(gpa);
+    self.label_of_owner.deinit(gpa);
+    self.kind_of_label.deinit(gpa);
     self.label_by_id.deinit(gpa);
     self.* = .{};
 }
 
-pub fn labelOfContainer(self: *const BlockParams, container: Air.Inst.Index) ?Air.Inst.Index {
-    return self.label_of_container.get(container);
-}
-
-pub fn labelOfLoopSwitch(self: *const BlockParams, loop_switch: Air.Inst.Index) ?Air.Inst.Index {
-    return self.label_of_loop_switch.get(loop_switch);
+/// The materialized block parameter owned by `owner`, or null when that instruction has none.
+pub fn labelOf(self: *const BlockParams, owner: Air.Inst.Index) ?Air.Inst.Index {
+    return self.label_of_owner.get(owner);
 }
 
 pub fn entryCount(self: *const BlockParams) usize {
     return self.entries.items.len;
 }
 
-pub fn containerAt(self: *const BlockParams, index: usize) Air.Inst.Index {
-    return self.entries.items[index].container;
-}
-
-pub fn isContainer(self: *const BlockParams, index: usize) bool {
-    return self.entries.items[index].kind == .container;
-}
-
-pub fn isLoopSwitch(self: *const BlockParams, index: usize) bool {
-    return self.entries.items[index].kind == .loop_switch;
+pub fn ownerAt(self: *const BlockParams, index: usize) Air.Inst.Index {
+    return self.entries.items[index].owner;
 }
 
 pub fn labelAt(self: *const BlockParams, index: usize) Air.Inst.Index {
     return self.entries.items[index].label;
 }
 
-pub fn isLabel(self: *const BlockParams, inst: Air.Inst.Index) bool {
-    return self.container_of_label.contains(inst);
+pub fn kindAt(self: *const BlockParams, index: usize) EntryKind {
+    return self.entries.items[index].kind;
 }
 
-/// The branch argument a fallthrough takes when it enters `label_id`. Synthetic labels are void
-/// labels; a materialized join uses its declared type: `void` writes `.void_value`, a zero-width
-/// type writes its one value, and a runtime-bit block parameter cannot be entered by fallthrough
-/// because no branch argument exists for it.
+/// Whether `inst` is a materialized block-parameter label instruction.
+pub fn isLabel(self: *const BlockParams, inst: Air.Inst.Index) bool {
+    return self.kind_of_label.contains(inst);
+}
+
+/// Whether a materialized label is a source container join. Join labels are recorded as member
+/// nodes of the parent body in `EmissionOrder`, so the emitter opens a run for them; synthetic
+/// loop-switch and call-merge labels execute inside their owning instruction's run.
+pub fn isJoinLabel(self: *const BlockParams, inst: Air.Inst.Index) bool {
+    return self.kind_of_label.get(inst) == .container;
+}
+
+/// The first label id not claimed by the plan, its three reserved labels, or a materialized
+/// synthetic block parameter. Site-local blocks the emitter creates start here.
+pub fn firstFreeLabel(self: *const BlockParams) u32 {
+    return self.first_free_label;
+}
+
+/// The branch argument a body supplies when it falls through into a materialized label.
+/// `void` writes `.void_value`, a zero-width type writes its one value, and `null` means the
+/// target has runtime bits so no fallthrough argument exists. The emitter closes a body with no
+/// runtime instruction (the empty exhaustive-switch else arm Sema leaves when safety is off)
+/// with `unreach`; a non-empty runtime-bit fallthrough remains an internal invariant violation.
 pub fn fallthroughArg(
     self: *const BlockParams,
     sema: *Sema,
     label_id: u32,
-) FailureChannel.Error!Air.Inst.Ref {
-    const label_inst = self.label_by_id.get(label_id) orelse return .void_value;
+) FailureChannel.Error!?Air.Inst.Ref {
+    const label_inst = self.label_by_id.get(label_id) orelse abortCompilation(
+        "fallthrough targets a label without a materialized block parameter: label={d}",
+        .{label_id},
+    );
     const ty = InstView.dataAs(sema, label_inst, .ty_pl).ty.toType();
     if (ty.toIntern() == .void_type) return .void_value;
-    if (ty.hasRuntimeBits(sema.pt.zcu)) abortCompilation(
-        "fallthrough into runtime-bit block parameter label {d}: inst={d}",
-        .{ label_id, @intFromEnum(label_inst) },
-    );
+    if (ty.hasRuntimeBits(sema.pt.zcu)) return null;
     return (try TypeFacts.singleValueRef(sema, ty)) orelse abortCompilation(
         "zero-width block parameter label {d} has no single value: inst={d}",
         .{ label_id, @intFromEnum(label_inst) },
     );
 }
 
-/// Materialize a `z_label(T)` instruction for every eligible source container and runtime-bit
-/// loop-switch head that does not have one yet, re-point container value references at their labels,
-/// and refresh container label ids from the plan. Runs after `LoweredTry.lower` on the first planning
-/// pass and from `PlanSession.build` on a rebuild; the added instructions sit past the caller's
-/// snapshot of the live AIR range, so only the original instructions are rewritten.
+/// Materialize a `z_label(T)` for every eligible source container, runtime-bit loop-switch head
+/// and stack-parameter merge site that does not have one yet, re-point container value readers at
+/// their labels, refresh every materialized label id from the plan, and rebuild `label_by_id`.
+/// `stack_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
+/// comes from `PlanTables.stack_merge_sites` (body-member order) and is passed unchanged on a
+/// rebuild.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
     body_tree: *const BodyTree,
     plan: *const FlatPlan,
+    stack_merge_sites: []const Air.Inst.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = sema.gpa;
     const live_count: usize = sema.air_instructions.len;
     var added: std.ArrayListUnmanaged(Entry) = .empty;
     defer added.deinit(gpa);
+    var writer: AirWriter = .{ .sema = sema };
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             const tag = AirView.tagOf(sema, inst);
             if (tag == .loop_switch_br) {
-                if (self.label_of_loop_switch.contains(inst)) continue;
+                if (self.label_of_owner.contains(inst)) continue;
                 const operand = InstView.dataAs(sema, inst, .pl_op).operand;
                 const operand_ty = AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool);
                 if (!operand_ty.hasRuntimeBits(sema.pt.zcu)) continue;
-                var writer: AirWriter = .{ .sema = sema };
-                // The emitter assigns the label id when it lays the head down; source AIR has no
-                // use of the head parameter, so materialization only owns its type and identity.
                 const label_inst = try writer.appendZLabel(0, Air.internedToRef(operand_ty.toIntern()));
-                const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .loop_switch };
-                try self.entries.append(gpa, entry);
-                try self.label_of_loop_switch.put(gpa, inst, label_inst);
-                try self.container_of_label.put(gpa, label_inst, inst);
+                try self.addEntry(gpa, .{ .owner = inst, .label = label_inst, .kind = .loop_switch });
             } else if (TagSets.isBlockParamContainer(tag)) {
                 if (InstView.containerIsNoreturn(sema, inst)) continue;
+                if (self.label_of_owner.contains(inst)) continue;
                 const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
-                if (self.label_of_container.contains(inst)) continue;
-                const join_id = plan.join_label_of.get(inst) orelse abortCompilation(
-                    "a block container has no join label: inst={d}",
-                    .{@intFromEnum(inst)},
-                );
-                var writer: AirWriter = .{ .sema = sema };
-                const label_inst = try writer.appendZLabel(join_id, ty_pl.ty);
-                const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .container };
-                try self.entries.append(gpa, entry);
-                try self.label_of_container.put(gpa, inst, label_inst);
-                try self.container_of_label.put(gpa, label_inst, inst);
+                const label_inst = try writer.appendZLabel(0, ty_pl.ty);
+                const entry: Entry = .{ .owner = inst, .label = label_inst, .kind = .container };
+                try self.addEntry(gpa, entry);
                 try added.append(gpa, entry);
             }
         }
     }
-    for (added.items) |entry| {
-        try replaceRefs(sema, live_count, entry.container, entry.label, sink);
-    }
-    self.label_by_id.clearRetainingCapacity();
-    for (self.entries.items) |entry| {
-        if (entry.kind != .container) continue;
-        const join_id = plan.join_label_of.get(entry.container) orelse abortCompilation(
-            "a materialized block container has no join label: inst={d}",
-            .{@intFromEnum(entry.container)},
+    // A stack-parameter merge is a synthetic block parameter of the same family: the type is the
+    // hidden `params` argument (`?*const anyopaque`), and the label is emitted inside the call
+    // site's lowering.
+    const merge_ty = try ZFnAbi.hiddenParamType(sema.pt, .params);
+    const merge_ty_ref = Air.internedToRef(merge_ty.toIntern());
+    for (stack_merge_sites) |site| {
+        if (AirView.tagOf(sema, site) != .z_call) abortCompilation(
+            "a stack-parameter merge site is not a z_call: inst={d}",
+            .{@intFromEnum(site)},
         );
-        InstWriter.setZLabelId(sema, entry.label, join_id);
-        try self.label_by_id.put(gpa, join_id, entry.label);
+        if (self.label_of_owner.contains(site)) continue;
+        const label_inst = try writer.appendZLabel(0, merge_ty_ref);
+        try self.addEntry(gpa, .{ .owner = site, .label = label_inst, .kind = .call_merge });
     }
+    for (added.items) |entry| {
+        try replaceRefs(sema, live_count, entry.owner, entry.label, sink);
+    }
+    try self.refreshLabelIds(sema, plan);
     self.started = true;
+}
+
+fn addEntry(self: *BlockParams, gpa: std.mem.Allocator, entry: Entry) !void {
+    try self.entries.append(gpa, entry);
+    try self.label_of_owner.put(gpa, entry.owner, entry.label);
+    try self.kind_of_label.put(gpa, entry.label, entry.kind);
+}
+
+fn refreshLabelIds(self: *BlockParams, sema: *Sema, plan: *const FlatPlan) FailureChannel.Error!void {
+    const gpa = sema.gpa;
+    self.label_by_id.clearRetainingCapacity();
+    var next_local = plan.localLabelStart();
+    for (self.entries.items) |entry| {
+        const id: u32 = switch (entry.kind) {
+            .container => plan.join_label_of.get(entry.owner) orelse abortCompilation(
+                "a materialized block container has no join label: inst={d}",
+                .{@intFromEnum(entry.owner)},
+            ),
+            .loop_switch, .call_merge => blk: {
+                const id = next_local;
+                next_local += 1;
+                break :blk id;
+            },
+        };
+        InstWriter.setZLabelId(sema, entry.label, id);
+        const gop = try self.label_by_id.getOrPut(gpa, id);
+        if (gop.found_existing) abortCompilation(
+            "duplicate materialized block-parameter label id {d}",
+            .{id},
+        );
+        gop.value_ptr.* = entry.label;
+    }
+    self.first_free_label = next_local;
 }
 
 fn replaceRefs(
@@ -203,4 +245,58 @@ test "a fresh block-parameter table has no entries" {
     var params: BlockParams = .{};
     defer params.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 0), params.entryCount());
+    try std.testing.expectEqual(@as(u32, 0), params.firstFreeLabel());
+}
+
+test "label ids refresh from the plan and keep synthetic ids unique" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+    const void_ty = Air.internedToRef(.void_type);
+
+    var params: BlockParams = .{};
+    defer params.deinit(gpa);
+    const container: Air.Inst.Index = @enumFromInt(0);
+    const loop_switch: Air.Inst.Index = @enumFromInt(1);
+    const call_site: Air.Inst.Index = @enumFromInt(2);
+    const container_label = try writer.appendZLabel(0, void_ty);
+    const loop_label = try writer.appendZLabel(0, void_ty);
+    const merge_label = try writer.appendZLabel(0, void_ty);
+    try params.addEntry(gpa, .{ .owner = container, .label = container_label, .kind = .container });
+    try params.addEntry(gpa, .{ .owner = loop_switch, .label = loop_label, .kind = .loop_switch });
+    try params.addEntry(gpa, .{ .owner = call_site, .label = merge_label, .kind = .call_merge });
+
+    var plan: FlatPlan = .{ .label_count = 5 };
+    defer plan.deinit(gpa);
+    try plan.join_label_of.put(gpa, container, 3);
+    try params.refreshLabelIds(&sema, &plan);
+
+    try std.testing.expectEqual(@as(u32, 3), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 8), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 9), InstView.payloadAs(&sema, merge_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 10), params.firstFreeLabel());
+    try std.testing.expectEqual(container_label, params.labelOf(container).?);
+    try std.testing.expectEqual(.call_merge, params.kindAt(2));
+    try std.testing.expect(params.isLabel(merge_label));
+    try std.testing.expect(!params.isJoinLabel(merge_label));
+    try std.testing.expect(params.isJoinLabel(container_label));
+
+    // A rebuild can renumber the plan's join labels; refreshing keeps every synthetic id above
+    // the new plan range and leaves no stale id in `label_by_id`.
+    plan.label_count = 7;
+    try plan.join_label_of.put(gpa, container, 6);
+    try params.refreshLabelIds(&sema, &plan);
+    try std.testing.expectEqual(@as(u32, 6), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 10), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 11), InstView.payloadAs(&sema, merge_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 12), params.firstFreeLabel());
+    try std.testing.expect(params.label_by_id.get(10) == loop_label);
+    try std.testing.expect(params.label_by_id.get(9) == null);
+    try std.testing.expect(params.isLabel(loop_label));
+    try std.testing.expect(params.isLabel(merge_label));
 }

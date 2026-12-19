@@ -58,6 +58,10 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const PlanTables = @This();
 
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
+/// `z_call` sites whose callee takes a non-empty stack-parameter tuple, in body-member order.
+/// Each site has one synthetic merge block parameter materialized by `BlockParams`; its type is
+/// the hidden `?*const anyopaque` `params` argument.
+stack_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
 /// it, so a miss only forbids a call-site body.
 task_ty: ?Type = null,
@@ -92,7 +96,8 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after
 /// `collectStorage` runs, and two of those appends are recorded under `SlotLayout`'s per-path
 /// stack maps, keyed by the instruction that asked for them: a call-result slot under
-/// `call_result_stack`. Loop-switch heads use synthetic block parameters and own no slot. The `ret_ptr` scratch the
+/// `call_result_stack`. Loop-switch heads and stack-params merges use synthetic block parameters
+/// and own no slot. The `ret_ptr` scratch the
 /// prologue issues when the result has no runtime bits is recorded in no map at all: its only
 /// reference is the redirect that sends the `ret_ptr`'s uses at the scratch
 /// (`BodyPrologue.rewriteStorage`).
@@ -210,6 +215,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         site.deinit(gpa);
     }
     self.call_site_of.deinit(gpa);
+    self.stack_merge_sites.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.call_result_requests.deinit(gpa);
@@ -248,8 +254,8 @@ fn collectZeroWidthCalls(self: *PlanTables, pt: Zcu.PerThread, sema: *const Sema
 }
 
 /// What the body holds: every call site (decoded once, because the decode can fail), the
-/// container values that deliver their result through a slot, and the task layout their cancel
-/// guards read. The delivery policy itself is settled separately, once the emission order's
+/// stack-parameter merge sites that need a synthetic block parameter, and the task layout their
+/// cancel guards read. The delivery policy itself is settled separately, once the emission order's
 /// users index exists (`collectCallResults`).
 fn collectSites(
     self: *PlanTables,
@@ -283,7 +289,9 @@ fn collectSites(
                 );
                 var site = try CallSite.decode(pt, sema, inst, sink);
                 errdefer site.deinit(gpa);
+                const has_stack_params = site.param_fact.hasStackParams();
                 try self.call_site_of.put(gpa, inst, site);
+                if (has_stack_params) try self.stack_merge_sites.append(gpa, inst);
             }
         }
     }
@@ -313,8 +321,8 @@ fn collectSites(
 /// `callee_ref` keeps the source container index until this runs.
 pub fn relinkBlockParams(self: *PlanTables, block_params: *const BlockParams) void {
     for (0..block_params.entryCount()) |index| {
-        if (!block_params.isContainer(index)) continue;
-        const container = block_params.containerAt(index);
+        if (block_params.kindAt(index) != .container) continue;
+        const container = block_params.ownerAt(index);
         const label = block_params.labelAt(index);
         var site_it = self.call_site_of.valueIterator();
         while (site_it.next()) |site| site.relinkValue(container, label.toRef());

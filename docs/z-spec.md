@@ -352,8 +352,8 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 **loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初入分支、每个
 `switch_dispatch` 的分支实参与随后的 `z_switch_br` 都在同一个 drive 内（resume 的 entry dispatch
 只进挂起点之后的 continuation，不回 head）。非零宽 head 是 `BlockParams` 物化的 `z_label(T)`
-块参数（label 由 emitter 在 head 处铺下），块参数值不进帧也不占 entry-zone 槽，并由
-`block-param-placement` 的 `direct` 档计数；其 `frame`/`frame_bytes` 恒 0。
+块参数（label 由 emitter 在 head 处铺下，id 由 `BlockParams` 统一分配），块参数值不进帧也不占
+entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `frame`/`frame_bytes` 恒 0。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
@@ -539,8 +539,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    （调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）：`frame` 参数 store 进
    `children.c{k}.params` 槽；`stack` 参数打包进 caller entry-zone 的共享 `StackParams` 存储槽
    （所有 zcall 站点非空 tuple 的 `abiSize` 与 `abiAlignment` **分别取最大**；站点数不改变槽数）。
-   setup 路径把 tuple 指针作为 merge `z_label(?*const anyopaque)` 的分支实参，resume 续体路径带
-   typed null；merge label 的块参数值直接作为 call 的第四实参。没有 `stack` 参数的站点不碰共享
+   setup 路径把 tuple 指针作为 `BlockParams` 物化的 merge `z_label(?*const anyopaque)` 的分支实参，
+   resume 续体路径带 typed null；merge label 的块参数值直接作为 call 的第四实参，并计入
+   `block-param-placement` 的 `direct`（无帧槽、无 `block-param-load`）。没有 `stack` 参数的站点不碰共享
    存储、不建 merge label，第四实参直接是 typed null；整个 zfn 没有非空 `stack` 站点时该入口区
    存储也不存在。
 3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒四参
@@ -896,7 +897,7 @@ defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原
 
 **平坦控制是 pass 边界**：`Air.Legalize` 在 codegen 阶段、pass 之后运行，它的 `expand_*` feature 会把一条指令改写成嵌套 source body（LLVM 后端只开 `int_from_float_safe` 两条；别的后端开别的 `expand_*` 时同一规则适用），所以 codegen 收到的 AIR 可以带 source container。`EmittedBody.assertZFnFlatControl` 只对 pass 输出成立。平坦主 body 满足显式终结符契约：每个 block 以 terminator 结束，非末尾 terminator 后紧跟下一 block 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止块的 cursor，未终止即契约破裂。codegen 侧的续行规则以 `isFlatMainBody(body)`（`is_zfn` 加该函数 `Air.getMainBody()` 的 body 身份）为界，普通函数与 legalize 造的嵌套 body 走上游 return。legalize 的 `cond_br` 由 `CondBr.finish` 放在子 body 末尾，所以当前形状不触发续行检查是上游性质，不是本仓的不变量。
 
-**平坦 CFG 的块参数**：pass 在 `BlockParams` 阶段把源 `.block(T)`/`.dbg_inline_block(T)`（以及结果非 `noreturn` 的容器）物化为 `z_label(T)`：label 的指令 index 就是块参数值的定义 ref，`ty_pl.ty` 原样保留 `T`（含 `void`/零宽）；每个 `z_br(label, branch_arg)` 携带与目标 `T` 精确相等的分支实参（void 为 `.void_value`，零宽为唯一值常量），`z_cond_br`/`z_switch_br` 只指向精确 void label。块参数值跨挂起时按普通 spill 进入现有 `SpillAnalysis`/`SlotLoads` 路径（`FrameSlotSource.block_param`、`block-param-load`），有运行期位的 join 在 LLVM 为块首 `phi`；零宽/void label 不建 phi、不占槽。`noreturn` 容器不物化 label；join label 在发射序中记为 child body 之后的 parent 成员节点。
+**平坦 CFG 的块参数**：pass 在 `BlockParams` 阶段统一物化三类 `z_label(T)` 块参数——源 `.block(T)`/`.dbg_inline_block(T)` join、runtime-bit loop-switch head、以及 stack 参数 zcall 站点的 merge。label 的指令 index 就是块参数值的定义 ref，`ty_pl.ty` 原样保留 `T`（含 `void`/零宽）；每个 `z_br(label, branch_arg)` 携带与目标 `T` 精确相等的分支实参（void 为 `.void_value`，零宽为唯一值常量），`z_cond_br`/`z_switch_br` 只指向精确 void label。块参数值跨挂起时按普通 spill 进入现有 `SpillAnalysis`/`SlotLoads` 路径（`FrameSlotSource.block_param`、`block-param-load`），有运行期位的 join 在 LLVM 为块首 `phi`；零宽/void label 不建 phi、不占槽。`noreturn` 容器不物化 label；源容器 join label 在发射序中记为 child body 之后的 parent 成员节点，合成 head/merge label 在各自站点内发射。`BlockParams` 是三者唯一的 id 分配者与 `block-param-placement` 分母来源。
 
 **审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
 - `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路；旧剪枝下此指令恒 dead）
