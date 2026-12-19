@@ -188,7 +188,7 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
    影子节点，理由是 dispatch 写槽、head 读槽，所以“head 又跑了一次”为真而“head 的操作数又被读一次”
    为假。落地后这一条被剪枝顺带解决了：绕回**定义**的路径本来就不送旧值，而 loop switch 的操作数
    定义在 head 之外，dispatch 回路也不经过它——`loop-switch-head-placement` 的
-   `loop-switch-placement: frame=0`（head 为块参数 `direct`）就是这一条的钉子。影子节点因此没有进代码。
+   `block-param-placement: direct=1 frame=0`（head 为块参数）就是这一条的钉子。影子节点因此没有进代码。
 5. **cleanup 体只走查一次**（`entered_bodies` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
 
 ### 3.5 为什么不选另外三种架构

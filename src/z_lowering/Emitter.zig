@@ -14,6 +14,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
+const InstWriter = @import("./InstWriter.zig");
 const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -664,10 +665,11 @@ const SwitchPlan = struct {
 ///
 /// A `loop_switch_br` cannot read its operand once where the switch stands: a
 /// `continue :label <operand>` re-enters the same dispatch. Its head is a `z_label(T)` block
-/// parameter opened where the switch stands: the initial edge branches into it with the switch
-/// operand, every `switch_dispatch` branches back with the next operand, and the block parameter
-/// value is the `z_switch_br` operand. A zero-width operand has nothing to carry or compare, so it
-/// keeps a void head label and the case list folds (see the fold before the head).
+/// parameter materialized in `BlockParams` with the switch operand's type: the initial edge
+/// branches into it with the switch operand, every `switch_dispatch` branches back with the next
+/// operand, and the block parameter value is the `z_switch_br` operand. A zero-width operand has
+/// nothing to carry or compare, so it keeps a void head label and the case list folds (see the
+/// fold before the head).
 ///
 /// A failure names a case body or the else body that is missing, or a zero-width operand with no
 /// value for its items to have been coerced to.
@@ -699,21 +701,29 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
             folded_case_body = switch_plan.cases.items[case_idx].body_id;
         },
     }
-    // A loop switch re-enters its own dispatch, so its operand cannot be read once
-    // where the switch stands: the head stores the initial operand into the entry-zone
-    // slot the plan gave this switch, opens the label its `switch_dispatch`
-    // instructions jump back to, and reads a fresh load of that slot there. The switch the
-    // head emits is the same `z_switch_br` a regular switch uses.
+    // A loop switch re-enters its own dispatch, so its operand cannot be read once where the
+    // switch stands: the head is a block parameter of the switch condition's exact type, reached
+    // by the initial edge and every `switch_dispatch` back edge. A zero-width/folded operand has
+    // no parameter and keeps a void head label; the switch the head emits is the same
+    // `z_switch_br` a regular switch uses.
     if (AirView.tagOf(self.sema, inst) == .loop_switch_br) {
         const head_label = self.next_label;
         self.next_label += 1;
         try self.loop_switch_head.put(self.gpa, inst, head_label);
         if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
-            // The head is a block parameter of the switch operand's exact type. The initial edge
-            // carries the source operand; switch_dispatch carries each next operand on its back
-            // edge, and the label's value ref replaces the source operand below.
+            // The label was materialized with the block-parameter table before analysis; assign
+            // its site-local id here because source AIR never references it by label id.
+            const label_inst = self.block_params.labelOfLoopSwitch(inst) orelse abortCompilation(
+                "a runtime-bit loop switch has no materialized head label: inst={d}",
+                .{@intFromEnum(inst)},
+            );
+            InstWriter.setZLabelId(self.sema, label_inst, head_label);
+            // The initial edge carries the source operand; switch_dispatch carries each next
+            // operand on its back edge, and the label's value ref replaces the source operand below.
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label, switch_operand));
-            switch_operand = try self.emitBlockParamLabel(head_label, Air.internedToRef(operand_ty.toIntern()));
+            self.assertLabelCanEnter(head_label);
+            try self.emitted_body.append(self.gpa, label_inst);
+            switch_operand = label_inst.toRef();
         } else {
             // A zero-width operand has no block parameter and no dispatch value; the fold above
             // decides the case its branch goes to. The initial entry still needs an explicit edge

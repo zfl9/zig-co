@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every call-result, container, resume-value and loop-switch placement is reachable.
+"""Check that every call-result, block-parameter and resume-value placement is reachable.
 
 Call-result placement has three sources: `direct` here means caller-result delegation (the callee
 writes the caller's hidden result location; no slot, load or store is allocated for the result),
@@ -10,9 +10,9 @@ own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redi
 use to the hidden result location, `frame` reserves one `ret_slot` locals slot and copies it
 at terminal `ret_load`.
 
-A block parameter takes `direct` (no slot) or `frame` (a spill slot) with no stack placement; a yield resume value takes
-`direct` (the driver-written payload) or `frame` (the resume save slot); a loop-switch head
-operand is a synthetic block parameter and takes `direct`, never `stack` or `frame`. The per-site
+A block parameter — a materialized container join or a synthetic loop-switch head — takes
+`direct` (no slot) or `frame` (a spill slot) with no stack placement; a yield resume value takes
+`direct` (the driver-written payload) or `frame` (the resume save slot). The per-site
 `*_bytes` fields sum delivered result types; `call-result-placement` additionally reports `stack_alloca_count`,
 `stack_alloca_bytes` and `stack_alloca_align` for the one shared `.stack` alloca so union reuse is
 distinguishable from the per-site byte sum.
@@ -109,8 +109,8 @@ CALL_RESULT_FIELDS = (
     "stack_alloca_align",
 )
 CONTAINER_PLACEMENTS = ("direct", "frame")
+BLOCK_PARAM_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
 RESUME_VALUE_PLACEMENTS = ("direct", "frame")
-LOOP_SWITCH_PLACEMENTS = ("total", "direct", "frame", "direct_bytes", "frame_bytes")
 CALL_RESULT_LINE = re.compile(
     r"call-result-placement: func=\d+ total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) stack_bytes=(\d+) frame_bytes=(\d+)"
@@ -126,15 +126,15 @@ CONTAINER_LINE = re.compile(
 )
 RESUME_VALUE_LINE = re.compile(r"resume-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
 REGISTER_VALUE_LINE = re.compile(r"register-value-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)")
-LOOP_SWITCH_LINE = re.compile(
-    r"loop-switch-placement: func=\d+ total=(\d+) direct=(\d+) frame=(\d+)"
-    r" direct_bytes=(\d+) frame_bytes=(\d+)"
-)
 EXACT_SHAPES = (
     ("switch-continue-call-result-operand", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("switch-continue-call-result-operand-cross-suspend", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 1}),
+    ("block-param-placement", CONTAINER_LINE, BLOCK_PARAM_FIELDS,
+     {"direct": 1, "frame": 1, "direct_bytes": 4, "frame_bytes": 4}),
+    ("loop-switch-head-placement", CONTAINER_LINE, BLOCK_PARAM_FIELDS,
+     {"direct": 1, "frame": 0, "direct_bytes": 4, "frame_bytes": 0}),
     ("switch-continue-call-result-operand-outside-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("switch-continue-resume-value-operand", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
@@ -389,27 +389,12 @@ def main() -> int:
     faults: list[str] = []
     for case, pattern, names in (
         (CASES[0], CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS),
-        (CASES[1], CONTAINER_LINE, CONTAINER_PLACEMENTS),
         (CASES[2], RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS),
     ):
         totals = count_totals(pins, case, pattern, len(names))
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))
         print(f"{case}: {summary} total={sum(totals)}")
         gaps += [f"{case}:{name}" for name, count in zip(names, totals) if count == 0]
-    loop_totals = count_totals(pins, CASES[3], LOOP_SWITCH_LINE, len(LOOP_SWITCH_PLACEMENTS))
-    total, direct, frame, direct_bytes, frame_bytes = loop_totals
-    print(
-        f"{CASES[3]}: total={total} direct={direct} frame={frame} "
-        f"direct_bytes={direct_bytes} frame_bytes={frame_bytes}"
-    )
-    if direct == 0:
-        gaps.append(f"{CASES[3]}:direct")
-    if total != direct + frame:
-        faults.append(f"{CASES[3]}: total {total} != direct {direct} + frame {frame}")
-    if frame != 0 or frame_bytes != 0:
-        faults.append(f"{CASES[3]}: loop-switch operand reached the frame")
-    if direct > 0 and direct_bytes == 0:
-        faults.append(f"{CASES[3]}: {direct} direct operand(s) but no direct bytes")
     faults += switch_head_phi_faults(pins, CASES[3])
     for case, pattern, names, want in EXACT_SHAPES:
         totals = count_totals(pins, case, pattern, len(names))

@@ -535,13 +535,15 @@ anchor。
   anchor、环容器 preheader、没有覆盖锚点时每 reader 一条；`.frame` 的未共享锚点报 `continuation`，
   `.stack` 报 `def_reader`）。caller-result 委托站点不进这里（无槽无 load）；loop-switch dispatch
   是普通 reader，load 成值后直接作为 `z_br(head, value)` 的分支实参送回 head 块参数 phi，没有
-  loop-switch 操作数槽。无 reader 站点仍保留合法 `.stack`/`.frame` 槽但不装 load（ABI 要求）。
+  loop-switch 操作数槽（head 是 `BlockParams` 块参数）。无 reader 站点仍保留合法 `.stack`/`.frame` 槽但不装 load（ABI 要求）。
 - `block_param`（`AirWriter.appendZLabel(T)` 定义的块参数值，经 `SpillAnalysis`/`SpillRecord.block_param_defs`）：
   块参数的定义点是物化的 `z_label(T)`，读者直接引用 label 指令 index；需要槽时由 `BodyPrologue.emitSpills`
   在 label 处铺 store（`StoreByDef`），并按 `groupReaders(.{ .at = def })` 把读者分组到 label／preheader／
   分支锚点，load 通过 `block-param-load` 事件报告（`def` 是 label 指令，字段与 `register-value-load` 相同）。
-  放置事件 `block-param-placement` 报 `total`（有运行期位的物化 label 数）、`direct`（无槽）、`frame`
-  （`FrameSlotSource.block_param` 槽数）及 `direct_bytes`/`frame_bytes`；零宽/void 块参数不进分母、不建槽。
+  放置事件 `block-param-placement` 报 `total`（有运行期位的物化 label 数，包含源容器 join 与
+  合成 loop-switch head）、`direct`（无槽）、`frame`（`FrameSlotSource.block_param` 槽数）及
+  `direct_bytes`/`frame_bytes`；loop-switch head 没有源读者，必为 `direct`，不产生 `block-param-load`；
+  零宽/void 块参数不进分母、不建槽。
   门 `work/gates/check-block-param-load.py` 读九个语料 case 的放置/load 事件与 pre-opt IR：direct 组要求
   LLVM `phi` 存在且 phi 结果不写入帧槽，frame 组要求 phi 结果在 label 处 store 到帧字段，且该字段的 load
   数与 use 数分别匹配事件 `loads`/`readers`；cleanup 内定义的块参数按克隆数得到两个 phi、不占帧槽。

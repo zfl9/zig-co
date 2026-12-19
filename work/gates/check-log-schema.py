@@ -69,7 +69,6 @@ EVENTS = {
     "rewrite-unmodeled",
     "rollback",
     "air-check",
-    "loop-switch-placement",
     "register-value-placement",
     "register-value-load",
     "resume-value-load",

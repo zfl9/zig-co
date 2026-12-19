@@ -205,7 +205,7 @@ pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
     session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.func_index, session.failure_sink);
-    try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failure_sink);
+    try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, &session.block_params, spill, session.failure_sink);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every

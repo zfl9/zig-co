@@ -667,7 +667,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 5. **日志词汇**：54 处 `log.debug`（当前无 `log.err`），**38 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
    `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 83 个键）。放置家族是八个
    （`alloc-placement`/`call-result-placement`/`ret-location-placement`/`locals-placement`/
-   `register-value-placement`/`block-param-placement`/`resume-value-placement`/`loop-switch-placement`），
+   `register-value-placement`/`block-param-placement`/`resume-value-placement`），
    每个都是 `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
 6. **`unreachable`／`.?`**：两者同一个承诺、同一个 release 行为（UB）。值位置写 `requirePresent`，
    其余写 `abortCompilation`/`alwaysAssert`；门 `unwrap` 扫整份 pass 源码并钉住两条。

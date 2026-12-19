@@ -363,14 +363,6 @@ fn lowerZFnBodyInner(
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
-    // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: each non-zero-width
-    // operand is a synthetic head block parameter, not a slot. The list is collected here for the
-    // placement audit's direct denominator; every body the tree tabled is included (cleanup too),
-    // before any append below.
-    var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer loop_switch_insts.deinit(gpa);
-    try BodyTree.collectTaggedMembers(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
-
     // ---- Mutation point ----
     // The emission owns the material it lays down: the frame layout, the emitted body, the writer
     // and the prologue/emitter state. The plan outputs above stay in this frame and are borrowed
@@ -391,7 +383,7 @@ fn lowerZFnBodyInner(
         .result_has_bits = result_has_bits,
     });
     defer emission.deinit();
-    try emission.layout(loop_switch_insts.items);
+    try emission.layout();
     try emission.publish();
     try emission.expand();
     try emission.auditPlacement();
@@ -453,9 +445,6 @@ const BodyEmission = struct {
     loads_before: LoadsBefore = .{},
     store_by_def: StoreByDef = .{},
     cleanup_bodies_spliced: u32 = 0,
-    /// Non-zero-width loop-switch operands are emitted as head block parameters; the list only
-    /// feeds the placement audit's direct denominator.
-    loop_switch_insts: []const Air.Inst.Index = &.{},
 
     fn init(self: *BodyEmission, input: BodyEmissionInput) void {
         self.* = .{
@@ -483,7 +472,6 @@ const BodyEmission = struct {
             .loads_before = .{},
             .store_by_def = .{},
             .cleanup_bodies_spliced = 0,
-            .loop_switch_insts = &.{},
         };
     }
 
@@ -498,8 +486,7 @@ const BodyEmission = struct {
     /// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
     /// allocas `SlotLayout.init` issues are the first instructions the emission appends, and every
     /// read after them goes by index.
-    fn layout(self: *BodyEmission, loop_switch_insts: []const Air.Inst.Index) FailureChannel.Error!void {
-        self.loop_switch_insts = loop_switch_insts;
+    fn layout(self: *BodyEmission) FailureChannel.Error!void {
         self.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
         const child: SlotLayout.ChildSlot = SlotLayout.ChildSlot.init(self.pt, &self.tables.call_site_of);
         self.child_ty = child.ty;
@@ -522,7 +509,7 @@ const BodyEmission = struct {
     /// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
     /// and its register-value denominator is the one the emitted body actually has.
     fn auditPlacement(self: *BodyEmission) FailureChannel.Error!void {
-        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill, self.loop_switch_insts, self.func_index);
+        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill, self.func_index);
     }
 
     /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

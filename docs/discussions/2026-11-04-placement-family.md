@@ -22,17 +22,17 @@
 ## 1. 家族全图
 
 `placement` 回答的是“一个值在生产者与消费者之间放在哪”，判据是**取能覆盖这个值 live range
-的最小存储**。lowering 用七个逐类日志事件报告 placement，外加 `locals-placement` 聚合行：
+的最小存储**。lowering 用六个逐类日志事件报告 placement，外加 `locals-placement` 聚合行：
 
-- 七类值由 `locals-placement` 聚合：`alloc`、`call-result`、`ret-location`、`block-param`、
-  `resume-value`、`loop-switch`、`register-value`。
-- `register-value-placement` 与其余六类同级，形状与 `resume-value-placement` 一致（`direct` / `frame`，
+- 六类值由 `locals-placement` 聚合：`alloc`、`call-result`、`ret-location`、`block-param`、
+  `resume-value`、`register-value`。
+- `register-value-placement` 与其余五类同级，形状与 `resume-value-placement` 一致（`direct` / `frame`，
   没有 `stack`）：一个寄存器值要么被读者直接读产生它的那条指令（`direct`，不额外分配存储），要么
   跨挂起时停车在帧槽（`frame`）。后者的槽**就在** `FrameLayout` 的 `locals` 组里，与提升进来的
   `alloc` 同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
 - `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— `alloc`、`call_result`、`ret_slot`、
-  `resume_value`、`block_param`、`register_value` 六类来源的 `frame` 成员；`loop-switch` 的 head 是
-  合成块参数，报 `direct`，不产槽也不进该组。因此 `locals-placement.frame` **就是**帧组大小，
+  `resume_value`、`block_param`、`register_value` 六类来源的 `frame` 成员；loop-switch 的 head 是
+  `BlockParams` 物化的合成块参数，计入 `block-param` 的 `direct`，不产槽也不进该组。因此 `locals-placement.frame` **就是**帧组大小，
   没有第二个字段去说同一件事。
 
 | 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
@@ -40,10 +40,9 @@
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：caller-result 委托（写 caller 隐藏结果位置，不建槽）；`stack`：共享 entry-zone alloca 中的站点指针；`frame`：`locals` 槽 |
 | `ret-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `ret_slot` 槽，终态 `ret_load` 复制到隐藏结果 |
-| `block-param-placement` | 所有有运行期位的物化 `z_label(T)` 块参数 | `direct` / `frame` | `direct`：块参数值/phi；`frame`：跨挂起 spill 的 `locals` 槽 |
+| `block-param-placement` | 所有有运行期位的物化 `z_label(T)` 块参数（源容器 join 与合成 loop-switch head） | `direct` / `frame` | `direct`：块参数值/phi；`frame`：跨挂起 spill 的 `locals` 槽；loop-switch head 无源读者，恒为 `direct` |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
-| `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `direct` / `frame`（派生） | `direct`：head `z_label(T)` 合成块参数；`frame` 是从 `total - direct` 推导的防回退读数，不是硬编码值，也不对应任何帧槽来源 |
-| `locals-placement` | 七个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
+| `locals-placement` | 六个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
 | `register-value-placement` | 有运行期位的寄存器值定义 | `direct` / `frame` | `direct`：读者直接读产生它的指令；`frame`：`locals` 组的槽 |
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
@@ -295,16 +294,17 @@ sw: switch (operand) {
 }
 ```
 
-head 把初始操作数写进槽；每次 `continue :sw` 的 `switch_dispatch` 把下一个操作数写进同一个槽，
-再跳回 head；head 读槽后进入对应 case。这三个动作都在同一个 drive 内。
+非零宽 head 是 `BlockParams` 物化的 `z_label(T)` 块参数：初入边把初始操作数作为 `z_br` 实参送入
+head；每次 `continue :sw` 的 `switch_dispatch` 把下一个操作数作为 `z_br(head, value)` 的回边实参
+送回，head 的块参数值直接作为 `z_switch_br` 操作数。这三个动作都在同一个 drive 内。
 
 `1` 分支里的 `@yield()` 挂起后，resume 的 entry dispatch 直接跳到 yield 后面的 continuation，
-**不会回到 loop-switch 的 head**；恢复后执行 `operand = 2; continue :sw operand`，把新操作数带在 `z_br` 回边上送入 head 块参数 phi。它只服务 **`continue :sw` 的 back-edge dispatch**，不需要跨挂起存储。
+**不会回到 loop-switch 的 head**；恢复后执行 `operand = 2; continue :sw operand`，把新操作数带在
+`z_br` 回边上送入 head 块参数 phi。它只服务 **`continue :sw` 的 back-edge dispatch**，不需要跨挂起存储。
 
-`loop-switch-placement` 的 `total` 是非零宽操作数，`direct` 是走 head 块参数的，
-`frame = total - direct`、`frame_bytes` 是未走块参数的字节和。`frame` 是**派生防回退字段**，
-不是另一条实际放置路径：若为操作数另建槽，它一旦非零，计数和门会先报红。零宽/折叠操作数
-（比如 `switch (@as(void, {}))`）不建块参数，也不计入 `loop-switch-placement`。
+非零宽 loop-switch head 是 `BlockParams` 的合成块参数，计入 `block-param-placement` 的
+`total` 与 `direct`；它没有源读者，必然没有帧槽或 `block-param-load`。零宽/折叠操作数
+（比如 `switch (@as(void, {}))`）不建块参数，也不计入该分母。
 
 `tests/switch-continue-case-suspend.zig` 是“挂起发生在 case body 里”的钉例；
 `tests/loop-switch-head-placement.zig` 覆盖挂起后 re-dispatch 的形状。
@@ -346,7 +346,7 @@ register-value-placement: func=<函数> total=<值定义> direct=<就地读> fra
 ### 为什么没有 `stack`
 
 寄存器值只有两个可能的终点：它自己的指令（`direct`），或帧槽（`frame`）。`entry-zone alloca`
-是投递与 loop-switch 操作数的存储，不是寄存器值的去向，所以这个事件没有 `stack` 档 —— 与
+只服务 call-result 等投递，不是寄存器值的去向；loop-switch head 是块参数，所以这个事件没有 `stack` 档 —— 与
 `resume-value-placement` 的形状相同。它也没有地址，`address_escape` 那类判据不适用；spill 与
 promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，不另设回边规则——
 `.back_edge` 只是该判据的一种结果。
@@ -370,10 +370,10 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 `FrameSlotSource`），计数事件从这张表而不是各自再数一遍，所以组内不可能藏一个没有名字的槽。
 
 这张词汇表**只有真正会产帧槽的判决**：`alloc` / `call_result` / `resume_value` /
-`value_container` / `ret_slot` / `register_value`。loop-switch 操作数不在其中 —— 它的槽是
-entry-zone alloca，
-按定义就是 `stack` 放置，永不进帧；给它留一个成员只会让“组内字段数 = 各来源之和”多一个恒为 0 的
-项，而那正是 `off_frame` 的错误形状。同理，`direct` 与 `stack` 也不是来源：它们不产帧字段。
+`block_param` / `ret_slot` / `register_value`。loop-switch head 也在 `BlockParams` 表中，但没有
+源读者，按定义恒为 `direct`，永不进帧；给它留一个 `FrameSlotSource` 成员只会让“组内字段数 = 各来源
+之和”多一个恒为 0 的项，而那正是 `off_frame` 的错误形状。同理，`direct` 与 `stack` 也不是来源：
+它们不产帧字段。
 
 **两侧默认值相反不是风格差异。** local 的引用集是**开放**的：存储的后续读者可以完全不以这条
 `alloc` 为操作数（`p = &x; yield; p.*` 里 `p.*` 只提到 `p`），所以判据只能在地址离开分析视野的
@@ -390,7 +390,6 @@ locals-placement.total
   + ret-location-placement.total
   + resume-value-placement.total
   + block-param-placement.total
-  + loop-switch-placement.total
   + register-value-placement.total
 ```
 
@@ -400,17 +399,17 @@ locals-placement.total
 locals-placement.direct = call-result.direct
                         + ret-location.direct
                         + resume-value.direct
+                        + block-param.direct
                         + register-value.direct
 locals-placement.stack  = alloc.stack + call-result.stack
-                        + call-result.stack
 locals-placement.frame  = alloc.frame + call-result.frame
                         + ret-location.frame + resume-value.frame
-                        + block-param.frame + loop-switch.frame
+                        + block-param.frame
                         + register-value.frame
 ```
 
-每个类别只拥有其子集：`alloc` 没有 direct，`ret-location`、`resume-value` 与 `register-value`
-block-param/ret-location/resume-value/register-value 没有 stack，`loop-switch` 只有 direct/frame。
+每个类别只拥有其子集：`alloc` 没有 `direct`，`ret-location`、`resume-value`、`block-param` 与
+`register-value` 没有 `stack`。
 
 `register-value` 把大量本来就是 direct 的寄存器值补进了聚合：截至 2026-11-14 的读数（语料 685 例、
 构建指纹 `72395752`）是 `locals-placement.direct` 从 124 到 6,937；当前语料规模已变，这个数字只作
@@ -422,15 +421,13 @@ block-param/ret-location/resume-value/register-value 没有 stack，`loop-switch
 - `frame` 等于组内字段数是**构造上的事实**，不是两处对齐的巧合：`frame` 数的是
   `FrameLayout.local_sources`，而那张表一个槽一条，`assertLayout` 钉死它等于组内字段数。源码里的
   `alwaysAssert` 和仪器里的外部对账都只是把这条等式再说一遍。
-  `loop-switch.frame` 仍是为回退可见而保留的派生字段，今天恒 0；它一旦非零，说明操作数拿不到
-  entry-zone alloca，`placement-reach` 会钉住。
 - `frame_bytes` 是 `frame-bytes: locals=` 的字段字节和，不是整个帧的大小；`max_slot_bytes` 是其中
   最大的槽，`frame_bytes - max_slot_bytes` 是槽位复用的上界。
 - 被 spill 的寄存器值就在这个 `frame_bytes` 里：`register-value-placement.frame_bytes` 是它的一个
   子集，单独报是为了保住“跨挂起停车花了多少字节”这个成本读数（合并进 `locals` 之后，`frame-bytes`
   的分组不再能把它分出来）。
 
-读数时还要注意事件发射条件：七个逐类 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
+读数时还要注意事件发射条件：六个逐类 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
 聚合工具的分母因此是“带该事件的体”而不是“所有体”。逐例日志归属与字段顺序见
 `docs/failure-handling.md`。
 
@@ -450,8 +447,8 @@ block-param/ret-location/resume-value/register-value 没有 stack，`loop-switch
 
 - `PlanTables.collectSites` 与 `PlanTables.collectStorage`：收集 call site、`alloc` 与 yield resume value；
   `PlanTables.collectCallResults` 在发射序的 users index 就绪后定下 call result 的交付策略。
-  `BlockParams` 预物化块参数 label；loop-switch operand 由 `BodyPipeline` 调
-  `BodyTree.collectTaggedMembers(..., .loop_switch_br, ...)` 收集，仅供 `PlacementAudit.loopSwitch` 计数。
+  `BlockParams` 预物化块参数 label（源容器 join 与 loop-switch head）；loop-switch head 也登记在
+  `BlockParams` 中，由 `block-param-placement` 计数。
 - `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
@@ -466,7 +463,7 @@ block-param/ret-location/resume-value/register-value 没有 stack，`loop-switch
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
-- `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：七个逐类计数、`locals-placement` 聚合与帧字节分解的
+- `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。
 - `SlotLoads.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
   锚点；事件为 `register-value-load`、`resume-value-load` 与 `call-result-load`。

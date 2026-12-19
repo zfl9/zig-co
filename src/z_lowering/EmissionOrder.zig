@@ -671,16 +671,15 @@ fn recordStandInBodies(self: *EmissionOrder) void {
             self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
         }
     }
-    // A materialized join label is recorded as a member of the container's parent body in the
-    // order, but the body tree's `body_of` was built from source members and has no entry for the
-    // pass-appended label. Map it here so `bodyOfInst` answers the parent body for the label and
-    // its reads.
+    // A materialized block-parameter label is not a source body member, so the body tree's
+    // `body_of` has no entry for it. Map it here so `bodyOfInst` answers its owner's body for the
+    // label: a container join's owner is the container, a loop-switch head's owner is the switch.
     if (self.block_params) |params| {
         for (0..params.entryCount()) |index| {
-            const container = params.containerAt(index);
+            const owner = params.containerAt(index);
             const label = params.labelAt(index);
-            const body_id = self.body_tree.body_of.get(container) orelse
-                abortCompilation("a block container has no owning body: inst={d}", .{@intFromEnum(container)});
+            const body_id = self.body_tree.body_of.get(owner) orelse
+                abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(owner)});
             self.stand_in_body_of.setOnce(label, body_id, "stand_in_body_of");
         }
     }

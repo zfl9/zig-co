@@ -2,7 +2,7 @@
 // every `switch_dispatch` back edge provide the operand as a branch argument, so no storage slot
 // exists. This case suspends inside a case body and re-dispatches after the resume; the head's
 // block parameter must carry the next operand back to the switch rather than a stale drive-local
-// slot. `loop-switch-placement` reports the non-zero-width operand under `direct` with frame=0;
+// slot. `block-param-placement` counts the non-zero-width head in `direct` with frame=0;
 // the placement-reach gate reads that line.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;

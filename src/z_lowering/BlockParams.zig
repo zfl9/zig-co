@@ -14,31 +14,46 @@ const Operands = @import("./Operands.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// One materialized source container: its join value is the `z_label(T)` instruction the pass
-/// appended, and the container's result readers name that label's instruction index. The mapping
-/// survives a spawn rebuild; only the label id payload is refreshed when `FlatPlan` renumbers the
-/// join labels.
+/// What a materialized block-parameter label belongs to. A container entry's label is its join
+/// value and container readers are re-pointed at it; a loop-switch entry is the synthetic head
+/// block parameter whose label is emitted inside the switch lowering. The mapping survives a
+/// spawn rebuild; only container label ids are refreshed from the plan.
+const EntryKind = enum {
+    container,
+    loop_switch,
+};
+
+/// One materialized block parameter: its owning container or loop-switch instruction and the
+/// `z_label(T)` instruction the pass appended. `container` is the owner for both kinds; loop-switch
+/// labels are never referenced by source AIR, while container labels replace their container refs.
 const Entry = struct {
     container: Air.Inst.Index,
     label: Air.Inst.Index,
+    kind: EntryKind = .container,
 };
 
-/// The block-parameter table of one planning session. It owns the container-to-label map and the
-/// reverse lookup the emitter uses to find the branch argument type when a body falls through into
-/// a materialized join. `started` records that the initial materialization ran after the lowered
-/// tries were laid down; a rebuild then materializes only containers the spawn expansion added and
-/// refreshes every label id from the rebuilt plan.
+/// The block-parameter table of one planning session. It owns the container-to-label map, the
+/// loop-switch-to-head-label map, and the reverse lookup the emitter uses to find the branch
+/// argument type when a body falls through into a materialized join. `started` records that the
+/// initial materialization ran after the lowered tries were laid down; a rebuild then materializes
+/// only containers and loop-switch heads the spawn expansion added and refreshes container label
+/// ids from the rebuilt plan.
 const BlockParams = @This();
 
 entries: std.ArrayListUnmanaged(Entry) = .empty,
 label_of_container: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+label_of_loop_switch: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Every materialized block-parameter label maps back to its owner (container or loop-switch).
 container_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Container join ids refresh from the plan; loop-switch head ids are assigned by the emitter and
+/// never enter this map.
 label_by_id: std.AutoHashMapUnmanaged(u32, Air.Inst.Index) = .empty,
 started: bool = false,
 
 pub fn deinit(self: *BlockParams, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
     self.label_of_container.deinit(gpa);
+    self.label_of_loop_switch.deinit(gpa);
     self.container_of_label.deinit(gpa);
     self.label_by_id.deinit(gpa);
     self.* = .{};
@@ -55,12 +70,24 @@ pub fn labelOfContainer(self: *const BlockParams, container: Air.Inst.Index) ?Ai
     return self.label_of_container.get(container);
 }
 
+pub fn labelOfLoopSwitch(self: *const BlockParams, loop_switch: Air.Inst.Index) ?Air.Inst.Index {
+    return self.label_of_loop_switch.get(loop_switch);
+}
+
 pub fn entryCount(self: *const BlockParams) usize {
     return self.entries.items.len;
 }
 
 pub fn containerAt(self: *const BlockParams, index: usize) Air.Inst.Index {
     return self.entries.items[index].container;
+}
+
+pub fn isContainer(self: *const BlockParams, index: usize) bool {
+    return self.entries.items[index].kind == .container;
+}
+
+pub fn isLoopSwitch(self: *const BlockParams, index: usize) bool {
+    return self.entries.items[index].kind == .loop_switch;
 }
 
 pub fn labelAt(self: *const BlockParams, index: usize) Air.Inst.Index {
@@ -93,11 +120,11 @@ pub fn fallthroughArg(
     );
 }
 
-/// Materialize a `z_label(T)` instruction for every eligible source container that does not have
-/// one yet, re-point every value reference at the label, and refresh all label ids from the plan.
-/// Runs after `LoweredTry.lower` on the first planning pass and from `PlanSession.build` on a
-/// rebuild; the added instructions sit past the caller's snapshot of the live AIR range, so only
-/// the original instructions are rewritten.
+/// Materialize a `z_label(T)` instruction for every eligible source container and runtime-bit
+/// loop-switch head that does not have one yet, re-point container value references at their labels,
+/// and refresh container label ids from the plan. Runs after `LoweredTry.lower` on the first planning
+/// pass and from `PlanSession.build` on a rebuild; the added instructions sit past the caller's
+/// snapshot of the live AIR range, so only the original instructions are rewritten.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
@@ -114,6 +141,21 @@ pub fn materialize(
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             const tag = AirView.tagOf(sema, inst);
+            if (tag == .loop_switch_br) {
+                if (self.label_of_loop_switch.contains(inst)) continue;
+                const operand = InstView.dataAs(sema, inst, .pl_op).operand;
+                const operand_ty = AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool);
+                if (!operand_ty.hasRuntimeBits(sema.pt.zcu)) continue;
+                var writer: AirWriter = .{ .sema = sema };
+                // The emitter assigns the label id when it lays the head down; source AIR has no
+                // use of the head parameter, so materialization only owns its type and identity.
+                const label_inst = try writer.appendZLabel(0, Air.internedToRef(operand_ty.toIntern()));
+                const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .loop_switch };
+                try self.entries.append(gpa, entry);
+                try self.label_of_loop_switch.put(gpa, inst, label_inst);
+                try self.container_of_label.put(gpa, label_inst, inst);
+                continue;
+            }
             if (!isContainerTag(tag)) continue;
             const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
             const ty = ty_pl.ty.toType();
@@ -125,7 +167,7 @@ pub fn materialize(
             );
             var writer: AirWriter = .{ .sema = sema };
             const label_inst = try writer.appendZLabel(join_id, ty_pl.ty);
-            const entry: Entry = .{ .container = inst, .label = label_inst };
+            const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .container };
             try self.entries.append(gpa, entry);
             try self.label_of_container.put(gpa, inst, label_inst);
             try self.container_of_label.put(gpa, label_inst, inst);
@@ -137,6 +179,7 @@ pub fn materialize(
     }
     self.label_by_id.clearRetainingCapacity();
     for (self.entries.items) |entry| {
+        if (entry.kind != .container) continue;
         const join_id = plan.join_label_of.get(entry.container) orelse abortCompilation(
             "a materialized block container has no join label: inst={d}",
             .{@intFromEnum(entry.container)},

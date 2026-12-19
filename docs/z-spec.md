@@ -351,9 +351,9 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 
 **loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初入分支、每个
 `switch_dispatch` 的分支实参与随后的 `z_switch_br` 都在同一个 drive 内（resume 的 entry dispatch
-只进挂起点之后的 continuation，不回 head）。非零宽 head 是 `z_label(T)` 块参数，块参数值不进
-帧也不占 entry-zone 槽；`loop-switch-placement` 的 `total` 是这种非零宽操作数，`direct` 是其中走
-块参数的值，`frame = total - direct`、`frame_bytes` 是差额字节和；今天恒 0，是防回退的可测不变量。
+只进挂起点之后的 continuation，不回 head）。非零宽 head 是 `BlockParams` 物化的 `z_label(T)`
+块参数（label 由 emitter 在 head 处铺下），块参数值不进帧也不占 entry-zone 槽，并由
+`block-param-placement` 的 `direct` 档计数；其 `frame`/`frame_bytes` 恒 0。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，

@@ -4,6 +4,7 @@ const std = @import("std");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const BlockParams = @import("./BlockParams.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const SpillRecord = @import("./SpillRecord.zig");
@@ -91,6 +92,7 @@ pub fn analyze(
     sema: *const Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
+    block_params: *const BlockParams,
     spill: *SpillRecord,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
@@ -109,6 +111,16 @@ pub fn analyze(
     for (emission_order.order.items) |def| {
         if (AirView.tagOf(sema, def) != .z_label) continue;
         const def_ty = view.typeOfIndex(def, ip);
+        if (!try def_ty.hasRuntimeBitsSema(pt)) continue;
+        block_param_count += 1;
+        block_param_bytes += try def_ty.abiSizeSema(pt);
+    }
+    // A loop-switch head is a synthetic block parameter whose label is laid down by the emitter
+    // rather than as a source body member; it still belongs to the same block-parameter placement
+    // denominator. It has no source readers, so it never enters the spill set.
+    for (0..block_params.entryCount()) |index| {
+        if (!block_params.isLoopSwitch(index)) continue;
+        const def_ty = view.typeOfIndex(block_params.labelAt(index), ip);
         if (!try def_ty.hasRuntimeBitsSema(pt)) continue;
         block_param_count += 1;
         block_param_bytes += try def_ty.abiSizeSema(pt);

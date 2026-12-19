@@ -313,6 +313,7 @@ fn collectSites(
 /// `callee_ref` keeps the source container index until this runs.
 pub fn relinkBlockParams(self: *PlanTables, block_params: *const BlockParams) void {
     for (0..block_params.entryCount()) |index| {
+        if (!block_params.isContainer(index)) continue;
         const container = block_params.containerAt(index);
         const label = block_params.labelAt(index);
         var site_it = self.call_site_of.valueIterator();

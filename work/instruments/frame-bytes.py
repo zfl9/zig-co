@@ -43,9 +43,9 @@ REGISTER_VALUE_RE = re.compile(
     r"direct_bytes=(\d+) frame_bytes=(\d+)"
 )
 # The same question for the locals group, in the order the lowering prints its own events: allocs,
-# call results, resume values, containers, loop-switch operands and spilled register values that
-# asked for a slot against the ones that took a frame slot. The gap is direct delivery or an
-# entry-zone stack slot.
+# call results, resume values, block parameters (container joins and loop-switch heads) and
+# spilled register values that asked for a slot against the ones that took a frame slot. The gap
+# is direct delivery or an entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
     r"locals-placement: func=\d+ total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
     r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) max_slot_bytes=(\d+)"

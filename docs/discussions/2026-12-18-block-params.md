@@ -949,6 +949,9 @@ ReleaseSmall `run-tests-1219-033731`。
 
 ## 15. 独立消费者二落地：loop-switch head 改为块参数（2026-12-19）
 
+> 后续调整见 §16：`loop-switch-placement` 独立事件已删除，loop-switch head 并入
+> `BlockParams` 与 `block-param-placement`；本节保留当日落地形状与读数。
+>
 > 状态：按 §10 把非零宽 `loop_switch_br` 的 dispatch key 改成 head `z_label(T)` 块参数，初入与
 > `switch_dispatch` 回边都携带分支实参，head 块参数值直接作为 `z_switch_br` 的操作数；删除
 > `SlotLayout.loop_switch_stack`、`placeLoopSwitchOperands` 及 head/dispatch store/load。零宽/折叠
@@ -1014,3 +1017,82 @@ Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT*
 逐项日志：build `work/log/build-1219-072914.log`；tests `run-tests-1219-073725`；reject
 `run-reject-1219-073808`；unit `run-unit-1219-073833`；gates `run-gates-1219-073916`；
 ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
+
+## 16. 后续调整：loop-switch head 并入 block-param 家族（2026-12-19）
+
+> 状态：按用户要求删除独立 `loop-switch-placement` 事件；非零宽 loop-switch head 的
+> `z_label(T)` 与源容器 join 一样登记进 `BlockParams` 表并计入 `block-param-placement`。AIR/LLVM
+> 程序语义不变，head 没有源读者，必为 `direct`（非 crossing），不产生帧槽或 load 行。
+
+### 16.1 已落地形状
+
+- `BlockParams` 条目区分为 `container` 与 `loop_switch` 两类：`materialize` 扫描 body tree 时，对
+  操作数类型有运行期位的 `.loop_switch_br` 追加一条 `z_label(T)`（`T` = 该 switch 的 condition
+  类型，原样保留），记录到 `label_of_loop_switch`，不重指任何源 AIR 引用（源 operand/condition
+  使用与 capture 用的 `operand_alloc` 保持语义）；label id 在 `Emitter.emitSwitch` 发射时分配并由
+  `InstWriter.setZLabelId` 写入。零宽/折叠 switch 不建条目，仍用 emitter 当场发出的 void label。
+- `Emitter.emitSwitch` 从 `BlockParams.labelOfLoopSwitch(inst)` 取预物化 label 指令，在初入
+  `z_br(head, operand)` 之后铺下并以其 value ref 驱动 `z_switch_br`；`emitSwitchDispatch` 不变，
+  仍直接带下一操作数跳回 head。零宽路径保持原样。
+- `SpillAnalysis.analyze` 在统计 emission order 里的容器 `z_label` 之外，加上 `BlockParams` 中
+  loop-switch head label 的运行期位数量/字节到 `SpillRecord.block_param_count/bytes`；Loop-switch
+  head 在 emission order 中没有源读者，不进入 spill 集合、不产生帧槽或 `block-param-load`。
+- `PlacementAudit` 删除 `loopSwitch` 辅助函数与 `loop-switch-placement` 事件，`report` 的 locals
+  聚合从七个逐类事件变为六个；`BodyPipeline` 删除只为旧事件服务的 `loop_switch_insts` 收集与
+  `BodyEmission.loop_switch_insts` 字段，`SlotLayout` 输入不再携带 loop-switch 列表。
+- 门/脚本/文档同步：`check-log-schema.py` 删除 `loop-switch-placement`；
+  `check-placement-reach.py` 删除独立 loop-switch line/字段解析，把 `loop-switch-head-placement`
+  并入 `block-param-placement` 精确 pin（`total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`），
+  保留 pre-opt IR 的 head phi/无 alloca 检查；`docs/failure-handling.md`、`docs/z-spec.md`、
+  `docs/glossary.md`、`docs/conventions.md`、`docs/maintenance.md`、`work/README.md` 与 placement
+  讨论档同步；新增 `tests/zfn-loop-switch-capture.zig` 钉住带 union payload capture 的 loop switch。
+
+### 16.2 为什么不改变语义，为什么必为 direct
+
+- **AIR 语义不变**：预物化只把 emitter 原本当场 `appendZLabel` 的同一类 `z_label(T)` 提前到
+  AIR 表并登记进 `BlockParams`；发射体仍在 switch 的初入分支之后同一位置铺下它，分支目标、类型、
+  分支实参和 `z_switch_br` 形状不变。没有新增指令种类、状态或帧槽，也没有重指源操作数。
+- **必为 direct**：loop-switch head 块参数定义点是 head `z_label(T)`，它唯一的源级读者是紧随
+  其后的 `z_switch_br`（同一基本块，中间没有也不可能有挂起点）；`z_br` 的初始/回边实参是分支点
+  输入，不是 head 值的使用。定义与读之间不跨挂起，故 `SpillAnalysis` 永不为其建帧槽，
+  `block-param-placement` 只会计入 `direct`，`block-param-load` 不会出现。初入/回边的下一操作数
+  仍是源值在分支点上的使用，其自身跨挂起由原 source spill/call-result 路径独立决定。
+
+### 16.3 关于 `source operand_alloc` 与零宽/折叠操作数（回答与核对）
+
+- **`operand_alloc` 是 Sema 生成的，不是 lowering 的旧 `loop_switch_stack`**：只有运行时
+  `loop_switch_br` 且 `any_non_inline_capture` 为真（存在非 `_`/非 inline 的 prong capture）时，
+  `Sema.zirSwitchBlock` 才建 `operand_alloc` 存当前完整 switch 操作数（by-val 时存 operand
+  value，`switch_block_ref` 时存 pointer），每个 prong capture 从它 load；`switch_dispatch` 前的
+  Sema 块也写它。没有 capture 时 Sema 不建这个 alloc（现有大多数 loop-switch 用例都没有）。
+- **带 capture 时 flat body 仍真正使用它，不能直接删除**：例如 union capture 的源 AIR
+  `loop_switch_br` operand 只是 enum tag，head block parameter 目前也只携带该 condition/tag；
+  prong capture 需要完整 union payload，仍通过 `load(operand_alloc)` + `struct_field_val` 取得，
+  continue 通过 `store(operand_alloc, new_union)` 更新。要删除它必须把 head 参数改为携带完整
+  operand（或增加第二块参数）并在 head 派生 tag、重指所有 capture load；这超出单 condition
+  head-param 设计，保留为后续扩展。新增 `zfn-loop-switch-capture` 语料固定该形状。
+- **零宽/折叠操作数**：Sema 的源 AIR 仍是结构化 `loop_switch_br`/`switch_br`（不是 `.block/.br`），
+  operand 是 switch condition 值；对 `void`/`u0`/单变体 enum 等单值类型，`switchCond` 直接返回
+  类型唯一值常量（如 `<One,.only>`），cases 与 else 内联在 switch payload，`switch_dispatch` 也带
+  同一常量；prong capture 若有则仍经 `operand_alloc`。普通函数上游后端 `lowerSwitchDispatch` 用
+  `air.value(cond_ref)` 识别 comptime-known operand 直接 `br` 目标 case，但 jump-table 预建的
+  `buildSwitchDispatch` 对零宽 enum case items 调 `lowerValue` 会触发已知上游 open issue；本仓
+  zfn lowering 的 `InstView.switchFold` 在 AIR 层按类型唯一值选择 case（`.case_idx`）或拒绝
+  无值 case（`.refuse_valueless`），因此 zfn 不把零宽/折叠 switch 发成 `z_switch_br`。
+- **为什么 lowering 用 void head 而不是零宽 `z_label(T)`**：源 AIR 并非拿不到类型信息；
+  `switchFold` 已能取得 operand 类型与唯一值。这是 lowering 的取舍：折叠后没有任何 `z_switch_br`
+  会消费零宽块参数，也不存在需要 payload 的零宽捕获；建 `z_label(T)` 只会多一个无 LLVM phi 的
+  定义和常量分支实参。保持 void head + `.void_value` 让零宽/折叠路径与普通控制边同形；若未来要
+  统一，需同步让 `switchFold` 与 zero-width `emitSwitchDispatch` 使用 `TypeFacts.singleValueRef`
+  作为分支实参。
+
+### 16.4 验证读数（2026-12-19）
+
+指纹 `24869f75bab32131aa26317f565ada190b6a503edeb37ad1a823df1d5ce1d6eb`：`./work/build.sh` BUILD OK（`work/log/build-1219-111552.log`）；
+Debug 全量 `run-tests.sh` **864/864 PASS**（`run-tests-1219-112708`，新增 `zfn-loop-switch-capture`）、
+`run-reject.sh` **150/150 REJECT**（`run-reject-1219-112750`）、`run-unit.sh` **158/158 PASS**（`run-unit-1219-112805`）、
+`gates.sh` **pass=65 red=0 skip=0**（`run-gates-1219-113101`）。Release 定向：`-OReleaseFast` 与
+`-OReleaseSmall` 各 **47/47 PASS**（`run-tests-1219-113228`、`run-tests-1219-113313`），覆盖
+`block-param`、`zstack-param`、`loop-switch`（含新 capture 用例）、`switch-continue`、
+`zfn-call-result-load-dispatch`、`zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield`
+（`ZIG_CO_NO_BATCH=1`）。未跑全量 Release 矩阵。

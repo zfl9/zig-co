@@ -8,12 +8,10 @@
 //! `callResult`, …) from reading as general-purpose helpers at file scope.
 
 const std = @import("std");
-const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -419,11 +417,12 @@ fn resumeValue(
     return .{ .covered = resume_total, .placed = resume_value };
 }
 
-/// Block-parameter placement: a materialized `z_label(T)` with runtime bits is either used
-/// directly by its readers (`direct`, no slot) or parked in a frame slot when a read crosses a
-/// suspension (`frame`, source `FrameSlotSource.block_param`). The denominator is the block-param
-/// count the spill analysis recorded over the emission order; the frame half is read from the
-/// layout's own source tally, and the byte readings are compared for both halves.
+/// Block-parameter placement: a materialized `z_label(T)` with runtime bits — a container join or
+/// a synthetic loop-switch head — is either used directly by its readers (`direct`, no slot) or
+/// parked in a frame slot when a read crosses a suspension (`frame`, source
+/// `FrameSlotSource.block_param`). The denominator is the block-param count the spill analysis
+/// recorded over the emission order plus the loop-switch head labels; the frame half is read from
+/// the layout's own source tally, and the byte readings are compared for both halves.
 fn blockParam(
     pt: Zcu.PerThread,
     spill: *const SpillRecord,
@@ -475,46 +474,6 @@ fn blockParam(
         );
     }
     return .{ .covered = block_param_total, .placed = block_param };
-}
-
-/// A loop switch's dispatch key is a synthetic block parameter of its head `z_label(T)`: the
-/// initial edge and every `switch_dispatch` supply the value as a branch argument, so the head
-/// reads the block parameter directly and no entry-zone or frame slot exists. The event keeps the
-/// non-zero-width operand denominator and reports every one of them under `direct`; `frame` stays
-/// zero by construction. Zero-width/folded switch operands carry no parameter and are not counted.
-fn loopSwitch(
-    pt: Zcu.PerThread,
-    sema: *const Sema,
-    loop_switch_insts: []const Air.Inst.Index,
-    func_index: InternPool.Index,
-) Zcu.SemaError!Event {
-    var loop_switch: Placed = .{};
-    var total: usize = 0;
-    var bytes: u64 = 0;
-    for (loop_switch_insts) |inst| {
-        const operand = InstView.dataAs(sema, inst, .pl_op).operand;
-        const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
-        if (!operand_ty.hasRuntimeBits(pt.zcu)) continue;
-        total += 1;
-        bytes += try operand_ty.abiSizeSema(pt);
-    }
-    loop_switch.direct = .{ .count = total, .bytes = bytes };
-    alwaysAssert(
-        total == loop_switch.direct.count + loop_switch.frame.count,
-        "loop-switch placements do not partition the operands: total={d} direct={d} frame={d}",
-        .{ total, loop_switch.direct.count, loop_switch.frame.count },
-    );
-    if (total > 0) {
-        log.debug("loop-switch-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
-            @intFromEnum(func_index),
-            total,
-            loop_switch.direct.count,
-            loop_switch.frame.count,
-            loop_switch.direct.bytes,
-            loop_switch.frame.bytes,
-        });
-    }
-    return .{ .covered = total, .placed = loop_switch };
 }
 
 /// Register-value placement: a definition whose readers all share its segment needs no storage at
@@ -618,7 +577,6 @@ pub fn report(
     tables: *const PlanTables,
     layout: *const SlotLayout,
     spill: *const SpillRecord,
-    loop_switch_insts: []const Air.Inst.Index,
     func_index: InternPool.Index,
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, layout);
@@ -628,8 +586,6 @@ pub fn report(
     const ret_location_event = try retLocation(pt, tables, frame_sources.by_source, func_index);
     const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source, func_index);
     const block_param_event = try blockParam(pt, spill, frame_sources.by_source, func_index);
-
-    const loop_switch_event = try loopSwitch(pt, sema, loop_switch_insts, func_index);
     const register_value_event = try registerValue(pt, spill, frame_sources.by_source, func_index);
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
@@ -638,14 +594,14 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + block_param_event.covered + loop_switch_event.covered + register_value_event.covered;
+    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + block_param_event.covered + register_value_event.covered;
     // The members are summed here once rather than by hand: alloc, ret-location, block-param and
-    // register-value have no stack placement, and loop-switch has no stack or frame placement, so
-    // each event's empty members add nothing. `block_param_event.direct` and
-    // `register_value_event.direct` are the remainders their helpers computed from the spill
-    // record's two readings, so both are already members of `placed`; loop-switch is all direct.
+    // register-value have no stack placement, so each event's empty members add nothing.
+    // `block_param_event.direct` and `register_value_event.direct` are the remainders their
+    // helpers computed from the spill record's two readings, so both are already members of
+    // `placed`.
     var locals: Placed = .{};
-    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, block_param_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
+    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, block_param_event.placed, register_value_event.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             locals.tallyPtr(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
         }
