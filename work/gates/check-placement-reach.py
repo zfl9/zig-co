@@ -87,6 +87,8 @@ CASES = (
     "zcall-result-early-write-internal-compositor",
     "zcall-result-stack-shared",
     "zcall-result-no-reader",
+    "zcall-nested-args-order",
+    "zcall-nested-chain-stack",
     "ret-location-union-early-write",
     "ret-location-field-pointer-cross-suspend",
     "ret-location-terminal-direct",
@@ -212,6 +214,17 @@ EXACT_SHAPES = (
     ("zcall-result-no-reader", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 0, "stack": 1, "frame": 0, "stack_bytes": 8, "stack_alloca_count": 1,
       "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
+    # The first nested argument's result crosses the second argument's suspension (frame); the
+    # second argument and the outer result are read in the same segment (stack, one shared alloca).
+    ("zcall-nested-args-order", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
+     {"direct": 0, "stack": 2, "frame": 1, "direct_bytes": 0, "stack_bytes": 8,
+      "frame_bytes": 4, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
+      "stack_alloca_align": 4}),
+    # Innermost-first chain: each result is read before the next zcall, so all three are stack.
+    ("zcall-nested-chain-stack", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
+     {"direct": 0, "stack": 3, "frame": 0, "direct_bytes": 0, "stack_bytes": 12,
+      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
+      "stack_alloca_align": 4}),
 )
 RET_LOCATION_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
 RET_LOCATION_SHAPES = (
