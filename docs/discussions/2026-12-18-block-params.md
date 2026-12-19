@@ -1096,3 +1096,46 @@ Debug 全量 `run-tests.sh` **864/864 PASS**（`run-tests-1219-112708`，新增 
 `block-param`、`zstack-param`、`loop-switch`（含新 capture 用例）、`switch-continue`、
 `zfn-call-result-load-dispatch`、`zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield`
 （`ZIG_CO_NO_BATCH=1`）。未跑全量 Release 矩阵。
+
+### 16.5 两层 label 与 `continue`/`break` 的形态核对，以及合并评估
+
+**嵌套形状**：带结果的 labeled loop switch 在 flattened AIR 里有**两个 block parameter label**：
+
+- 外层是源 switch 表达式值的 `.block(T)` 物化 join `z_label(T)`（类型为 switch 表达式结果类型）；
+  `break :sw value` lowering 为 `z_br(outer_join, value)`，从 loop-switch 退出并汇入外层 join；
+- 内层是 `loop_switch_br` head 的 `z_label(C)`（`C` 为 switch operand 的 condition 类型）；
+  初入边与 `continue :sw next` 分别 lowering 为 `z_br(head, init_operand)` 与
+  `z_br(head, next)`，后者即继续下一轮 dispatch。
+
+核对用例（`zfn machine(init: State) u32`，`const out = sw: switch (init) { .a => continue :sw .b,
+.b => break :sw 7, .done => break :sw 9 }; @yield(); return out;`）的 lowered AIR 片段：
+
+```text
+%49 = z_br(<State, .b>, id=12)       // continue :sw .b -> 内层 head label id=12
+%51 = z_br(<u32, 7>, id=1)           // break :sw 7    -> 外层 block join id=1
+%53 = z_br(<u32, 9>, id=1)           // break :sw 9    -> 外层 block join id=1
+%23 = z_label(State, id=12)          // 内层 loop-switch head block param
+%47 = z_switch_br(%23, ...)
+%22 = z_label(u32, id=1)             // 外层 switch 结果 block param
+```
+
+对应 LLVM IR：内层 head 块是 `phi i2 [ %initial, %preheader ], [ 1, %case_a ]` 的 switch 操作数
+（`continue :sw .b` 以常量 1 回边进入）；外层 join 块是 `phi i32 [ 7, %case_b ], [ 9, %case_done ]`
+的结果值；本 probe 中 `out` 在 `@yield()` 后读，所以外层 join 值随后按通用 `SpillAnalysis` 在
+label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因此两个 label 的语义与用户所述一致：
+`continue :sw next` 给内层 head label 分支实参，`break :sw value` 给外层 block join 分支实参。
+
+**合并入 block-param 家族的评估**：总体更好。原先 loop-switch head 是“也是块参数但独立记账”的
+特例：`PlacementAudit.loopSwitch` + 独立 `loop-switch-placement` 事件、`BodyPipeline`
+`loop_switch_insts` 集合、独立日志 schema/门解析，且 head label 在发射期临时生成；它不进入
+`BlockParams`，导致同一个块参数概念分散在两条账目和两套文档里。现在：
+
+- 代码更少、概念更一致：一个 `BlockParams` 账本、一个 `block-param-placement`/`block-param-load`
+  家族、一个 placement 门路径；删除 `loopSwitch` 函数、`loop_switch_insts` 收集与一个日志事件。
+- 行为/性能不变：不改变 flat AIR 的控制边、类型、分支实参或 LLVM IR，不新增帧槽；`direct` 由
+  “label 后紧跟唯一 `z_switch_br`”构造性保证。
+- 代价很小且局部化：`BlockParams` 多一个 `EntryKind` 分支与 loop-switch head 映射；容器 label id
+  由 plan 刷新、loop-switch label id 由 emitter 在发射点写入（两阶段 id 约定要读注释）；为覆盖不在
+  emission order 中的 head label，`SpillAnalysis` 多传一个 `BlockParams` 指针并显式累加其分母。
+  日志消费者不能再读 `loop-switch-placement`（门/文档已同步，历史 `perf-baseline` 读数保留原事件名）。
+  综合看，维护性和一致性明显优于原先独立事件，没有增加语义风险。
