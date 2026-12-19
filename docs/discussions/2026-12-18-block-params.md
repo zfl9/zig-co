@@ -1089,7 +1089,7 @@ ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
 ### 16.4 验证读数（2026-12-19）
 
 指纹 `24869f75bab32131aa26317f565ada190b6a503edeb37ad1a823df1d5ce1d6eb`：`./work/build.sh` BUILD OK（`work/log/build-1219-111552.log`）；
-Debug 全量 `run-tests.sh` **864/864 PASS**（`run-tests-1219-112708`，新增 `zfn-loop-switch-capture`）、
+Debug 全量 `run-tests.sh` **865/865 PASS**（`run-tests-1219-114828`；此前 `run-tests-1219-112708` 为 864 例，新增 `zfn-loop-switch-break-value` 后为 865 例，`zfn-loop-switch-capture` 亦在其中）、
 `run-reject.sh` **150/150 REJECT**（`run-reject-1219-112750`）、`run-unit.sh` **158/158 PASS**（`run-unit-1219-112805`）、
 `gates.sh` **pass=65 red=0 skip=0**（`run-gates-1219-113101`）。Release 定向：`-OReleaseFast` 与
 `-OReleaseSmall` 各 **47/47 PASS**（`run-tests-1219-113228`、`run-tests-1219-113313`），覆盖
@@ -1119,7 +1119,9 @@ Debug 全量 `run-tests.sh` **864/864 PASS**（`run-tests-1219-112708`，新增 
 %22 = z_label(u32, id=1)             // 外层 switch 结果 block param
 ```
 
-对应 LLVM IR：内层 head 块是 `phi i2 [ %initial, %preheader ], [ 1, %case_a ]` 的 switch 操作数
+该形状现由语料 `tests/zfn-loop-switch-break-value.zig` 固定（`continue :sw .b` 后
+`break :sw 7`、直接 `break :sw 9` 三条路径均有运行断言；`zfn-loop-switch-capture` 另固定带 union
+payload capture 的 loop-switch）。对应 LLVM IR：内层 head 块是 `phi i2 [ %initial, %preheader ], [ 1, %case_a ]` 的 switch 操作数
 （`continue :sw .b` 以常量 1 回边进入）；外层 join 块是 `phi i32 [ 7, %case_b ], [ 9, %case_done ]`
 的结果值；本 probe 中 `out` 在 `@yield()` 后读，所以外层 join 值随后按通用 `SpillAnalysis` 在
 label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因此两个 label 的语义与用户所述一致：
