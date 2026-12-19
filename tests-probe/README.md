@@ -80,7 +80,7 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-direct-switch.zig` | `switch (@yield())` | `total=1 direct=1`; the switch operand loads the payload |
 | `resume-value-loop-body.zig` | yield in a loop, read right after its continuation | `total=1 direct=1`; the loop's own vars are `alloc` frame (`reason=crosses_suspend`), which is a different gear |
 | `resume-value-two-yields.zig` | two yields, one `add` reads both | `total=2 direct=1 frame=1`; `resume-value-load: func=... anchor_kind=continuation readers=1 loads=1` for the first |
-| `resume-value-var-local.zig` | `var v = @yield(); v.xx = 10;` | `total=1 direct=1` and `alloc-placement frame=1`: the assignment writes the promoted local, not the resume value |
+| `resume-value-var-local.zig` | `var v = @yield(); v.xx = 10;` | `total=1 direct=1` and `alloc-placement stack=1`: the initializing store anchors `v` on the stack, and the assignment writes that local rather than the resume value |
 | `resume-value-var-second-yield.zig` | the reader is the store `v = x` after a second yield | `total=2 direct=1 frame=1`; the framed value's one load sits at its continuation |
 | `resume-value-call-same-ref.zig` | `add(v, v)` on a framed value | `readers=1 loads=1`: one record naming the value twice is one reader (`UsersIndex` keeps one edge per `(def, user)`), and one redirect rewrites both operand slots |
 | `resume-value-call-two-records.zig` | `add(v, v * 2)` on a framed value | `readers=2 loads=1` with `anchor_kind=body_first`: two ordered readers in one segment share the load |
@@ -88,7 +88,7 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-direct-if-arms.zig` | the same value read in the two arms of one `if` | `total=1 direct=1`; `resume-value-load: func=... readers=2 loads=2 anchor_kind=def_reader`, one per arm body -- the per-arm trade with no parent reader before the `if`, not a missed share |
 | `resume-value-call-args.zig` | `add(@yield(), @yield())` | `total=2 direct=1 frame=1`: both values are operands of the one `call`, which runs behind the second yield, so the first is framed and the second stays direct |
 | `resume-value-if-arm-after-yield.zig` | `if (v > 0)` after the yield, the arm reads `v` behind a second yield | `total=2 direct=1 frame=1`: one far reader is enough for the frame, and `resume-value-load: func=... readers=2 loads=2` because the two readers stand in different drives |
-| `resume-value-var-after-yield.zig` | the same value flow with the `var` created after the yield | `alloc-placement stack=1` and `total=1 direct=1`: the alloca's own position decides the `var`'s gear, not the value's |
+| `resume-value-var-after-yield.zig` | the same value flow with the `var` created after the yield | `alloc-placement stack=1` and `total=1 direct=1`: both source orders keep the storage on the stack because the initializing store anchors it |
 | `resume-value-var-declared-first.zig` | `var` written before the yield, reassigned after | `alloc-placement frame=1`: here the storage really does hold a value across the drive, so the promotion is not over-conservative |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs

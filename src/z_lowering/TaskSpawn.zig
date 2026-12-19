@@ -342,7 +342,7 @@ const SpawnSite = struct {
         // handed the caller, so the three parts are compared against one answer this file derived.
         const alloc_loc = InstLoc.locateBody(sema, alloc_unwrap_inst) orelse return spawnRefusal(sink, "alloc-not-located", null);
         const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal(sink, "inner-not-located", null);
-        if (!InstLoc.sameBody(alloc_loc, inner_loc) or !InstLoc.sameBody(inner_loc, inst_loc)) {
+        if (!alloc_loc.sameBody(inner_loc) or !inner_loc.sameBody(inst_loc)) {
             return spawnRefusal(sink, "parts-in-different-bodies", null);
         }
         const alloc_pos = alloc_loc.pos;
@@ -364,7 +364,7 @@ const SpawnSite = struct {
             const user_arg = InstView.windowAt(Air.Inst.Ref, inner_call.args, @intCast(arg_idx));
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
             const user_arg_loc = InstLoc.locateBody(sema, user_arg_inst) orelse return spawnRefusal(sink, "user-arg-not-located", null);
-            if (!InstLoc.sameBody(user_arg_loc, inst_loc)) continue;
+            if (!user_arg_loc.sameBody(inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
         if (task_init_pos >= first_call_pos) return spawnRefusal(sink, "init-call-after-callee", null); // the prologue must stay ahead of the call

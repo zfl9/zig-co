@@ -270,11 +270,11 @@ fn lowerZFnBodyInner(
     // layout), but its first drive is an ordinary `.call`: no walk has to skip anything, so the
     // layout matches the body the emitter lays down once the sites are expanded.
     var session: PlanSession = undefined;
-    PlanSession.init(&session, pt, sema, func_index, sink);
+    session.init(pt, sema, func_index, sink);
     defer session.deinit();
     // The first build runs before `PlanTables` exists, so it cannot materialize stack-merge
     // block parameters yet. `started` is still false, so this call only builds the plan.
-    try PlanSession.build(&session, &.{});
+    try session.build(&.{});
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
@@ -354,7 +354,7 @@ fn lowerZFnBodyInner(
         sink,
     );
     tables.relinkBlockParams(&session.block_params);
-    try PlanSession.buildEmissionAnalysis(&session);
+    try session.buildEmissionAnalysis();
     // The parameter facts are classified from the finished emission order and suspension graph,
     // and must exist before the frame layout sizes `frame.params` from the `frame` parameters alone.
     var param_fact = try ParamFact.init(

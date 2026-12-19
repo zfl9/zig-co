@@ -17,50 +17,6 @@
 > 跨挂起 TLS 冻结值语义与 `remat_defs` 删除见 `docs/discussions/2026-12-18-zcall-result-placement.md`
 > 与 git log；结果位置语义以 `docs/z-spec.md` §6 为准。
 
-### .alloc 存储生命周期锚点：以首次初始化写作为锚点（候选优化）
-
-**现状：** `var x: T = zcall f();` 的源 AIR 顺序是 `%x = .alloc`、`.z_call`、`.store %x, %result`。
-`PointerFlow.Flow` 以 `.alloc` 的定义点作为存储建立点，对 `.store`/后续使用问
-`liveAcrossSuspend`；`.z_call` 位于 `.alloc` 与 `.store` 之间，于是判 `.crosses_suspend` 并提升进
-`frame.locals`。但 `%x` 在 store 之前未初始化、没有任何可观察的读写或地址逃逸；只要初始化 store
-及其后的全部使用都在同一 done segment（无后续挂起、无逃逸），entry-zone stack alloca 每次 drive
-重新建立即可，不需要跨 drive 保留，提升到 frame 浪费帧槽。
-
-**候选方案：** 不物理移动 `.alloc` 指令（会牵动 body member 顺序、EmissionOrder/UsersIndex 与
-AIR 索引的相位），而在 `PointerFlow` 里选择逻辑锚点：对每个 `.alloc`，若它在首个 laid-down
-初始化写之前没有任何 access/observe/escape/派生使用（debug records 等 silent 记录可忽略），且该
-首个使用是直接写该 alloc 的初始化 `.store`/`.store_safe`（如 `var x = zcall f()` 的
-`.bin_op.lhs == alloc` 的 store），则把该 store 作为 `liveAcrossSuspend` 的比较锚点，再正常走原有
-派生/使用角色分类：所有后续使用同段且不逃逸 → `.stack`，任一使用跨后续挂起或逃逸（地址取出、
-普通调用实参、return、asm/atomic、后续 zcall 等）→ `.frame`。
-
-**注意：** “`.alloc` 紧邻在 `.z_call` 前且中间无 AIR”既非充分也非必要：参数求值 AIR、debug 记录
-可位于两者之间；但若 store 之前存在写/读/派生/逃逸，或首个 store 不支配其他使用（分支/多初始化
-路径），则不能只换锚点，应保守留 `.frame`。还必须验证取消路径 cleanup 不会读到这个尚未初始化的
-变量（词法上通常不可能；若存在跨 cleanup 的读，按原有使用分类会因 cancel edge/挂起跨段进 frame）。
-该优化实现前需补正反例：`var x = zcall f(); return x;` 期待 `alloc-placement` stack；
-`var x = zcall f(); _ = zcall g(); return x;`、`return &x`、`&x` 逃逸进调用等必须仍为 frame；
-并同步 placement gate/pin、frame-bytes 读数与 `docs/maintenance.md`。
-
-**与 AstGen 重排方案的取舍（未采用无条件重排）：** 另一个想法是在 AstGen 先求值 RHS、再发
-`.alloc x`、再 `.store x, value`，让lowering 自动看到 alloc 不跨挂起。但无条件重排会破坏 pointer
-RL：`var x: T = .{...}` / 匿名 init / 控制流 provider 当前依赖先有 alloc 才能把 `&x` 作为 `.ptr`
-RL 传入并逐字段直写（部分写、volatile/packed、零临时语义都在文档中钉住）；先求值 RHS 就没有目标
-槽，只能造临时值再 store，改变语义/性能。若要做，必须先让 `AstRlAnnotate` 对 varDecl 返回并记录
-“init 是否消费 pointer RL”，消费时保留现有 alloc-first 路径，不消费时才 value-first + alloc +
-store（typed/inferred alloc、comptime var、`dbg_var_ptr` 顺序与 Sema 推断 alloc 解析都要同步）。
-这个通用判据成立是因为：init 不消费 pointer RL 时 `alloc` 的唯一初始用途是外层初始化 store，
-alloc 本身无运行期副作用，先求值 init 值、再 alloc/store 与现有顺序语义等价；不必只特判
-`.call`/`.z_call`（它们只是最常见的非消费子集，特判会漏掉 `@as`/包装/控制流 value provider）。
-但 value-first 路径必须用值语义的 result info（typed 显式类型 coercion；inferred 走
-`alloc_inferred`+`store_to_inferred_ptr` 并验证 Sema 推断解析）而不是简单 `.none`，否则字面量/匿名
-类型推断与 coercion 行为可能变化。这仍然是跨全 Zig 前端的上游行为改动，port/回归面大。相对而言
-lowering 内的 `PointerFlow` 逻辑锚点只影响 zfn 放置、不改 AIR 顺序与 RL，优先推荐。
-若比较“事后重排已生成的 ZIR/AIR 指令”则更棘手：ZIR/AIR 的 `Inst.Ref`/索引编码进指令与
-`extra`、body slice、call/zcall 参数表、debug records 及各相位表，交换/插入指令要重映射所有引用并
-重建支配/发射序，且 `z_lowering` 的快照—追加边界不允许改写旧索引；在 AstGen 源头决定“先发谁”
-只是改变新指令的追加顺序，不需要任何 remap；或连顺序都不动、在 lowering 里换逻辑锚点。
-
 ### source-ast 桥把函数签名里的 `if` 归给函数，客户端校验拒绝整份记录
 
 **优先级：稍低（源码索引桥的边界盲区，不影响编译器产物；但会让按 `src/` 批量索引的工具在

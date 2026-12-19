@@ -57,7 +57,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`SlotLayout.promoteLocals` 消费 `.alloc` 根并把 alloc 事件与提升理由集中记录在同一阶段，`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。`BlockParams.zig` 依赖 `BodyTree`／`FlatPlan`／`Operands`／`AirWriter`／`InstWriter`，在 `LoweredTry.lower` 后为源容器 join、runtime-bit loop-switch head 与 stack 参数 merge 物化 `z_label(T)` 并重指容器值读者；`PlanSession` 持有其生命周期，`EmissionOrder` 把源容器 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型并铺下所有物化 label，`EmittedBody` 校验每个物化 label 的 id/指令身份与入边。`BlockParams` 统一分配合成 label id 并从 rebuilt plan 刷新全部 id；`SpillAnalysis` 以表内全部有运行期位条目作为 `block-param-placement` 分母，只有发射序中的源容器 label 会进入跨挂起 spill。
+`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`.alloc` 根的建立锚点也在这里判定（`allocEstablishmentAnchor`：最早非 silent use 是支配其余 use 的直接初始化 store 时以该 store 为锚点，否则保持 `.alloc` 自身），并随 `Result.anchor` 返回。`SlotLayout.promoteLocals` 消费 `.alloc` 根、把该锚点记入 `alloc_anchor` 并把 alloc 事件与提升理由集中记录在同一阶段；`SlotLayout.allocAnchor` 供放置复验与帧展开证明查询同一锚点；`SlotLayout.allocEmission` 统一决定 `.alloc` 的 AIR 定义落在 prologue（entry-zone 提升）还是原 body 成员位置，hoisted alloc 的定义支配全部 debug record（含初始化 store 之前的记录）。`PlanTables.retLocationDecision` 消费 `.ret_ptr` 根。`PlanTables.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）、ret-location 决策与取消尾判据；`SlotLayout.zig` 把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽（包括 `ret_slot` 与 prologue 填写的 `ret_slot_ptr`）。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `SlotLayout` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`。`AirSnapshot` 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定只读已落定的委托表、零宽表和 body 序列。`BlockParams.zig` 依赖 `BodyTree`／`FlatPlan`／`Operands`／`AirWriter`／`InstWriter`，在 `LoweredTry.lower` 后为源容器 join、runtime-bit loop-switch head 与 stack 参数 merge 物化 `z_label(T)` 并重指容器值读者；`PlanSession` 持有其生命周期，`EmissionOrder` 把源容器 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型并铺下所有物化 label，`EmittedBody` 校验每个物化 label 的 id/指令身份与入边。`BlockParams` 统一分配合成 label id 并从 rebuilt plan 刷新全部 id；`SpillAnalysis` 以表内全部有运行期位条目作为 `block-param-placement` 分母，只有发射序中的源容器 label 会进入跨挂起 spill。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -680,6 +680,7 @@ anchor。
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-placement-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
 | 地址分类方向写反 | `check-alloc-placement-reach.py` 的正反例与 `address_escape` 断言 |
+| `.alloc` 建立锚点漂移（初始化 store 锚点／entry-zone 提升／复验不一致） | `alloc-placement-reach` 的 `alloc-init-*` 精确计数、`debug-drop` 缺席与 `resume-value-placement direct` 断言；`alloc-init-zcall-branch-init` 钉住多初始化路径的 fail-closed crossing |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
@@ -754,7 +755,7 @@ anchor。
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
 | `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |
-| `src/z_lowering/PointerFlow.zig` / `SlotLayout.zig` | 新记录在 `PointerFlow` 角色表保持 `silent`；`SlotLayout.promoteLocals` 消费 `.alloc` 根并记录 alloc 事件 |
+| `src/z_lowering/PointerFlow.zig` / `SlotLayout.zig` | 新记录在 `PointerFlow` 角色表保持 `silent`；`SlotLayout.promoteLocals` 消费 `.alloc` 根并记录 alloc 事件与 `alloc_anchor`；hoisted stack alloc 的 debug record home 由 `allocEmission == .prologue` 直接判定 |
 | `src/codegen/llvm.zig` | `airDbgParamPtr`（源码序 `arg_no`）、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表（跳过 comptime）、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
 | `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |

@@ -499,6 +499,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **职责**：帧版式 ＋ 三张栈表（`alloc_stack`/`call_result_stack`/`yield_direct`；zcall stack params 另有一个
   共享 storage alloca）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
   ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）与 `ret_slot_ptr`（prologue 填写的字段指针）
+  ＋ `alloc_anchor` 与 `allocAnchor`/`allocEmission` 的建立锚点／entry-zone 发射判定
   ＋ `FrameSignature`（重建对的证明）。
 - **不做**：判决理由（`PointerFlow`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → zcall stack storage →
@@ -519,9 +520,13 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 
 #### `PointerFlow.zig` 与 `SlotLayout.promoteLocals`
 - **职责**：`PointerFlow` 拥有共享指针派生闭包（`State`/`UseRole`/`Flow`/`FlowInput`/`Placement`/
-  `PromotionReason`/`RootKind`），同时服务 `.alloc` 与合并的 `.ret_ptr` 根；`SlotLayout.promoteLocals`
-  消费 `.alloc` 根并把 `alloc-state-join`/`alloc-escape`/`alloc-promotion`
-  集中记录在同一阶段，随后保留或分配 frame 槽。
+  `PromotionReason`/`RootKind`），同时服务 `.alloc` 与合并的 `.ret_ptr` 根；`.alloc` 根的建立锚点
+  由 `allocEstablishmentAnchor` 判定并随 `Result.anchor` 返回（最早非 silent use 是支配其余 use 的
+  直接初始化 store 时用该 store，否则保持 `.alloc`）。`SlotLayout.promoteLocals` 消费 `.alloc` 根，
+  把 anchor 记入 `alloc_anchor`，并把 `alloc-state-join`/`alloc-escape`/`alloc-promotion` 集中记录在
+  同一阶段，随后保留或分配 frame 槽。`SlotLayout.allocAnchor` 是最终体复验与 `FrameSignature` 共用的锚点
+  查询；`SlotLayout.allocEmission` 统一决定 `.alloc` 定义落在 prologue entry zone 还是原 body 成员位置，
+  hoisted alloc 的定义也支配全部 debug record。
 - **注意导出面**：`.alloc` 根日志与槽落位集中在 `SlotLayout.promoteLocals`；`PointerFlow` 只导出
   `Placement`、`PromotionReason` 与需跨文件调用的入口，闭包内部词汇保持文件私有。
 #### `PlacementAudit.zig`（570 行，2 pub）

@@ -1,12 +1,11 @@
-// `var v = @yield()` gives the resume value a direct gear and `v` an `alloc` gear, and the two
-// decisions do not share an anchor: the value's reads are the initializing store, in the continuation
-// segment, while the promotion is asked of the **alloc root** (`PointerFlow.Flow.noteCrossesSuspend`
-// anchors on `Flow.primaryRoot()`, the `.alloc` root). Sema creates the var's storage first and lowers
-// the initializer into it, so the alloca runs in the drive before the yield and its first access is
-// behind the resume: the storage the pointer names is gone by then, which is what
-// `alloc-promotion: ... reason=crosses_suspend` says.
-// `resume-value-var-after-yield.zig` is the control -- same value flow, `var` after the yield, stack.
-// Later assignments (`v.xx = 10`) write the promoted local, not the resume value.
+// `var v = @yield()` gives the resume value a direct gear (resume values have no stack gear) and
+// `v` an `alloc` gear. Sema creates the var's storage first and lowers the initializer into it, so
+// the alloca runs before the yield while the first non-silent use is the initializing store after
+// the resume. `PointerFlow` anchors `v`'s segment question at that store because it dominates the
+// rest, which keeps `v` on the stack (`alloc-placement stack=1`).
+// `resume-value-var-after-yield.zig` is the source-order sibling: same value flow with the `var`
+// created after the yield, also stack. Later assignments (`v.xx = 10`) write the stack local, not
+// the resume value.
 const std = @import("std");
 
 pub const ZContext = struct {

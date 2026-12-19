@@ -18,6 +18,16 @@
 两条都不成立时局部留栈。`alloc` 或它的 use 不在发射序里不是提升理由，而是 body
 收集与走查不一致的内部不变量（`abortCompilation`）。
 
+`crosses_suspend` 的比较锚点默认是 `.alloc` 自身，但一个在挂起之后才有首次可观察使用的局部可以
+用它的初始化写作为存储建立锚点：`PointerFlow.allocEstablishmentAnchor` 取按发射序最早的非 silent
+use（debug record 等 `TagSets.isDebugRecord` 忽略），仅当它是直接写该 alloc 的 `.store`/`.store_safe`
+且支配其余所有非 silent use 时，才用该 store 作为 `Flow.anchor` / `Result.anchor`；否则保持 `.alloc`。
+因此 `var x = zcall f(); return x;` 与 `var x = @yield(); return x;` 的存储留栈，而初始化后还有
+挂起、地址逃逸或分支里各自 store（首个 store 不支配另一条路径）的形状仍按 `crosses_suspend` /
+`address_escape` 进帧。`SlotLayout.promoteLocals` 把 anchor 记入 `alloc_anchor`；`SlotLayout.allocAnchor`
+供最终体复验与帧展开证明查询同一锚点，`SlotLayout.allocEmission` 把这类栈局部的 AIR `.alloc` 定义统一发在
+prologue entry zone（不改变 AIR 指令与发射序），使定义支配后续 segment 的读与全部 debug record。
+
 ## 目标与非目标
 
 目标：把一个 `.alloc` 局部是否进帧，从“有没有一条 use 看起来像在发布地址”改成
@@ -351,10 +361,14 @@ while (round < 4) : (round += 1) {
   `EmissionOrder.SpawnFirstCalls` 从发射序解码一次传入。`decide` 按严重度选主理由：
   `address_escape` > `crosses_suspend`，所以真实逃逸不会被派生的读穿越盖住。
 * `SlotLayout.promoteLocals`：由 `PointerFlow.Flow` 给出 `PointerFlow.Placement`（`.stack` 留栈，
-  `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
-  剩下的由下面的帧循环分配 `alloc_frame`。
-* `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
-  `crossesSuspend`，非节点的发射器 append 只允许是写地址值的 store。
+  `.frame(reason)` 进帧）与 `Result.anchor`；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
+  把 store 锚点记入 `alloc_anchor`，剩下的由下面的帧循环分配 `alloc_frame`。`allocEmission` 回答每个
+  `.alloc` 的定义落在 `prologue`（entry-zone 提升）还是原 `member` 位置，供 `BodyPrologue.rewriteStorage`
+  与 `Emitter.emitBody` 共用。
+* `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；debug record 按 silent 跳过，
+  节点走同一个 `crossesSuspend`（锚点取 `SlotLayout.allocAnchor`），非节点的发射器 append 只允许是写
+  地址值的 store；`FrameSignature` 的展开证明查询同一锚点；`BodyPrologue` 对 hoisted stack alloc 的 debug
+  home 直接按 prologue 定义支配所有位置判定。
 * `SuspensionGraph.classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`：跨挂起判定；
   `UsersIndex`/`buildUsersIndex`：操作数反向边；
   `SpillAnalysis.analyze`：值级 spill 的同一套 segment 判据。
@@ -385,6 +399,14 @@ while (round < 4) : (round += 1) {
   drive 实参与 origin 不在同一 segment ⇒ `frame`；
 * `tests/alloc-call-return-address.zig`：普通 `fn identity(p: *T) *T` 返回 `&obj`，
   `@yield` 后读返回值；`obj` 是 `frame`（普通调用 escape），返回值指针自身按值放置。
+* `tests/alloc-init-zcall-stack.zig` 与 `tests/alloc-init-yield-stack.zig`：初始化 store 支配其余
+  use 的栈籍正例；yield 例同时断言 `resume-value-placement` 为 `direct`（resume 值没有 stack 档）；
+  两例都断言没有 `debug-drop`；
+* `tests/alloc-init-zcall-cross-segment.zig`：初始化后又有挂起，仍 `frame`（`crosses_suspend`）；
+* `tests/alloc-init-zcall-address-escape.zig`：`return &x` 与 `&x` 传入普通调用，两个 local 都
+  `frame`（`address_escape`）；
+* `tests/alloc-init-zcall-branch-init.zig`：两条分支各自 store 的失败闭路径判 `crosses_suspend`，
+  合并 `if` 表达式只有一个静态 store 的形状留栈。
 
 保留用例：`tests/frame-addr-taken-cross-suspend.zig`（裸指针跨挂起访问、全局 holder、普通
 调用实参、整数洗白都进帧）、`tests/loop-carried-local.zig`、`tests/selfref-*.zig`、
@@ -416,10 +438,12 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering/`：`SlotLayout.promoteLocals`、`PointerFlow.Placement`、`PointerFlow.Flow`
-  （`PointerFlow.State`、`PointerFlow.useRole`、`PointerFlow.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
-  `trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、`EmissionOrder.collectSpawnFirstCalls`、
-  `assertAllocPlacements`、`PointerFlow.PromotionReason`、
+* `src/z_lowering/`：`SlotLayout.promoteLocals`、`SlotLayout.allocAnchor`、`SlotLayout.allocEmission`、
+  `PointerFlow.Placement`、`PointerFlow.Flow`
+  （`PointerFlow.State`、`PointerFlow.useRole`、`PointerFlow.joinState`、`allocEstablishmentAnchor`、
+  `classify`、`noteCrossesSuspend`、`merge`、`trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、
+  `EmissionOrder.collectSpawnFirstCalls`、`assertAllocPlacements`、`PointerFlow.PromotionReason`、
+  `FrameSignature`、`BodyPrologue.rewriteStorage`、
   `SuspensionGraph.classifyCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

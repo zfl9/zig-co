@@ -28,6 +28,14 @@ consumer names, so the address stays inside the closure -- the placement questio
 suspension stands between the storage and a read, which is why the case has one zfn of each kind plus
 the shape whose read the loop carries back around a suspension.
 
+`alloc-init-*` pins the logical establishment anchor of a local whose earliest non-silent use is
+its initializing store. A `var x = zcall f(); return x;` or `var x = @yield(); return x;` keeps the
+storage on the stack and the yield case keeps its resume value direct (resume values have no stack
+gear); a merged if-expression with one static store is supported; a second zcall between the store
+and the read, a branch with one store per path, and an address escape all stay in the frame. The
+positive cases also assert no `debug-drop` record, which pins the debug-record home to the same
+anchor, and the branch pin reaches `crosses_suspend` for the fail-closed multiple-path shape.
+
 `alloc-observe-cross-suspend` covers the read roles that are neither accesses nor escapes. An
 observation reads the address value (a compare, a `@prefetch`, and the same compare under
 `@setFloatMode(.optimized)`, which is a separate AIR tag); a carrier-field read reads a sibling
@@ -73,6 +81,12 @@ CASES = (
     "alloc-drive-arg-same-segment",
     "alloc-drive-arg-cross-segment",
     "alloc-call-return-address",
+    "alloc-init-zcall-stack",
+    "alloc-init-yield-stack",
+    "alloc-init-zcall-cross-segment",
+    "alloc-init-zcall-address-escape",
+    "alloc-init-zcall-branch-init",
+    "alloc-init-zcall-cleanup",
     "alloc-atomic-same-segment",
     "alloc-atomic-cross-segment",
     "alloc-atomic-value-escape",
@@ -83,6 +97,7 @@ RUN_ROOT = "work/log/gate-alloc-placement-reach"
 ALLOC_LINE = re.compile(r"alloc-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+)")
 PROMOTION_LINE = re.compile(r"alloc-promotion: func=\d+ inst=\d+ reason=(crosses_suspend|address_escape)\b")
 LIVE_ACROSS_ALLOC = re.compile(r"live-across-suspend: func=\d+ kind=alloc\b")
+RESUME_DIRECT = re.compile(r"resume-value-placement: func=\d+ total=1 direct=1 frame=0\b")
 
 
 def promotion_count(text: str, reason: str) -> int:
@@ -109,6 +124,19 @@ EXACT = {
     "alloc-drive-arg-same-segment": {"total": 2, "stack": 2, "frame": 0},
     "alloc-drive-arg-cross-segment": {"total": 2, "stack": 1, "frame": 1},
     "alloc-call-return-address": {"total": 1, "stack": 0, "frame": 1},
+    # The initializing store establishes the local's live range when no earlier non-silent use
+    # exists and the store dominates the rest. Both init shapes keep the storage on the stack.
+    "alloc-init-zcall-stack": {"total": 1, "stack": 1, "frame": 0},
+    "alloc-init-yield-stack": {"total": 1, "stack": 1, "frame": 0},
+    # A later zcall between the initializing store and the read still crosses.
+    "alloc-init-zcall-cross-segment": {"total": 1, "stack": 0, "frame": 1},
+    # Returning the address and passing it to an ordinary call both escape.
+    "alloc-init-zcall-address-escape": {"total": 2, "stack": 0, "frame": 2},
+    # Two branch-local stores do not dominate each other (fail-closed crossing); the merged
+    # if-expression has one store after both suspended arms, which does dominate.
+    "alloc-init-zcall-branch-init": {"total": 2, "stack": 1, "frame": 1},
+    # The cancel cleanup body takes the address, so the initializing store cannot anchor it.
+    "alloc-init-zcall-cleanup": {"total": 1, "stack": 0, "frame": 1},
     # Four locals: the block-result address read after the yield, the one whose reads all precede the
     # yield, and the two the loop-carried shape promotes (its accumulator is read after the yield and
     # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
@@ -214,6 +242,38 @@ def main() -> int:
         faults.append("alloc-observe-cross-suspend: a crossing read is not reported as crosses_suspend")
     if promotion_count(obs_text, "address_escape") != 1:
         faults.append("alloc-observe-cross-suspend: the union payload escape is not reported as address_escape")
+    init_zcall = pins.text("alloc-init-zcall-stack")
+    if "alloc-promotion:" in init_zcall:
+        faults.append("alloc-init-zcall-stack: an initializing-store-anchored local was promoted")
+    if "debug-drop:" in init_zcall:
+        faults.append("alloc-init-zcall-stack: the initializing-store anchor lost the local's debug home")
+    init_yield = pins.text("alloc-init-yield-stack")
+    if "alloc-promotion:" in init_yield:
+        faults.append("alloc-init-yield-stack: an initializing-store-anchored local was promoted")
+    if "debug-drop:" in init_yield:
+        faults.append("alloc-init-yield-stack: the initializing-store anchor lost the local's debug home")
+    if RESUME_DIRECT.search(init_yield) is None:
+        faults.append("alloc-init-yield-stack: the resume value did not stay direct")
+    init_cross = pins.text("alloc-init-zcall-cross-segment")
+    if promotion_count(init_cross, "crosses_suspend") != 1:
+        faults.append("alloc-init-zcall-cross-segment: the later zcall crossing is not reported")
+    if "address_escape" in init_cross or LIVE_ACROSS_ALLOC.search(init_cross) is not None:
+        faults.append("alloc-init-zcall-cross-segment: the crossing reason or event is misattributed")
+    init_escape = pins.text("alloc-init-zcall-address-escape")
+    if promotion_count(init_escape, "address_escape") != 2:
+        faults.append("alloc-init-zcall-address-escape: both escape sites are not reported")
+    if promotion_count(init_escape, "crosses_suspend") != 0:
+        faults.append("alloc-init-zcall-address-escape: an escape site was reported as a crossing")
+    init_branch = pins.text("alloc-init-zcall-branch-init")
+    if promotion_count(init_branch, "crosses_suspend") != 1:
+        faults.append("alloc-init-zcall-branch-init: the multiple-path store was not framed as a crossing")
+    if "address_escape" in init_branch:
+        faults.append("alloc-init-zcall-branch-init: the multiple-path store was reported as an escape")
+    init_cleanup = pins.text("alloc-init-zcall-cleanup")
+    if promotion_count(init_cleanup, "crosses_suspend") != 1:
+        faults.append("alloc-init-zcall-cleanup: the cancel-cleanup use did not cross")
+    if "address_escape" in init_cleanup:
+        faults.append("alloc-init-zcall-cleanup: the cleanup address use was reported as an escape")
     if faults:
         sys.exit("alloc storage placement broken: " + "; ".join(faults))
     return 0

@@ -976,7 +976,7 @@ fn assertStackUsesOf(
         // The two verdicts ask different questions: only an instruction the emitter laid down has
         // a node in the emission order, so only that one can be asked about its segment.
         if (emission_order.pos_of.contains(inst)) {
-            assertLaidDownStackUse(sema, emission_order, graph, operand, inst);
+            assertLaidDownStackUse(sema, layout, emission_order, graph, operand, inst);
         } else {
             assertAppendedStackUse(sema, operand, inst);
         }
@@ -987,11 +987,17 @@ fn assertStackUsesOf(
 /// The graph node is what makes the placement's own segment query askable again here.
 fn assertLaidDownStackUse(
     sema: *const Sema,
+    layout: *const SlotLayout,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     operand: Air.Inst.Index,
     user: Air.Inst.Index,
 ) void {
+    const tag = AirView.tagOf(sema, user);
+    // Debug records are metadata the placement treats as silent: they read no bytes and do not
+    // participate in the segment question, including when the initializing store is the anchor
+    // and the record stands before it.
+    if (TagSets.isDebugRecord(tag)) return;
     // An escaping user has no same-segment exception: the holder can read the address
     // after this drive, whatever segment the user itself runs in. The question is asked
     // of the tag alone, which is what makes the guard independent of the site: an ordinary
@@ -999,12 +1005,11 @@ fn assertLaidDownStackUse(
     // first drive -- has already been replaced by `expand` with the erased entry
     // call, whose operands are the task, the frame and the result location. So a call
     // left in this body is an ordinary one, and the table's answer covers it.
-    const tag = AirView.tagOf(sema, user);
     if (PointerFlow.escapesByTagAlone(tag)) abortCompilation(
         "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
         .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );
-    if (graph.crossesSuspend(&emission_order.pos_of, operand, user)) abortCompilation(
+    if (graph.crossesSuspend(&emission_order.pos_of, layout.allocAnchor(operand), user)) abortCompilation(
         "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
         .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );

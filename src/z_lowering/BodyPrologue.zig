@@ -282,8 +282,17 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     try self.forwardAllocLoads(inst_count, entry_root);
     for (self.tables.alloc_insts.items) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
-        // send its uses at, and the body lays the `alloc` down itself.
-        if (self.layout.alloc_stack.contains(alloc_inst)) continue;
+        // send its uses at. `allocEmission` decides whether its AIR definition is laid down here
+        // in the entry zone or at its body member position; only a frame local falls through to
+        // the frame-slot rewrite below.
+        switch (self.layout.allocEmission(alloc_inst)) {
+            .prologue => {
+                try self.emitted_body.append(self.gpa, alloc_inst);
+                continue;
+            },
+            .member => continue,
+            .none => {},
+        }
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(
                 self.pt,
@@ -775,9 +784,9 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         for (readers.items) |user| {
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             const crosses = if (is_block_param)
-                SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .block_param, def, user)
+                self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .block_param, def, user)
             else
-                SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user);
+                self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .register_value, def, user);
             if (!crosses) continue;
             readers.items[live] = user;
             live += 1;
@@ -1444,6 +1453,11 @@ fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.
 }
 
 fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst.Index) bool {
+    // A hoisted stack alloc is laid down with the prologue material before the drive dispatch, so
+    // its AIR definition dominates every body position and every debug record for the local,
+    // including a record that stands before the initializing store.
+    if (AirView.tagOf(self.sema, anchor) == .alloc and self.layout.allocEmission(anchor) == .prologue)
+        return true;
     return self.graph.anchorReachesInSegment(&self.emission_order.pos_of, anchor, record);
 }
 

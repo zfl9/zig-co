@@ -898,10 +898,10 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             // the promotion decision left on the stack is the exception, and so is a spawn site's
             // per-site `StackParams` tuple: nothing else defines their storage, so the `alloc` is
             // laid down here, where its uses run (LLVM lifts every AIR alloc into the entry block).
+            // An alloc anchored at its initializing store was laid down with the prologue instead,
+            // so its definition dominates reads in later segments.
             .alloc => {
-                if (self.layout.alloc_stack.contains(inst) or self.layout.spawn_stack_allocs.contains(inst)) {
-                    try self.emitted_body.append(self.gpa, inst);
-                }
+                if (self.layout.allocEmission(inst) == .member) try self.emitted_body.append(self.gpa, inst);
             },
             // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
             // own. Its former readers already name the surviving load; laying it down would leave a

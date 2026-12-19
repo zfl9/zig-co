@@ -784,6 +784,15 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureSink = FailureChannel.FailureSink;`，因为类型名本身就是契约；
 其余 `const tagOf = ...`、`const airViewOf = ...` 这类函数 alias 不再使用。
 
+**receiver 方法调用**：函数声明在类型 `T` 的命名空间内，且第一个参数是 `T`、`*T` 或 `*const T`（操作该
+实例的 receiver）时，调用点写 `value.method(...)`／`ptr.method(...)`，不写 `T.method(value, ...)`。Zig 的
+点号调用只是把首参放到点号左侧，声明仍是普通函数（`fn liveAcrossSuspend(graph: *SuspensionGraph, ...)`、
+`fn sameBody(lhs: InstLoc, rhs: InstLoc)`、`fn build(session: *PlanSession, ...)`），receiver 参数名不强制叫
+`self`。静态入口与对称操作数函数的首参不是 receiver，保持 namespace 调用：`Type.eql(a, b, zcu)`、
+`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`SlotLayout.init(pt, ...)`；模块级自由函数
+（如 `Operands.walk(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改成方法，必须先改声明归属，
+不属本条。上游既有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本条执行。
+
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
 的 friendly 程度（逻辑收敛到 lowering pass 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
 最小必要改动）。

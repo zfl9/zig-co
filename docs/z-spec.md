@@ -311,6 +311,15 @@ label 的稠密 `switch`。
 进入、没有普通指令可达它，读到的是上一次 segment 留下的值）。定义自己若在同一环上重新执行，它送的是**新**值，
 绕回定义的路径不算跨挂起。
 
+`.alloc` 的 segment 问句以存储的**建立锚点**为定义侧：默认是 `.alloc` 自身；当 `.alloc` 的最早一个 laid-down
+非 silent use 是直接写该 alloc 的初始化 `.store`/`.store_safe`，且该 store 支配其余所有非 silent use 时，以该
+store 作为锚点——此前没有可观察的访问、派生、观察或逃逸，每次 drive 重新建立的 entry-zone alloca 尚未被读写，
+其后的全部使用才定义该局部是否跨挂起。（debug record 等 silent 记录不参与“最早 use”与支配检查，也不改变锚点。）
+store 之前存在任何非 silent use、分支/多初始化路径使该 store 不支配其余 use、或首个 use 不是直接写该 alloc 的
+store（派生字段写、`memset`/`memcpy` 等）时，仍以 `.alloc` 自身为锚点。该逻辑锚点不改变 AIR 指令顺序；这类栈
+局部的 `.alloc` 定义由 prologue 铺在 entry zone（LLVM 本就把 AIR alloc 提到入口块），使定义支配后续 segment
+的读与全部 debug record（包括位于初始化 store 之前的记录）。放置复验与帧展开证明都查询同一锚点。
+
 第 ② 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
 optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、源 `.block` 的结果 ref（`br` 的操作数交给块，该结果 ref 就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
 （`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ① 条。
@@ -863,7 +872,7 @@ suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地
 
 ## 4. 局部地址提升
 
-有家局部的地址跨挂起即悬空，判据看**地址出处**而不是类型：任一从局部派生的存储访问或地址观察与定义不在同一 segment，或地址逃逸到分析跟不上的持有者，该局部就在首驱之前搬进帧（`locals` 组），`alloc` 本体改写为帧槽指针，所有使用路由到该槽。栈局部只在“地址不跨挂起”时可证；行走未枚举的引用由放置前的检查拒绝，不静默进帧。
+有家局部的地址跨挂起即悬空，判据看**地址出处**而不是类型：任一从局部派生的存储访问或地址观察与存储建立锚点不在同一 segment，或地址逃逸到分析跟不上的持有者，该局部就在首驱之前搬进帧（`locals` 组），`alloc` 本体改写为帧槽指针，所有使用路由到该槽。栈局部只在“地址不跨挂起”时可证；行走未枚举的引用由放置前的检查拒绝，不静默进帧。
 
 - **出生即帧内**，不是先栈后搬：中途搬地址会改变它。
 - **向多提倾斜**：帧稍大是正确代价，漏提是悬空静默错码；纯 AIR 值不走本条，走 §2。

@@ -108,7 +108,7 @@ const UseCheck = struct {
                 self.layout.yield_direct.contains(operand);
             if (!outside_frame) continue;
             if (!self.emission_order.pos_of.contains(operand)) continue;
-            if (self.graph.crossesSuspend(&self.emission_order.pos_of, operand, inst)) {
+            if (self.graph.crossesSuspend(&self.emission_order.pos_of, self.layout.allocAnchor(operand), inst)) {
                 abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
                     @intFromEnum(operand),
                 });

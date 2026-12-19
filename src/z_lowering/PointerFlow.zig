@@ -17,6 +17,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
+const TagSets = @import("./TagSets.zig");
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -366,6 +367,9 @@ const Event = union(enum) {
 /// caller may report. `events` is owned by the result after `analyze`.
 const Result = struct {
     placement: Placement,
+    /// The instruction whose segment the alloc root's uses are compared against: the allocation
+    /// itself, or the initializing store that establishes the local's live range.
+    anchor: Air.Inst.Index,
     fired_reasons: std.EnumSet(PromotionReason),
     events: std.ArrayListUnmanaged(Event) = .empty,
 
@@ -387,6 +391,52 @@ const FlowInput = struct {
     roots: []const Air.Inst.Index,
 };
 
+/// Pick the instruction an `.alloc` root's segment question starts from. An allocation whose
+/// storage is only written after a suspend has no observable use before that write: the entry-zone
+/// alloca is reissued on every drive, so the initializing store can establish the local's live
+/// range instead of the allocation. The substitution is admitted only when the earliest laid-down
+/// non-silent use is a direct store to the allocation and that store dominates every other
+/// non-silent use; any other shape keeps the allocation as the anchor, so the analysis stays
+/// fail-closed across branches, loops and multiple initialization paths.
+fn allocEstablishmentAnchor(
+    sema: *const Sema,
+    emission_order: *const EmissionOrder,
+    alloc: Air.Inst.Index,
+) Air.Inst.Index {
+    var earliest: ?Air.Inst.Index = null;
+    var earliest_pos: u32 = EmissionOrder.no_node;
+    var users = emission_order.users.cursor(alloc);
+    while (users.next()) |user| {
+        if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
+        const pos = emission_order.pos_of.get(user) orelse abortCompilation(
+            "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
+            .{ @intFromEnum(alloc), @intFromEnum(user) },
+        );
+        if (earliest == null or pos < earliest_pos) {
+            earliest = user;
+            earliest_pos = pos;
+        }
+    }
+    const store = earliest orelse return alloc;
+    const tag = AirView.tagOf(sema, store);
+    if (tag != .store and tag != .store_safe) return alloc;
+    const bin = InstView.dataAs(sema, store, .bin_op);
+    const target = bin.lhs.toIndexAllowNone() orelse return alloc;
+    if (target != alloc) return alloc;
+    users = emission_order.users.cursor(alloc);
+    while (users.next()) |user| {
+        if (user == store) continue;
+        if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
+        const pos = emission_order.pos_of.get(user) orelse abortCompilation(
+            "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
+            .{ @intFromEnum(alloc), @intFromEnum(user) },
+        );
+        if (pos <= earliest_pos) return alloc;
+        if (!emission_order.anchorDominatesReader(store, user)) return alloc;
+    }
+    return store;
+}
+
 /// Walk the address derivations of one root set and decide whether every storage access stays in
 /// the root's segment. The closure is a worklist over the reverse-edge index; a value is queued
 /// when it first becomes tracked, and a use is classified against the tracked operand that reached
@@ -401,6 +451,7 @@ const Flow = struct {
     walker: *ReadOnlyWalker,
     root_kind: RootKind,
     roots: []const Air.Inst.Index,
+    anchor: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, State) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -416,6 +467,7 @@ const Flow = struct {
             .walker = input.walker,
             .root_kind = input.root_kind,
             .roots = input.roots,
+            .anchor = input.roots[0],
         };
         errdefer flow.deinit();
         if (input.roots.len == 0) abortCompilation("pointer flow started without a root", .{});
@@ -426,6 +478,9 @@ const Flow = struct {
             }
             try flow.states.put(input.sema.gpa, root, .address);
             try flow.worklist.append(input.sema.gpa, root);
+        }
+        if (input.root_kind == .alloc) {
+            flow.anchor = allocEstablishmentAnchor(input.sema, input.emission_order, input.roots[0]);
         }
         return flow;
     }
@@ -449,11 +504,13 @@ const Flow = struct {
     }
 
     /// Note the `crosses_suspend` verdict for one use. An `.alloc` root is established where its
-    /// allocation runs: a use crosses when the graph separates it from that establishment, and an
-    /// allocation that runs again gives its own fresh storage, which is why the query starts there
-    /// and cuts every path that comes back through it. A `.ret_ptr` root instead asks whether the
-    /// use itself can still reach a suspension: only a terminal-segment use can be redirected
-    /// straight to the per-drive hidden result pointer.
+    /// storage becomes live: the initializing store when the allocation has no earlier non-silent
+    /// use and that store dominates the rest, otherwise the allocation itself. A use crosses when
+    /// the graph separates it from that establishment, and an establishment that runs again gives
+    /// fresh storage, which is why the query starts there and cuts every path that comes back
+    /// through it. A `.ret_ptr` root instead asks whether the use itself can still reach a
+    /// suspension: only a terminal-segment use can be redirected straight to the per-drive hidden
+    /// result pointer.
     fn noteCrossesSuspend(self: *Flow, user: Air.Inst.Index) void {
         // Every caller hands in an instruction the recording laid down: the order list itself, or a
         // reader the users index reported (that index only holds laid-down users). A miss means the
@@ -465,10 +522,10 @@ const Flow = struct {
             });
         }
         switch (self.root_kind) {
-            // An `.alloc` root is established at its allocation; a use crosses when a suspension
-            // separates it from that storage establishment.
+            // An `.alloc` root is established at its allocation or at the initializing store that
+            // anchors its live range; a use crosses when a suspension separates it from there.
             .alloc => {
-                if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.primaryRoot(), user))
+                if (self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .alloc, self.anchor, user))
                     self.note(.crosses_suspend);
             },
             // The merged `ret_ptr` placeholder stands for the caller's hidden result location,
@@ -869,6 +926,7 @@ pub fn analyze(input: FlowInput) Zcu.SemaError!Result {
     try flow.solve();
     const result: Result = .{
         .placement = flow.decide(),
+        .anchor = flow.anchor,
         .fired_reasons = flow.fired_reasons,
         .events = flow.events,
     };
@@ -909,6 +967,7 @@ test "the primary promotion reason follows rule severity" {
         .walker = undefined,
         .root_kind = .alloc,
         .roots = &roots,
+        .anchor = roots[0],
     };
     try std.testing.expectEqual(Placement.stack, flow.decide());
 

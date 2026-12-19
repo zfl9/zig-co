@@ -482,7 +482,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   聚合这行，槽字节与帧表对不上就退出。
 - `alloc-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
-  其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
+  其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。`crosses_suspend` 的比较锚点可以是支配其余
+  use 的直接初始化 store（否则仍是 `.alloc`），见 `docs/z-spec.md` §3.1。
 - `register-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在分母里，
   它永远拿不到槽），以及它们各自的去处：`direct` 是读者直接读产生它的那条指令（不额外分配任何存储

@@ -76,6 +76,10 @@ const SlotLayout = @This();
 frame: FrameLayout = .{},
 frame_ty: Type = undefined,
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Stack locals whose segment question starts at the initializing store that establishes their
+/// live range instead of at the allocation itself. Only entries whose anchor differs from the
+/// allocation are recorded; every other local keeps the allocation as its anchor.
+alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
 /// `.stack` call-result site shares `call_result_stack_alloc`; this map keeps the type-correct
 /// pointer each site hands to its callee and each reader loads through.
@@ -271,7 +275,10 @@ const LayoutBuild = struct {
                 }),
             };
             switch (result.placement) {
-                .stack => try self.layout.alloc_stack.put(gpa, inst, {}),
+                .stack => {
+                    if (result.anchor != inst) try self.layout.alloc_anchor.put(gpa, inst, result.anchor);
+                    try self.layout.alloc_stack.put(gpa, inst, {});
+                },
                 .frame => |reason| {
                     log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
                         @intFromEnum(self.session.func_index), @intFromEnum(inst), @tagName(reason),
@@ -465,9 +472,38 @@ pub fn init(
 pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.frame.deinit(gpa);
     self.alloc_stack.deinit(gpa);
+    self.alloc_anchor.deinit(gpa);
     self.call_result_stack.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
     self.yield_direct.deinit(gpa);
+}
+
+/// The instruction a stack local's segment question is compared against: the initializing store
+/// that establishes its live range when the placement admitted that anchor, otherwise the
+/// allocation itself. Consumers that replay or audit the placement ask this instead of assuming the
+/// allocation is the anchor.
+pub fn allocAnchor(self: *const SlotLayout, alloc: Air.Inst.Index) Air.Inst.Index {
+    return self.alloc_anchor.get(alloc) orelse alloc;
+}
+
+/// Where the AIR `.alloc` definition is laid down. Frame locals own no `.alloc` instruction, a
+/// stack local anchored at its initializing store is laid down in the entry zone so its definition
+/// dominates later-segment reads (LLVM lifts every AIR alloc to the entry block anyway), and every
+/// other stack local -- including spawn expansion's per-site `StackParams` alloc -- is laid down at
+/// its body member position by the emitter.
+const AllocEmission = enum {
+    none,
+    prologue,
+    member,
+};
+
+/// Classify where an `.alloc` instruction's AIR definition is laid down. Both the prologue and the
+/// emitter ask this one question, so a new entry-zone alloc shape is decided once instead of being
+/// repeated at each emission site.
+pub fn allocEmission(self: *const SlotLayout, alloc: Air.Inst.Index) AllocEmission {
+    if (self.alloc_anchor.contains(alloc)) return .prologue;
+    if (self.alloc_stack.contains(alloc) or self.spawn_stack_allocs.contains(alloc)) return .member;
+    return .none;
 }
 
 /// Where a value path puts a value it has to place. The two value paths return it -- call result
@@ -567,7 +603,7 @@ const Placement = union(enum) {
             // that share that segment never see a suspension between the two. A read a loop carries back
             // does, even though it is written down in this same segment: the z instruction's own earlier
             // execution is what wrote the slot the read finds.
-            if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .z_value, z_inst, user)) return false;
+            if (graph.liveAcrossSuspend(&emission_order.pos_of, .z_value, z_inst, user)) return false;
         }
         return true;
     }
