@@ -11,6 +11,7 @@ const FlatPlan = @import("./FlatPlan.zig");
 const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
 const Operands = @import("./Operands.zig");
+const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -57,13 +58,6 @@ pub fn deinit(self: *BlockParams, gpa: std.mem.Allocator) void {
     self.container_of_label.deinit(gpa);
     self.label_by_id.deinit(gpa);
     self.* = .{};
-}
-
-fn isContainerTag(tag: Air.Inst.Tag) bool {
-    return switch (tag) {
-        .block, .loop, .dbg_inline_block => true,
-        else => false,
-    };
 }
 
 pub fn labelOfContainer(self: *const BlockParams, container: Air.Inst.Index) ?Air.Inst.Index {
@@ -154,24 +148,23 @@ pub fn materialize(
                 try self.entries.append(gpa, entry);
                 try self.label_of_loop_switch.put(gpa, inst, label_inst);
                 try self.container_of_label.put(gpa, label_inst, inst);
-                continue;
+            } else if (TagSets.isBlockParamContainer(tag)) {
+                const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
+                const ty = ty_pl.ty.toType();
+                if (ty.toIntern() == .noreturn_type) continue;
+                if (self.label_of_container.contains(inst)) continue;
+                const join_id = plan.join_label_of.get(inst) orelse abortCompilation(
+                    "a block container has no join label: inst={d}",
+                    .{@intFromEnum(inst)},
+                );
+                var writer: AirWriter = .{ .sema = sema };
+                const label_inst = try writer.appendZLabel(join_id, ty_pl.ty);
+                const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .container };
+                try self.entries.append(gpa, entry);
+                try self.label_of_container.put(gpa, inst, label_inst);
+                try self.container_of_label.put(gpa, label_inst, inst);
+                try added.append(gpa, entry);
             }
-            if (!isContainerTag(tag)) continue;
-            const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
-            const ty = ty_pl.ty.toType();
-            if (ty.toIntern() == .noreturn_type) continue;
-            if (self.label_of_container.contains(inst)) continue;
-            const join_id = plan.join_label_of.get(inst) orelse abortCompilation(
-                "a block container has no join label: inst={d}",
-                .{@intFromEnum(inst)},
-            );
-            var writer: AirWriter = .{ .sema = sema };
-            const label_inst = try writer.appendZLabel(join_id, ty_pl.ty);
-            const entry: Entry = .{ .container = inst, .label = label_inst, .kind = .container };
-            try self.entries.append(gpa, entry);
-            try self.label_of_container.put(gpa, inst, label_inst);
-            try self.container_of_label.put(gpa, label_inst, inst);
-            try added.append(gpa, entry);
         }
     }
     for (added.items) |entry| {

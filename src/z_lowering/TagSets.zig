@@ -21,6 +21,12 @@ const body_container = [_]Air.Inst.Tag{
     .loop_switch_br, .dbg_inline_block,
 };
 
+/// Source body containers whose join result materializes as a block-parameter `z_label(T)`:
+/// structured blocks, loops, and inlined debug blocks. Control-flow-only containers (`cond_br`,
+/// the `try` family, switches) carry no source join value; a runtime-bit `loop_switch_br` head is
+/// the separate synthetic block-parameter source, not a member of this set.
+const block_param_container = [_]Air.Inst.Tag{ .block, .loop, .dbg_inline_block };
+
 /// Tags that own a child body, with or without a join position. `z_call` owns its cancel cleanup
 /// but no ordinary join: the cleanup is a terminal child entered from the cancel arm, so it must
 /// not join `body_container` (join allocation and the source-control audit stay there). The body
@@ -171,6 +177,7 @@ comptime {
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
     assertUnique("body_container", &body_container);
+    assertUnique("block_param_container", &block_param_container);
     assertUnique("non_register", &non_register);
     assertUnique("body_host", &body_host);
     // `kept_void_debug_arm` is the one mirror no `assertSubset` names, so its own uniqueness has
@@ -178,6 +185,7 @@ comptime {
     assertUnique("kept_void_debug_arm", &kept_void_debug_arm);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("body_container", &body_container, "body_host", &body_host);
+    assertSubset("block_param_container", &block_param_container, "body_container", &body_container);
     // `body_host` adds exactly `z_call` to the containers. Anything else would either smuggle a
     // join-less tag into the container set above or leave a host out of the walk that must reach it.
     for (body_host) |tag| {
@@ -247,6 +255,11 @@ comptime {
 /// registration, so a container the body tree tabled always gets a join label.
 pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
     return contains(&body_container, tag);
+}
+
+/// True for the source containers whose join result materializes as a block parameter.
+pub fn isBlockParamContainer(tag: Air.Inst.Tag) bool {
+    return contains(&block_param_container, tag);
 }
 
 /// True for the two switch instructions whose arms are variable-width case records rather than
@@ -364,6 +377,16 @@ test "records that lay no runtime instruction down are the markers and debug rec
     try std.testing.expect(!laysNoRuntimeInstruction(.store));
     try std.testing.expect(!laysNoRuntimeInstruction(.ret));
     try std.testing.expect(!laysNoRuntimeInstruction(.z_call));
+}
+
+test "block-param containers are the value-producing source containers" {
+    try std.testing.expect(isBlockParamContainer(.block));
+    try std.testing.expect(isBlockParamContainer(.loop));
+    try std.testing.expect(isBlockParamContainer(.dbg_inline_block));
+    try std.testing.expect(!isBlockParamContainer(.cond_br));
+    try std.testing.expect(!isBlockParamContainer(.@"try"));
+    try std.testing.expect(!isBlockParamContainer(.switch_br));
+    try std.testing.expect(!isBlockParamContainer(.loop_switch_br));
 }
 
 test "source control names the tags the emitter rewrites" {
