@@ -430,8 +430,9 @@ const CallTailShape = union(enum) {
     /// callee write the caller's hidden result location. The continuation runs no caller code and
     /// reads no caller-side result.
     direct_return,
-    /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
-    /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
+    /// A zero-width result whose continuation reaches a return that stores nothing. `emitRet`
+    /// lays down no store for a no-runtime-bit value; a trailing `ret_load` is the emitter's
+    /// nothing-to-do arm only when the caller's own ret location is `.none`.
     zero_width_direct_return,
 };
 
@@ -446,13 +447,19 @@ fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape
 }
 
 /// Whether the members after a call site, in the body that holds it, reach the function exit
-/// without running anything the caller would have to cut on a cancel. The scan skips members the
-/// emitter lays down no code for and accepts exactly the forms `CallTailShape` names. Anything
-/// else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native trap, or
-/// running off the body's end into a join -- is not a pure return and keeps the guard.
+/// without running anything the caller would have to cut on a cancel. The scan skips every tag
+/// `TagSets.laysNoRuntimeInstruction` names and accepts exactly the forms `CallTailShape` names.
+/// Anything else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native
+/// trap, or running off the body's end into a join -- is not a pure return and keeps the guard.
+///
+/// A runtime-bit site delegates only through a `.ret`/`.ret_safe` naming the site itself. A
+/// zero-width site may also return any no-runtime-bit value (the emitter stores nothing for it),
+/// and may end in `.ret_load` only when the caller's own ret location is `.none`: a runtime-bit
+/// caller with a framed ret slot would execute its terminal copy on the cancel path.
 fn callContinuationIsPureReturn(
     sema: *const Sema,
     body_tree: *const BodyTree,
+    tables: *const PlanTables,
     site: Air.Inst.Index,
     shape: CallTailShape,
 ) bool {
@@ -469,29 +476,22 @@ fn callContinuationIsPureReturn(
     if (!found) return false;
     var rest = body.range(cursor.pos, body.len);
     while (rest.next()) |member| {
-        switch (AirView.tagOf(sema, member)) {
-            // Records the emitter carries but lays no code down for, plus the storage markers it
-            // never reads as values. They neither observe nor change anything on this path.
-            .arg,
-            .ret_ptr,
-            .dbg_stmt,
-            .dbg_empty_stmt,
-            .dbg_var_val,
-            .dbg_var_ptr,
-            .dbg_arg_inline,
-            => {},
-            .store, .store_safe => return false,
+        const tag = AirView.tagOf(sema, member);
+        // Records the emitter carries but lays no code down for, plus the storage markers it
+        // never reads as values. They neither observe nor change anything on this path.
+        if (TagSets.laysNoRuntimeInstruction(tag)) continue;
+        switch (tag) {
             .ret, .ret_safe => {
-                // The return must name the site itself, including a zero-width result: a return
-                // of some other value would deliver that value on the skipped path instead of
-                // running the site's pure exit, which is a tail the guard still has to cut.
                 const operand = InstView.dataAs(sema, member, .un_op);
-                const operand_inst = operand.toIndexAllowNone() orelse return false;
-                return operand_inst == site;
+                if (operand.toIndexAllowNone()) |operand_inst| {
+                    if (operand_inst == site) return true;
+                }
+                return shape == .zero_width_direct_return and
+                    !AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool).hasRuntimeBits(sema.pt.zcu);
             },
-            .ret_load => switch (shape) {
-                .direct_return => return false,
-                .zero_width_direct_return => return true,
+            .ret_load => return switch (shape) {
+                .direct_return => false,
+                .zero_width_direct_return => tables.ret_location == .none,
             },
             else => return false,
         }
@@ -499,16 +499,34 @@ fn callContinuationIsPureReturn(
     return false;
 }
 
+/// Whether a cleanup child would emit any runtime instruction. A cleanup built from a live
+/// plain defer whose body left only no-runtime records (debug markers) has nothing to run on
+/// cancel, so it cannot require a guard; anything else stays on the conservative side.
+fn cleanupBodyHasRuntimeEffect(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    body_id: u32,
+) bool {
+    const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return true;
+    var cursor = body.cursor();
+    while (cursor.next()) |member| {
+        if (!TagSets.laysNoRuntimeInstruction(AirView.tagOf(sema, member))) return true;
+    }
+    return false;
+}
+
 /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
-/// call-result policy (caller-result delegation and the zero-width set), the site's cleanup table,
-/// and the body tree continuation. The result tables are already final when this runs; the
-/// remaining question is the source shape of the continuation.
+/// call-result policy (caller-result delegation and the zero-width set), the caller ret-location
+/// decision, the site's cleanup table, and the body tree continuation. The result tables are
+/// already final when this runs; the remaining question is the source shape of the continuation.
 ///
 /// The admitted shapes are deliberately narrow. A guard is skipped only when a delegated site's
-/// continuation runs no caller code at all, or when a zero-width result returns directly and the
-/// only remaining terminator is `ret`/`ret_load`. A live plain defer keeps the guard (it owes the
-/// cleanup), and so does any effectful tail, any result read, any store, any container, and a body
-/// that falls through into a join. The drive tail remains the one place that turns a `.done`
+/// continuation runs no caller code at all, or when a zero-width result reaches a return that
+/// stores nothing and the only remaining terminator is `ret`/`ret_load` (the latter only when
+/// the caller's ret location is `.none`). A cleanup child whose body carries runtime instructions
+/// keeps the guard (it owes the cleanup); a cleanup with only no-runtime records has nothing to
+/// run. Any effectful tail, any result read, any store, any container, and a body that falls
+/// through into a join also keep it. The drive tail remains the one place that turns a `.done`
 /// return with `canceling` set into `.canceled`, so the skipped check changes no terminal state.
 pub fn collectCallTails(
     self: *PlanTables,
@@ -519,11 +537,11 @@ pub fn collectCallTails(
     var site_it = self.call_site_of.keyIterator();
     while (site_it.next()) |site_ptr| {
         const site = site_ptr.*;
-        // A site with a cleanup child always keeps its guard: the cleanup is the thing the guard
-        // exists to run.
-        if (body_tree.childBodyId(site, .cleanup_body, .none) != null) continue;
+        if (body_tree.childBodyId(site, .cleanup_body, .none)) |cleanup_id| {
+            if (cleanupBodyHasRuntimeEffect(sema, body_tree, cleanup_id)) continue;
+        }
         const shape = callTailShape(self, site) orelse continue;
-        if (!callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
+        if (!callContinuationIsPureReturn(sema, body_tree, self, site, shape)) continue;
         try self.cancel_guard_elided.put(gpa, site, {});
     }
 }

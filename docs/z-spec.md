@@ -687,8 +687,9 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
 4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行
    defer 链；**errdefer 不在此列**：取消不是 error 退出，没有 `|err|` 可绑定）→
-   逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
-   结果经 caller-result 委托直写隐藏结果位置而本帧不读它，或结果零宽直返）时，省略 canceling 检查与
+   逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（cleanup body 无运行期
+   指令、结果经 caller-result 委托直写隐藏结果位置而本帧不读它，或站点结果零宽而返回不产生 store、
+   且 `.ret_load` 仅限 caller ret location 为 `.none`）时，省略 canceling 检查与
    执行检查后的路可观察等价，终态翻译仍由 drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。
    其余站点（包括所有源 store/ret/br 复制结果的站点）不得省略。
    切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的 caller 代码）见本节之后的“取消切断边界”小节，

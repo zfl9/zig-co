@@ -5,18 +5,25 @@ A `zcall` done path checks `task.canceling` before running the caller's continua
 redundant when the continuation is a pure return with no live plain defer: both the cancel arm and
 the continuation reach the shared done exit, and the drive tail turns `.done` plus a set flag into
 `.canceled`. Every other site keeps the guard, because the tail has an observable effect or a live
-defer to unwind.
+defer with runtime instructions to unwind.
 
-This gate reads the pre-optimization IR of three pins:
+This gate reads the pre-optimization IR of six pins:
   * `tests/zcall-tail-cancel-pure.zig` -- the two admitted pure-return tail shapes are (1) a
     caller-result delegated site whose continuation is a direct `ret`/`ret_safe` naming the site
-    (scalar or aggregate), and (2) a zero-width site whose continuation is that direct return or a
-    terminal `ret_load`. `root_pure` is the positive control, because its continuation runs more
-    calls after the first site; `store_tail` and `store_tail_ptr` are store-delivery negative
-    controls: a filled store followed by a load plus `ret` keeps the guard, because the
+    (scalar or aggregate), and (2) a zero-width site whose continuation reaches a return that
+    stores nothing (a direct `ret`/`ret_safe` or a terminal `ret_load` only when the caller's
+    own ret location is `.none`). `root_pure` is the positive control, because its continuation
+    runs more calls after the first site; `store_tail` and `store_tail_ptr` are store-delivery
+    negative controls: a filled store followed by a load plus `ret` keeps the guard, because the
     continuation contains caller instructions outside the two admitted shapes;
   * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
-  * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
+  * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard;
+  * `tests/zcall-tail-zero-width-field-runtime-result.zig` -- a zero-width site in a
+    runtime-bit composite field initializer ends in a framed `.ret_load` copy, so the guard stays;
+  * `tests/zcall-tail-zero-width-discard.zig` -- a discarded zero-width site followed by the
+    implicit zero-width return elides the guard even though the ret operand is not the site;
+  * `tests/zcall-tail-cleanup-noop.zig` -- a cleanup child whose body has only no-runtime records
+    elides the guard like a site with no cleanup.
 
 A kept guard branch carries the arm form its site implies, and the gate asserts that form rather
 than "one of the two hints". A site with a live plain defer gives the cancel arm its own cleanup
@@ -27,7 +34,7 @@ prong `.unlikely`, the continuation `.likely`). Pinning the form is what keeps e
 sliding back into the other.
 
 Blind spots, by construction:
-  * it reads three cases, so a site shape only another program reaches is not covered;
+  * it reads six cases, so a site shape only another program reaches is not covered;
   * it identifies the guard by the task head's `canceling` field (declaration index 5) and the
     branch that consumes its load; a user `@task().canceling` read in the same function would be
     indistinguishable, and the pins deliberately contain none;
@@ -74,6 +81,9 @@ EXPECT = {
     },
     "zcall-tail-cancel-cleanup": {"worker": (True, MARKER_ARM)},
     "zcall-tail-effect": {"worker": (True, WEIGHTS_ARM)},
+    "zcall-tail-zero-width-field-runtime-result": {"worker": (True, WEIGHTS_ARM)},
+    "zcall-tail-zero-width-discard": {"worker": (False, None)},
+    "zcall-tail-cleanup-noop": {"worker": (False, None)},
 }
 
 

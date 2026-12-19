@@ -487,7 +487,9 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + caller 有运行期结果位置 →
   `call_result_delegated`；其余 runtime-bit 站点进入 `call_result_requests`，包括无 reader 站点）、
-  `collectCallTails`（cancel guard 是否冗余）、`collectStorage`、`decideRetLocation` /
+  `collectCallTails`（cancel guard 是否冗余：`CallTailShape` + `callContinuationIsPureReturn` +
+  cleanup body 无运行期指令；零宽 shape 只读到不产生 store 的返回，`.ret_load` 仅当 caller
+  `ret_location == .none`）、`collectStorage`、`decideRetLocation` /
   `retLocationDecision`（`ret_ptr` 条件性 `ret_slot` 槽或 direct）。
 - **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），
   `collectCallTails` 在 `SlotLayout.init` 内缓存最终策略后调用；它们在同一个 session 上先后运行。

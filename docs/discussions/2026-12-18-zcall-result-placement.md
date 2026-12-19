@@ -86,13 +86,16 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 `CallTailShape` 只保留两种形状：
 
 - `.direct_return`：站点满足 caller-result 委托条件；
-- `.zero_width_direct_return`：零宽结果的直接 `.ret`/`.ret_safe` 返回。
+- `.zero_width_direct_return`：站点结果零宽，continuation 到达不产生 store 的零宽返回；`.ret`
+  /`.ret_safe` 的操作数不必是站点本身，终端 `.ret_load` 仅在 caller 自身 `ret_location == .none`
+  时视为空操作（runtime-bit caller 的 framed `.ret_load` 仍保留 guard）。
 
 `collectCallTails` 只在 continuation 不含 caller-authored 代码（无 store、无结果读、只允许
-ret/ret_load 与不落代码记录）且站点自己的尾形成立时省略 guard。原 `.store` direct 尾形删除后，
-所有源 store/ret/br 复制结果的站点都保守保留 guard；`zcall-tail-cancel-pure` 的两个 store 尾
-负向对照与 `cancel-cleanup-reads-result-location` 按新语义更新（cleanup 读到源目的地调用前的
-7，而非 callee 槽内容）。
+不落运行期代码的记录与 ret/ret_load）且站点自己的尾形成立时省略 guard；cleanup child 只有在
+其 body 含运行期指令时才 veto，只含调试/无运行期记录的 cleanup 视为没有可观察清理。原 `.store`
+direct 尾形删除后，所有源 store/ret/br 复制结果的站点都保守保留 guard；`zcall-tail-cancel-pure`
+的两个 store 尾负向对照与 `cancel-cleanup-reads-result-location` 按新语义更新（cleanup 读到源
+目的地调用前的 7，而非 callee 槽内容）。
 
 ### 1.5 跨挂起 TLS 指针按普通 spill value（2026-12-18 用户裁定，已实施）
 
@@ -165,7 +168,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 
 相关钉子：`work/gates/check-placement-reach.py` 的精确计数与新增
 `stack_alloca_*` 校验；`check-call-result-load.py` 的十五个 load pin 与 no-reader pin；
-`check-zcall-tail-cancel.py` 的三种纯返回/负向尾形；`check-log-schema.py` 的新字段闭集。
+`check-zcall-tail-cancel.py` 的六组纯返回/负向尾形；`check-log-schema.py` 的新字段闭集。
 
 ## 4. 值得回看的点
 
