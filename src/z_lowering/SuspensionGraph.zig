@@ -829,9 +829,10 @@ fn fallThrough(
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
 /// that is the back edge, and it is the only one the emitter writes without a `repeat`. The entry and
 /// cleanup bodies are entered from outside the control flow (the prologue and the cancel arm), so
-/// their end goes nowhere. Every listed child body belongs to a container and continues at that
-/// container's join. The switch is exhaustive on purpose: a new `BodyKind` fails to compile here
-/// until it is classified, instead of silently picking up a container's join.
+/// their end goes nowhere. Every other listed child body belongs to a container and continues at that
+/// container's join, except a child of a noreturn block container: its container materializes no join
+/// and its body ends in a terminal instruction. The switch is exhaustive on purpose: a new `BodyKind`
+/// fails to compile here until it is classified, instead of silently picking up a container's join.
 fn fallOffBody(
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -847,6 +848,9 @@ fn fallOffBody(
         .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {},
     }
     const owner = info.owner orelse return null;
+    if (info.body_kind == .block_body or info.body_kind == .inline_body) {
+        if (InstView.containerIsNoreturn(sema, owner)) return EmissionOrder.no_node;
+    }
     return bodyContainerContinuation(sema, body_tree, emission_order, owner);
 }
 
@@ -868,7 +872,7 @@ fn bodyContainerContinuation(
 }
 
 /// The node a container's child body starts at, falling through to the container's join when the body
-/// is empty.
+/// is empty. A noreturn block container has no join: an empty child still has no successor.
 fn bodyContainerEntry(
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -877,7 +881,13 @@ fn bodyContainerEntry(
     body_id: u32,
 ) ?u32 {
     const entry = emission_order.bodyEntry(body_id) orelse return null;
-    return if (entry == EmissionOrder.no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
+    if (entry != EmissionOrder.no_node) return entry;
+    const container = emission_order.order.items[node];
+    const tag = AirView.tagOf(sema, container);
+    if ((tag == .block or tag == .dbg_inline_block) and InstView.containerIsNoreturn(sema, container)) {
+        return EmissionOrder.no_node;
+    }
+    return fallThrough(sema, body_tree, emission_order, node);
 }
 
 /// The node a `.repeat` branches back to. Unlike an empty container child, which falls through to

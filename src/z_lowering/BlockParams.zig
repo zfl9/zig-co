@@ -149,9 +149,8 @@ pub fn materialize(
                 try self.label_of_loop_switch.put(gpa, inst, label_inst);
                 try self.container_of_label.put(gpa, label_inst, inst);
             } else if (TagSets.isBlockParamContainer(tag)) {
+                if (InstView.containerIsNoreturn(sema, inst)) continue;
                 const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
-                const ty = ty_pl.ty.toType();
-                if (ty.toIntern() == .noreturn_type) continue;
                 if (self.label_of_container.contains(inst)) continue;
                 const join_id = plan.join_label_of.get(inst) orelse abortCompilation(
                     "a block container has no join label: inst={d}",

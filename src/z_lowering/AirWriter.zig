@@ -183,6 +183,12 @@ pub fn appendRet(writer: *AirWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.In
     return writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = operand } });
 }
 
+/// Append `unreach` as the explicit no-successor terminator of a flat block. The tag carries no
+/// payload; `InstSchema` maps it to the empty `no_op` member.
+pub fn appendUnreach(writer: *AirWriter) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+}
+
 pub fn appendBr(writer: *AirWriter, block: Air.Inst.Index, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     return writer.appendInst(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = block,

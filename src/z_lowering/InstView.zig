@@ -515,6 +515,13 @@ pub fn dataAs(
     return @field(decoded, @tagName(form));
 }
 
+/// Whether a source container instruction declares its result as `noreturn`. Such a container
+/// has no block-parameter value: `BlockParams` materializes no label for it, and any fallthrough
+/// out of its child body ends the enclosing flow rather than continuing after the container.
+pub fn containerIsNoreturn(sema: *const Sema, inst: Air.Inst.Index) bool {
+    return dataAs(sema, inst, .ty_pl).ty.toType().toIntern() == .noreturn_type;
+}
+
 /// Whether `user` reads `def` in the emitted body. Debug records emit no instruction and are not
 /// readers; a `br` whose target *is* the definition is that container's delivery rather than a
 /// read of its result.

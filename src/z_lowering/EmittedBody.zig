@@ -484,8 +484,9 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 /// Assert the flat branch/label type contract. `z_label(T)` declares the block parameter type;
 /// every `z_br` edge supplies a branch argument whose type exactly equals the target label's `T`
 /// (`void` is exactly `.void_value`), and `z_cond_br`/`z_switch_br` may only target exact void
-/// labels. A materialized join label must be present and have at least one incoming edge. The
-/// pass's own shape violations abort here rather than reaching the LLVM backend.
+/// labels. `noreturn` has no block parameter value and is refused as a label type. A materialized
+/// join label must be present and have at least one incoming edge. The pass's own shape
+/// violations abort here rather than reaching the LLVM backend.
 fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     const sema = self.sema;
     const zcu = sema.pt.zcu;
@@ -500,9 +501,14 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
         if (AirView.tagOf(sema, inst) != .z_label) continue;
         const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
         const id = InstView.payloadAs(sema, inst, .ty_pl_z_label).id;
+        const label_ty = ty_pl.ty.toType();
+        if (label_ty.toIntern() == .noreturn_type) abortCompilation(
+            "z_label {d} declares noreturn, which has no block parameter value",
+            .{id},
+        );
         const gop = try label_types.getOrPut(self.gpa, id);
         if (gop.found_existing) abortCompilation("duplicate z_label id {d} in flat body", .{id});
-        gop.value_ptr.* = ty_pl.ty.toType();
+        gop.value_ptr.* = label_ty;
     }
     for (self.body) |inst| {
         switch (AirView.tagOf(sema, inst)) {

@@ -267,7 +267,7 @@ fn fallthroughArg(self: *const Emitter, label: u32) FailureChannel.Error!Air.Ins
 /// treats it as a terminator of the enclosing body. `.loop` is always `noreturn`; a noreturn
 /// `.block` is Sema's way of marking an arm that never continues.
 fn containerIsNoreturn(self: *const Emitter, inst: Air.Inst.Index) bool {
-    return InstView.dataAs(self.sema, inst, .ty_pl).ty.toType().toIntern() == .noreturn_type;
+    return InstView.containerIsNoreturn(self.sema, inst);
 }
 
 /// Close the flat body with its two native returns and the per-site yielded edges. The exit
@@ -293,7 +293,7 @@ fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
 /// done label must be laid down behind the last member. `emitBody` stays callable for the child
 /// bodies the walk emits itself; only this wrapper owns the top-level order.
 pub fn finish(self: *Emitter) FailureChannel.Error!void {
-    try self.emitBody(0, null);
+    try self.emitBody(0, .done);
     try self.emitExitTail();
 }
 
@@ -673,7 +673,7 @@ const SwitchPlan = struct {
 ///
 /// A failure names a case body or the else body that is missing, or a zero-width operand with no
 /// value for its items to have been coerced to.
-fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
+fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChannel.Error!void {
     var switch_plan = try self.collectSwitchPlan(inst);
     defer switch_plan.deinit(self.gpa);
     var switch_operand = InstView.dataAs(self.sema, inst, .pl_op).operand;
@@ -764,9 +764,9 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         ));
     }
     for (switch_plan.cases.items) |case| {
-        try self.emitBody(case.body_id, join);
+        try self.emitBody(case.body_id, exit);
     }
-    try self.emitBody(switch_plan.else_body_id, join);
+    try self.emitBody(switch_plan.else_body_id, exit);
 }
 
 /// Collect a switch's case plan before the emitting walk appends anything. The case slices are
@@ -817,6 +817,8 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
 /// tail is a `repeat`, so a fall-through there is the next iteration and targets the loop head.
 /// Sema only builds the loop shape with that tail (a body that never returns is merged into the
 /// outer loop) and the plan audit rejects any other, so nothing else falls out of a loop body.
+/// A child of a noreturn container has no continuation and takes the terminal exit, which keeps
+/// the bottom from looking up a join label the container never materialized.
 ///
 /// `body_kind` also names the container in the debug log; only the three container kinds are
 /// accepted, and the origin is derived rather than passed beside it.
@@ -830,12 +832,17 @@ fn emitChild(
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-body"));
     const join = self.plan.join_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
-    const falls_to = if (body_kind == .loop_body) self.bodyLabel(child_id) else join;
+    const exit: BodyExit = if (body_kind == .loop_body)
+        .{ .join = self.bodyLabel(child_id) }
+    else if (self.containerIsNoreturn(inst))
+        .terminal
+    else
+        .{ .join = join };
     // Entering a container's child body is a control transfer even though the source AIR nests it
     // inline; branch to its entry label so the label opens a terminated block. The branch belongs
     // to the container's run, which is the transfer the suspension graph derives for this node.
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(child_id), .void_value));
-    try self.emitBody(child_id, falls_to);
+    try self.emitBody(child_id, exit);
     if (self.block_params.labelOfContainer(inst)) |label_inst| {
         try self.emitMaterializedLabel(label_inst);
     } else if (!self.containerIsNoreturn(inst)) {
@@ -858,7 +865,7 @@ fn layDefinition(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void
     }
 }
 
-fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void {
+fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!void {
     if (body_id != 0) {
         // A body's label opens no run of its own: its predecessors are the arm that branches here
         // and the drive's dispatch, which is not part of this body at all.
@@ -926,7 +933,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
                 if (self.containerIsNoreturn(inst)) return;
             },
             .cond_br => {
-                return try self.emitCondBrArm(inst, join);
+                return try self.emitCondBrArm(inst, exit);
             },
             .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                 try self.emitTryArm(inst, inst_tag);
@@ -957,7 +964,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
                 return try self.emitRet(inst);
             },
             .switch_br, .loop_switch_br => {
-                return try self.emitSwitch(inst, join);
+                return try self.emitSwitch(inst, exit);
             },
             .switch_dispatch => {
                 return try self.emitSwitchDispatch(inst);
@@ -1011,13 +1018,58 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
             },
         }
     }
-    // A child body hands control back to its join, which the caller names. The function body
-    // has none: its fall-through enters the shared done label the exit tail appends right after
-    // the body, and arms inside it inherit the same target. The branch is always explicit so
-    // every block the emitter lays down ends in a terminator.
-    const target = join orelse self.done_label;
-    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, try self.fallthroughArg(target)));
+    // A child body hands control back to its exit, which the caller names. The function body
+    // and a zcall cleanup finish at the shared done label; a normal child continues at its
+    // container's join; a child of a noreturn container has no continuation and closes with a
+    // flat terminator of its own. Every path is explicit so every block the emitter lays down
+    // ends in a terminator.
+    try self.emitBodyExit(body_id, exit);
 }
+
+fn emitBodyExit(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!void {
+    switch (exit) {
+        .done => try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value)),
+        .join => |target| try self.emitted_body.append(
+            self.gpa,
+            try self.writer.appendZBr(target, try self.fallthroughArg(target)),
+        ),
+        .terminal => {
+            // Valid source AIR makes this bottom unreachable for a noreturn container: Sema
+            // asserts the child body ends in a no-return instruction, and every no-return tag
+            // with a flat terminator arm above has already returned. A no-return instruction
+            // without such an arm still needs an explicit no-successor terminator, so close the
+            // block with `unreach` rather than branching to a join label the container never
+            // materialized.
+            const members = self.bodyRef(body_id) orelse
+                return self.failure_sink.fail(.decodeAir("body-walk"));
+            alwaysAssert(members.get().len != 0, "a noreturn container body has no members: body={d}", .{body_id});
+            const last = members.get()[members.get().len - 1];
+            const last_ty = AirView.of(self.sema).typeOfIndex(last, &self.pt.zcu.intern_pool);
+            alwaysAssert(last_ty.isNoReturn(self.pt.zcu), "a noreturn container body fell through its last member: body={d} inst={d} tag={s}", .{
+                body_id,
+                @intFromEnum(last),
+                @tagName(AirView.tagOf(self.sema, last)),
+            });
+            try self.emitted_body.append(self.gpa, try self.writer.appendUnreach());
+        },
+    }
+}
+
+/// Where an emitted body continues when its member loop runs out of instructions.
+///
+/// Keeping the three answers in one closed union makes the bottom of the walk explicit: the
+/// shared done label, a materialized or synthetic join label, or no successor at all for a child
+/// of a noreturn container. A noreturn container materializes no join label, so the terminal
+/// answer is what keeps the bottom from branching to a label that does not exist.
+const BodyExit = union(enum) {
+    /// Finish at the shared done label: the entry body and a zcall cleanup child.
+    done,
+    /// Continue at the named label. A materialized join carries the label type's fallthrough
+    /// argument; a synthetic void label such as a loop head or try continuation takes `.void_value`.
+    join: u32,
+    /// No successor: the body belongs to a container whose result is `noreturn`.
+    terminal,
+};
 
 /// Lay down a conditional branch and the two arms it leads to.
 ///
@@ -1028,7 +1080,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
 /// the flattened form keeps the block-level marker. The source branch's coverage points travel
 /// with the prong hints: each arm's label receives the same block-entry coverage point the
 /// ordinary backend emits at the start of its arm block.
-fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
+fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChannel.Error!void {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-then-body"));
     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
@@ -1057,8 +1109,8 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
         },
     );
     try self.emitted_body.append(self.gpa, branch);
-    try self.emitBody(then_id, join);
-    try self.emitBody(else_id, join);
+    try self.emitBody(then_id, exit);
+    try self.emitBody(else_id, exit);
 }
 
 /// Lay down the two halves a `try` was lowered into, then walk the error arm.
@@ -1118,7 +1170,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
         arm.hints,
     );
     try self.emitted_body.append(self.gpa, branch);
-    try self.emitBody(try_body_id, try_join);
+    try self.emitBody(try_body_id, .{ .join = try_join });
     try self.markFraming();
     try self.emitLabel(try_join);
     // The error arm's join continues into the success continuation; the label pair cannot be
@@ -1150,7 +1202,7 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     self.next_label += 1;
     try self.emitChildCall(inst, join);
     if (self.body_tree.childBodyId(inst, .cleanup_body, .none)) |body_id| {
-        try self.emitBody(body_id, self.done_label);
+        try self.emitBody(body_id, .done);
         self.cleanup_bodies_spliced += 1;
     }
     try self.markFraming();
@@ -1203,6 +1255,10 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const br_data = InstView.dataAs(self.sema, inst, .br);
     const target_block = br_data.block_inst;
+    if (self.containerIsNoreturn(target_block)) abortCompilation(
+        "break targets noreturn container: inst={d} target={d}",
+        .{ @intFromEnum(inst), @intFromEnum(target_block) },
+    );
     const target = self.plan.join_label_of.get(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, br_data.operand));
