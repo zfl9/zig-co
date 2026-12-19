@@ -96,6 +96,7 @@ CASES = (
     "ret-location-cancel-before-copy",
     "ret-location-direct-resume-snapshot",
     "ret-location-delegated-resume-snapshot",
+    "ret-location-yield-field-frame",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 VALUE = r"%[-A-Za-z$._0-9]+"
@@ -236,6 +237,9 @@ RET_LOCATION_SHAPES = (
     ("ret-location-terminal-direct", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("ret-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("ret-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
+    # A field-initializer `@yield()` keeps the result location framed: its ret_ptr field chain
+    # reaches the suspension, so the terminal ret_load copies from ret_slot.
+    ("ret-location-yield-field-frame", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("ret-location-direct-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("ret-location-delegated-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
 )
