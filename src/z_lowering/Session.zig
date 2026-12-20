@@ -303,7 +303,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     // ---- Emission tables ----
     try self.plan.buildEmissionTables();
 
-    // ---- Parameter facts and delivery policy ----
+    // ---- Parameter facts ----
     self.param_fact = try ParamFact.init(
         pt,
         sema,
@@ -312,6 +312,8 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         &self.plan.emission_order,
         &self.plan.graph,
     );
+
+    // ---- Delivery policy ----
     try self.tables.decideRetLocation(pt, sema, &self.plan.body_tree, &self.plan.block_params, &self.plan.emission_order, &self.plan.graph, self.result_ty);
     try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
 
