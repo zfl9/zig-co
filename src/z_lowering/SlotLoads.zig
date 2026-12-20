@@ -59,16 +59,28 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// walker; the engine never imports that walker.
 const SlotLoads = @This();
 
+// --- Shared lowering context ---
+/// Sema whose AIR the engine reads and whose type facts give appended loads their types.
 sema: *Sema,
 /// The zfn being lowered, for the engine's own diagnostic events.
 func_index: InternPool.Index,
+/// Allocator for reader groups, move lists, and recorded load sites.
 gpa: std.mem.Allocator,
+/// Body boundary ledger where operand-walk and zero-width refusals are reported.
 failure_sink: *FailureChannel.FailureSink,
+// --- Body emission ---
+/// Writer that appends loads and the field and bitcast material they read.
 writer: *AirWriter,
+/// Emitted body under construction; entry loads are appended here directly.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+// --- Plan inputs ---
+/// Plan tables read for call-site relinking and written with the resolved loads.
 tables: *PlanTables,
+/// Emission order and user index that prove dominance and in-segment reach.
 emission_order: *const EmissionOrder,
+/// Suspension graph that classifies anchors reaching a suspension or sitting in a cycle.
 graph: *SuspensionGraph,
+/// Splice table where instruction-anchored loads are registered for the emitter.
 loads_before: *LoadsBefore,
 
 /// How one source's slot holds the value a drive reads. The insertion decision reads this and the

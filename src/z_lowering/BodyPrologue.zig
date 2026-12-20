@@ -70,24 +70,45 @@ const log = FailureChannel.log;
 /// values); that evidence is the source's, not part of the operand entry.
 const BodyPrologue = @This();
 
+// --- Shared lowering context ---
+/// Per-thread compiler context for type facts and frame field pointers.
 pt: Zcu.PerThread,
+/// The zfn being lowered, used for diagnostics and debug records.
 func_index: InternPool.Index,
+/// Sema whose AIR the prologue rewrites and extends.
 sema: *Sema,
+/// Allocator for reader lists, load sites, and appended AIR material.
 gpa: std.mem.Allocator,
 /// The body boundary's ledger; every step here runs inside the boundary's transaction.
 failure_sink: *FailureChannel.FailureSink,
+// --- Plan and emission inputs ---
+/// Writer that appends slot pointers, parameter field pointers, and loads.
 writer: *AirWriter,
+/// Emitted body under construction; the prologue appends shared material here.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+/// Plan tables being finalized with parameter pointers, save readers, and storage decisions.
 tables: *PlanTables,
+/// Finished frame layout deciding frame slots, stack placement, and resume-value placement.
 layout: *SlotLayout,
+/// Cross-suspend spill record whose definitions the prologue parks and reloads.
 spill: *SpillRecord,
+/// Emission order and user index that prove dominance for preheader and anchored loads.
 emission_order: *const EmissionOrder,
+/// Suspension graph that proves which anchors are resume-reachable or in a cycle.
 graph: *SuspensionGraph,
+// --- Function signature and frame material ---
+/// Split hidden and user `.arg` instruction indices for the lowered zfn.
 param_insts: ZFnAbi.ParamInsts,
+/// Classified parameter facts naming each parameter's passing mode and stack or frame location.
 param_fact: *const ParamFact,
+/// Frame pointer instruction used as the base for every parameter and local slot pointer.
 frame_ptr_inst: Air.Inst.Index,
+/// Caller-supplied result pointer material; null when the result has no runtime bits.
 result_ptr: ?ResultPointer,
+// --- Splice tables ---
+/// Load splice table where the prologue registers anchored load instructions for the emitter.
 loads_before: *LoadsBefore,
+/// Store splice table where the prologue registers spilled-definition stores for the emitter.
 store_by_def: *StoreByDef,
 
 /// The load engine's view of this walker: the tables it reads and the two lists it fills.
@@ -167,7 +188,7 @@ fn rewriteParamReaders(
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
-    try self.tables.param_field_ptr.put(self.gpa, arg_inst, field_ptr);
+    try self.tables.param_frame_field_ptr.put(self.gpa, arg_inst, field_ptr);
     const arg_ty = InstView.dataAs(self.sema, arg_inst, .arg).ty.toType();
     const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
@@ -242,7 +263,7 @@ fn rewriteStackParamReaders(
         summary.load_count,
         if (summary.kind == .cycle_container) SlotLoads.PreheaderVerdict.admissible.token() else null,
     );
-    try self.tables.param_stack_loads.put(self.gpa, arg_inst, sites);
+    try self.tables.param_stack_load_sites.put(self.gpa, arg_inst, sites);
     sites = .empty;
     try self.auditUses(inst_count, arg_inst);
 }
@@ -1196,7 +1217,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
         switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a debug record", .{}),
             .frame => {
-                const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
+                const field_ptr = self.tables.param_frame_field_ptr.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
@@ -1207,7 +1228,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
                 try self.emitted_body.append(self.gpa, record);
             },
             .stack => {
-                const sites = self.tables.param_stack_loads.get(arg_inst) orelse {
+                const sites = self.tables.param_stack_load_sites.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
@@ -1318,8 +1339,8 @@ fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
     for (self.param_fact.entries) |entry| {
         const has_home = switch (entry.passing_mode) {
             .none => false,
-            .frame => self.tables.param_field_ptr.contains(entry.arg_inst),
-            .stack => self.tables.param_stack_loads.contains(entry.arg_inst),
+            .frame => self.tables.param_frame_field_ptr.contains(entry.arg_inst),
+            .stack => self.tables.param_stack_load_sites.contains(entry.arg_inst),
         };
         if (!has_home) continue;
         const source_name = self.paramSourceName(entry.arg_inst) orelse continue;

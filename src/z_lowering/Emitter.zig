@@ -51,48 +51,29 @@ const requirePresent = FailureChannel.requirePresent;
 /// actually emits. Unit tests alone do not reach the emission face.
 const Emitter = @This();
 
+// --- Shared lowering context ---
+/// Per-thread compiler context for type facts and AIR allocation.
 pt: Zcu.PerThread,
+/// Sema whose planned AIR this walk lays down.
 sema: *Sema,
+/// Allocator for label maps and pending edges, and for appending to caller-owned output lists.
 gpa: std.mem.Allocator,
 /// The body boundary's ledger. The emitter runs inside the boundary's transaction, so its
 /// refusals land in the same slot the boundary reports.
 failure_sink: *FailureChannel.FailureSink,
+// --- Plan, frame, and splice inputs ---
+/// Writer that appends labels, branches, loads, and stores to the AIR.
 writer: AirWriter,
+/// Planned body tree supplying each body id's members and kind.
 body_tree: *const BodyTree,
+/// Flat plan supplying body labels, suspend-point continuations, and the exit labels.
 plan: *const FlatPlan,
+/// Materialized block-parameter labels and the local call-site label cursor.
 block_params: *const BlockParams,
+/// Cached ABI refs for the done/yielded status values and shared pointer types.
 base_refs: ZFnAbi.BaseRefs,
+/// Frame and pc pointers laid down by the prologue.
 frame_access: FrameAccess,
-/// Null for a void body: there is no result location to hand a child.
-result_ptr: ?ResultPointer,
-/// Null for a leaf body: no `zcall` site exists, so the frame carries no child union.
-child_slot_ty: ?Type,
-task_arg_ref: Air.Inst.Ref,
-child_slot: u32,
-/// Terminal label for a completed lowered body (`DriveStatus.done`).
-done_label: u32,
-/// Terminal label for a suspended lowered body (`DriveStatus.yielded`). Named after the variant
-/// rather than an exit, because the same word has to fit both terminal labels.
-yield_label: u32,
-/// Label cursor for the continuation that follows a suspend point inside its own body; these
-/// are local to the flat body and never enter the dispatch table.
-next_label: u32,
-/// The emitted body under construction: instructions in the order this emission lays them down. The
-/// list belongs to the caller and the walk appends through this pointer, so one release covers
-/// every exit.
-emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
-/// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
-/// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
-/// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
-/// A count rather than a set: each site splices at most once and the comparison is a total, so
-/// the identity of a spliced site adds nothing a total does not already answer.
-cleanup_bodies_spliced: u32 = 0,
-/// Head label of each loop switch, opened where the switch stands and jumped back to by its
-/// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
-loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// Call-site yielded edges, flushed after the body walk and behind the exit pair. Their labels
-/// are reserved while a site emits, so a forward branch can target them.
-pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
 /// The tables built before the frame: the call-site map, the values that deliver through a slot,
 /// and the function-level storage the prologue rewired. The emitter reads them; the one write is
 /// relinking a call-site argument copy when a save reader is redirected.
@@ -108,6 +89,28 @@ store_by_def: *const StoreByDef,
 /// where it stands; a load hoisted above its readers (a cycle preheader, a branch, or a delivery
 /// point) is keyed by the dominating instruction instead. See `LoadsBefore` for the splice rules.
 loads_before: *const LoadsBefore,
+// --- Delivery and dispatch state ---
+/// Null for a void body: there is no result location to hand a child.
+result_ptr: ?ResultPointer,
+/// Null for a leaf body: no `zcall` site exists, so the frame carries no child union.
+child_slot_ty: ?Type,
+/// Reference to the hidden task parameter, used for task-head accesses and child calls.
+task_arg_ref: Air.Inst.Ref,
+/// Frame slot of the shared child zone; zero for a leaf body.
+child_slot: u32,
+/// Terminal label for a completed lowered body (`DriveStatus.done`).
+done_label: u32,
+/// Terminal label for a suspended lowered body (`DriveStatus.yielded`). Named after the variant
+/// rather than an exit, because the same word has to fit both terminal labels.
+yield_label: u32,
+/// Label cursor for the continuation that follows a suspend point inside its own body; these
+/// are local to the flat body and never enter the dispatch table.
+next_label: u32,
+// --- Emitted output and accounting ---
+/// The emitted body under construction: instructions in the order this emission lays them down. The
+/// list belongs to the caller and the walk appends through this pointer, so one release covers
+/// every exit.
+emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 /// The run this walk is laying down, one mark per instruction it begins. The edge check compares
 /// the flat body with the suspension graph, and the flat body alone cannot say which instruction's
 /// arm wrote a branch: the branch tags have no instruction of their own in it.
@@ -117,6 +120,18 @@ marks: *std.ArrayListUnmanaged(OriginMarks.Mark),
 loads_laid: u32 = 0,
 /// Stores this walk has laid down, for the same accounting as `loads_laid`.
 stores_laid: u32 = 0,
+/// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
+/// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
+/// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
+/// A count rather than a set: each site splices at most once and the comparison is a total, so
+/// the identity of a spliced site adds nothing a total does not already answer.
+cleanup_bodies_spliced: u32 = 0,
+/// Head label of each loop switch, opened where the switch stands and jumped back to by its
+/// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
+loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Call-site yielded edges, flushed after the body walk and behind the exit pair. Their labels
+/// are reserved while a site emits, so a forward branch can target them.
+pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
 
 /// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
 /// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;

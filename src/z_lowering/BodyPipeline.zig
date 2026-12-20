@@ -424,36 +424,58 @@ const BodyEmissionInput = struct {
 /// The plan outputs stay in `lowerZFnBodyInner` and are borrowed here, so this object never owns
 /// the session, the tables, the parameter `.arg` indices, or the result type.
 const BodyEmission = struct {
+    // --- Shared lowering context ---
+    /// Per-thread compiler context for frame layout and type facts.
     pt: Zcu.PerThread,
+    /// Sema whose AIR the pipeline rewrites, expands, and commits.
     sema: *Sema,
+    /// Allocator for owned frame, table, splice, and body state.
     gpa: std.mem.Allocator,
+    /// Body boundary ledger where layout, spawn, and emission refusals are reported.
     failure_sink: *FailureChannel.FailureSink,
+    /// The zfn being lowered, keyed in published frame and parameter facts.
     func_index: InternPool.Index,
-
-    // Plan outputs, borrowed from the driver. The driver's `defer`s outlive this object's.
+    // --- Plan outputs borrowed from the driver ---
+    /// Plan session owning the body tree, flat plan, block parameters, and analysis records.
     session: *PlanSession,
+    /// Plan tables built for this body and finalized by layout and prologue phases.
     tables: *PlanTables,
+    /// Original main-body member slice used to append `.arg` placeholders before prologue material.
     main: []const Air.Inst.Index,
+    /// Split hidden and user `.arg` instruction indices for the lowered zfn.
     param_insts: *const ZFnAbi.ParamInsts,
+    /// Classified parameter facts naming each parameter's passing mode and stack or frame location.
     param_fact: *ParamFact,
+    /// Published drive status type used to derive ABI base refs.
     drive_status_ty: Type,
+    /// Resolved zfn result type used to build the result pointer and emit returns.
     result_ty: Type,
+    /// Whether the result type has runtime bits; false skips result-pointer material and stores.
     result_has_bits: bool,
-
-    // Material the emission creates and owns.
+    // --- Material created and owned by this emission ---
+    /// Cached ABI refs and pointer types shared by the prologue and emitter.
     base_refs: ZFnAbi.BaseRefs,
+    /// Writer that appends instructions and extra payloads to the AIR.
     writer: AirWriter,
+    /// Emitted body under construction, in the order the pipeline lays instructions down.
     emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// The emitter's claim about which instruction each run of `emitted_body` implements. The edge
     /// check reads it; nothing else does, and the body list is meaningless without it (a branch tag
     /// has no instruction of its own in the flat body).
     member_marks: std.ArrayListUnmanaged(OriginMarks.Mark) = .empty,
+    /// Most general child frame type across call sites; null for a leaf body.
     child_ty: ?Type = null,
+    /// Completed frame layout and placement maps shared with the emitter and verifier.
     slot_layout: SlotLayout = .{},
+    /// Frame and pc pointers laid down by the prologue for the emitter.
     frame_access: FrameLayout.FrameAccess,
+    /// Caller result pointer material for this body; null when the result has no runtime bits.
     result_ptr: ?ResultPointer = null,
+    /// Load splice table filled by the prologue and consumed by the emitter.
     loads_before: LoadsBefore = .{},
+    /// Store splice table filled by the prologue and consumed by the emitter.
     store_by_def: StoreByDef = .{},
+    /// Cancel cleanups spliced onto call sites; `verify` compares the count with the body tree's total.
     cleanup_bodies_spliced: u32 = 0,
 
     fn init(self: *BodyEmission, input: BodyEmissionInput) void {

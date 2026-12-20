@@ -404,7 +404,7 @@ anchor。
   `BodyPrologue.rewriteStackParamReaders` 走 `SlotLoads.groupReaders`（**不做** entry 回退）；
   每个非 absorbed 组在它的 anchor 处登记有序前置片段
   `[optional_payload, bitcast, struct_field_ptr, load]`（`LoadsBefore` 的列表按注册序铺下），
-  debug 的首驱值记录随后也在每个组的同一锚点各登记一条（`param_stack_loads` 记录 anchor/load 对），
+  debug 的首驱值记录随后也在每个组的同一锚点各登记一条（`param_stack_load_sites` 记录 anchor/load 对），
   保证所有首驱读取路径都有位置记录。`stack` load 的 `param-load` 事件没有 `entry` 锚点；
   字段指针和 load 不得落在 `Entry`（序言）里，resume 路径 `params` 为 null，不执行字段偏移。
   `CallSite.appendUserParamStores`（`.stack`）／`TaskSpawn.emitSpawnParams` 在 caller 侧写 tuple 字段；
@@ -751,7 +751,7 @@ anchor。
 | `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
 | `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
 | `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
-| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`param_stack_loads`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
+| `src/z_lowering/PlanTables.zig` | `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
 | `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |
