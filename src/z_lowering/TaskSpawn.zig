@@ -75,7 +75,7 @@ pub fn expand(
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
-        AirChecks.assertLowered(sema);
+        AirChecks.assertBodyShape(sema);
         // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
         // over where the site sits, so this round does not walk the body a second time.
         const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;

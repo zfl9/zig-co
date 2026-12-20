@@ -258,7 +258,7 @@ pub fn lowerZFnBody(
 
     session.runPipeline(counts.spawn_count) catch |err| return session.failAndRollback(err);
 
-    if (try AirChecks.checkLowered(session.sema)) |violation| {
+    if (try AirChecks.checkLoweredAir(session.sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
         session.rollback();
         return session.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });

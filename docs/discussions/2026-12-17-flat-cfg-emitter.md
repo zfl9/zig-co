@@ -191,7 +191,7 @@ flat body 不再具有结构化嵌套提供的隐式约束，因此以下验证�
   控制转移一一对应；
 - `EmittedBody.assertAllocPlacements` / `assertHiddenRegionsStayTyped`：放置表与最终 body、
   隐藏参数区间不变量一致；
-- `AirChecks.checkLowered`：最终 body 不含未降级 frontend z tag，无悬空 index 或乱序使用；
+- `AirChecks.checkLoweredAir`：最终 body 不含未降级 frontend z tag，无悬空 index 或乱序使用；
 - `Emitter.assertSplicesLaid`：`LoadsBefore` 与 `StoreByDef` 登记的每条 splice 均在最终 flat
   body 发射，未命中的锚点不会被静默丢弃。
 

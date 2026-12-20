@@ -591,7 +591,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 
 #### `Pass.zig`（212 行，1 pub）
 - **职责**：入口：数 z 指令、两条 alwaysAssert（`z_yield`/`z_task` 只能在 zfn 内）、
-  zcall×yield 混用的 `abortCompilation`、分派 zfn 与普通函数两条路、`AirChecks.assertLowered`、
+  zcall×yield 混用的 `abortCompilation`、分派 zfn 与普通函数两条路、`AirChecks.assertBodyShape`、
   终局报告三分支。
 - **不做**：任何具体改写。
 - **第一处**：`lowerFnBody` 的长注释——它把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
@@ -643,11 +643,11 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
   `locateBody` 再走一遍"的旧形状都已退役——那是每一个站点付两遍 DFS 的来源。
 
 #### `AirChecks.zig`（3 pub，2 test）
-- **职责**：`checkLowered`（引用完整性 ＋ 零未降 z 指令）、
-  `assertLowered`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS），以及
+- **职责**：`checkLoweredAir`（引用完整性 ＋ 零未降 z 指令）、
+  `assertBodyShape`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS），以及
   `logViolation`（写 `air-check:` 行并把 `LoweredAirViolation` 原样返回）。
 - **不做**：`EmittedBody` 的语义检查（那是发射后自检）。
-- **第一处**：`assertLowered` 的 doc——写"为什么每模式都跑"。回滚由 `Session` 的 `AirSnapshot` 拥有。
+- **第一处**：`assertBodyShape` 的 doc——写"为什么每模式都跑"。回滚由 `Session` 的 `AirSnapshot` 拥有。
 
 #### `Diagnostics.zig`（245 行，3 pub，2 test）
 - **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）。
@@ -705,7 +705,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 
 | 文件 | 先看 | 最容易误判 |
 |---|---|---|
-| `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertLowered` 能看见悬垂索引 |
+| `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertBodyShape` 能看见悬垂索引 |
 | `Session.zig` | 九相位表 ＋ 七方法 ＋ `AirSnapshot` 事务边界 ＋ `FlatBody` 发射态 | 以为 `LoweredTry.lower` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
 | `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
@@ -729,7 +729,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
 | `Operands.zig` | `visit` 只做两次 form 查询；form 臂在 `visitDataHalf`/`visitExtraHalf`，窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
-| `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `Session`） |
+| `AirChecks.zig` | `assertBodyShape` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `Session`） |
 | `Diagnostics.zig` | `reportFailure` 的两族措辞 ＋ `operand_walk` 的 ICE note | 给新 tag 随手加一句措辞（tag 目录已退役，没有可加的措辞） |
 | `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 `Failure` 声明 | 把 `spawnRefusal` 拆成按 payload（它不在本文件）；把 `AirChecks.logViolation` 搬回来 |
 | `AirView.zig` | `of` 与 `BodyRef` | 以为 `BodyRef.get()` 可以绑定后跨 append |

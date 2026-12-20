@@ -35,7 +35,7 @@ const FnLoweringRecord = struct {
 /// The exit decision in one place. A recorded failure is authoritative: a zfn rollback can restore
 /// a body with no frontend z instruction left, so tag presence alone would lose the reason. A
 /// surviving frontend z instruction is reportable unless a successful zfn lowering owns the body:
-/// `AirChecks.checkLowered` already proved its reachable bodies clean, so a leftover there is an
+/// `AirChecks.checkLoweredAir` already proved its reachable bodies clean, so a leftover there is an
 /// unreachable orphan the backend never visits. Ordinary bodies never orphan, and their expansions
 /// keep a refused instruction in place; reporting on the recorded failure also covers a future
 /// rewrite that removes it.
@@ -195,11 +195,11 @@ pub fn lowerFnBody(
     // shrank `air_extra` and re-pointed the cleanup ranges at it, so a member index or a cleanup range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
     // only to count z instruction tags, which cannot see a dangling index.
-    AirChecks.assertLowered(sema);
+    AirChecks.assertBodyShape(sema);
 
     // A recorded failure reaches the report even when rollback left no z instruction to name. A
     // surviving frontend z instruction reaches it only when no successful zfn lowering owns the
-    // body: checkLowered already proved the reachable bodies of a lowered zfn clean, so a leftover
+    // body: checkLoweredAir already proved the reachable bodies of a lowered zfn clean, so a leftover
     // there is an unreachable orphan the backend never visits. Ordinary bodies never orphan: drive and
     // spawn refusals happen before the rewrite, so the refused z instruction remains and names the
     // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
@@ -231,6 +231,7 @@ pub fn lowerFnBody(
             return Diagnostics.reportFailure(sema, fn_src, sink.first, unlowered_tag);
         }
     }
+
     // A successful ordinary body carries no inserted z tag: the label graph is the zfn pipeline's
     // shape, and only that pipeline may produce it. A live frontend tag already reached the report
     // above, so this check names the family the exit verdict cannot see.
@@ -254,7 +255,7 @@ test "the exit reports every recorded failure and only live unlowered z instruct
     try std.testing.expect(!plain_failure.has_live_unlowered_tag);
 
     // A zfn body that no successful lowering owns is classified like an ordinary body: the surviving
-    // tag is live evidence, because no `checkLowered` proved the reachable bodies clean.
+    // tag is live evidence, because no `checkLoweredAir` proved the reachable bodies clean.
     const uncommitted_zfn_tag = exitVerdict(false, 1, false);
     try std.testing.expect(uncommitted_zfn_tag.needs_report);
     try std.testing.expect(uncommitted_zfn_tag.has_live_unlowered_tag);

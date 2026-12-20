@@ -177,7 +177,7 @@ RAW_EXTRA_FUNCTIONS = {
     # The lowered-body check decodes the AIR main-body header (`Air.ExtraIndex.main_block`) before
     # walking any body. That header is the table's own index, not a payload record, so no schema
     # form describes it.
-    ("AirChecks.zig", "checkLowered"),
+    ("AirChecks.zig", "checkLoweredAir"),
 }
 
 # The Data member each fixed payload form decodes through. The schema's own audit enforces the same

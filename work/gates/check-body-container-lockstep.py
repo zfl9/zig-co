@@ -67,7 +67,7 @@ SWITCH_HELPER = "isSwitchTag"
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
 # because a switch holds one body per case and `childBodies`' two slots cannot.
-SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
+SWITCH_WALKS = ("checkLoweredAir", "checkEmitOrder")
 # The order-recording walk whose switch arms are read alongside `childBodies` and `emitBody`.
 RECORD_WALK = "recordBody"
 # The two InstLoc walks that locate bodies before the plan exists. They descend Air.Inst.Tag with
@@ -151,7 +151,7 @@ def switch_helper_tags(record, source):
 def decodes_switch_arms(record, source, expressions, branch):
     """Whether a branch body expands a switch's arms, directly or through one helper.
 
-    `checkLowered` hands the expansion to `enqueueSwitchArms`, while `checkEmitOrder` and the two
+    `checkLoweredAir` hands the expansion to `enqueueSwitchArms`, while `checkEmitOrder` and the two
     InstLoc walks decode the payload in place. Both mean the same thing here -- the branch the
     predicate decided is where the arms are walked -- so the test accepts the decode in the branch
     or one hop away, the same depth `expands` uses for the emitter's arms.

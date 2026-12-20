@@ -366,7 +366,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 
 - schema 建模的载荷记录只经 `InstView.payloadAs` 解码，`air_extra` 只在 decode 证明过的窗口上
   按下标读。`air-data` 的 `payload_readers` 守住这条边界：raw reader 文件是 `InstView`/`AirView`/
-  `Operands`、`AirWriter`/rollback，函数例外只有 `AirChecks.checkLowered` 的 `main_block` 头。
+  `Operands`、`AirWriter`/rollback，函数例外只有 `AirChecks.checkLoweredAir` 的 `main_block` 头。
   每种例外都有“为什么必须 raw”的注释；`z_call` cleanup 走 `InstView.childBodies` 的 `z_call` slot 软解码。
 - `Air.Inst.Data` 的成员读经 `InstView.dataAs`，它用 schema 的 `DataForm` 校验 tag→成员，错成员
   在此 ICE。`air-data` 的 `data_readers` 禁止上层取 `air_instructions` 的 `Data` 列；逐指令的
@@ -391,7 +391,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `check-air-data-lockstep.py` | 对账 `Air.zig` 文档、schema 行、walker arm、writer citation；`data_readers`/`payload_readers`/`switch_readers`/`append_inst_literals`/`writer_ownership`/`module_dependencies` 守住调用层 |
 | `check-walk-lockstep.py` | schema form vs 上游 liveness/`Air.zig`；trailing 表由 schema 的窗口角色表达；空槽由 `Sema.zig` 的 writer 证明 |
 | `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 窗口由 `dataMemberBytes` 定界，extra operand/trailing 窗口由 schema 枚举；日志带 `payload_kind`/`u32` word offset（见 §6） |
-| `AirChecks.checkLowered` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk`；拒绝点与日志 origin 不变 |
+| `AirChecks.checkLoweredAir` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk`；拒绝点与日志 origin 不变 |
 | `PointerFlow.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口由 schema 的 `IndexWindow`/`Switch` 提供；语义容器集合仍由 `TagSets` 决定 |
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
@@ -474,7 +474,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 |---|---|
 | schema 本身写错，所有 consumer 一起错 | schema 是单一可信基；`check-air-data-lockstep.py`（`schema_agreement`）与 `check-walk-lockstep.py`（`schema_payload_agreement`）对账 `Air.zig` 文档/struct 与上游 liveness；对 schema 做 fault injection |
 | 新增 extra 字段后 schema 没更新 | 固定记录头窗口来自 `Air` struct 实际大小，raw 审计能看到字段；完整窗口缺失由 gate 发现；未知 tag 拒绝 |
-| 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLowered`（主头解码） |
+| 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLoweredAir`（主头解码） |
 | `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `conventions.md` §7.1 |
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |

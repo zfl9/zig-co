@@ -44,7 +44,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         // Each round rewrites the AIR, and the next round's search reads it. Checking here,
         // rather than once at the end, means a rewrite that left a body pointing outside
         // itself is reported instead of being walked.
-        AirChecks.assertLowered(sema);
+        AirChecks.assertBodyShape(sema);
         // The search hands over where the site sits, so this round does not walk the body a second
         // time to find out (each round rewrites the AIR; a bound slice would dangle past the first
         // expansion - use_after_growth).

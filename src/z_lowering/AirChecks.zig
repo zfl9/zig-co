@@ -106,8 +106,8 @@ fn decodeMainBody(extra: []const u32) MainBodyDecode {
 /// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
 /// to the LLVM verifier. A non-null answer names the invariant that broke, and the caller rolls the
 /// body back and rejects it: this is a judgement about the body, not an assertion about the pass,
-/// which is why the name says `checkLowered`.
-pub fn checkLowered(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
+/// which is why the name says `checkLoweredAir`.
+pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
@@ -296,11 +296,11 @@ fn checkEmitOrder(
 ///
 /// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
 /// its own invariant, never a shape a program can have.
-pub fn assertLowered(sema: *const Sema) void {
+pub fn assertBodyShape(sema: *const Sema) void {
     // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
     // instruction inside a `defer` expands; the walk reaches them through the same child-body
     // slots every other host uses.
-    assertBodyShape(sema, AirView.mainBodyRef(sema).get(), 0);
+    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .shape);
 }
 
 /// What one body walk is looking for: the shape of every member, or the absence of the lowering's
@@ -373,14 +373,6 @@ fn walkBodies(
             },
         }
     }
-}
-
-fn assertBodyShape(
-    sema: *const Sema,
-    body: []const Air.Inst.Index,
-    depth: usize,
-) void {
-    walkBodies(sema, body, depth, .shape);
 }
 
 /// Assert an ordinary function's body carries none of the tags the lowering inserts. A z label or

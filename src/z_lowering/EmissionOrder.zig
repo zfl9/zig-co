@@ -672,7 +672,7 @@ fn recordStandInBodies(
 /// `scanMissedRefs` wrote at plan audit: a recorded instruction names a reference its payload holds
 /// and the walk does not report, so its edges are short for the same reason. `scanMissedRefs` only
 /// records them; `checkPlan` does not consume them, so this is the first refusal on the normal path.
-/// `EmittedBody.check` and `AirChecks.checkLowered` ask the same question again on the finished body,
+/// `EmittedBody.check` and `AirChecks.checkLoweredAir` ask the same question again on the finished body,
 /// but placement has already read this index by then, so those later checks are not a substitute.
 /// A failed allocation is neither: `walk` carries it out as `error.OutOfMemory` before `ok` is read,
 /// so it never reaches the wording above.
