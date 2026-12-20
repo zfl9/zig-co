@@ -167,7 +167,11 @@ pub fn lowerFnBody(
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
         // and drops the publication. The Pass only records whether this zfn body was laid down;
         // it never rolls a zfn back here.
-        if (Session.lowerZFnBody(pt, func_index, sema, &sink)) |_| {
+        const expansion_counts: Session.ExpansionCounts = .{
+            .drive_count = record.z_resume_count + record.z_cancel_count,
+            .spawn_count = record.z_spawn_count,
+        };
+        if (Session.lowerZFnBody(pt, func_index, sema, &sink, expansion_counts)) |_| {
             record.is_zfn_lowered = true;
         } else |err| {
             try sink.absorb(err);

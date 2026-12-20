@@ -33,6 +33,13 @@ const abortCompilation = FailureChannel.abortCompilation;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
+/// Entry counts of the two AIR expansion families, scanned by the Pass before lowering starts.
+/// Session uses them as guards before the corresponding expansions so it does not rescan tags.
+pub const ExpansionCounts = struct {
+    drive_count: u32,
+    spawn_count: u32,
+};
+
 /// The AIR snapshot is owned by the transaction in `lowerZFnBody`, the only place that rolls back.
 /// Restore returns the body to what Sema handed over, so a failed attempt leaves its z instructions
 /// in place, where the pass names them and fails the compilation. It is the institutional backstop
@@ -237,27 +244,21 @@ pub fn lowerZFnBody(
     func_index: InternPool.Index,
     sema: *Sema,
     sink: *FailureChannel.FailureSink,
+    counts: ExpansionCounts,
 ) FailureChannel.Error!void {
     var session = Session.init(pt, func_index, sema, sink);
     defer session.deinit();
 
     session.snapshot = try AirSnapshot.capture(session.sema);
     defer session.snapshot.release(session.sema);
-    var drive_count: u32 = 0;
-    for (session.sema.air_instructions.items(.tag)) |tag| {
-        switch (tag) {
-            .z_resume, .z_cancel => drive_count += 1,
-            else => {},
-        }
-    }
-    if (drive_count > 0) {
+    if (counts.drive_count > 0) {
         TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| {
             try session.failure_sink.absorb(err);
             session.rollback();
             return error.ZLoweringFail;
         };
     }
-    session.runPipeline() catch |err| {
+    session.runPipeline(counts.spawn_count) catch |err| {
         try session.failure_sink.absorb(err);
         session.rollback();
         return error.ZLoweringFail;
@@ -307,7 +308,7 @@ fn rollback(self: *Session) void {
 ///                      runs off its end falls through into the tail that follows it.
 ///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-fn runPipeline(self: *Session) FailureChannel.Error!void {
+fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const gpa = self.gpa;
@@ -376,7 +377,7 @@ fn runPipeline(self: *Session) FailureChannel.Error!void {
     // ---- Mutation, publication, expansion, and emission ----
     try self.layoutStorage();
     try self.publish();
-    try self.expand();
+    try self.expand(spawn_count);
     try self.auditPlacement();
     try self.prologue();
     try self.emit();
@@ -444,17 +445,10 @@ fn publish(self: *Session) FailureChannel.Error!void {
 /// down. The expansion reports how many sites it changed and which ones were rewritten in place;
 /// the count, not an instruction-count side effect, triggers the plan rebuild, and the rewritten
 /// indices extend `FrameSignature`'s operand scan past the instructions it appended. The proof
-/// still asks whether the rebuilt plan fits the published layout instead of assuming it. The tag
-/// scan is only an early exit for the common spawn-free body.
-fn expand(self: *Session) FailureChannel.Error!void {
-    var has_spawn_site = false;
-    for (self.sema.air_instructions.items(.tag)) |tag| {
-        if (tag == .z_spawn) {
-            has_spawn_site = true;
-            break;
-        }
-    }
-    if (!has_spawn_site) return;
+/// still asks whether the rebuilt plan fits the published layout instead of assuming it. The entry
+/// spawn count is only an early exit for the common spawn-free body.
+fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
+    if (spawn_count == 0) return;
     var signature = try FrameSignature.capture(self.gpa, &self.plan, &self.tables);
     defer signature.deinit(self.gpa);
     var expansion: TaskSpawn.Expansion = .{};
