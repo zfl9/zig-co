@@ -253,24 +253,24 @@ pub fn lowerZFnBody(
     defer session.snapshot.release(session.sema);
 
     if (counts.drive_count > 0) {
-        TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| {
-            try session.failure_sink.absorb(err);
-            session.rollback();
-            return error.ZLoweringFail;
-        };
+        TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| return session.failAndRollback(err);
     }
 
-    session.runPipeline(counts.spawn_count) catch |err| {
-        try session.failure_sink.absorb(err);
-        session.rollback();
-        return error.ZLoweringFail;
-    };
+    session.runPipeline(counts.spawn_count) catch |err| return session.failAndRollback(err);
 
     if (try AirChecks.checkLowered(session.sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
         session.rollback();
         return session.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
+}
+
+/// End a failed lowering step: absorb its error, restore the AIR and drop publication, then
+/// return the lowering tag for the body boundary. Non-refusal errors leave through absorb first.
+fn failAndRollback(self: *Session, err: FailureChannel.Error) FailureChannel.Error!void {
+    try self.failure_sink.absorb(err);
+    self.rollback();
+    return error.ZLoweringFail;
 }
 
 /// Restore the AIR prefix and drop this transaction's published facts.
