@@ -33,13 +33,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
-/// Entry counts of the two AIR expansion families, scanned by the Pass before lowering starts.
-/// Session uses them as guards before the corresponding expansions so it does not rescan tags.
-pub const ExpansionCounts = struct {
-    drive_count: u32,
-    spawn_count: u32,
-};
-
 /// The AIR snapshot is owned by the transaction in `lowerZFnBody`, the only place that rolls back.
 /// Restore returns the body to what Sema handed over, so a failed attempt leaves its z instructions
 /// in place, where the pass names them and fails the compilation. It is the institutional backstop
@@ -154,6 +147,13 @@ fn deinit(self: *Session) void {
     self.param_insts.deinit(self.gpa);
     if (self.main_body.len != 0) self.gpa.free(self.main_body);
 }
+
+/// Entry counts of the two AIR expansion families, scanned by the Pass before lowering starts.
+/// Session uses them as guards before the corresponding expansions so it does not rescan tags.
+pub const ExpansionCounts = struct {
+    drive_count: u32,
+    spawn_count: u32,
+};
 
 /// Lower one zfn body with the flat emitter under one snapshot: it owns the whole body or none of
 /// it. Drive expansion, planning, layout, spawn expansion, and emission all sit inside the same
