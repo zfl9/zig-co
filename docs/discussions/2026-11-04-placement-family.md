@@ -462,7 +462,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `SlotLayout.promoteLocals` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
-- `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
+- `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `register_count` 分母。
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。
 - `SlotLoads.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与

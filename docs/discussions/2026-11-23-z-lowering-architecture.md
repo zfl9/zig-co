@@ -498,7 +498,7 @@ users 索引建立后才填，`SlotLayout.placeCallResults` 又只在它之后�
 - **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
 
 #### `SlotLayout.zig`
-- **职责**：帧版式 ＋ 三张栈表（`alloc_stack`/`call_result_stack`/`yield_direct`；zcall stack params 另有一个
+- **职责**：帧版式 ＋ 三张栈表（`alloc_stack`/`call_result_stack`/`resume_value_direct`；zcall stack params 另有一个
   共享 storage alloca）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
   ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）与 `ret_slot_ptr`（prologue 填写的字段指针）
   ＋ `alloc_anchor` 与 `allocAnchor`/`allocEmission` 的建立锚点／entry-zone 发射判定

@@ -125,8 +125,8 @@ pub fn analyze(
     // that have runtime bits, and the byte size of their types. What the reachability criterion
     // leaves in place is the remainder against the slots the layout records, so the two halves are
     // measured on different sides and the comparison is a reading rather than a restatement.
-    var total_count: u32 = 0;
-    var total_bytes: u64 = 0;
+    var register_count: u32 = 0;
+    var register_bytes: u64 = 0;
     for (emission_order.order.items) |def| {
         const tag = AirView.tagOf(sema, def);
         const is_block_param = tag == .z_label;
@@ -149,8 +149,8 @@ pub fn analyze(
         // `Air.value`'s one-possible-value path; it is outside both placement denominators.
         if (is_block_param and !has_bits) continue;
         if (has_bits and !is_block_param) {
-            total_count += 1;
-            total_bytes += try def_ty.abiSizeSema(pt);
+            register_count += 1;
+            register_bytes += try def_ty.abiSizeSema(pt);
         }
         needs_slot = false;
         var user_cursor: UsersIndex.Cursor = emission_order.users.cursor(def);
@@ -196,6 +196,6 @@ pub fn analyze(
             try spill.register_defs.append(gpa, def);
         }
     }
-    spill.total_count = total_count;
-    spill.total_bytes = total_bytes;
+    spill.register_count = register_count;
+    spill.register_bytes = register_bytes;
 }

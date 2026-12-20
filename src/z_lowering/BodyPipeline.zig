@@ -350,7 +350,7 @@ fn lowerZFnBodyInner(
         sema,
         &session.body_tree,
         &session.plan,
-        tables.stack_merge_sites.items,
+        tables.stack_param_merge_sites.items,
         sink,
     );
     tables.relinkBlockParams(&session.block_params);
@@ -571,7 +571,7 @@ const BodyEmission = struct {
             try self.slot_layout.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
         }
         if (expansion.count != 0) {
-            try self.session.rebuild(self.tables.stack_merge_sites.items);
+            try self.session.rebuild(self.tables.stack_param_merge_sites.items);
             self.tables.relinkBlockParams(&self.session.block_params);
             try signature.assertMatches(.{
                 .session = self.session,

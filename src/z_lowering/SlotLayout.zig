@@ -56,8 +56,8 @@ const log = FailureChannel.log;
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 7. `placeResumeValues`: each yield resume value reads either the driver's payload (`yield_direct`)
-///    or a frame slot the resume value save fills (`yield_frame`). It has no ordering constraint on
+/// 7. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
 /// 8. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
@@ -73,23 +73,33 @@ const log = FailureChannel.log;
 /// sites and the one `FrameSignature` proves a rebuild still asks for.
 const SlotLayout = @This();
 
+// --- Frame shape ---
+/// The frame layout being sized: slot order, group starts, and slot sources.
 frame: FrameLayout = .{},
+/// The tuple type built over the final slot list; published to call sites and proved by FrameSignature.
 frame_ty: Type = undefined,
+// --- Local stack placement ---
+/// Source `.alloc` locals that keep their native-stack storage; the complement of
+/// `PlanTables.alloc_frame` inside `PlanTables.alloc_insts`.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Stack locals whose segment question starts at the initializing store that establishes their
 /// live range instead of at the allocation itself. Only entries whose anchor differs from the
 /// allocation are recorded; every other local keeps the allocation as its anchor.
 alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+// --- Call-result stack placement ---
 /// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
 /// `.stack` call-result site shares `call_result_stack_alloc`; this map keeps the type-correct
 /// pointer each site hands to its callee and each reader loads through.
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The one shared entry-zone alloca for all `.stack` call-result sites, its padded size,
-/// strictest alignment and site count; null/0 when no site took the stack placement. The audit
-/// reports both the per-site delivered bytes and this physical slot so union reuse stays visible.
+/// The one shared entry-zone alloca for all `.stack` call-result sites; null when no site took
+/// the stack placement. The audit reports both the per-site delivered bytes and this physical slot
+/// so union reuse stays visible.
 call_result_stack_alloc: ?Air.Inst.Index = null,
+/// Padded byte size of the shared stack call-result alloca; zero when absent.
 call_result_stack_bytes: u64 = 0,
+/// Strictest alignment among the `.stack` call-result result types; `.none` when absent.
 call_result_stack_align: InternPool.Alignment = .none,
+// --- Stack-parameter storage ---
 /// The per-drive zcall argument-passing slots; see `ZcallStackParams`.
 zcall_stack_params: ?ZcallStackParams = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
@@ -97,11 +107,13 @@ zcall_stack_params: ?ZcallStackParams = null,
 /// allocs in `alloc_stack` whose placement is partitioned by `promoteLocals`. LLVM emits every AIR
 /// `alloc` in the function entry block, so a spawn site inside a loop keeps one static slot.
 spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Resume-value placement ---
 /// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
-yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// Locals-group slot for the `.ret_ptr`/`ret_load` mechanism when `ret_ptr` accesses cross a
+resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Return result slot ---
+/// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_ptr` accesses cross a
 /// suspension or escape; null when all `ret_ptr` uses redirect straight to the hidden result
 /// location (or the result has no runtime bits). Only the `.frame` arm fills it.
 ret_slot: ?u32 = null,
@@ -395,10 +407,10 @@ const LayoutBuild = struct {
         for (self.tables.resume_value_requests.items) |inst| {
             const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
             switch (Placement.resumeValue(self.session, inst)) {
-                .direct => try self.layout.yield_direct.put(gpa, inst, {}),
+                .direct => try self.layout.resume_value_direct.put(gpa, inst, {}),
                 .frame => |source| {
                     const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), source);
-                    try self.tables.yield_frame.put(gpa, inst, slot);
+                    try self.tables.resume_value_frame.put(gpa, inst, slot);
                 },
                 .stack => abortCompilation("a resume value reported a stack placement", .{}),
             }
@@ -475,7 +487,7 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.alloc_anchor.deinit(gpa);
     self.call_result_stack.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
-    self.yield_direct.deinit(gpa);
+    self.resume_value_direct.deinit(gpa);
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store

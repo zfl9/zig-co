@@ -420,7 +420,7 @@ fn redirectSaveReaders(
     inst: Air.Inst.Index,
     payload_load: Air.Inst.Index,
 ) FailureChannel.Error!void {
-    const readers = self.tables.yield_save_readers.get(inst) orelse return;
+    const readers = self.tables.resume_value_save_readers.get(inst) orelse return;
     var walker: Operands.WritableWalker = .{ .sema = self.sema };
     for (readers.items) |reader| {
         const outcome = try Operands.walk(&walker, reader, .{
@@ -1235,7 +1235,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
-    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_frame.contains(inst);
+    const has_slot = self.layout.resume_value_direct.contains(inst) or self.tables.resume_value_frame.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
@@ -1252,7 +1252,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitLabel(continuation_label);
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
-    if (self.tables.yield_frame.get(inst)) |slot| {
+    if (self.tables.resume_value_frame.get(inst)) |slot| {
         // `collectStorage` refused a framed yield without a task type, so this re-read
         // reports the same failure instead of a second, differently named one.
         const task_ty = self.tables.task_ty orelse

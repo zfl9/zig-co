@@ -214,7 +214,7 @@ crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这�
    def-store：不能推迟到下一 segment，每次 drive 重新进入函数，SSA/寄存器 ref 不跨 drive 存活）。
    然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
    （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
-   `serveGroupedYieldReads` 分 `yield_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
+   `serveGroupedYieldReads` 分 `resume_value_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
    `slot_readers`（分组 slot load），`emitYieldResumeSave` 发 `%v` 与 store。
 
 同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`

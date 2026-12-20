@@ -124,7 +124,7 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
   或每检查一次，不进这个引擎。
 - 参数读的 entry fallback 属于 param 源，只有 entry/prologue load 能可靠复用；body／preheader
   load 在 resume 驱动上可能没执行。
-- yield save 的 payload load 属于 resume 源，可服务同段 reader（`PlanTables.yield_save_readers`）。
+- yield save 的 payload load 属于 resume 源，可服务同段 reader（`PlanTables.resume_value_save_readers`）。
 - 用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
 
 ### 3.4 合法锚点

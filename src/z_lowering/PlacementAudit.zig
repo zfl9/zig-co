@@ -388,7 +388,7 @@ fn resumeValue(
     for (tables.resume_value_requests.items) |inst| {
         const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
         requested_bytes += value_bytes;
-        if (!layout.yield_direct.contains(inst)) continue;
+        if (!layout.resume_value_direct.contains(inst)) continue;
         const tally = resume_value.tallyPtr(.direct);
         tally.count += 1;
         tally.bytes += value_bytes;
@@ -484,7 +484,7 @@ fn blockParam(
 ///
 /// The group is counted from the spill record's own sets rather than from the layout: the `direct`
 /// half has no table to walk, because a value that never needed a slot left no record. The
-/// denominator is `SpillRecord.total_count`, which counts definitions that have runtime bits -- a
+/// denominator is `SpillRecord.register_count`, which counts definitions that have runtime bits -- a
 /// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half still has
 /// an independent reading in `spill.ty_of`, which the byte assertion pins against the frame fields.
 ///
@@ -496,7 +496,7 @@ fn registerValue(
     frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
-    const register_value_total: usize = spill.total_count;
+    const register_value_total: usize = spill.register_count;
     var register_value: Placed = .{ .frame = frame.register_value };
     alwaysAssert(
         register_value.frame.count == spill.register_defs.items.len,
@@ -522,13 +522,13 @@ fn registerValue(
     // The count assertion below pins the count half of the residue; the upper bound pins the byte
     // half, which is a bare subtraction into a `u64` and would wrap silently in a release build.
     alwaysAssert(
-        register_value.frame.bytes <= spill.total_bytes,
+        register_value.frame.bytes <= spill.register_bytes,
         "spilled values carry more bytes than their definitions: frame={d} total={d}",
-        .{ register_value.frame.bytes, spill.total_bytes },
+        .{ register_value.frame.bytes, spill.register_bytes },
     );
     register_value.direct = .{
         .count = register_value_total - register_value.frame.count,
-        .bytes = spill.total_bytes - register_value.frame.bytes,
+        .bytes = spill.register_bytes - register_value.frame.bytes,
     };
     alwaysAssert(
         register_value_total == register_value.direct.count + register_value.frame.count,

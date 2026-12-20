@@ -60,8 +60,12 @@ const log = FailureChannel.log;
 /// duplicated in the placement layer.
 const EmissionOrder = @This();
 
+// --- Build context ---
+/// Semantic-analysis tables the recording reads.
 sema: *const Sema,
+/// Body tree whose bodies and members are recorded.
 body_tree: *const BodyTree,
+/// Allocator for the order list and index tables.
 gpa: std.mem.Allocator,
 /// What a lowered try put in its place, so the order records the pair rather than the try.
 lowered_try_of: *const LoweredTry.Table,
@@ -71,6 +75,8 @@ lowered_try_of: *const LoweredTry.Table,
 /// and run inside their site's node. Optional only for the small order fixtures that do not record
 /// a container; the session always supplies it.
 block_params: ?*const BlockParams = null,
+// --- Recorded order ---
+/// Recorded instruction order; a node id is an index into this list.
 order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend-point instructions in emission order. The graph numbers its suspend nodes by this
 /// list, which is what lets a definition's own suspension be excluded from its own question.
@@ -82,6 +88,7 @@ suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// stood when the recording began, so an instruction appended later (the emitter's own loads and
 /// stores) answers absence -- which is what makes it the laid-down test too.
 pos_of: InstTable = .{},
+// --- Reverse indexes ---
 /// Reverse edges over this order: which instructions read a given definition. Every consumer of
 /// "does this value need a slot, and where does its read go" asks this one index (the spill
 /// analysis and all three delivery placements), so it belongs to the order that fixes every
@@ -96,7 +103,9 @@ branches_of: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air
 /// `order[i + 1]`, because a container's child bodies are laid down between the container and the
 /// member that follows it: the next element of `order` may be a child body's first instruction.
 first_of: std.ArrayListUnmanaged(u32) = .empty,
+/// Next member of the same body after a node, or absent at the body's end.
 next_in_body: InstTable = .{},
+// --- Body provenance ---
 /// The body each node was recorded under. The lowered-try stand-ins are laid down inside a body
 /// but are not its members, so `body_tree.body_of` answers nothing for them and the graph needs
 /// its own record.

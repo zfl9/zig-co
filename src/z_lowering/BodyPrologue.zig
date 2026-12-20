@@ -914,7 +914,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// (`continuation` for the frame save, `def_reader` for the payload), not the event name.
 ///
 /// A yield with no emitted reader has nothing to read back: it emits no state access, no payload or
-/// slot pointer and no load, and its placement still stays in `yield_direct` because an empty reader
+/// slot pointer and no load, and its placement still stays in `resume_value_direct` because an empty reader
 /// set crosses no suspension. The yield instruction itself still parks through the emitter.
 pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const engine = self.slotLoads();
@@ -928,7 +928,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         if (readers.items.len == 0) continue;
         const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-        const is_direct = self.layout.yield_direct.contains(inst);
+        const is_direct = self.layout.resume_value_direct.contains(inst);
         const storage_ptr: Air.Inst.Index = if (is_direct) payload_slot: {
             // Issue the task/state access only once some direct yield has an emitted reader; a body
             // whose yields are all discarded reaches this branch zero times and emits no state
@@ -952,7 +952,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.tables.yield_frame.get(inst),
+                    self.tables.resume_value_frame.get(inst),
                     "a framed yield value without a slot: inst={d}",
                     .{@intFromEnum(inst)},
                 ),
@@ -1000,7 +1000,7 @@ fn serveGroupedYieldReads(
         }
     }
     if (save_readers.items.len != 0) {
-        const entry = try self.tables.yield_save_readers.getOrPut(self.gpa, inst);
+        const entry = try self.tables.resume_value_save_readers.getOrPut(self.gpa, inst);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
     }

@@ -131,15 +131,15 @@ pub fn fallthroughArg(
 /// Materialize a `z_label(T)` for every eligible source container, runtime-bit loop-switch head
 /// and stack-parameter merge site that does not have one yet, re-point container value readers at
 /// their labels, refresh every materialized label id from the plan, and rebuild `label_by_id`.
-/// `stack_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
-/// comes from `PlanTables.stack_merge_sites` (body-member order) and is passed unchanged on a
+/// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
+/// comes from `PlanTables.stack_param_merge_sites` (body-member order) and is passed unchanged on a
 /// rebuild.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
     body_tree: *const BodyTree,
     plan: *const FlatPlan,
-    stack_merge_sites: []const Air.Inst.Index,
+    stack_param_merge_sites: []const Air.Inst.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = sema.gpa;
@@ -175,7 +175,7 @@ pub fn materialize(
     // site's lowering.
     const merge_ty = try ZFnAbi.hiddenParamType(sema.pt, .params);
     const merge_ty_ref = Air.internedToRef(merge_ty.toIntern());
-    for (stack_merge_sites) |site| {
+    for (stack_param_merge_sites) |site| {
         if (AirView.tagOf(sema, site) != .z_call) abortCompilation(
             "a stack-parameter merge site is not a z_call: inst={d}",
             .{@intFromEnum(site)},

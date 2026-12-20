@@ -506,12 +506,12 @@ anchor。
   `assertSplicesLaid` 仍对“登记的总数 == 铺下的条数”兜底。
 - reader 过滤只有一份：`SlotLoads.isEmittedRead`（`emitsNothing`、容器投递的
   `br`）。两条插入路径都走它；新增一种“不是 reader”的形状时改这里，不要在两处各写一遍。
-- `resume_value` 的 `yield_frame` 半边与 register value 共用引擎，未共享的锚点报 `continuation`
+- `resume_value` 的 frame 半边（`resume_value_frame`）与 register value 共用引擎，未共享的锚点报 `continuation`
   （槽的唯一写点是 yield 续点）。与 save 同段、且在 yield 之后发射的 reader 不铺槽 load：
-  `BodyPrologue.serveGroupedYieldReads` 把它们记进 `PlanTables.yield_save_readers`，
+  `BodyPrologue.serveGroupedYieldReads` 把它们记进 `PlanTables.resume_value_save_readers`，
   `Emitter.emitYieldResumeSave` 发出 payload load 后把它们指过去；只有跨下一个挂起点的 reader 才进
   槽分组。事件 `readers` 数全部 reader，`loads` 只数槽 load。
-- `resume_value` 的 `yield_direct` 半边与 `yield_frame` 共用同一套分组
+- `resume_value` 的 direct 半边（`resume_value_direct`）与 `resume_value_frame` 共用同一套分组
   （`BodyPrologue.serveDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
   payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的

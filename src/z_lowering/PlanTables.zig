@@ -40,8 +40,8 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 /// | `build` | `PlanTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
 /// | `decideRetLocation` | `BodyPipeline` | `ret_location` (payload carries the value type; final and not rewritten after layout) | the frame slot index in `SlotLayout.ret_slot` and its prologue-built pointer in `SlotLayout.ret_slot_ptr` |
 /// | `collectCallResults` | `BodyPipeline` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
-/// | `SlotLayout.init` | `SlotLayout` | `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `yield_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `SlotLayout.ret_slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
+/// | `SlotLayout.init` | `SlotLayout` | `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
+/// | prologue phases | `BodyPrologue` | `param_field_ptr`, `spill_slot_ptr`, `SlotLayout.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
 /// The invariants that make the phase split checkable:
@@ -52,43 +52,62 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_requests` is a request log, not a final placement: each entry ends in
 ///     `SlotLayout.call_result_stack` or `SlotLayout.call_result_frame`.
-///   * `alloc_frame` plus `alloc_stack` partitions `alloc_insts`; `yield_frame` plus
-///     `yield_direct` partitions `resume_value_requests`. Block parameters traverse the spill
+///   * `alloc_frame` plus `alloc_stack` partitions `alloc_insts`; `resume_value_frame` plus
+///     `resume_value_direct` partitions `resume_value_requests`. Block parameters traverse the spill
 ///     record in `PlanSession` rather than a container-slot table here.
 const PlanTables = @This();
 
+// --- Shared function context ---
+/// Real Task layout of this zfn, read by any lowered body that addresses the task head: call-site
+/// invocation and cancel guards, framed or payload-backed yield resume values, and the hidden-region
+/// verifier. Bodies with none of those never read it; the collectors that need it refuse a miss.
+task_ty: ?Type = null,
+// --- Call sites and per-site policies ---
+/// Decoded call site per `z_call` instruction; the emitter reads callee, arguments, and frame type from it.
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
 /// `z_call` sites whose callee takes a non-empty stack-parameter tuple, in body-member order.
 /// Each site has one synthetic merge block parameter materialized by `BlockParams`; its type is
 /// the hidden `?*const anyopaque` `params` argument.
-stack_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
-/// it, so a miss only forbids a call-site body.
-task_ty: ?Type = null,
+stack_param_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Call sites whose unique laid-down reader is a `.ret`/`.ret_safe` naming the site immediately
 /// and whose resolved result type matches the caller's resolved result type: the callee writes
 /// the caller's hidden result location directly and the caller lays down no slot, load or store.
 /// The marker is the `direct` source of the call-result policy; every other runtime-bit site
 /// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Runtime-bit call sites that still own a caller-side result slot (`.stack` in SlotLayout or
+/// `call_result_frame` here). No-reader sites are included so the callee always receives a valid
+/// result pointer.
+call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
 /// every reader reads it back through the shared load engine.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
-/// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
-/// pointer just to name it, so its formal parameter record is skipped.
-param_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Every non-absorbed reader group's first-drive field load for a `stack` parameter, in group
-/// order. The debug pass registers one value record per site so every first-drive path that loads
-/// the field can see the parameter; no anchor here is resume-reachable.
-param_stack_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(StackParamLoadSite)) = .empty,
-/// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
-/// whose definition is parked across a suspension names this pointer instead of the value.
-spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
-/// reason the record is absent, not a second placement decision.
-debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Call sites whose done path is a pure return and whose cleanup has no runtime effect. The
+/// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
+/// present, its taken and skipped arms both reach the shared done exit and the drive tail still
+/// translates a set flag to `.canceled`. See `collectCallTails`.
+cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Zero-width suspension results ---
+/// Call sites whose result has no runtime bits; the callee receives a typed null result pointer
+/// and every reader names the type's one value.
+zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Yield sites whose resume value has no runtime bits; no payload load, save slot, or state
+/// access is emitted and every reader names the type's one value.
+zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Resume values ---
+/// Yield sites whose resume value has runtime bits and therefore needs either the direct payload
+/// read or a frame slot.
+resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
+/// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
+/// is what outlives it.
+resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Readers of a framed resume value that the save's own payload load serves directly. The save
+/// runs at the yield's continuation, so a reader laid down after it without another suspension
+/// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
+/// payload load when it lays the save. Every other reader stays in the slot-load groups.
+resume_value_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+// --- Local storage promotion ---
 /// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
 /// `.alloc` are never here, both because they belong to no body.
@@ -132,34 +151,30 @@ alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// only after the all-uses rewrite has replaced every reference, so a dropped load can never remain
 /// an operand.
 alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Return result location ---
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
 /// return-result mechanism; `decideRetLocation` analyzes them before `rewriteStorage` redirects
 /// their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The `.ret_ptr`/`ret_load` mechanism's decision for this zfn. Its payload carries what only
+/// The `.ret_ptr`/`.ret_load` mechanism's decision for this zfn. Its payload carries what only
 /// that arm needs: `.direct` carries the resolved return value type, `.frame` carries that type
 /// and the prologue-built frame slot pointer, and `.none` carries nothing.
 ret_location: RetLocation = .none,
-/// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
-/// resume value save, and a call whose result has none needs no delivery location. So both take
-/// the value path instead -- every reader names the type's one value (see `serveZeroWidthReads`).
-zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
-/// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
-/// is what outlives it.
-yield_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// Readers of a framed resume value that the save's own payload load serves directly. The save
-/// runs at the yield's continuation, so a reader laid down after it without another suspension
-/// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
-/// payload load when it lays the save. Every other reader stays in the slot-load groups.
-yield_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
-/// Call sites whose done path is a pure return and whose site has no live plain defer. The
-/// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
-/// present, its taken and skipped arms both reach the shared done exit and the drive tail still
-/// translates a set flag to `.canceled`. See `collectCallTails`.
-cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Prologue-built parameter, spill, and debug homes ---
+/// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
+/// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
+/// pointer just to name it, so its formal parameter record is skipped.
+param_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Every non-absorbed reader group's first-drive field load for a `stack` parameter, in group
+/// order. The debug pass registers one value record per site so every first-drive path that loads
+/// the field can see the parameter; no anchor here is resume-reachable.
+param_stack_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(StackParamLoadSite)) = .empty,
+/// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
+/// whose definition is parked across a suspension names this pointer instead of the value.
+spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
+/// reason the record is absent, not a second placement decision.
+debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
 /// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
 ///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
@@ -215,28 +230,28 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         site.deinit(gpa);
     }
     self.call_site_of.deinit(gpa);
-    self.stack_merge_sites.deinit(gpa);
+    self.stack_param_merge_sites.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
-    self.call_result_frame.deinit(gpa);
     self.call_result_requests.deinit(gpa);
+    self.call_result_frame.deinit(gpa);
+    self.cancel_guard_elided.deinit(gpa);
+    self.zero_width_calls.deinit(gpa);
+    self.zero_width_yields.deinit(gpa);
+    self.resume_value_requests.deinit(gpa);
+    self.resume_value_frame.deinit(gpa);
+    var save_readers_it = self.resume_value_save_readers.valueIterator();
+    while (save_readers_it.next()) |readers| readers.deinit(gpa);
+    self.resume_value_save_readers.deinit(gpa);
+    self.alloc_insts.deinit(gpa);
+    self.alloc_frame.deinit(gpa);
+    self.alloc_forwarded_loads.deinit(gpa);
+    self.ret_ptr_insts.deinit(gpa);
     self.param_field_ptr.deinit(gpa);
     var stack_sites_it = self.param_stack_loads.valueIterator();
     while (stack_sites_it.next()) |sites| sites.deinit(gpa);
     self.param_stack_loads.deinit(gpa);
     self.spill_slot_ptr.deinit(gpa);
     self.debug_dropped.deinit(gpa);
-    self.alloc_insts.deinit(gpa);
-    self.alloc_frame.deinit(gpa);
-    self.alloc_forwarded_loads.deinit(gpa);
-    self.ret_ptr_insts.deinit(gpa);
-    self.zero_width_yields.deinit(gpa);
-    self.zero_width_calls.deinit(gpa);
-    self.resume_value_requests.deinit(gpa);
-    self.yield_frame.deinit(gpa);
-    var save_readers_it = self.yield_save_readers.valueIterator();
-    while (save_readers_it.next()) |readers| readers.deinit(gpa);
-    self.yield_save_readers.deinit(gpa);
-    self.cancel_guard_elided.deinit(gpa);
 }
 
 /// Mark the call sites whose result has no runtime bits. They stay suspend points, but nothing
@@ -291,7 +306,7 @@ fn collectSites(
                 errdefer site.deinit(gpa);
                 const has_stack_params = site.param_fact.hasStackParams();
                 try self.call_site_of.put(gpa, inst, site);
-                if (has_stack_params) try self.stack_merge_sites.append(gpa, inst);
+                if (has_stack_params) try self.stack_param_merge_sites.append(gpa, inst);
             }
         }
     }

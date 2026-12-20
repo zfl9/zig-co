@@ -29,11 +29,16 @@ const log = FailureChannel.log;
 /// end turns a walker blind spot into a downgrade rather than a silent plan.
 const BodyTree = @This();
 
+// --- Body and yield tables ---
+/// Tabled bodies in registration order; a body id is an index into this list.
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
 /// stood when the walk started.
 body_of: InstTable = .{},
+/// Flat `z_yield` sites recorded during the walk, paired with their owning body id.
 yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
+// --- Walk result ---
+/// Whether the walk finished without a downgrade; false when `reason` or `audit` records one.
 complete: bool = true,
 /// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
 /// contradict lives here: it is worded as a construct the program wrote.

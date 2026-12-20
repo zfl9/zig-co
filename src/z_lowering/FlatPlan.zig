@@ -25,12 +25,28 @@ const abortCompilation = @import("./FailureChannel.zig").abortCompilation;
 /// is owned by the session and adopted here, so it survives a rebuild without a caller moving it.
 const FlatPlan = @This();
 
+// --- Label tables ---
 /// Entry label of each body, indexed by body id: an array where the label tables below are maps
 /// because the body list is dense and the instruction range is not.
 body_label_of: std.ArrayListUnmanaged(u32) = .empty,
 /// Continuation label of every suspend point: the block a resume re-enters through the pc dispatch,
 /// and the `z_br` target of a yield's park path.
 continuation_label_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Join label of every container. Three container kinds branch to it or fall through into it: a
+/// `br` targeting its block, and a block, loop, inline block or lowered try handing control back
+/// from its own body. `cond_br` and both switch tags are numbered the same way and must carry an
+/// entry, because `checkPlan` asks for the owner of every child body -- but the emitter lays their
+/// arms down with the *caller's* join, so no branch targets theirs. Both facts are load-bearing:
+/// without the entry the audit rejects the plan, and branching to it instead of the caller's join
+/// would leave the arms' continuation behind.
+join_label_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
+loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// One past the highest plan label issued; plan labels are dense over [0, label_count). The
+/// emitter reserves three more structural labels above this range: `done` at `label_count`,
+/// `yield` at `label_count + 1`, and the entry dispatch's miss arm at `label_count + 2`.
+label_count: u32 = 0,
+// --- Suspend coordinates ---
 /// Suspend points (`z_yield` and `z_call`) in the deterministic scan order `build` uses: body 0's
 /// whole member list, then each tabled body's members in id order. That is not emission order -- a
 /// member following a container is laid down after that container's body yet is scanned before it
@@ -49,23 +65,11 @@ suspend_ordinal_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// in a byte where a byte offset would have taken four. Derived, never decided: `build` writes it
 /// from `suspend_points.items.len` through `pcSlotType`, and every other reader takes it as is.
 pc_ty: Type = Type.fromInterned(.u32_type),
-/// Join label of every container. Three container kinds branch to it or fall through into it: a
-/// `br` targeting its block, and a block, loop, inline block or lowered try handing control back
-/// from its own body. `cond_br` and both switch tags are numbered the same way and must carry an
-/// entry, because `checkPlan` asks for the owner of every child body -- but the emitter lays their
-/// arms down with the *caller's* join, so no branch targets theirs. Both facts are load-bearing:
-/// without the entry the audit rejects the plan, and branching to it instead of the caller's join
-/// would leave the arms' continuation behind.
-join_label_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
-loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+// --- Lowered-try provenance ---
 /// The stand-ins a lowered try was given, keyed by the try instruction. `LoweredTry` owns the
 /// table type and its producer; the session preserves it across resets because it resets the plan.
 lowered_try_of: LoweredTry.Table = .empty,
-/// One past the highest plan label issued; plan labels are dense over [0, label_count). The
-/// emitter reserves three more structural labels above this range: `done` at `label_count`,
-/// `yield` at `label_count + 1`, and the entry dispatch's miss arm at `label_count + 2`.
-label_count: u32 = 0,
+// --- Audit ---
 /// Per-instruction record: the payload names a reference the operand walk does not report, so that
 /// instruction's operand list is short and a verification built on the walk cannot be trusted.
 /// `build` scans the AIR as it stands for these records, so the slice covers every instruction that
@@ -107,10 +111,10 @@ pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
     gpa.free(self.missed_refs);
     self.body_label_of.deinit(gpa);
     self.continuation_label_of.deinit(gpa);
-    self.suspend_points.deinit(gpa);
-    self.suspend_ordinal_of.deinit(gpa);
     self.join_label_of.deinit(gpa);
     self.loop_body_of.deinit(gpa);
+    self.suspend_points.deinit(gpa);
+    self.suspend_ordinal_of.deinit(gpa);
     self.lowered_try_of.deinit(gpa);
 }
 

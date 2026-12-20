@@ -15,6 +15,7 @@ const Type = @import("../Type.zig");
 /// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
+// --- Spilled definitions ---
 /// Every spilled definition in slot-assignment order, register values and block parameters
 /// together. The emitter iterates it to lay one store/load splice per definition.
 defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -24,20 +25,26 @@ register_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The block-parameter subset of `defs`, in the same order; `block-param-placement` and
 /// `block-param-load` measure this class.
 block_param_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+// --- Placement denominators ---
 /// Register-value definitions with runtime bits, i.e. the ones that could ever need a slot: the
 /// denominator of the `register-value-placement` event. Not the slot count -- `slot_of.count()`
 /// is that, and a definition whose reads all stay in its own segment needs no slot at all.
-total_count: u32 = 0,
-/// The byte size of those definitions' types. The `direct` placement's bytes are this minus the
-/// frame half, which the layout records: the two sides are measured independently, so the
-/// subtraction is a reading rather than a restatement.
-total_bytes: u64 = 0,
+register_count: u32 = 0,
+/// The byte size of those register-value definitions' types. The `direct` placement's bytes are
+/// this minus the frame half, which the layout records: the two sides are measured independently,
+/// so the subtraction is a reading rather than a restatement.
+register_bytes: u64 = 0,
 /// Materialized `z_label(T)` block-parameter definitions with runtime bits: source container
 /// joins, loop-switch heads and stack-parameter merges. This is the independent denominator of
 /// `block-param-placement`. A block parameter whose readers stay in one segment, and every
 /// synthetic head or merge (which has no source readers), needs no slot.
 block_param_count: u32 = 0,
+/// The byte size of those block-parameter definitions' types, measured independently of the frame
+/// half for the `block-param-placement` byte partition.
 block_param_bytes: u64 = 0,
+// --- Per-definition data ---
+/// The type of each spilled definition, keyed by instruction; `PlacementAudit` reads it to account
+/// for frame bytes independently of the frame layout.
 ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
 /// The slot number `SlotLayout.init` assigned. It survives `resetPreservingSlots` because the
 /// frame that reserved it is not rebuilt; every other field is re-derived.
@@ -73,14 +80,14 @@ test "resetPreservingSlots keeps slot numbers and clears derived data" {
     try record.defs.append(gpa, def);
     try record.ty_of.put(gpa, def, Type.fromInterned(.u32_type));
     try record.slot_of.put(gpa, def, 7);
-    record.total_count = 1;
-    record.total_bytes = 4;
+    record.register_count = 1;
+    record.register_bytes = 4;
 
     record.resetPreservingSlots(gpa);
 
     try std.testing.expectEqual(@as(usize, 0), record.defs.items.len);
     try std.testing.expectEqual(@as(usize, 0), record.ty_of.count());
-    try std.testing.expectEqual(@as(u32, 0), record.total_count);
-    try std.testing.expectEqual(@as(u64, 0), record.total_bytes);
+    try std.testing.expectEqual(@as(u32, 0), record.register_count);
+    try std.testing.expectEqual(@as(u64, 0), record.register_bytes);
     try std.testing.expectEqual(@as(u32, 7), record.slot_of.get(def).?);
 }

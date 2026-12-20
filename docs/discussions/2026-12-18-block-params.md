@@ -290,7 +290,7 @@ prologue → emitter → verify。
 - `SpillAnalysis.analyze` 按 tag 将候选分为两类：`.z_label` 且 `T` 有运行期位的块参数定义，
   其余 `TagSets.isRegisterValue` 为普通寄存器值；两类共用同一 crossing 判据与
   `SpillRecord.defs`/`ty_of`（供 `emitSpills` 统一回填），但**分篮统计**：
-  `total_count`/`total_bytes` 只计普通寄存器值，块参数的总数/字节单独记录（如
+  `register_count`/`register_bytes` 只计普通寄存器值，块参数的总数/字节单独记录（如
   `SpillRecord` 的 `block_param_count`/`block_param_bytes` 或由 `BlockParams` 派生）。
   `PlacementAudit.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
   `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
@@ -1164,7 +1164,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
   `kind_of_label` + 完整 `label_by_id`。
 - **物化与 id 归属**：`materialize` 在 `LoweredTry.lower` 后扫描 body tree 物化源容器 join 与
-  runtime-bit loop-switch head，并按 `PlanTables.stack_merge_sites`（`collectSites` 按 body 成员
+  runtime-bit loop-switch head，并按 `PlanTables.stack_param_merge_sites`（`collectSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
   `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
   源 join id 取 rebuilt `FlatPlan.join_label_of`，合成 head/merge id 从
@@ -1186,7 +1186,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 - **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
   分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
   跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`PlanTables`
-  新增 `stack_merge_sites`；`PlanSession.build/rebuild` 接收该列表并传给 `materialize`。
+  新增 `stack_param_merge_sites`；`PlanSession.build/rebuild` 接收该列表并传给 `materialize`。
 - **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
   恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
   注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`

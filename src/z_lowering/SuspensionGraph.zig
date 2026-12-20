@@ -62,6 +62,8 @@ const log = FailureChannel.log;
 /// caller that interleaves anchors pays for each cache rebuild.
 const SuspensionGraph = @This();
 
+// --- Graph storage ---
+/// Allocator for the graph slices and query scratch.
 gpa: std.mem.Allocator,
 /// The zfn this graph describes; every suspension crossing belongs to one function body and
 /// the `live-across-suspend` line names it alongside the instruction pair.
@@ -69,6 +71,7 @@ func_index: InternPool.Index,
 /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
 /// an instruction control does not leave.
 offsets: []u32 = &.{},
+/// Successor node ids in the compressed rows indexed by `offsets`.
 succ: []u32 = &.{},
 /// Words per suspend-set row: the suspend-point count rounded up to whole words.
 row_words: usize = 0,
@@ -80,6 +83,7 @@ can_reach_suspend: []u64 = &.{},
 /// `successor == cut_node` during propagation), so its rows would equal the unpruned ones, which one
 /// table per graph serves.
 resume_reachable: []u64 = &.{},
+// --- Suspend metadata ---
 /// The node a suspend point resumes at, `no_node` for every other node. It is what lets a `zcall`
 /// result and a `@yield` resume value start their live range after the resume instead of at the
 /// instruction that produced them.
@@ -103,16 +107,22 @@ is_yield: []bool = &.{},
 /// Whether a node is the continuation of some suspend point. Drive-entry roots are the entry body's
 /// first node plus every continuation.
 is_continuation: []bool = &.{},
+// --- Reverse edges ---
 /// Reverse successor lists in compressed form: `pred[pred_offsets[node]..pred_offsets[node + 1]]`.
 /// The drive-root query walks backwards from a reader.
 pred_offsets: []u32 = &.{},
+/// Predecessor node ids in the compressed rows indexed by `pred_offsets`.
 pred: []u32 = &.{},
+// --- Query scratch ---
 /// Scratch for the cycle, drive-root and placement walks. They never nest, so they share one
 /// generation stamp array and one stack; `query_generation` is bumped per query. `ensureScratch`
 /// reuses the stack for its reach DFS and its `cut_rows` worklist.
 query_seen: []u32 = &.{},
+/// Shared DFS/worklist stack for the non-nesting query walks.
 query_stack: []u32 = &.{},
+/// Generation stamp bumped for each query so scratch slots read as cleared without a full memset.
 query_generation: u32 = 0,
+// --- Placement cache ---
 /// The rows one placement question needs, cached across the reads of one definition.
 cache: QueryCache = .{},
 

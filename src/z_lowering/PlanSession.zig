@@ -33,20 +33,28 @@ const log = FailureChannel.log;
 /// suspend crossing against it), while one session plans one function and contains every segment of it.
 const PlanSession = @This();
 
+// --- Function context ---
+/// Per-thread compilation context and allocator.
 pt: Zcu.PerThread,
+/// Semantic-analysis tables the planning steps read.
 sema: *Sema,
+/// Interned index of the zfn being lowered.
 func_index: InternPool.Index,
 /// The body boundary's ledger. Every step this session drives records a refusal there rather than
 /// in a session field, so the first recorded failure is the same one the boundary reports.
 failure_sink: *FailureChannel.FailureSink,
-
+// --- Planning tables ---
+/// Recursive body walk over Sema's bodies.
 body_tree: BodyTree,
+/// Flat plan: labels, suspend coordinates, container joins, and audit records.
 plan: FlatPlan,
 /// Materialized block-parameter labels. The table survives a spawn rebuild so the prebuilt
 /// labels keep their instruction indices while the plan refreshes their ids and adds any label a
 /// newly expanded container needs.
 block_params: BlockParams,
+/// Emission-order recording and its reverse indexes.
 emission_order: EmissionOrder,
+/// Cross-suspend spill record; slot numbers survive a spawn rebuild.
 spill: SpillRecord,
 /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
 /// the plan (the graph describes the body the plan describes); layout queries it before the frame
@@ -128,9 +136,9 @@ fn reset(session: *PlanSession) void {
 /// step resets the table it re-derives, so the session can be rebuilt again without a caller moving
 /// identity across the boundary. Callers only bring the frame-signature proof that the result still
 /// fits the published layout.
-pub fn rebuild(session: *PlanSession, stack_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
+pub fn rebuild(session: *PlanSession, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     session.reset();
-    try session.build(stack_merge_sites);
+    try session.build(stack_param_merge_sites);
     try session.buildEmissionAnalysis();
 }
 
@@ -150,10 +158,10 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 /// pure data over the current AIR, which is why a rebuild can reuse this step after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run, because their
 /// stand-ins stay in `plan.lowered_try_of` and are adopted here. The plan is reset first, so a
-/// second call replaces its tables instead of leaking them. `stack_merge_sites` are the
+/// second call replaces its tables instead of leaking them. `stack_param_merge_sites` are the
 /// stack-tuple `z_call` sites from `PlanTables`, passed unchanged so rebuild materialization sees
 /// the same synthetic block-parameter sites.
-pub fn build(session: *PlanSession, stack_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
+pub fn build(session: *PlanSession, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     session.resetPlanPreservingTries();
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -188,7 +196,7 @@ pub fn build(session: *PlanSession, stack_merge_sites: []const Air.Inst.Index) F
             sema,
             body_tree,
             plan,
-            stack_merge_sites,
+            stack_param_merge_sites,
             session.failure_sink,
         );
     }

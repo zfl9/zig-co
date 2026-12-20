@@ -15,7 +15,7 @@
 //     runtime bits to `zero_width_calls` before any placement is decided, so the value is neither
 //     direct nor stack nor frame;
 //   * `register-value-placement` does not count it either -- its denominator is
-//     `SpillRecord.total_count`, which counts only definitions with runtime bits;
+//     `SpillRecord.register_count`, which counts only definitions with runtime bits;
 //   * `locals-placement.frame` does not grow, because no slot was appended for it.
 //
 // The one thing that does happen is the value path: `serveZeroWidthReads` points every reader at the

@@ -68,7 +68,11 @@ pub const pc: usize = 0;
 /// A site counts slots with its own cursor, never with the declared argument position.
 const param_base: usize = 1;
 
+// --- Slot columns ---
+/// Interned type of each frame slot, in slot order.
 types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+/// Interned default value of each frame slot, aligned with `types`; frame slots are runtime fields,
+/// so every entry is `.none`.
 values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
 /// its own type asks for; anything else is a promise above that, which the layout keeps as a
@@ -79,6 +83,7 @@ aligns: std.ArrayListUnmanaged(Alignment) = .empty,
 /// this list and compares the result with the tables that produced the placements, so a slot
 /// appended outside a counted placement fails instead of reading as full coverage.
 local_sources: std.ArrayListUnmanaged(FrameSlotSource) = .empty,
+// --- Group state ---
 /// Start of each optional group, in slot-list order; null while the group is absent. Present and
 /// positioned are the same fact, so no second state can be half-written.
 start_of: [@typeInfo(Group).@"enum".fields.len]?u32 = @splat(null),
