@@ -258,7 +258,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     // ---- Plan layer (read-only) ----
     try self.plan.build(&.{});
 
-    // ---- Scope gate (no appends before this point) ----
+    // ---- Scope gate (no appends) ----
     const user_ret = zcu.zUserRetTypeOf(self.func_index);
     var result_ty = Type.fromInterned(user_ret orelse
         return sink.fail(.decodeAir("no-ret-ty")));
@@ -275,14 +275,14 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try ParamFact.assertArgSequence(pt, sema, self.func_index, self.param_insts.user_param_insts.items);
     try self.lowerZTaskInst();
     self.tables = try SessionTables.build(&self.plan);
-
-    // ---- Cross-suspend analysis ----
     if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
         abortCompilation(
             "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
             .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
         );
     }
+
+    // ---- First growth ----
     try LoweredTry.lower(.{
         .pt = pt,
         .sema = sema,
@@ -299,7 +299,11 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         sink,
     );
     self.tables.relinkBlockParams(&self.plan.block_params);
+
+    // ---- Emission tables ----
     try self.plan.buildEmissionTables();
+
+    // ---- Parameter facts and delivery policy ----
     self.param_fact = try ParamFact.init(
         pt,
         sema,
@@ -311,11 +315,17 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.tables.decideRetLocation(pt, sema, &self.plan.body_tree, &self.plan.block_params, &self.plan.emission_order, &self.plan.graph, self.result_ty);
     try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
 
-    // ---- Mutation, publication, expansion, and emission ----
+    // ---- Layout ----
     try self.layoutStorage();
+
+    // ---- Publish ----
     try self.publish();
+
+    // ---- Expansion and placement audit ----
     try self.expand(spawn_count);
     try self.auditPlacement();
+
+    // ---- Prologue, emission, and verification ----
     try self.prologue();
     try self.emit();
     try self.verify();
