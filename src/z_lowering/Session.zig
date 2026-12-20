@@ -85,87 +85,6 @@ const AirSnapshot = struct {
     }
 };
 
-/// Rollback hygiene: drop this function's published frame type and parameter facts, so a later
-/// call site that asks for a failed callee finds no layout or stale facts instead of an abandoned
-/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers fail on it, so the
-/// removal is a second line of defence rather than the answer a reader relies on.
-fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
-    const zcu = pt.zcu;
-    // The table's readers and writers all take the compiler mutex: that is the protocol every z
-    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
-    // contention today. A put can rehash, so the removal has to be inside the same discipline.
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    _ = zcu.zfn_frame_types.swapRemove(func_index);
-    if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
-}
-
-/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
-/// the hidden parameters cannot be lowered: the ABI always passes them, so the count is a
-/// structural precondition of the zfn calling convention rather than a shape to support.
-/// The count refusal goes to the body boundary's sink; the caller does not add a reason.
-fn splitBodyParamInsts(
-    sema: *const Sema,
-    main_body: []const Air.Inst.Index,
-    gpa: std.mem.Allocator,
-    sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!ZFnAbi.ParamInsts {
-    var arg_count: u32 = 0;
-    for (main_body) |inst| {
-        if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
-    }
-    if (arg_count < ZFnAbi.z_hidden_param_count) {
-        return sink.fail(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
-    }
-    const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
-    // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
-    // user list, so registering the release before they are set cannot read the undefined fields.
-    var param_insts: ZFnAbi.ParamInsts = .{
-        .task = undefined,
-        .frame = undefined,
-        .result = undefined,
-        .params = undefined,
-    };
-    errdefer param_insts.deinit(gpa);
-    var seen: u32 = 0;
-    for (main_body) |inst| {
-        if (AirView.tagOf(sema, inst) != .arg) continue;
-        seen += 1;
-        if (seen <= user_param_count) {
-            try param_insts.user_param_insts.append(gpa, inst);
-            continue;
-        }
-        const hidden_index = seen - user_param_count - 1;
-        const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
-        switch (role) {
-            .task => param_insts.task = inst,
-            .frame => param_insts.frame = inst,
-            .result => param_insts.result = inst,
-            .params => param_insts.params = inst,
-        }
-    }
-    return param_insts;
-}
-
-/// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
-/// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
-/// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
-fn lowerZTaskInst(
-    sema: *Sema,
-    body_tree: *const BodyTree,
-    task_arg: Air.Inst.Index,
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    var task_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer task_insts.deinit(gpa);
-    try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
-    for (task_insts.items) |inst| {
-        const ty = InstView.dataAs(sema, inst, .ty_op).ty;
-        InstWriter.setTag(sema, inst, .bitcast);
-        InstWriter.setData(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
-    }
-}
-
 /// The per-zfn lowering transaction: one function body owns its AIR snapshot, the published
 /// frame/param facts, and the five domain children below, and drives the fixed stage order.
 const Session = @This();
@@ -276,8 +195,23 @@ fn failAndRollback(self: *Session, err: FailureChannel.Error) FailureChannel.Err
 /// Restore the AIR prefix and drop this transaction's published facts.
 fn rollback(self: *Session) void {
     self.snapshot.restore(self.sema);
-    dropPublication(self.pt, self.func_index);
+    self.dropPublication();
     self.published = false;
+}
+
+/// Rollback hygiene: drop this function's published frame type and parameter facts, so a later
+/// call site that asks for a failed callee finds no layout or stale facts instead of an abandoned
+/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers fail on it, so the
+/// removal is a second line of defence rather than the answer a reader relies on.
+fn dropPublication(self: *const Session) void {
+    const zcu = self.pt.zcu;
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    _ = zcu.zfn_frame_types.swapRemove(self.func_index);
+    if (zcu.zfn_param_facts.fetchSwapRemove(self.func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
 /// Run the planning, layout, publication, expansion, emission, and verification stages in the
@@ -337,9 +271,9 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     const main_ref = AirView.mainBodyRef(sema).get();
     if (main_ref.len == 0) return sink.fail(.decodeAir("empty-main"));
     self.main_body = try gpa.dupe(Air.Inst.Index, main_ref);
-    self.param_insts = try splitBodyParamInsts(sema, self.main_body, gpa, sink);
+    self.param_insts = try self.splitBodyParamInsts();
     try ParamFact.assertArgSequence(pt, sema, self.func_index, self.param_insts.user_param_insts.items);
-    try lowerZTaskInst(sema, &self.plan.body_tree, self.param_insts.task, gpa);
+    try self.lowerZTaskInst();
     self.tables = try SessionTables.build(&self.plan);
 
     // ---- Cross-suspend analysis ----
@@ -385,6 +319,69 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.prologue();
     try self.emit();
     try self.verify();
+}
+
+/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
+/// the hidden parameters cannot be lowered: the ABI always passes them, so the count is a
+/// structural precondition of the zfn calling convention rather than a shape to support.
+/// The count refusal goes to the body boundary's sink; the caller does not add a reason.
+fn splitBodyParamInsts(self: *const Session) FailureChannel.Error!ZFnAbi.ParamInsts {
+    const sema = self.sema;
+    const main_body = self.main_body;
+    const gpa = self.gpa;
+    const sink = self.failure_sink;
+    var arg_count: u32 = 0;
+    for (main_body) |inst| {
+        if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
+    }
+    if (arg_count < ZFnAbi.z_hidden_param_count) {
+        return sink.fail(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
+    }
+    const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
+    // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
+    // user list, so registering the release before they are set cannot read the undefined fields.
+    var param_insts: ZFnAbi.ParamInsts = .{
+        .task = undefined,
+        .frame = undefined,
+        .result = undefined,
+        .params = undefined,
+    };
+    errdefer param_insts.deinit(gpa);
+    var seen: u32 = 0;
+    for (main_body) |inst| {
+        if (AirView.tagOf(sema, inst) != .arg) continue;
+        seen += 1;
+        if (seen <= user_param_count) {
+            try param_insts.user_param_insts.append(gpa, inst);
+            continue;
+        }
+        const hidden_index = seen - user_param_count - 1;
+        const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
+        switch (role) {
+            .task => param_insts.task = inst,
+            .frame => param_insts.frame = inst,
+            .result => param_insts.result = inst,
+            .params => param_insts.params = inst,
+        }
+    }
+    return param_insts;
+}
+
+/// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
+/// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
+/// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
+fn lowerZTaskInst(self: *const Session) Zcu.SemaError!void {
+    const sema = self.sema;
+    const gpa = self.gpa;
+    const task_arg = self.param_insts.task;
+    var task_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer task_insts.deinit(gpa);
+    try BodyTree.collectTaggedMembers(sema, &self.plan.body_tree, .z_task, &task_insts, gpa);
+    for (task_insts.items) |inst| {
+        const ty = InstView.dataAs(sema, inst, .ty_op).ty;
+        InstWriter.setTag(sema, inst, .bitcast);
+        InstWriter.setData(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
+    }
 }
 
 /// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
