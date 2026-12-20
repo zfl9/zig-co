@@ -240,35 +240,32 @@ pub fn lowerZFnBody(
 ) FailureChannel.Error!void {
     var session = Session.init(pt, func_index, sema, sink);
     defer session.deinit();
-    return session.run();
-}
 
-fn run(self: *Session) FailureChannel.Error!void {
-    self.snapshot = try AirSnapshot.capture(self.sema);
-    defer self.snapshot.release(self.sema);
+    session.snapshot = try AirSnapshot.capture(session.sema);
+    defer session.snapshot.release(session.sema);
     var drive_count: u32 = 0;
-    for (self.sema.air_instructions.items(.tag)) |tag| {
+    for (session.sema.air_instructions.items(.tag)) |tag| {
         switch (tag) {
             .z_resume, .z_cancel => drive_count += 1,
             else => {},
         }
     }
     if (drive_count > 0) {
-        TaskDrive.expand(self.pt, self.sema, self.failure_sink) catch |err| {
-            try self.failure_sink.absorb(err);
-            self.rollback();
+        TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| {
+            try session.failure_sink.absorb(err);
+            session.rollback();
             return error.ZLoweringFail;
         };
     }
-    self.lowerInner() catch |err| {
-        try self.failure_sink.absorb(err);
-        self.rollback();
+    session.runPipeline() catch |err| {
+        try session.failure_sink.absorb(err);
+        session.rollback();
         return error.ZLoweringFail;
     };
-    if (try AirChecks.checkLowered(self.sema)) |violation| {
-        log.debug("rollback: func={d}", .{@intFromEnum(self.func_index)});
-        self.rollback();
-        return self.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
+    if (try AirChecks.checkLowered(session.sema)) |violation| {
+        log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
+        session.rollback();
+        return session.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
 }
 
@@ -310,7 +307,7 @@ fn rollback(self: *Session) void {
 ///                      runs off its end falls through into the tail that follows it.
 ///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-fn lowerInner(self: *Session) FailureChannel.Error!void {
+fn runPipeline(self: *Session) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const gpa = self.gpa;

@@ -29,7 +29,7 @@ AIR     │ drive/spawn 展开  │   │ LabelTables        │   │ spawn 展
                                 └──────────────────┘
 ```
 
-一条不变量贯穿五段：**只读相位不增长 AIR，增长之后的读不再用旧视图**。`lowerInner` 把这条线
+一条不变量贯穿五段：**只读相位不增长 AIR，增长之后的读不再用旧视图**。`runPipeline` 把这条线
 写成一条可断言的边界：相位 1–2 结束时表长必须与入口相等，否则 `abortCompilation` 报
 `plan layer appended AIR tables before the first growth`。线的一侧是"可以持有切片"，另一侧是
 "每次读都要重新取视图或按索引"（`conventions.md` §7.1 的 `air_extra` 借用纪律）。
@@ -102,7 +102,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 
 ## 2. 流水线：九个相位与它们的顺序契约
 
-`Session.lowerInner` 顶部的注释写的是这套顺序本身，下表是它的展开而不是另立一套：
+`Session.runPipeline` 顶部的注释写的是这套顺序本身，下表是它的展开而不是另立一套：
 注释的 `layout` 一条在这里分成 emission order / delivery policy / layout 三行（三者的前置条件不同），
 注释最后的 prologue / emission / verification 三条在这里并作一行（调用点相邻）。阅读时对照它
 读调用点，而不是读自己的直觉：
@@ -598,12 +598,12 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
   写成了契约。
 
 #### `Session.zig`
-- **职责**：`lowerZFnBody`（snapshot 事务边界）与 `lowerInner`（九相位的顺序声明）＋
+- **职责**：`lowerZFnBody`（snapshot 事务边界）与 `runPipeline`（九相位的顺序声明）＋
   `layoutStorage/publish/expand/auditPlacement/prologue/emit/verify` 七个发射方法＋
   `LoweredTry.lower`＋`splitBodyParamInsts`/`ParamFact.assertArgSequence`/`lowerZTaskInst`；
   `FlatBody` 只保存发射态，阶段方法在 `Session`。
 - **不做**：具体的版面与发射（都在被调方）。
-- **第一处**：`lowerInner` 的相位注释表——它是本文件的全部内容。
+- **第一处**：`runPipeline` 的相位注释表——它是本文件的全部内容。
 
 #### `TaskDrive.zig`（580 行，1 pub，1 test）
 - **职责**：`@resume`/`@cancel` 的展开（普通函数与 zfn 共用）：`decodeDriveInput`、`emitDriveGuard`
@@ -773,7 +773,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 ## 10. 一句话总结
 
 `src/z_lowering` 的 34 个文件读起来像 34 个模块，实际是**一条九个相位的流水线 ＋ 六组跨文件对表**：
-流水线的顺序只在 `Session.lowerInner` 声明一次，对表的成员由 `TagSets`、`Air/Liveness.zig`
+流水线的顺序只在 `Session.runPipeline` 声明一次，对表的成员由 `TagSets`、`Air/Liveness.zig`
 与 `Air.zig` 派生、由门守着。理解这套 pass 的关键不在"这个函数写得好不好"，在**这个文件是不是仍然只回答
 它该回答的那个问题**——而回答这个问题的判据全在 §3 与 §7 的"它自己不做的事"一栏里。
 

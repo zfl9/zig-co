@@ -216,7 +216,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 ### 4.1 预物化 join 定义（`BlockParams`）
 
-当前管线在 `Session.lowerInner` 中的关键顺序是：
+当前管线在 `Session.runPipeline` 中的关键顺序是：
 `Plan.build` → `SessionTables.build` → `LoweredTry.lower` →
 `Plan.buildEmissionAnalysis`（发射序、图、spill 分析）→ `ParamFact` →
 `decideRetLocation`/`collectCallResults` → `Storage.init` → publish/expand（可能 rebuild）→
@@ -240,7 +240,7 @@ prologue → emitter → verify。
    若后续决定把物化提前到 `SessionTables.build` 之前，可省去对已有站点的修补，但必须在
    `SessionTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。若 `callee_ref` 可以
    是容器值，需给 `CallSite` 增加对应的重指入口，不能只修 `user_args`；同时更新
-   `Session.lowerInner` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
+   `Session.runPipeline` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
 3. spawn 展开会重建 `Plan`（`LabelTables` 的 join 标签可能重编号，虽然通常稳定）。
    block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `Plan.build`（含 rebuild）
    完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.join_label_of` 的

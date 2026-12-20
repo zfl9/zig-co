@@ -99,7 +99,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`bodyContainerContinuation`、`bodyContainerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `internal.check.operand_walk` 只由走查的覆盖自检产生。仍然 panic 的是带不回去的站点：`lowerInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`bodyContainerContinuation`、`bodyContainerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `internal.check.operand_walk` 只由走查的覆盖自检产生。仍然 panic 的是带不回去的站点：`runPipeline` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
