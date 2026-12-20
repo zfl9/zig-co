@@ -398,7 +398,7 @@ fn lowerZTaskInst(self: *const Session) Zcu.SemaError!void {
     }
 }
 
-/// Initialize `Storage` and lay out the frame from the plan's slot maps. This is the mutation
+/// Initialize `Storage` and lay out the frame from the plan's placement inputs. This is the mutation
 /// point: the allocas `Storage.init` issues are the first instructions the emission appends, and
 /// every read after them goes by index.
 fn initStorage(self: *Session) FailureChannel.Error!void {
