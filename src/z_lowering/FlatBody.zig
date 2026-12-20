@@ -39,8 +39,8 @@ store_by_def: StoreByDef = .{},
 /// Cancel cleanups spliced onto call sites; `verify` compares the count with the body tree's total.
 cleanup_bodies_spliced: u32 = 0,
 
-pub fn init(self: *FlatBody, sema: *Sema) void {
-    self.* = .{ .writer = .{ .sema = sema } };
+pub fn init(sema: *Sema) FlatBody {
+    return .{ .writer = .{ .sema = sema } };
 }
 
 pub fn deinit(self: *FlatBody, gpa: std.mem.Allocator) void {

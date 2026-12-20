@@ -185,12 +185,8 @@ param_insts: ZFnAbi.ParamInsts = .{
     .result = undefined,
     .params = undefined,
 },
-/// Published drive status type used to derive ABI base refs and terminal returns.
-drive_status_ty: Type = undefined,
 /// Resolved zfn result type used to build the result pointer and emit returns.
 result_ty: Type = undefined,
-/// Whether the result type has runtime bits; false skips result-pointer material and stores.
-result_has_bits: bool = false,
 // --- Domain children ---
 /// Planning-layer state: body tree, label tables, block parameters, emission order, spill record,
 /// graph, try provenance, and the operand-walk audit.
@@ -204,8 +200,9 @@ storage: Storage = .{},
 /// Flat output state built by the prologue and emitter.
 flat_body: FlatBody,
 
-/// Construct a session in place: the emission order and child tables borrow one another, so the
-/// session must not be copied after construction.
+/// Construct a session in place: the plan's emission order borrows the plan's own fields, so the
+/// session must not be copied after construction. The flat body has no self-borrow and is
+/// initialized by value.
 fn init(
     self: *Session,
     pt: Zcu.PerThread,
@@ -220,10 +217,9 @@ fn init(
         .gpa = pt.zcu.gpa,
         .failure_sink = sink,
         .plan = undefined,
-        .flat_body = undefined,
+        .flat_body = FlatBody.init(sema),
     };
     self.plan.init(pt, sema, func_index, sink);
-    self.flat_body.init(sema);
 }
 
 fn deinit(self: *Session) void {
@@ -332,8 +328,6 @@ fn lowerInner(self: *Session) FailureChannel.Error!void {
     try self.plan.build(&.{});
 
     // ---- Scope gate (no appends before this point) ----
-    self.drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-        return sink.fail(.decodeAir("plan-drive-status-missing"));
     const user_ret = zcu.zUserRetTypeOf(self.func_index);
     var result_ty = Type.fromInterned(user_ret orelse
         return sink.fail(.decodeAir("no-ret-ty")));
@@ -343,7 +337,6 @@ fn lowerInner(self: *Session) FailureChannel.Error!void {
         return sink.fail(.decodeAir("plan-ies-unresolved"));
     }
     self.result_ty = result_ty;
-    self.result_has_bits = result_ty.hasRuntimeBits(zcu);
     const main_ref = AirView.mainBodyRef(sema).get();
     if (main_ref.len == 0) return sink.fail(.decodeAir("empty-main"));
     self.main_body = try gpa.dupe(Air.Inst.Index, main_ref);
@@ -401,7 +394,9 @@ fn lowerInner(self: *Session) FailureChannel.Error!void {
 /// allocas `Storage.init` issues are the first instructions the emission appends, and every
 /// read after them goes by index.
 fn layoutStorage(self: *Session) FailureChannel.Error!void {
-    self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, self.drive_status_ty, self.plan.label_tables.pc_ty);
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
+        return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
+    self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
     const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.tables.call_site_of);
     self.flat_body.child_ty = child.ty;
     self.storage = try Storage.init(self.pt, self.sema, .{
@@ -514,7 +509,8 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     try self.flat_body.emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
     // has none, so it emits no material and its call sites hand the callee a null.
-    const result_ptr: ?ResultPointer = if (!self.result_has_bits) null else try FrameLayout.emitResultPointer(
+    const result_has_bits = self.result_ty.hasRuntimeBits(pt.zcu);
+    const result_ptr: ?ResultPointer = if (!result_has_bits) null else try FrameLayout.emitResultPointer(
         pt,
         &self.flat_body.writer,
         self.flat_body.base_refs.anyopaque_ptr_ty_ref,
