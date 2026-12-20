@@ -70,18 +70,15 @@ lowered_try_of: LoweredTry.Table = .empty,
 /// Re-derived on every build; only instructions appended after the plan lie past its end.
 missed_refs: []?Operands.MissedRef = &.{},
 
-/// Build a plan in place. In place rather than by value because the emission order borrows the
-/// other fields: a `Plan` copied away would leave that borrow pointing into the original.
-/// Every field is named here, so one added later is a compile error rather than memory `deinit`
-/// reads blind.
+/// Construct a plan by value. Every field is named here, so one added later is a compile error
+/// rather than memory `deinit` reads blind.
 pub fn init(
-    plan: *Plan,
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
     sink: *FailureChannel.FailureSink,
-) void {
-    plan.* = .{
+) Plan {
+    return .{
         .pt = pt,
         .sema = sema,
         .func_index = func_index,
@@ -89,14 +86,12 @@ pub fn init(
         .body_tree = .{},
         .label_tables = .{},
         .block_params = .{},
+        .emission_order = EmissionOrder.init(sema, pt.zcu.gpa),
         .spill_record = .{},
-        .emission_order = undefined,
         .graph = .{ .gpa = pt.zcu.gpa, .func_index = func_index },
         .lowered_try_of = .empty,
         .missed_refs = &.{},
     };
-    // Last, once the fields it borrows exist.
-    plan.emission_order = plan.newEmissionOrder();
 }
 
 fn allocator(plan: *const Plan) std.mem.Allocator {
@@ -105,7 +100,7 @@ fn allocator(plan: *const Plan) std.mem.Allocator {
 
 pub fn deinit(plan: *Plan) void {
     const gpa = plan.allocator();
-    // The emission order borrows the plan and the body tree, so release it first.
+    // The emission order owns its own tables; release it before the fields it derives from.
     plan.emission_order.deinit();
     plan.graph.deinit();
     plan.spill_record.deinit(gpa);
@@ -126,20 +121,20 @@ fn resetLabelTables(plan: *Plan) void {
     plan.missed_refs = &.{};
 }
 
-/// Clear the carriers a spawn rebuild shares: the body tree, the emission order that borrows it,
+/// Clear the carriers a spawn rebuild shares: the body tree, the emission order derived over it,
 /// and the graph derived from that order. The label tables and the audit record are reset by the
 /// build that re-derives them, while `lowered_try_of`, the block-parameter labels, and the spill
 /// slot numbers survive the rebuild; the frame is not rebuilt (a caller has already sized a task
 /// from its published type).
 fn reset(plan: *Plan) void {
     const gpa = plan.allocator();
-    // The emission order borrows the plan and the body tree, so release it first.
+    // Reset the order and the body tree before re-deriving them from the current AIR.
     plan.emission_order.deinit();
     plan.graph.deinit();
     plan.body_tree.deinit(gpa);
     plan.body_tree = .{};
     plan.graph = .{ .gpa = gpa, .func_index = plan.func_index };
-    plan.emission_order = plan.newEmissionOrder();
+    plan.emission_order = EmissionOrder.init(plan.sema, gpa);
 }
 
 /// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
@@ -152,18 +147,6 @@ pub fn rebuild(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) Fai
     plan.reset();
     try plan.build(stack_param_merge_sites);
     try plan.buildEmissionAnalysis();
-}
-
-/// The emission order borrows the plan's lowered-try table, so a rebuild points it at the plan
-/// that owns that table at that moment.
-fn newEmissionOrder(plan: *Plan) EmissionOrder {
-    return .{
-        .sema = plan.sema,
-        .body_tree = &plan.body_tree,
-        .gpa = plan.allocator(),
-        .lowered_try_of = &plan.lowered_try_of,
-        .block_params = &plan.block_params,
-    };
 }
 
 /// Build the body tree, label tables and audit record over the body as it stands, then audit the
@@ -230,12 +213,19 @@ pub fn buildEmissionAnalysis(plan: *Plan) FailureChannel.Error!void {
     const emission_order = &plan.emission_order;
     const spill_record = &plan.spill_record;
     const gpa = pt.zcu.gpa;
-    try emission_order.build(plan.missed_refs, plan.failure_sink);
+    const build_input: EmissionOrder.BuildInput = .{
+        .body_tree = body_tree,
+        .lowered_try_of = &plan.lowered_try_of,
+        .block_params = &plan.block_params,
+        .missed_refs = plan.missed_refs,
+        .failure_sink = plan.failure_sink,
+    };
+    try emission_order.build(build_input);
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     plan.graph.deinit();
-    plan.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, plan.func_index, plan.failure_sink);
+    plan.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, &plan.lowered_try_of, plan.func_index, plan.failure_sink);
     try SpillAnalysis.analyze(pt, sema, emission_order, &plan.graph, &plan.block_params, spill_record, plan.failure_sink);
 }
 

@@ -12,6 +12,8 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const BlockParams = @import("./BlockParams.zig");
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
@@ -383,6 +385,8 @@ const Result = struct {
 /// `ret_ptr` root may name several placeholders merged into the function's one shared result slot.
 const FlowInput = struct {
     sema: *Sema,
+    body_tree: *const BodyTree,
+    block_params: ?*const BlockParams,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
@@ -400,6 +404,7 @@ const FlowInput = struct {
 /// fail-closed across branches, loops and multiple initialization paths.
 fn allocEstablishmentAnchor(
     sema: *const Sema,
+    body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
     alloc: Air.Inst.Index,
 ) Air.Inst.Index {
@@ -432,7 +437,7 @@ fn allocEstablishmentAnchor(
             .{ @intFromEnum(alloc), @intFromEnum(user) },
         );
         if (pos <= earliest_pos) return alloc;
-        if (!emission_order.anchorDominatesReader(store, user)) return alloc;
+        if (!emission_order.anchorDominatesReader(body_tree, store, user)) return alloc;
     }
     return store;
 }
@@ -445,6 +450,8 @@ fn allocEstablishmentAnchor(
 /// only cost frame bytes, never leave a stack address a later segment can read.
 const Flow = struct {
     sema: *Sema,
+    body_tree: *const BodyTree,
+    block_params: ?*const BlockParams = null,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
@@ -461,6 +468,8 @@ const Flow = struct {
     fn init(input: FlowInput) Zcu.SemaError!Flow {
         var flow: Flow = .{
             .sema = input.sema,
+            .body_tree = input.body_tree,
+            .block_params = input.block_params,
             .emission_order = input.emission_order,
             .graph = input.graph,
             .spawn_first_calls = input.spawn_first_calls,
@@ -480,7 +489,7 @@ const Flow = struct {
             try flow.worklist.append(input.sema.gpa, root);
         }
         if (input.root_kind == .alloc) {
-            flow.anchor = allocEstablishmentAnchor(input.sema, input.emission_order, input.roots[0]);
+            flow.anchor = allocEstablishmentAnchor(input.sema, input.body_tree, input.emission_order, input.roots[0]);
         }
         return flow;
     }
@@ -643,7 +652,7 @@ const Flow = struct {
                 // parameter. The materialized join label is the definition readers now name;
                 // falling back to the container keeps the analysis closed over an unlowered or
                 // noreturn target that has no label.
-                const target = if (self.emission_order.block_params) |params|
+                const target = if (self.block_params) |params|
                     params.labelOf(branch.block_inst) orelse branch.block_inst
                 else
                     branch.block_inst;
@@ -961,6 +970,7 @@ test "the primary promotion reason follows rule severity" {
     var roots = [_]Air.Inst.Index{@enumFromInt(0)};
     var flow: Flow = .{
         .sema = undefined,
+        .body_tree = undefined,
         .emission_order = undefined,
         .graph = undefined,
         .spawn_first_calls = undefined,

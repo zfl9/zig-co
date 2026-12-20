@@ -9,6 +9,7 @@ const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const LoweredTry = @import("./LoweredTry.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const BodyKind = BodyTree.BodyKind;
@@ -827,13 +828,14 @@ fn fallThrough(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    lowered_try_of: *const LoweredTry.Table,
     node: u32,
 ) ?u32 {
     if (node == EmissionOrder.no_node) return EmissionOrder.no_node;
     if (node >= emission_order.order.items.len or node >= emission_order.body_of_node.items.len) return null;
     const inst = emission_order.order.items[node];
     if (emission_order.next_in_body.get(inst)) |next| return next;
-    return fallOffBody(sema, body_tree, emission_order, emission_order.body_of_node.items[node]);
+    return fallOffBody(sema, body_tree, emission_order, lowered_try_of, emission_order.body_of_node.items[node]);
 }
 
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
@@ -847,6 +849,7 @@ fn fallOffBody(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    lowered_try_of: *const LoweredTry.Table,
     body_id: u32,
 ) ?u32 {
     if (body_id == EmissionOrder.no_body) return EmissionOrder.no_node;
@@ -861,7 +864,7 @@ fn fallOffBody(
     if (info.body_kind == .block_body or info.body_kind == .inline_body) {
         if (InstView.containerIsNoreturn(sema, owner)) return EmissionOrder.no_node;
     }
-    return bodyContainerContinuation(sema, body_tree, emission_order, owner);
+    return bodyContainerContinuation(sema, body_tree, emission_order, lowered_try_of, owner);
 }
 
 /// The node a container's join starts at: the member that follows the container in the container's
@@ -871,14 +874,15 @@ fn bodyContainerContinuation(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    lowered_try_of: *const LoweredTry.Table,
     body_container: Air.Inst.Index,
 ) ?u32 {
-    if (emission_order.pos_of.get(body_container)) |node| return fallThrough(sema, body_tree, emission_order, node);
+    if (emission_order.pos_of.get(body_container)) |node| return fallThrough(sema, body_tree, emission_order, lowered_try_of, node);
     // Not laid down: the only body container the emitter takes out of the flow is a lowered try, whose
     // branch reads the flag stand-in and whose value the payload stand-in carries.
-    const lowered = emission_order.lowered_try_of.get(body_container) orelse return null;
+    const lowered = lowered_try_of.get(body_container) orelse return null;
     const payload_node = emission_order.pos_of.get(lowered.payload_inst) orelse return null;
-    return fallThrough(sema, body_tree, emission_order, payload_node);
+    return fallThrough(sema, body_tree, emission_order, lowered_try_of, payload_node);
 }
 
 /// The node a container's child body starts at, falling through to the container's join when the
@@ -890,6 +894,7 @@ fn bodyContainerEntry(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    lowered_try_of: *const LoweredTry.Table,
     node: u32,
     body_id: u32,
 ) ?u32 {
@@ -900,7 +905,7 @@ fn bodyContainerEntry(
     if ((tag == .block or tag == .dbg_inline_block) and InstView.containerIsNoreturn(sema, container)) {
         return EmissionOrder.no_node;
     }
-    const continuation = fallThrough(sema, body_tree, emission_order, node) orelse return null;
+    const continuation = fallThrough(sema, body_tree, emission_order, lowered_try_of, node) orelse return null;
     if (continuation != EmissionOrder.no_node) {
         const next_inst = emission_order.order.items[continuation];
         if (AirView.tagOf(sema, next_inst) == .z_label) {
@@ -1057,6 +1062,7 @@ pub fn build(
     sema: *Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
+    lowered_try_of: *const LoweredTry.Table,
     func_index: InternPool.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!SuspensionGraph {
@@ -1072,7 +1078,7 @@ pub fn build(
     // `TryStandIn` states which node owns which edge.
     var try_stand_ins: std.AutoHashMapUnmanaged(u32, TryStandIn) = .empty;
     defer try_stand_ins.deinit(gpa);
-    var lowered_it = emission_order.lowered_try_of.iterator();
+    var lowered_it = lowered_try_of.iterator();
     while (lowered_it.next()) |entry| {
         // Every node below is an instruction the recording laid down inside a body it collected, so a
         // miss is the body collection and the recording disagreeing, not a shape. Leaving the node or
@@ -1110,12 +1116,12 @@ pub fn build(
             switch (stand_in) {
                 .flag => |flag| {
                     try appendEdge(&edges, gpa, flag.payload);
-                    const entry = bodyContainerEntry(sema, body_tree, emission_order, node, flag.error_body) orelse
+                    const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, flag.error_body) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(flag.try_inst)}));
                     try appendEdge(&edges, gpa, entry);
                 },
                 .payload => |try_inst| {
-                    const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
+                    const continuation = fallThrough(sema, body_tree, emission_order, lowered_try_of, node) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(try_inst)}));
                     try appendEdge(&edges, gpa, continuation);
                 },
@@ -1126,7 +1132,7 @@ pub fn build(
             // arm's tag set is `TagSets.suspend_point`, the one table the plan and the emission order
             // read the same question from; `check-suspension-graph-arms.py` holds the two equal.
             .z_yield, .z_call => {
-                const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
+                const continuation = fallThrough(sema, body_tree, emission_order, lowered_try_of, node) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
                 graph.resume_of[node] = continuation;
                 try appendEdge(&edges, gpa, continuation);
@@ -1137,7 +1143,7 @@ pub fn build(
                 // in the emitted body, so no special-case is needed there.
                 if (tag == .z_call) {
                     if (body_tree.childBodyId(inst, .cleanup_body, .none)) |cleanup_body| {
-                        const entry = bodyContainerEntry(sema, body_tree, emission_order, node, cleanup_body) orelse
+                        const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, cleanup_body) orelse
                             return sink.fail(.decodeAirFmt("suspension-graph-cleanup", "inst={d}", .{@intFromEnum(inst)}));
                         try appendEdge(&edges, gpa, entry);
                     }
@@ -1154,19 +1160,19 @@ pub fn build(
                 // leave the container's whole body out of the graph.
                 const child = body_tree.childBodyId(inst, body_kind, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
-                const entry = bodyContainerEntry(sema, body_tree, emission_order, node, child) orelse
+                const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
                 try appendEdge(&edges, gpa, entry);
             },
             .cond_br => {
                 const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
-                const then_entry = bodyContainerEntry(sema, body_tree, emission_order, node, then_body) orelse
+                const then_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, then_body) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, then_entry);
                 const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
-                const else_entry = bodyContainerEntry(sema, body_tree, emission_order, node, else_body) orelse
+                const else_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, else_entry);
             },
@@ -1188,7 +1194,7 @@ pub fn build(
                     }
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
-                    const entry = bodyContainerEntry(sema, body_tree, emission_order, node, child) orelse
+                    const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     try appendEdge(&edges, gpa, entry);
                 }
@@ -1199,7 +1205,7 @@ pub fn build(
                     // body tree and this graph disagreeing rather than a switch without an else arm.
                     const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
-                    const else_entry = bodyContainerEntry(sema, body_tree, emission_order, node, else_body) orelse
+                    const else_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
                     try appendEdge(&edges, gpa, else_entry);
                 }
@@ -1207,7 +1213,7 @@ pub fn build(
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.
             .br => {
-                const join = bodyContainerContinuation(sema, body_tree, emission_order, InstView.dataAs(sema, inst, .br).block_inst) orelse
+                const join = bodyContainerContinuation(sema, body_tree, emission_order, lowered_try_of, InstView.dataAs(sema, inst, .br).block_inst) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, join);
             },
@@ -1235,7 +1241,7 @@ pub fn build(
             // Terminators: control does not continue in this function.
             .ret, .ret_safe, .ret_load, .trap, .unreach => {},
             else => {
-                const next = fallThrough(sema, body_tree, emission_order, node) orelse
+                const next = fallThrough(sema, body_tree, emission_order, lowered_try_of, node) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, next);
             },
@@ -2081,30 +2087,20 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
 
 test "a body whose entry the tables never recorded is a read failure" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = .{
-        .sema = undefined,
-        .body_tree = undefined,
-        .gpa = gpa,
-        .lowered_try_of = undefined,
-    };
+    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
     defer order.deinit();
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
     try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
     // A container body with no owner and no recorded entry cannot be continued from: `null` names the
     // step that asked, while `no_node` would read as "runs off the end" and shorten the path.
-    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
-    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_body));
+    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, undefined, 0));
+    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, undefined, EmissionOrder.no_body));
 }
 
 test "a repeat whose loop body has no entry is not a legal back edge" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = .{
-        .sema = undefined,
-        .body_tree = undefined,
-        .gpa = gpa,
-        .lowered_try_of = undefined,
-    };
+    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
     defer order.deinit();
     try order.first_of.append(gpa, EmissionOrder.no_node);
     try order.entered_bodies.append(gpa, true);

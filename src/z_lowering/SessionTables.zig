@@ -610,6 +610,8 @@ pub fn decideRetLocation(
     self: *SessionTables,
     pt: Zcu.PerThread,
     sema: *Sema,
+    body_tree: *const BodyTree,
+    block_params: *const BlockParams,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     result_ty: Type,
@@ -622,6 +624,8 @@ pub fn decideRetLocation(
     self.ret_location = try retLocationDecision(
         pt,
         sema,
+        body_tree,
+        block_params,
         emission_order,
         graph,
         self.ret_ptr_insts.items,
@@ -635,6 +639,8 @@ pub fn decideRetLocation(
 pub fn retLocationDecision(
     pt: Zcu.PerThread,
     sema: *Sema,
+    body_tree: *const BodyTree,
+    block_params: *const BlockParams,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     ret_ptr_insts: []const Air.Inst.Index,
@@ -648,6 +654,8 @@ pub fn retLocationDecision(
     var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
     var result = try PointerFlow.analyze(.{
         .sema = sema,
+        .body_tree = body_tree,
+        .block_params = block_params,
         .emission_order = emission_order,
         .graph = graph,
         .spawn_first_calls = &spawn_first_calls,

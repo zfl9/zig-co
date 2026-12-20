@@ -63,18 +63,8 @@ const EmissionOrder = @This();
 // --- Build context ---
 /// Semantic-analysis tables the recording reads.
 sema: *const Sema,
-/// Body tree whose bodies and members are recorded.
-body_tree: *const BodyTree,
 /// Allocator for the order list and index tables.
 gpa: std.mem.Allocator,
-/// What a lowered try put in its place, so the order records the pair rather than the try.
-lowered_try_of: *const LoweredTry.Table,
-/// Materialized block-parameter labels. A source container join records its label as the next
-/// member of the parent body after the child body, so the join is a real node in the graph with
-/// its own fall-through successor; synthetic loop-switch and stack-merge labels are not members
-/// and run inside their site's node. Optional only for the small order fixtures that do not record
-/// a container; `Plan` always supplies it.
-block_params: ?*const BlockParams = null,
 // --- Recorded order ---
 /// Recorded instruction order; a node id is an index into this list.
 order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -127,6 +117,22 @@ pub const no_node = std.math.maxInt(u32);
 /// Body id that names no body. `bodyEntry` answers `no_node` for it, because a path through no body
 /// ends where an empty body does; `null` stays reserved for a body the recording could not read.
 pub const no_body = std.math.maxInt(u32);
+
+/// The plan-owned inputs one recording borrows for the call: the body tree, the lowered-try
+/// provenance and the materialized block-parameter labels. They stay parameters rather than
+/// fields so an EmissionOrder holds no pointer into the Plan that owns it.
+pub const BuildInput = struct {
+    body_tree: *const BodyTree,
+    lowered_try_of: *const LoweredTry.Table,
+    block_params: ?*const BlockParams = null,
+    missed_refs: []const ?Operands.MissedRef,
+    failure_sink: *FailureChannel.FailureSink,
+};
+
+/// Construct an empty order. It owns only its tables; `build` receives the plan borrows.
+pub fn init(sema: *const Sema, gpa: std.mem.Allocator) EmissionOrder {
+    return .{ .sema = sema, .gpa = gpa };
+}
 
 /// The `.call` Sema emitted as the first drive of each recorded `z_spawn`. The set is what tells
 /// alloc storage that a use of an address derived from a tracked `.alloc` in one of these calls is
@@ -208,39 +214,22 @@ pub fn bodyEntry(self: *const EmissionOrder, body_id: u32) ?u32 {
 /// read from the order's stand-in table. Callers take instructions from `UsersIndex` and drop the shapes
 /// the emitter skips, so every remaining reader is one of these two; a miss means the body tree,
 /// the emission order and the index disagree.
-pub fn bodyOfInst(self: *const EmissionOrder, user: Air.Inst.Index) u32 {
-    if (self.body_tree.body_of.get(user)) |body_id| return body_id;
+pub fn bodyOfInst(self: *const EmissionOrder, body_tree: *const BodyTree, user: Air.Inst.Index) u32 {
+    if (body_tree.body_of.get(user)) |body_id| return body_id;
     return self.stand_in_body_of.get(user) orelse
         abortCompilation("a reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
             @intFromEnum(user),
         });
 }
 
-/// The body that contains `body_id`'s owner instruction, or null for the function body. The owner
-/// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
-/// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
-/// enters the cleanup.
-pub fn parentBody(self: *const EmissionOrder, body_id: u32) ?u32 {
-    const body_tree = self.body_tree;
-    if (@as(usize, body_id) >= body_tree.bodies.items.len) {
-        abortCompilation("body owner chain left the body table: body={d}", .{body_id});
-    }
-    const info = body_tree.bodies.items[body_id];
-    const owner = info.owner orelse return null;
-    return body_tree.body_of.get(owner) orelse
-        abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
-            body_id, @intFromEnum(owner),
-        });
-}
-
 /// Number of owner edges between `body_id` and the function body. The body tree is parent-first
 /// and bounded by `BodyTree.max_body_nesting`, but the walk still counts its steps: a cycle is a
 /// body-tree/emission-order disagreement, not an answer this predicate may spin on.
-fn bodyDepth(self: *const EmissionOrder, body_id: u32) u32 {
-    const limit = self.body_tree.bodies.items.len;
+fn bodyDepth(body_tree: *const BodyTree, body_id: u32) u32 {
+    const limit = body_tree.bodies.items.len;
     var depth: u32 = 0;
     var current = body_id;
-    while (self.parentBody(current)) |parent| {
+    while (body_tree.parentBody(current)) |parent| {
         depth += 1;
         if (depth > limit) {
             abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
@@ -276,9 +265,9 @@ fn bodyDepth(self: *const EmissionOrder, body_id: u32) u32 {
 ///     ancestor must be single-entry and reach that child's continuation; the reader's child
 ///     follows it in the ancestor's member order (an earlier one would put the reader before the
 ///     anchor), so every path to the reader passed the anchor.
-pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index, reader: Air.Inst.Index) bool {
-    const anchor_body = self.bodyOfInst(anchor);
-    const reader_body = self.bodyOfInst(reader);
+pub fn anchorDominatesReader(self: *const EmissionOrder, body_tree: *const BodyTree, anchor: Air.Inst.Index, reader: Air.Inst.Index) bool {
+    const anchor_body = self.bodyOfInst(body_tree, anchor);
+    const reader_body = self.bodyOfInst(body_tree, reader);
     const anchor_node = self.pos_of.get(anchor) orelse
         abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(anchor)});
     const reader_node = self.pos_of.get(reader) orelse
@@ -288,31 +277,31 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
     });
     var a = anchor_body;
     var r = reader_body;
-    var a_depth = self.bodyDepth(a);
-    var r_depth = self.bodyDepth(r);
+    var a_depth = bodyDepth(body_tree, a);
+    var r_depth = bodyDepth(body_tree, r);
     // The first body below the common ancestor on the anchor's path; null when the anchor is the
     // ancestor itself.
     var child_a: ?u32 = null;
     while (a_depth > r_depth) {
         child_a = a;
-        a = self.parentBody(a) orelse
+        a = body_tree.parentBody(a) orelse
             abortCompilation("body owner chain ended before the reader's: body={d}", .{anchor_body});
         a_depth -= 1;
     }
     while (r_depth > a_depth) {
-        r = self.parentBody(r) orelse
+        r = body_tree.parentBody(r) orelse
             abortCompilation("body owner chain ended before the anchor's: body={d}", .{reader_body});
         r_depth -= 1;
     }
     var steps: usize = 0;
     while (a != r) {
         child_a = a;
-        a = self.parentBody(a) orelse
+        a = body_tree.parentBody(a) orelse
             abortCompilation("body owner chain ended before a common ancestor: body={d}", .{anchor_body});
-        r = self.parentBody(r) orelse
+        r = body_tree.parentBody(r) orelse
             abortCompilation("body owner chain ended before a common ancestor: body={d}", .{reader_body});
         steps += 1;
-        if (steps > self.body_tree.bodies.items.len) {
+        if (steps > body_tree.bodies.items.len) {
             abortCompilation("body owner chains do not meet: anchor={d} reader={d}", .{
                 anchor_body, reader_body,
             });
@@ -321,7 +310,7 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
     if (child_a == null) return true;
     var current = anchor_body;
     while (current != a) {
-        const info = self.body_tree.bodies.items[current];
+        const info = body_tree.bodies.items[current];
         if (info.body_kind != .block_body and info.body_kind != .inline_body) return false;
         const owner = info.owner orelse
             abortCompilation("a single-entry body has no owner: body={d}", .{current});
@@ -332,29 +321,10 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
                 if (node < anchor_node) return false;
             }
         }
-        current = self.parentBody(current) orelse
+        current = body_tree.parentBody(current) orelse
             abortCompilation("body owner chain ended before the common ancestor: body={d}", .{current});
     }
     return true;
-}
-
-/// The kind of one body in the body tree. Callers ask about a body they reached through this
-/// order's tables (an instruction's owner, a member's parent), so an id outside the table is an
-/// internal invariant break rather than a body-table answer.
-pub fn bodyKind(self: *const EmissionOrder, body_id: u32) BodyTree.BodyKind {
-    if (@as(usize, body_id) >= self.body_tree.bodies.items.len) {
-        abortCompilation("body kind asked for a body outside the table: body={d}", .{body_id});
-    }
-    return self.body_tree.bodies.items[body_id].body_kind;
-}
-
-/// The instruction that owns `body_id` -- the body host whose child this is, or the `z_call` whose
-/// cancel arm enters a cleanup -- or null for the function body and for a body no instruction owns.
-pub fn ownerOf(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
-    if (@as(usize, body_id) >= self.body_tree.bodies.items.len) {
-        abortCompilation("body owner asked for a body outside the table: body={d}", .{body_id});
-    }
-    return self.body_tree.bodies.items[body_id].owner;
 }
 
 /// The instruction at one emission position. A node id is an index into this order, so a caller that
@@ -374,9 +344,8 @@ pub fn instAt(self: *const EmissionOrder, node: u32) Air.Inst.Index {
 /// ask only about a reader the structural CFG cycle query (`SuspensionGraph.inCycle`) reports, so
 /// the answer is always an enclosing loop (or the reader itself); a broken owner chain is an
 /// internal invariant break.
-pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst.Index {
-    const body_tree = self.body_tree;
-    var current = self.bodyOfInst(user);
+pub fn cycleContainer(self: *const EmissionOrder, body_tree: *const BodyTree, user: Air.Inst.Index) Air.Inst.Index {
+    var current = self.bodyOfInst(body_tree, user);
     var cycle_container: ?Air.Inst.Index = null;
     var steps: usize = 0;
     while (true) {
@@ -441,26 +410,25 @@ fn refuseRecord(
 /// by the caller: they need this order complete but own their own state.
 pub fn build(
     self: *EmissionOrder,
-    missed_refs: []const ?Operands.MissedRef,
-    sink: *FailureChannel.FailureSink,
+    input: BuildInput,
 ) FailureChannel.Error!void {
-    try self.prepare();
-    if (try self.recordBody(0)) |failure| {
-        return refuseRecord(sink, "emission-order", failure);
+    try self.prepare(input.body_tree);
+    if (try self.recordBody(input.body_tree, input.lowered_try_of, input.block_params, 0)) |failure| {
+        return refuseRecord(input.failure_sink, "emission-order", failure);
     }
-    self.recordStandInBodies();
+    self.recordStandInBodies(input.body_tree, input.lowered_try_of, input.block_params);
     alwaysAssert(
         self.body_of_node.items.len == self.order.items.len,
         "emission order node and owner tables disagree: nodes={d} owners={d}",
         .{ self.order.items.len, self.body_of_node.items.len },
     );
-    try self.buildUsersIndex(missed_refs, sink);
+    try self.buildUsersIndex(input.missed_refs, input.failure_sink);
 }
 
 /// Prepare every table this module owns for one recording. The instruction count is the AIR length
 /// after the tries were lowered; queries for instructions appended later answer absence. The body
 /// count comes from the body tree the plan just built.
-fn prepare(self: *EmissionOrder) Zcu.SemaError!void {
+fn prepare(self: *EmissionOrder, body_tree: *const BodyTree) Zcu.SemaError!void {
     const gpa = self.gpa;
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
     self.order.clearRetainingCapacity();
@@ -478,9 +446,9 @@ fn prepare(self: *EmissionOrder) Zcu.SemaError!void {
     try self.next_in_body.reset(gpa, inst_count);
     try self.stand_in_body_of.reset(gpa, inst_count);
     self.body_of_node.clearRetainingCapacity();
-    try self.first_of.resize(gpa, self.body_tree.bodies.items.len);
+    try self.first_of.resize(gpa, body_tree.bodies.items.len);
     @memset(self.first_of.items, no_node);
-    try self.entered_bodies.resize(gpa, self.body_tree.bodies.items.len);
+    try self.entered_bodies.resize(gpa, body_tree.bodies.items.len);
     @memset(self.entered_bodies.items, false);
 }
 
@@ -525,13 +493,19 @@ fn recordMember(
 /// is not retried -- `build` returns on the first failure -- so the flag is never read after an
 /// incomplete descent. Null means this body and its children were recorded. A failure carries the
 /// body that found it and, when the read came from an instruction, that instruction.
-fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
+fn recordBody(
+    self: *EmissionOrder,
+    body_tree: *const BodyTree,
+    lowered_try_of: *const LoweredTry.Table,
+    block_params: ?*const BlockParams,
+    body_id: u32,
+) Zcu.SemaError!?RecordFailure {
     alwaysAssert(body_id < self.entered_bodies.items.len, "emission order entered an unknown body: body={d} len={d}", .{
         body_id, self.entered_bodies.items.len,
     });
     if (self.entered_bodies.items[body_id]) return null;
     self.entered_bodies.items[body_id] = true;
-    const members = BodyTree.bodyRefById(self.sema, self.body_tree, body_id) orelse return .{
+    const members = BodyTree.bodyRefById(self.sema, body_tree, body_id) orelse return .{
         .body_id = body_id,
         .reason = .body_members,
     };
@@ -558,8 +532,8 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                 // join. An empty cleanup range means the site owns no body and has no child.
                 try self.recordMember(body_id, inst, &previous);
                 try self.suspend_points.append(self.gpa, inst);
-                if (self.body_tree.childBodyId(inst, .cleanup_body, .none)) |child| {
-                    if (try self.recordBody(child)) |failure| return failure;
+                if (body_tree.childBodyId(inst, .cleanup_body, .none)) |child| {
+                    if (try self.recordBody(body_tree, lowered_try_of, block_params, child)) |failure| return failure;
                 }
             },
             .block, .dbg_inline_block, .loop => {
@@ -577,49 +551,49 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                         @intFromEnum(inst), @tagName(container_tag),
                     }),
                 };
-                const child = self.body_tree.childBodyId(inst, child_kind, .none) orelse return .{
+                const child = body_tree.childBodyId(inst, child_kind, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
-                if (try self.recordBody(child)) |failure| return failure;
-                if (self.block_params) |params| {
+                if (try self.recordBody(body_tree, lowered_try_of, block_params, child)) |failure| return failure;
+                if (block_params) |params| {
                     if (params.labelOf(inst)) |label_inst| try self.recordMember(body_id, label_inst, &previous);
                 }
             },
             .cond_br => {
                 try self.recordMember(body_id, inst, &previous);
-                const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse return .{
+                const then_id = body_tree.childBodyId(inst, .then_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
-                const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse return .{
+                const else_id = body_tree.childBodyId(inst, .else_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
-                if (try self.recordBody(then_id)) |failure| return failure;
-                if (try self.recordBody(else_id)) |failure| return failure;
+                if (try self.recordBody(body_tree, lowered_try_of, block_params, then_id)) |failure| return failure;
+                if (try self.recordBody(body_tree, lowered_try_of, block_params, else_id)) |failure| return failure;
             },
             .switch_br, .loop_switch_br => {
                 try self.recordMember(body_id, inst, &previous);
                 const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);
                 var case_iter = switch_payload.cases.caseCursor();
                 while (case_iter.next()) |switch_case| {
-                    const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse return .{
+                    const case_body = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse return .{
                         .body_id = body_id,
                         .inst = inst,
                         .reason = .child_body,
                     };
-                    if (try self.recordBody(case_body)) |failure| return failure;
+                    if (try self.recordBody(body_tree, lowered_try_of, block_params, case_body)) |failure| return failure;
                 }
-                const else_body = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse return .{
+                const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
-                if (try self.recordBody(else_body)) |failure| return failure;
+                if (try self.recordBody(body_tree, lowered_try_of, block_params, else_body)) |failure| return failure;
             },
             .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                 // The instruction was taken apart, so what gets recorded is the pair that stands
@@ -628,18 +602,18 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                 // payload read is emitted after that body, at the head of the continuation, so it
                 // is recorded after it: its node then sits where the success path runs it, and its
                 // own fall-through is the member after the try.
-                const lowered = self.lowered_try_of.get(inst) orelse return .{
+                const lowered = lowered_try_of.get(inst) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .lowered_try,
                 };
                 try self.recordMember(body_id, lowered.flag_inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return .{
+                const child = body_tree.childBodyId(inst, .try_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
-                if (try self.recordBody(child)) |failure| return failure;
+                if (try self.recordBody(body_tree, lowered_try_of, block_params, child)) |failure| return failure;
                 try self.recordMember(body_id, lowered.payload_inst, &previous);
             },
             else => {
@@ -659,10 +633,15 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
 /// before `LoweredTry.lower` appended the stand-ins, so `body_tree.body_of` cannot answer for them; the
 /// try pair names the original instruction, whose body is already known. Filling the table once
 /// lets the prologue ask a direct question instead of walking every try for every reader.
-fn recordStandInBodies(self: *EmissionOrder) void {
-    var try_it = self.lowered_try_of.iterator();
+fn recordStandInBodies(
+    self: *EmissionOrder,
+    body_tree: *const BodyTree,
+    lowered_try_of: *const LoweredTry.Table,
+    block_params: ?*const BlockParams,
+) void {
+    var try_it = lowered_try_of.iterator();
     while (try_it.next()) |entry| {
-        const body_id = self.body_tree.body_of.get(entry.key_ptr.*) orelse
+        const body_id = body_tree.body_of.get(entry.key_ptr.*) orelse
             abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
             self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
@@ -671,11 +650,11 @@ fn recordStandInBodies(self: *EmissionOrder) void {
     // A materialized block-parameter label is not a source body member, so the body tree's
     // `body_of` has no entry for it. Map it here so `bodyOfInst` answers its owner's body for the
     // label; this covers source container joins, loop-switch heads and stack-merge labels alike.
-    if (self.block_params) |params| {
+    if (block_params) |params| {
         for (0..params.entryCount()) |index| {
             const owner = params.ownerAt(index);
             const label = params.labelAt(index);
-            const body_id = self.body_tree.body_of.get(owner) orelse
+            const body_id = body_tree.body_of.get(owner) orelse
                 abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(owner)});
             self.stand_in_body_of.setOnce(label, body_id, "stand_in_body_of");
         }
@@ -737,12 +716,7 @@ fn buildUsersIndex(
 
 test "a body entry answers only what the recording filled" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = .{
-        .sema = undefined,
-        .body_tree = undefined,
-        .gpa = gpa,
-        .lowered_try_of = undefined,
-    };
+    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
     defer order.deinit();
     try order.first_of.appendSlice(gpa, &.{ 0, no_node, 5 });
     try order.entered_bodies.appendSlice(gpa, &.{ true, true, false });

@@ -200,26 +200,23 @@ storage: Storage = .{},
 /// Flat output state built by the prologue and emitter.
 flat_body: FlatBody,
 
-/// Construct a session in place: the plan's emission order borrows the plan's own fields, so the
-/// session must not be copied after construction. The flat body has no self-borrow and is
-/// initialized by value.
+/// Construct a session by value: its context and domain children own only their own storage, so
+/// no child holds a pointer into the session or another child's fields.
 fn init(
-    self: *Session,
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
     sink: *FailureChannel.FailureSink,
-) void {
-    self.* = .{
+) Session {
+    return .{
         .pt = pt,
         .sema = sema,
         .func_index = func_index,
         .gpa = pt.zcu.gpa,
         .failure_sink = sink,
-        .plan = undefined,
+        .plan = Plan.init(pt, sema, func_index, sink),
         .flat_body = FlatBody.init(sema),
     };
-    self.plan.init(pt, sema, func_index, sink);
 }
 
 fn deinit(self: *Session) void {
@@ -241,8 +238,7 @@ pub fn lowerZFnBody(
     sema: *Sema,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
-    var session: Session = undefined;
-    session.init(pt, func_index, sema, sink);
+    var session = Session.init(pt, func_index, sema, sink);
     defer session.deinit();
     return session.run();
 }
@@ -377,7 +373,7 @@ fn lowerInner(self: *Session) FailureChannel.Error!void {
         &self.plan.emission_order,
         &self.plan.graph,
     );
-    try self.tables.decideRetLocation(pt, sema, &self.plan.emission_order, &self.plan.graph, self.result_ty);
+    try self.tables.decideRetLocation(pt, sema, &self.plan.body_tree, &self.plan.block_params, &self.plan.emission_order, &self.plan.graph, self.result_ty);
     try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
 
     // ---- Mutation, publication, expansion, and emission ----
@@ -530,6 +526,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .tables = &self.tables,
         .storage = &self.storage,
         .spill_record = &self.plan.spill_record,
+        .body_tree = &self.plan.body_tree,
         .emission_order = &self.plan.emission_order,
         .graph = &self.plan.graph,
         .param_insts = self.param_insts,

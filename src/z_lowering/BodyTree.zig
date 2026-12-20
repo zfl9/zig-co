@@ -231,6 +231,31 @@ pub fn bodyKind(self: *const BodyTree, body_id: u32) BodyKind {
     return self.bodies.items[body_id].body_kind;
 }
 
+/// The instruction that owns `body_id` -- the body host whose child this is, or the `z_call` whose
+/// cancel arm enters a cleanup -- or null for the function body and for a body no instruction owns.
+pub fn ownerOf(self: *const BodyTree, body_id: u32) ?Air.Inst.Index {
+    if (@as(usize, body_id) >= self.bodies.items.len) {
+        abortCompilation("body owner asked for a body outside the table: body={d}", .{body_id});
+    }
+    return self.bodies.items[body_id].owner;
+}
+
+/// The body that contains `body_id`'s owner instruction, or null for the function body. The owner
+/// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
+/// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
+/// enters the cleanup.
+pub fn parentBody(self: *const BodyTree, body_id: u32) ?u32 {
+    if (@as(usize, body_id) >= self.bodies.items.len) {
+        abortCompilation("body owner chain left the body table: body={d}", .{body_id});
+    }
+    const info = self.bodies.items[body_id];
+    const owner = info.owner orelse return null;
+    return self.body_of.get(owner) orelse
+        abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+            body_id, @intFromEnum(owner),
+        });
+}
+
 /// Register every body of one function: the main body and every child a walked body owns,
 /// including the cancel cleanup a `z_call` hosts.
 pub fn scanBodies(

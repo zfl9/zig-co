@@ -165,6 +165,8 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     const rebuilt_ret_location = try SessionTables.retLocationDecision(
         plan.pt,
         sema,
+        &plan.body_tree,
+        &plan.block_params,
         emission_order,
         &plan.graph,
         input.tables.ret_ptr_insts.items,

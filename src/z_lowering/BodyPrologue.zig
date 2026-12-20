@@ -10,6 +10,7 @@ const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
 const AirWriter = @import("./AirWriter.zig");
+const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -92,6 +93,8 @@ tables: *SessionTables,
 storage: *Storage,
 /// Cross-suspend spill record whose definitions the prologue parks and reloads.
 spill_record: *SpillRecord,
+/// Body tree whose body ownership the load rules query.
+body_tree: *const BodyTree,
 /// Emission order and user index that prove dominance for preheader and anchored loads.
 emission_order: *const EmissionOrder,
 /// Suspension graph that proves which anchors are resume-reachable or in a cycle.
@@ -121,6 +124,7 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
         .writer = self.writer,
         .emitted_body = self.emitted_body,
         .tables = self.tables,
+        .body_tree = self.body_tree,
         .emission_order = self.emission_order,
         .graph = self.graph,
         .loads_before = self.loads_before,
@@ -199,7 +203,7 @@ fn rewriteParamReaders(
         .unshared = .def_reader,
     }, readers.items, entry_root);
     const summary = outcome.load;
-    const body_id = self.emission_order.bodyOfInst(arg_inst);
+    const body_id = self.emission_order.bodyOfInst(self.body_tree, arg_inst);
     self.logParamLoad(
         arg_inst,
         body_id,
@@ -253,7 +257,7 @@ fn rewriteStackParamReaders(
         &groups,
         &sites,
     );
-    const body_id = self.emission_order.bodyOfInst(arg_inst);
+    const body_id = self.emission_order.bodyOfInst(self.body_tree, arg_inst);
     self.logParamLoad(
         arg_inst,
         body_id,
@@ -558,7 +562,7 @@ fn allocForwardShape(
     const source = loads[0];
     const source_node = pos_of.get(source) orelse return false;
     if (source_node <= store_node) return false;
-    if (!self.emission_order.anchorDominatesReader(store, source)) return false;
+    if (!self.emission_order.anchorDominatesReader(self.body_tree, store, source)) return false;
     if (!self.graph.anchorReachesInSegment(pos_of, store, source)) return false;
     // `loads` is sorted by emission position and `source` is its first element, so the checks
     // above have already proven every later load stands after the store.
@@ -566,7 +570,7 @@ fn allocForwardShape(
     for (loads) |load| {
         const node = pos_of.get(load) orelse return false;
         if (load != source) {
-            if (!self.emission_order.anchorDominatesReader(source, load)) return false;
+            if (!self.emission_order.anchorDominatesReader(self.body_tree, source, load)) return false;
             if (!self.graph.anchorReachesInSegment(pos_of, source, load)) return false;
         }
         if (node > last_node) last_node = node;
@@ -632,7 +636,7 @@ fn allocPreheaderShape(
         if (node <= store_node) return null;
         if (node > last_node) last_node = node;
         if (!self.graph.inCycle(node)) return null;
-        const found = self.emission_order.cycleContainer(load);
+        const found = self.emission_order.cycleContainer(self.body_tree, load);
         if (container) |known| {
             if (known != found) return null;
         } else {
@@ -642,7 +646,7 @@ fn allocPreheaderShape(
     const found = container orelse return null;
     const container_node = pos_of.get(found) orelse return null;
     if (container_node <= store_node) return null;
-    if (!self.emission_order.anchorDominatesReader(store, found)) return null;
+    if (!self.emission_order.anchorDominatesReader(self.body_tree, store, found)) return null;
     if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;
     if (!self.graph.anchorReachesInSegment(pos_of, store, found)) return null;
     for (loads) |load| {
@@ -1429,13 +1433,13 @@ fn retagValueRecord(self: *BodyPrologue, inst: Air.Inst.Index, ptr: Air.Inst.Ref
 fn bodyInCleanup(self: *BodyPrologue, body_id: u32) bool {
     var body = body_id;
     while (true) {
-        if (self.emission_order.bodyKind(body) == .cleanup_body) return true;
-        body = self.emission_order.parentBody(body) orelse return false;
+        if (self.body_tree.bodyKind(body) == .cleanup_body) return true;
+        body = self.body_tree.parentBody(body) orelse return false;
     }
 }
 
 fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!bool {
-    if (!self.bodyInCleanup(self.emission_order.bodyOfInst(inst))) return false;
+    if (!self.bodyInCleanup(self.emission_order.bodyOfInst(self.body_tree, inst))) return false;
     try self.dropDebugRecord(inst, "cleanup-clone");
     return true;
 }

@@ -40,6 +40,7 @@ const Type = @import("../Type.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
@@ -76,6 +77,8 @@ emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 // --- Plan inputs ---
 /// Plan tables read for call-site relinking and written with the resolved loads.
 tables: *SessionTables,
+/// Body tree whose body ownership the load grouping queries.
+body_tree: *const BodyTree,
 /// Emission order and user index that prove dominance and in-segment reach.
 emission_order: *const EmissionOrder,
 /// Suspension graph that classifies anchors reaching a suspension or sitting in a cycle.
@@ -580,7 +583,7 @@ fn groupByBody(
         var holder: ?usize = null;
         for (groups.groups.items, 0..) |group, index| {
             const anchor = group.anchor.instOf();
-            if (!self.emission_order.anchorDominatesReader(anchor, reader)) continue;
+            if (!self.emission_order.anchorDominatesReader(self.body_tree, anchor, reader)) continue;
             const reaches = self.graph.anchorReachesInSegment(pos_of, anchor, reader);
             if (reaches) holder = index;
         }
@@ -672,7 +675,7 @@ fn anchorCoversGroup(self: SlotLoads, anchor: Air.Inst.Index, group: *const Read
         const member_node = pos_of.get(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (anchor_node >= member_node) return false;
-        if (!self.emission_order.anchorDominatesReader(anchor, member)) return false;
+        if (!self.emission_order.anchorDominatesReader(self.body_tree, anchor, member)) return false;
         if (!self.graph.anchorReachesInSegment(pos_of, anchor, member)) return false;
     }
     return true;
@@ -698,7 +701,7 @@ fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool 
     const anchor_node = pos_of.get(anchor) orelse
         abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
     if (inst_node >= anchor_node) return false;
-    return self.emission_order.anchorDominatesReader(inst, anchor);
+    return self.emission_order.anchorDominatesReader(self.body_tree, inst, anchor);
 }
 
 /// Whether one path can read the slot through two of the groups a synthetic anchor would absorb,
@@ -783,11 +786,11 @@ fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) F
         for (groups.groups.items, 0..) |_, index| {
             if (groups.groups.items[index].absorbed) continue;
             const seed = groups.groups.items[index].anchor.instOrNull() orelse continue;
-            var body = self.emission_order.bodyOfInst(seed);
+            var body = self.emission_order.bodyOfInst(self.body_tree, seed);
             while (true) {
-                switch (self.emission_order.bodyKind(body)) {
+                switch (self.body_tree.bodyKind(body)) {
                     .then_body, .else_body => {
-                        const branch = self.emission_order.ownerOf(body) orelse
+                        const branch = self.body_tree.ownerOf(body) orelse
                             abortCompilation("a conditional body has no owner: body={d}", .{body});
                         if (try self.branchMergeAt(groups, index, branch, write)) {
                             merged = true;
@@ -796,7 +799,7 @@ fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) F
                     },
                     else => {},
                 }
-                body = self.emission_order.parentBody(body) orelse break;
+                body = self.body_tree.parentBody(body) orelse break;
             }
             if (merged) break;
         }
@@ -897,7 +900,7 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
     const site_node = pos_of.get(site) orelse
         abortCompilation("a suspend point is not in the emission order: inst={d}", .{@intFromEnum(site)});
     if (point_node <= site_node) return;
-    if (!self.emission_order.anchorDominatesReader(site, point)) return;
+    if (!self.emission_order.anchorDominatesReader(self.body_tree, site, point)) return;
 
     var moves: std.ArrayListUnmanaged(usize) = .empty;
     defer moves.deinit(self.gpa);
@@ -984,7 +987,7 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
         const node = pos_of.get(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (!self.graph.inCycle(node)) return .ineligible;
-        const found = self.emission_order.cycleContainer(member);
+        const found = self.emission_order.cycleContainer(self.body_tree, member);
         if (cycle_container) |known| {
             if (known != found) return .ineligible;
         } else {
@@ -1095,7 +1098,7 @@ pub fn installContinuationSnapshot(
         "a continuation snapshot anchor is not ahead of its suspend point: inst={d} anchor={d}",
         .{ @intFromEnum(def), @intFromEnum(anchor) },
     );
-    if (!self.emission_order.anchorDominatesReader(def, anchor)) abortCompilation(
+    if (!self.emission_order.anchorDominatesReader(self.body_tree, def, anchor)) abortCompilation(
         "a continuation snapshot anchor is not dominated by its suspend point: inst={d} anchor={d}",
         .{ @intFromEnum(def), @intFromEnum(anchor) },
     );
@@ -1110,7 +1113,7 @@ pub fn installContinuationSnapshot(
             .{ @intFromEnum(anchor), @intFromEnum(reader) },
         );
         if (anchor_node < reader_node) {
-            if (!self.emission_order.anchorDominatesReader(anchor, reader)) abortCompilation(
+            if (!self.emission_order.anchorDominatesReader(self.body_tree, anchor, reader)) abortCompilation(
                 "a continuation snapshot anchor does not dominate its reader: anchor={d} reader={d}",
                 .{ @intFromEnum(anchor), @intFromEnum(reader) },
             );
