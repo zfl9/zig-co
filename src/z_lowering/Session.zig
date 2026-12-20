@@ -321,8 +321,10 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     // ---- Publish ----
     try self.publish();
 
-    // ---- Expansion and placement audit ----
+    // ---- Expansion ----
     try self.expand(spawn_count);
+
+    // ---- Placement audit ----
     try self.auditPlacement();
 
     // ---- Prologue, emission, and verification ----
@@ -418,13 +420,6 @@ fn layoutStorage(self: *Session) FailureChannel.Error!void {
     try PlacementAudit.reportFrameBytes(self.pt, &self.storage, self.func_index);
 }
 
-/// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
-/// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
-/// and its register-value denominator is the one the emitted body actually has.
-fn auditPlacement(self: *Session) FailureChannel.Error!void {
-    try PlacementAudit.report(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
-}
-
 /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation
 /// from the target frame and types its prologue from it, so a worker spawning its own type reads
 /// the frame of the body it is inside, and a mutual pair reads the partner's layout, which that
@@ -477,6 +472,13 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
             .rewritten_insts = expansion.rewritten_insts.items,
         });
     }
+}
+
+/// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
+/// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
+/// and its register-value denominator is the one the emitted body actually has.
+fn auditPlacement(self: *Session) FailureChannel.Error!void {
+    try PlacementAudit.report(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
 }
 
 /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
