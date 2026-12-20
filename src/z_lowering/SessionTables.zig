@@ -349,7 +349,7 @@ pub fn relinkBlockParams(self: *SessionTables, block_params: *const BlockParams)
 /// hidden result location (the `direct` source). Every other runtime-bit site asks for a
 /// caller-side slot -- an entry-zone stack slot when every read stays in the segment that produces
 /// it, a frame slot when a read crosses a suspension. The question is about laid-down reads, so it
-/// runs after `buildEmissionAnalysis` and reads its users index; the result tables are empty until
+/// runs after `buildEmissionTables` and reads its users index; the result tables are empty until
 /// this point.
 ///
 /// The execution-point requirement is what keeps the callee's terminal write and the skipped caller

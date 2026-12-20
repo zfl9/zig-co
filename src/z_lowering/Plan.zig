@@ -139,14 +139,14 @@ fn reset(plan: *Plan) void {
 
 /// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
 /// clears the shared carriers, `build` re-derives the body tree, labels and audit record while
-/// leaving try provenance untouched, and `buildEmissionAnalysis` re-derives order, graph and spill
+/// leaving try provenance untouched, and `buildEmissionTables` re-derives order, graph and spill
 /// while preserving slot numbers. Each step resets the table it re-derives, so the plan can be
 /// rebuilt again without a caller moving identity across the boundary. Callers only bring the
 /// frame-signature proof that the result still fits the published layout.
 pub fn rebuild(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     plan.reset();
     try plan.build(stack_param_merge_sites);
-    try plan.buildEmissionAnalysis();
+    try plan.buildEmissionTables();
 }
 
 /// Build the body tree, label tables and audit record over the body as it stands, then audit the
@@ -206,7 +206,7 @@ pub fn build(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) Failu
 /// slot numbers the published frame reserved. The step must run after lowering tries appended
 /// their stand-ins: the recording only covers body members, all of them Sema-era indices, and a
 /// query for an instruction appended later answers absence.
-pub fn buildEmissionAnalysis(plan: *Plan) FailureChannel.Error!void {
+pub fn buildEmissionTables(plan: *Plan) FailureChannel.Error!void {
     const pt = plan.pt;
     const sema = plan.sema;
     const body_tree = &plan.body_tree;

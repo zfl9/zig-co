@@ -299,7 +299,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         sink,
     );
     self.tables.relinkBlockParams(&self.plan.block_params);
-    try self.plan.buildEmissionAnalysis();
+    try self.plan.buildEmissionTables();
     self.param_fact = try ParamFact.init(
         pt,
         sema,

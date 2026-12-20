@@ -112,7 +112,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 1. plan layer（只读） | `Plan.init` / `Plan.build` | 体树与标签表描述 append 之前的体 | 复用 append 后的索引 → 悬垂 |
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
-| 4. emission order | `Plan.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
+| 4. emission order | `Plan.buildEmissionTables`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
 | 5. delivery policy / ret location | `SessionTables.decideRetLocation` → `SessionTables.collectCallResults` | 结果位置决策读原始 AIR 的 `ret_ptr` 根，投递策略要问"谁读这个结果" | 决策漏掉跨挂起/逃逸访问或投递读到空 users 索引，答案退化为错误档位或恒 `null` |
 | 6. layout | `Storage.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
 | 7. publish | `zfn_frame_types.put` | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧 → 拒降 |
@@ -478,7 +478,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 
 #### `Plan.zig`（262 行，6 pub）
 - **职责**：规划层容器：持有 `body_tree/label_tables/block_params/emission_order/spill_record/graph/lowered_try_of/missed_refs`；
-  `build`（含 `checkPlan` 的八组对账）、`buildEmissionAnalysis`、`rebuild`（spawn 重建：保留
+  `build`（含 `checkPlan` 的八组对账）、`buildEmissionTables`、`rebuild`（spawn 重建：保留
   `lowered_try_of`、spill 槽号与 `block_params` label，重新派生其余表）。
 - **不做**：帧、发射。
 - **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。

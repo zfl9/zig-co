@@ -218,11 +218,11 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 当前管线在 `Session.runPipeline` 中的关键顺序是：
 `Plan.build` → `SessionTables.build` → `LoweredTry.lower` →
-`Plan.buildEmissionAnalysis`（发射序、图、spill 分析）→ `ParamFact` →
+`Plan.buildEmissionTables`（发射序、图、spill 分析）→ `ParamFact` →
 `decideRetLocation`/`collectCallResults` → `Storage.init` → publish/expand（可能 rebuild）→
 prologue → emitter → verify。
 
-建议在 `LoweredTry.lower` 之后、`buildEmissionAnalysis` 之前增加一个块参数物化阶段
+建议在 `LoweredTry.lower` 之后、`buildEmissionTables` 之前增加一个块参数物化阶段
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
 
 1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
@@ -806,7 +806,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 ### 13.1 已落地形状
 
 - **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Session`
-  在 `LoweredTry.lower` 后、`buildEmissionAnalysis` 前调用 `materialize`：对 `.block`/`.loop`/
+  在 `LoweredTry.lower` 后、`buildEmissionTables` 前调用 `materialize`：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
   零宽），`id = plan.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
   结构字段 `br.block_inst` 不改；`SessionTables.relinkBlockParams` 同步 `CallSite.user_args` 与

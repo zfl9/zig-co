@@ -126,7 +126,7 @@ passing_mode = if 存在任一 emitted reader r of .arg:
   填值，只是 callee 不会为它发 load。这与“未使用参数不凭空消失”的布局契约一致。
 - 单值参数直接判 `none`，不产生 `.arg`，也不打 `param-crossing` 行。
 
-决策阶段在每个 body 的 `buildEmissionAnalysis` 之后、`Storage.init` 之前运行：此时 graph 完整、
+决策阶段在每个 body 的 `buildEmissionTables` 之后、`Storage.init` 之前运行：此时 graph 完整、
 spill 已算完，而帧版式尚未确定。`ParamFact` 由 `Session` 持有并在 `publish` 时登记进
 `zfn_param_facts`；发布、展开、发射任一步失败时由现有事务回滚与 `dropPublication` 清理。
 
