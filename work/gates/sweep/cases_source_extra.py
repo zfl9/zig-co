@@ -12,7 +12,7 @@ from runner import ExpectCheck, ExpectGreen, ExpectRed, case, run_command
 @case
 def view_liveness(ctx: Fixtures):
     root = ctx.clone_pass()
-    path = root / "z_lowering/BodyPipeline.zig"
+    path = root / "z_lowering/Session.zig"
     probe = """
 fn view_liveness_probe(sema: *Sema) void {
     const view = AirView.of(sema);
@@ -29,7 +29,7 @@ fn view_liveness_probe(sema: *Sema) void {
         and "view_liveness_probe" in "\n".join(lines[max(0, index - 3):index])
     )
     return ExpectRed(
-        f"BodyPipeline.zig:{capture}: .*is read at line {capture + 2} ",
+        f"Session.zig:{capture}: .*is read at line {capture + 2} ",
         ctx.gate("check-air-view-liveness.py", root / "z_lowering.zig"),
     )
 

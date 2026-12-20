@@ -188,7 +188,7 @@ fn bodySlot(bodies: [2]?AirView.BodyRef, index: usize) AirView.BodyRef {
     return bodies[index] orelse abortCompilation("decoded child body {d} is absent", .{index});
 }
 
-/// Start a fresh walk on this tree. The allocation is reused in place because `PlanSession` owns
+/// Start a fresh walk on this tree. The allocation is reused in place because `Plan` owns
 /// the tree and rebuilds it after a spawn expansion; clearing every scan-owned field here keeps a
 /// second scan from inheriting bodies, yield sites, or a stale downgrade. `deinit` cannot do this:
 /// it leaves the ArrayLists undefined, so a later `deinit` would be unsafe.

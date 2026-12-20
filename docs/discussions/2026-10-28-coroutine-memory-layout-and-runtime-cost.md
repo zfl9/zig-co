@@ -195,7 +195,7 @@ python3 work/instruments/corpus-footprint.py
 
 ### 3.4 嵌套、cache line 与工作集
 
-* **child 单槽**（`SlotLayout.ChildSlot.init` 用 `widerChildFrameType` 按 `abiSize` 取最大，对齐另取 max）⇒ 顺序 `zcall` 只付“最大子帧”，
+* **child 单槽**（`Storage.ChildSlot.init` 用 `widerChildFrameType` 按 `abiSize` 取最大，对齐另取 max）⇒ 顺序 `zcall` 只付“最大子帧”，
   不是求和。
 * **嵌套成本**：`stress-deep-chain` 的 12 层链帧依次 1,1,2,3,…,13 B ⇒ **每层约 +1 B**（`pc` 的 u8
   宽度）。对照 C++ 原型（`z_fields` 每层带 8 B 的清理槽 ＋ 4 B 的 resume point）：

@@ -8,7 +8,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirChecks = @import("./AirChecks.zig");
 const Diagnostics = @import("./Diagnostics.zig");
-const BodyPipeline = @import("./BodyPipeline.zig");
+const Session = @import("./Session.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
@@ -143,7 +143,7 @@ pub fn lowerFnBody(
     // cannot be expanded stays in the AIR, and its recorded failure reaches the exit check even if
     // a later rewrite removes the instruction.
     //
-    // A zfn body expands its drives inside `BodyPipeline.lowerZFnBody`, under the snapshot that
+    // A zfn body expands its drives inside `Session.lowerZFnBody`, under the snapshot that
     // owns the whole body: a drive refusal restores the rewrite, and the frame, plan and emission
     // that follow are covered by the same snapshot, so no half-expanded body leaks. Its spawn sites
     // stay inside the zfn lowering, between layout and emission: a site sizes the spawned task's
@@ -167,7 +167,7 @@ pub fn lowerFnBody(
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
         // and drops the publication. The Pass only records whether this zfn body was laid down;
         // it never rolls a zfn back here.
-        if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &sink)) |_| {
+        if (Session.lowerZFnBody(pt, func_index, sema, &sink)) |_| {
             record.is_zfn_lowered = true;
         } else |err| {
             try sink.absorb(err);

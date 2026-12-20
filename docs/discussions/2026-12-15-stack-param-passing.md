@@ -101,7 +101,7 @@ zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) =
 
 ### 3.2 决策函数
 
-`ParamFact.init` 与 `SlotLayout.promoteLocals` 同形，输入是当前 body 的
+`ParamFact.init` 与 `Storage.promoteAllocs` 同形，输入是当前 body 的
 `EmissionOrder`、`SuspensionGraph`、声明运行期用户参数类型和 `.arg` 序列，输出：
 
 - 按声明序的 `passing_modes`（含 `none`）；
@@ -126,8 +126,8 @@ passing_mode = if 存在任一 emitted reader r of .arg:
   填值，只是 callee 不会为它发 load。这与“未使用参数不凭空消失”的布局契约一致。
 - 单值参数直接判 `none`，不产生 `.arg`，也不打 `param-crossing` 行。
 
-决策阶段在每个 body 的 `buildEmissionAnalysis` 之后、`SlotLayout.init` 之前运行：此时 graph 完整、
-spill 已算完，而帧版式尚未确定。`ParamFact` 由 `BodyEmission` 持有并在 `publish` 时登记进
+决策阶段在每个 body 的 `buildEmissionAnalysis` 之后、`Storage.init` 之前运行：此时 graph 完整、
+spill 已算完，而帧版式尚未确定。`ParamFact` 由 `Session` 持有并在 `publish` 时登记进
 `zfn_param_facts`；发布、展开、发射任一步失败时由现有事务回滚与 `dropPublication` 清理。
 
 ### 3.3 观测事件与计数门
@@ -208,7 +208,7 @@ zfn 的 entry zone 最多增加一个 per-drive alloca，仅在**至少一个 `z
 stack tuple** 时创建：
 
 1. **共享 `StackParams` 存储槽**：取所有站点非空 tuple 的 `abiSize` 最大值与 `abiAlignment`
-   最大值，**分别取最大**，因为最大的 tuple 不一定带最大对齐（与 `SlotLayout.ChildSlot.init`
+   最大值，**分别取最大**，因为最大的 tuple 不一定带最大对齐（与 `Storage.ChildSlot.init`
    对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是搬到栈上）。分配一个字节数组型存储，
    其指针类型显式带上该最大对齐，避免只沿用最大 size tuple 的自然对齐；每个站点在 setup 处把
    地址 bitcast 成自己的 `*StackParams` 写字段。
@@ -255,8 +255,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 - **存储槽只属于 zcall 传参面**：`@spawn` 展开是就地插入的 drive 序列，可能出现在普通函数或
   zfn，既不能依赖也不能干涉宿主函数的帧／栈布局，所以 spawn 不复用这两个槽（见下节）。
 
-`SlotLayout` 负责在 entry zone 创建这两个 alloca（追加到 `emitted_body`，与 loop-switch／call-result
-的 entry-zone alloca 同相位）并记录到 `SlotLayout` 的字段；`Emitter.emitChildCall` 读取布局，
+`Storage` 负责在 entry zone 创建这两个 alloca（追加到 `emitted_body`，与 loop-switch／call-result
+的 entry-zone alloca 同相位）并记录到 `Storage` 的字段；`Emitter.emitChildCall` 读取布局，
 从站点记录取得 `StackParams` 类型与 `passing_modes` 表，完成 setup/merge 的发射。caller 侧站点记录里的
 `passing_modes` 与 `stack_params_ty` 来自 callee 发布事实，解码时复制，和 `frame_ty` 一样随 `CallSite`
 生命周期存活。
@@ -277,9 +277,9 @@ merge_label:                         // 非空时；空 tuple 不需要
 - 首驱 call 为四参 `(task, root_frame, result, params_arg)`；root frame 与 stack tuple 都在首驱
   之前写完，四条参数与 `Task.entry` 的类型一致。
 - `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
-  宿主 `BodyPipeline` 把它们并入 `slot_layout.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
-  继续只由 `SlotLayout` 的 `appendPreambleSlots` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
-  管。zfn 的 flat emitter 在 `emitBody` 前把 `slot_layout.spawn_stack_allocs` 的 `.alloc` 一并铺进
+  宿主 `Session` 把它们并入 `storage.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
+  继续只由 `Storage` 的 `appendPreambleSlots` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
+  管。zfn 的 flat emitter 在 `emitBody` 前把 `storage.spawn_stack_allocs` 的 `.alloc` 一并铺进
   emitted body；普通函数 body 的展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst`
   把 `.alloc` 加入白名单，并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；
   `FrameSignature` 的展开后证明把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查同段使用。
@@ -341,18 +341,18 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `SlotLayout.appendPreambleSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
+- `Storage.appendPreambleSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
   `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
   字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
 - `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
-  `frame_slot` 与 `stack_field`；`SlotLayout.placeCallResults`/`Placement.callResult` 不再涉及 store
+  `frame_slot` 与 `stack_field`；`Storage.placeCallResults`/`Placement.callResult` 不再涉及 store
   目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
   帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由
-  `BodyPipeline` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对
+  `Session` 释放；Zcu 发布切片由 `Zcu.deinit`／回滚释放。`FrameSignature` 对
   `spawn_stack_allocs` 的 stack `.alloc` 仍做跨挂起使用检查，不把它们算作帧输入。
 
 ## 8. 调试信息
@@ -421,11 +421,11 @@ merge_label:                         // 非空时；空 tuple 不需要
 3. **启用 `stack` 传参路径**：
    - 帧版式只给 `frame` 参数 `appendParamSlot`；`appendUserParamStores` 按 `.frame`／`.stack`
      区段分别写帧槽与 tuple 字段、两条覆盖断言。
-   - `SlotLayout` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并只建共享
+   - `Storage` 汇总 zcall 站点 tuple 的最大 size 与最大 align（独立取 max）并只建共享
      `StackParams` 存储；`Emitter.emitChildCall` 让 setup／resume 分别以分支实参进入 merge
      `z_label(?*const anyopaque)`，块参数值直接作为唯一 `.call` 的第四参（空 tuple 走 null 捷径）；
      `TaskSpawn` 每站点建栈 tuple `.alloc`，`Expansion` 把
-     `.alloc` 登记给 `slot_layout.spawn_stack_allocs`，emitter 铺下这些 `.alloc`，`FrameSignature`
+     `.alloc` 登记给 `storage.spawn_stack_allocs`，emitter 铺下这些 `.alloc`，`FrameSignature`
      白名单加 `.alloc`、把 `spawn_stack_allocs` 纳入 `outside_frame` 并限定同段用途。
    - `BodyPrologue` 的 stack 参数改走 `groupReaders`（无 entry fallback）与锚点前置片段派生字段
      指针；`SpliceTables.LoadsBefore` 语义扩为有序片段表；`param-load` 事件与 `check-param-load.py`
@@ -452,8 +452,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/ParamFact.zig`（新增） | `ParamFact.init`／`ParamFact`／`param-crossing` 日志；门面 `test` 块登记与 import-boundaries 可达 |
 | `src/z_lowering/ZFnAbi.zig` | `ParamInsts.params`；debug hidden 名与注释复核 |
 | `src/z_lowering/TaskAbi.zig` | `TaskAbi.Head.resolve` 四参校验与错误文本；debug hidden 名与注释复核 |
-| `src/z_lowering/BodyPipeline.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
-| `src/z_lowering/SlotLayout.zig` | 只追加 frame 参数槽；共享 zcall stack 存储（size/align 独立 max）；`spawn_stack_allocs` 集合 |
+| `src/z_lowering/Session.zig` | 决策与发布时机、`publish` 同批、`dropPublication` 双表清理、`ParamInsts` 四隐藏拆分、`BodyPrologue`/`Emitter` 接线、把 `Expansion.stack_allocs` 并入 `spawn_stack_allocs` |
+| `src/z_lowering/Storage.zig` | 只追加 frame 参数槽；共享 zcall stack 存储（size/align 独立 max）；`spawn_stack_allocs` 集合 |
 | `src/z_lowering/CallSite.zig` | 站点记录 callee `passing_modes`／tuple（锁内复制）；`appendUserParamStores` 以 `ParamSection` 写 frame 槽或 stack tuple 字段；缺表即 decode 拒绝 |
 | `src/z_lowering/TaskSpawn.zig` | 解码 callee `passing_modes`；每站点栈 tuple `.alloc` 与字段写入；四参首驱；`Expansion.stack_allocs`；`isExpansionInst` 白名单；`FrameSignature` 配合 |
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
@@ -461,9 +461,9 @@ merge_label:                         // 非空时；空 tuple 不需要
 | `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
 | `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
 | `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
-| `src/z_lowering/CallSite.zig`／`PlanTables.zig` | call-result 委托/槽策略与 `ParamFact` 发布；源 store 目的地不再经准入重放 |
+| `src/z_lowering/CallSite.zig`／`SessionTables.zig` | call-result 委托/槽策略与 `ParamFact` 发布；源 store 目的地不再经准入重放 |
 | `src/z_lowering/EmittedBody.zig` | `assertHiddenRegionsStayTyped` 仅前三区间；新增 stack splice 的可见性/支配与放置审计配合 |
-| `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`SlotLayout` 的槽映射检查 |
+| `src/z_lowering/FrameLayout.zig` | `appendParamSlot` 只服务 frame 参数；`assertPrologueSlotsWritten` 槽计数口径注释更新；stack 字段覆盖由 `CallSite`／`Storage` 的槽映射检查 |
 | `src/z_lowering/FrameSignature.zig` | `outside_frame` 纳入 `spawn_stack_allocs`；展开新增 stack `.alloc` 的白名单与同段检查 |
 | `src/z_lowering/PlacementAudit.zig` | `frame-bytes`/`frame-padding` 的 params 组随 frame 参数缩小；无需新增组 |
 | `src/codegen/llvm.zig` | `iterateParamTypes`/`airArg` 四隐藏；`z_hidden_llvm_args[z_hidden_param_count]` 与 `assert(z_hidden_arg_count == len)`；`addZfnHiddenParamAttrs` 按 `ZHiddenParam` 角色重述前三区间与 `StackParams` tuple（无 stack 参数时为空 tuple）；`lowerDebugType` 四参边界与 comptime 位掩码；`zUserParamArgNo` 按源码序计算 formal arg_no；注释按四参描述 |

@@ -28,7 +28,7 @@ frame_ty: Type,
 /// the Zcu table's later lifetime.
 param_fact: ZFnParamFact = .{},
 /// The callee's user return type (`UserRet`; void = void callee). Result placement is settled
-/// later by `PlanTables`/`SlotLayout`; this field only carries the type identity the site was built
+/// later by `SessionTables`/`Storage`; this field only carries the type identity the site was built
 /// against.
 callee_result_ty: Type,
 
@@ -49,7 +49,7 @@ pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
 }
 
 /// Decode one call site's z instruction into a `CallSite` record, applying the callee,
-/// argument-count and frame rules the caller relies on. `PlanTables.collectSites` calls this once
+/// argument-count and frame rules the caller relies on. `SessionTables.collectSites` calls this once
 /// for every `.z_call` body member, including catch-join bodies; there is no separate catch-join
 /// decoder. A refusal means the decoder could not shape a site the scan reached; it is recorded in
 /// `sink` and returns `error.ZLoweringFail`. The callee-body query is the upstream read the scan

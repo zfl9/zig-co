@@ -25,7 +25,7 @@ test {
     _ = @import("z_lowering/EmittedBody.zig");
     _ = @import("z_lowering/Emitter.zig");
     _ = @import("z_lowering/FrameSignature.zig");
-    _ = @import("z_lowering/FlatPlan.zig");
+    _ = @import("z_lowering/LabelTables.zig");
     _ = @import("z_lowering/FrameLayout.zig");
     _ = @import("z_lowering/InstLoc.zig");
     _ = @import("z_lowering/InstSchema.zig");
@@ -35,9 +35,9 @@ test {
     _ = @import("z_lowering/LoweredTry.zig");
     _ = @import("z_lowering/PointerFlow.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
-    _ = @import("z_lowering/PlanSession.zig");
-    _ = @import("z_lowering/PlanTables.zig");
-    _ = @import("z_lowering/SlotLayout.zig");
+    _ = @import("z_lowering/Plan.zig");
+    _ = @import("z_lowering/SessionTables.zig");
+    _ = @import("z_lowering/Storage.zig");
     _ = @import("z_lowering/SlotLoads.zig");
     _ = @import("z_lowering/SpliceTables.zig");
     _ = @import("z_lowering/SpillAnalysis.zig");
@@ -49,7 +49,8 @@ test {
     _ = @import("z_lowering/AirChecks.zig");
     _ = @import("z_lowering/AirView.zig");
     _ = @import("z_lowering/Diagnostics.zig");
-    _ = @import("z_lowering/BodyPipeline.zig");
+    _ = @import("z_lowering/Session.zig");
+    _ = @import("z_lowering/FlatBody.zig");
     _ = @import("z_lowering/FailureChannel.zig");
     _ = @import("z_lowering/Operands.zig");
     _ = @import("z_lowering/ParamFact.zig");

@@ -7,7 +7,7 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
-const FlatPlan = @import("./FlatPlan.zig");
+const LabelTables = @import("./LabelTables.zig");
 const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
 const Operands = @import("./Operands.zig");
@@ -39,15 +39,15 @@ const Entry = struct {
     kind: EntryKind,
 };
 
-/// The block-parameter table of one planning session. Every materialized `z_label(T)` -- source
+/// The block-parameter table of one plan. Every materialized `z_label(T)` -- source
 /// container joins, loop-switch heads and stack-parameter merges -- is one entry here, so
 /// ownership, id assignment, emission lookup and accounting read the same table. The table
-/// survives a spawn rebuild; `materialize` refreshes every id from the rebuilt plan and leaves
+/// survives a spawn rebuild; `materialize` refreshes every id from the rebuilt label tables and leaves
 /// instruction indices and mappings intact.
 ///
 /// `label_by_id` is complete for every materialized label. Source container labels take their id
-/// from `FlatPlan.join_label_of`; synthetic labels take consecutive ids from
-/// `FlatPlan.localLabelStart`, and `first_free_label` is the first id left for the emitter's
+/// from `LabelTables.join_label_of`; synthetic labels take consecutive ids from
+/// `LabelTables.localLabelStart`, and `first_free_label` is the first id left for the emitter's
 /// site-local labels.
 const BlockParams = @This();
 
@@ -99,7 +99,7 @@ pub fn isJoinLabel(self: *const BlockParams, inst: Air.Inst.Index) bool {
     return self.kind_of_label.get(inst) == .container;
 }
 
-/// The first label id not claimed by the plan, its three reserved labels, or a materialized
+/// The first label id not claimed by the label tables, their three reserved labels, or a materialized
 /// synthetic block parameter. Site-local blocks the emitter creates start here.
 pub fn firstFreeLabel(self: *const BlockParams) u32 {
     return self.first_free_label;
@@ -130,15 +130,15 @@ pub fn fallthroughArg(
 
 /// Materialize a `z_label(T)` for every eligible source container, runtime-bit loop-switch head
 /// and stack-parameter merge site that does not have one yet, re-point container value readers at
-/// their labels, refresh every materialized label id from the plan, and rebuild `label_by_id`.
+/// their labels, refresh every materialized label id from the label tables, and rebuild `label_by_id`.
 /// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
-/// comes from `PlanTables.stack_param_merge_sites` (body-member order) and is passed unchanged on a
+/// comes from `SessionTables.stack_param_merge_sites` (body-member order) and is passed unchanged on a
 /// rebuild.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
     body_tree: *const BodyTree,
-    plan: *const FlatPlan,
+    label_tables: *const LabelTables,
     stack_param_merge_sites: []const Air.Inst.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
@@ -187,7 +187,7 @@ pub fn materialize(
     for (added.items) |entry| {
         try replaceRefs(sema, live_count, entry.owner, entry.label, sink);
     }
-    try self.refreshLabelIds(sema, plan);
+    try self.refreshLabelIds(sema, label_tables);
     self.started = true;
 }
 
@@ -197,13 +197,13 @@ fn addEntry(self: *BlockParams, gpa: std.mem.Allocator, entry: Entry) !void {
     try self.kind_of_label.put(gpa, entry.label, entry.kind);
 }
 
-fn refreshLabelIds(self: *BlockParams, sema: *Sema, plan: *const FlatPlan) FailureChannel.Error!void {
+fn refreshLabelIds(self: *BlockParams, sema: *Sema, label_tables: *const LabelTables) FailureChannel.Error!void {
     const gpa = sema.gpa;
     self.label_by_id.clearRetainingCapacity();
-    var next_local = plan.localLabelStart();
+    var next_local = label_tables.localLabelStart();
     for (self.entries.items) |entry| {
         const id: u32 = switch (entry.kind) {
-            .container => plan.join_label_of.get(entry.owner) orelse abortCompilation(
+            .container => label_tables.join_label_of.get(entry.owner) orelse abortCompilation(
                 "a materialized block container has no join label: inst={d}",
                 .{@intFromEnum(entry.owner)},
             ),
@@ -248,7 +248,7 @@ test "a fresh block-parameter table has no entries" {
     try std.testing.expectEqual(@as(u32, 0), params.firstFreeLabel());
 }
 
-test "label ids refresh from the plan and keep synthetic ids unique" {
+test "label ids refresh from the label tables and keep synthetic ids unique" {
     const gpa = std.testing.allocator;
     var sema: Sema = undefined;
     sema.gpa = gpa;
@@ -271,10 +271,10 @@ test "label ids refresh from the plan and keep synthetic ids unique" {
     try params.addEntry(gpa, .{ .owner = loop_switch, .label = loop_label, .kind = .loop_switch });
     try params.addEntry(gpa, .{ .owner = call_site, .label = merge_label, .kind = .call_merge });
 
-    var plan: FlatPlan = .{ .label_count = 5 };
-    defer plan.deinit(gpa);
-    try plan.join_label_of.put(gpa, container, 3);
-    try params.refreshLabelIds(&sema, &plan);
+    var label_tables: LabelTables = .{ .label_count = 5 };
+    defer label_tables.deinit(gpa);
+    try label_tables.join_label_of.put(gpa, container, 3);
+    try params.refreshLabelIds(&sema, &label_tables);
 
     try std.testing.expectEqual(@as(u32, 3), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 8), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
@@ -286,11 +286,11 @@ test "label ids refresh from the plan and keep synthetic ids unique" {
     try std.testing.expect(!params.isJoinLabel(merge_label));
     try std.testing.expect(params.isJoinLabel(container_label));
 
-    // A rebuild can renumber the plan's join labels; refreshing keeps every synthetic id above
-    // the new plan range and leaves no stale id in `label_by_id`.
-    plan.label_count = 7;
-    try plan.join_label_of.put(gpa, container, 6);
-    try params.refreshLabelIds(&sema, &plan);
+    // A rebuild can renumber the label tables' join labels; refreshing keeps every synthetic id
+    // above the new label range and leaves no stale id in `label_by_id`.
+    label_tables.label_count = 7;
+    try label_tables.join_label_of.put(gpa, container, 6);
+    try params.refreshLabelIds(&sema, &label_tables);
     try std.testing.expectEqual(@as(u32, 6), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 10), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 11), InstView.payloadAs(&sema, merge_label, .ty_pl_z_label).id);

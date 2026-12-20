@@ -14,7 +14,7 @@ pub const ZHiddenParam = std.zig.AstGen.ZHiddenParam;
 /// A zfn body's parameter `.arg` instruction indices in the order the ABI lays them down: the
 /// user's own first, then the hidden tail in `ZHiddenParam` order -- `task` (the allocation base,
 /// shared by every frame in the call chain), `frame`, `result`, and `params` (the optional
-/// stack-passed tuple pointer). The record belongs with the ABI it describes: `BodyPipeline`
+/// stack-passed tuple pointer). The record belongs with the ABI it describes: `Session`
 /// builds and validates the split, and the prologue consumes it. `deinit` releases
 /// `user_param_insts`: the hidden indices carry no allocation, so a caller may register the
 /// release before the split assigns them.

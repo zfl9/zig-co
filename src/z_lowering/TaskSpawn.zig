@@ -493,7 +493,7 @@ fn copyRegistration(
 /// writes go by index). Every refusal is taken during decode, before the first append, so an ordinary
 /// body never keeps partial prologue material when its site is skipped.
 ///
-/// `Expansion.count` is the plan-rebuild trigger: a non-zero count tells `BodyEmission.expand`
+/// `Expansion.count` is the plan-rebuild trigger: a non-zero count tells `Session.expand`
 /// that the AIR it planned has changed. The fact that every successful expansion also appends at
 /// least the task head is a separate property of this function, not the contract the caller reads;
 /// a rewrite that stopped appending would need a rebuild trigger of its own rather than a
@@ -955,7 +955,7 @@ fn emitSpawnResultOperand(
 /// (block parameter), `.z_yield` (resume slot), `.ret_ptr` (result location), `.z_call` (call-site
 /// table) -- would ask for storage the frame does not have. The one
 /// `.alloc` a spawn may append is its per-site `StackParams` tuple, and `FrameSignature` admits that
-/// tag only when the instruction is registered in `SlotLayout.spawn_stack_allocs`. Adding a tag here
+/// tag only when the instruction is registered in `Storage.spawn_stack_allocs`. Adding a tag here
 /// is therefore a promise that it feeds no frame input, and it is a maintenance face rather than a
 /// closed list: when a new expansion starts appending a tag, add it here and let the frame-signature
 /// case go red first: no gate reads this table, so the red case is the check.

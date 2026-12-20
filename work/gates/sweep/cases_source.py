@@ -261,8 +261,8 @@ def unused_decls_visibility(ctx: Fixtures):
 def literal_types(ctx: Fixtures):
     root = _lowered_replace(ctx, "z_lowering/AirWriter.zig",
                             "const AirWriter = @This();\n",
-                            "const AirWriter = @This();\n\nconst lbl_probe: SlotLayout = SlotLayout{\n    .pc = 0,\n};\n")
-    return ExpectRed("AirWriter.zig:[0-9]+: drop the redundant SlotLayout .* lbl_probe",
+                            "const AirWriter = @This();\n\nconst lbl_probe: Storage = Storage{\n    .pc = 0,\n};\n")
+    return ExpectRed("AirWriter.zig:[0-9]+: drop the redundant Storage .* lbl_probe",
                      _tidy(ctx, "--literal-check", root / "z_lowering"))
 
 
@@ -419,7 +419,7 @@ AIR_DATA_REPLACES = {
                        "    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);\n"
                        "    const raw_switch = AirView.of(self.sema).unwrapSwitch(inst);\n    _ = raw_switch;",
                        "reads switch cases with unwrapSwitch"),
-    "airdata_data": ("z_lowering/PlanTables.zig",
+    "airdata_data": ("z_lowering/SessionTables.zig",
                      "const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();",
                      "const container_ty = sema.air_instructions.items(.data)[@intFromEnum(inst)].ty_pl.ty.toType().toIntern();",
                      "takes air_instructions' data column"),

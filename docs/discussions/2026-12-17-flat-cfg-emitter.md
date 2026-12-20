@@ -23,7 +23,7 @@ zfn 的 `@yield` 与 `zcall` 可在任意嵌套位置挂起，后续 drive 必�
 拼接位置附近。若保持结构化嵌套表示，就必须在挂起点周围拆分并重建 body、改写容器 payload 与
 所有分支目标，并重新建立嵌套作用域、支配关系及后端假设，正确性证明与实现复杂度都很高。
 
-因此 lowering 保留 `BodyTree`、`FlatPlan` 与 `EmissionOrder` 作为**只读的结构化分析视图**，仅用于
+因此 lowering 保留 `BodyTree`、`LabelTables` 与 `EmissionOrder` 作为**只读的结构化分析视图**，仅用于
 派生：
 
 - 每个 body 的入口、join、loop header 标签；
@@ -60,7 +60,7 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
 
 ## 3. 原地扩展模型与最终发布
 
-`src/z_lowering/BodyPipeline.zig` 的 `lowerZFnBody` 在入口捕获 `AirSnapshot`（复制
+`src/z_lowering/Session.zig` 的 `lowerZFnBody` 在入口捕获 `AirSnapshot`（复制
 `air_instructions` 的 tag/data 列与整个 `air_extra`）。任一阶段失败时通过 `restore` 恢复原前缀
 并收缩数组长度，同时撤销已发布的 frame/parameter 事实；成功时释放快照。整个变换遵循以下规则：
 
@@ -78,7 +78,7 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
      替身映射发射。
 4. **body 列表重写仅更新 extra 偏移。** `InstLoc.writeBodyAt` / `spliceAtLoc` 将新成员列表追加到
    `air_extra`，并更新所属容器 payload 的偏移与长度；旧列表成为孤立数据，指令 index 保持不变。
-5. **最终产物是 `emitted_body: ArrayList(Air.Inst.Index)`。** Emitter 按 `FlatPlan` 的逻辑顺序
+5. **最终产物是 `emitted_body: ArrayList(Air.Inst.Index)`。** Emitter 按 `LabelTables` 的逻辑顺序
    将下列成员写入该列表：
    - 原样复用的源指令 index（普通算术、load/store、debug 记录等，其 operand 可能已被改写）；
    - 就地改写后的源 index（如 `.z_task` → `.bitcast`）；
@@ -93,9 +93,9 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
    `Air.Block` 头与成员列表，并更新 `extra[ExtraIndex.main_block]`。旧 main body 不再被 codegen
    访问，孤立指令与 `extra` 片段不产生后端 IR。
 
-`BodyTree`/`FlatPlan` 在第一次 AIR 增长（`LoweredTry.lower`）前完成且只读；增长后的阶段按 index
+`BodyTree`/`LabelTables` 在第一次 AIR 增长（`LoweredTry.lower`）前完成且只读；增长后的阶段按 index
 读取当前表，不复用旧 slice。`@resume`/`@cancel`/`@spawn` 展开通过重写 body 列表与指令完成，并
-触发 `PlanSession.rebuild` 重建 plan、发射序与挂起图。
+触发 `Plan.rebuild` 重建 plan、发射序与挂起图。
 
 ## 4. 源结构化控制流到 flat CFG 的映射
 

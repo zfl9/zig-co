@@ -1,0 +1,708 @@
+//! Session and pipeline in the lowering pass.
+
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+const AirChecks = @import("./AirChecks.zig");
+const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
+const InstWriter = @import("./InstWriter.zig");
+const BodyPrologue = @import("./BodyPrologue.zig");
+const BodyTree = @import("./BodyTree.zig");
+const EmittedBody = @import("./EmittedBody.zig");
+const Emitter = @import("./Emitter.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const LoweredTry = @import("./LoweredTry.zig");
+const FrameLayout = @import("./FrameLayout.zig");
+const ParamFact = @import("./ParamFact.zig");
+const PlacementAudit = @import("./PlacementAudit.zig");
+const Plan = @import("./Plan.zig");
+const SessionTables = @import("./SessionTables.zig");
+const FlatBody = @import("./FlatBody.zig");
+const Storage = @import("./Storage.zig");
+const TaskDrive = @import("./TaskDrive.zig");
+const ZFnAbi = @import("./ZFnAbi.zig");
+const TaskSpawn = @import("./TaskSpawn.zig");
+const TypeFacts = @import("./TypeFacts.zig");
+const FrameSignature = @import("./FrameSignature.zig");
+const ResultPointer = FrameLayout.ResultPointer;
+const abortCompilation = FailureChannel.abortCompilation;
+const requirePresent = FailureChannel.requirePresent;
+const log = FailureChannel.log;
+
+/// The AIR snapshot is owned by the transaction in `lowerZFnBody`, the only place that rolls back.
+/// Restore returns the body to what Sema handed over, so a failed attempt leaves its z instructions
+/// in place, where the pass names them and fails the compilation. It is the institutional backstop
+/// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
+/// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
+/// are attempt-locals too; published frame and parameter facts are dropped explicitly by
+/// `dropPublication`.
+///
+/// `extra` is copied fully, including hidden-operand backfills and other in-place overwrite entries,
+/// with the `main_block` entry restored together. A rewritten cancel cleanup rides on the same copy:
+/// its range lives in the owning `z_call`'s payload below this length, so restoring the prefix puts
+/// the old range back without a second ledger.
+const AirSnapshot = struct {
+    tags: []Air.Inst.Tag = &.{},
+    datas: []Air.Inst.Data = &.{},
+    extra: []u32 = &.{},
+
+    fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
+        const gpa = sema.gpa;
+        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
+        errdefer gpa.free(tags);
+        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
+        errdefer gpa.free(datas);
+        const extra = try gpa.dupe(u32, sema.air_extra.items);
+        errdefer gpa.free(extra);
+        return .{ .tags = tags, .datas = datas, .extra = extra };
+    }
+
+    fn restore(self: *const AirSnapshot, sema: *Sema) void {
+        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
+        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
+        sema.air_instructions.len = self.tags.len;
+        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
+        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
+    }
+
+    fn release(self: *AirSnapshot, sema: *Sema) void {
+        const gpa = sema.gpa;
+        gpa.free(self.tags);
+        gpa.free(self.datas);
+        gpa.free(self.extra);
+        self.* = .{};
+    }
+};
+
+/// Rollback hygiene: drop this function's published frame type and parameter facts, so a later
+/// call site that asks for a failed callee finds no layout or stale facts instead of an abandoned
+/// record. `ensureFuncBodyUpToDate` reports the failure first and both readers fail on it, so the
+/// removal is a second line of defence rather than the answer a reader relies on.
+fn dropPublication(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+    const zcu = pt.zcu;
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    _ = zcu.zfn_frame_types.swapRemove(func_index);
+    if (zcu.zfn_param_facts.fetchSwapRemove(func_index)) |entry| entry.value.deinit(zcu.gpa);
+}
+
+/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
+/// the hidden parameters cannot be lowered: the ABI always passes them, so the count is a
+/// structural precondition of the zfn calling convention rather than a shape to support.
+/// The count refusal goes to the body boundary's sink; the caller does not add a reason.
+fn splitBodyParamInsts(
+    sema: *const Sema,
+    main_body: []const Air.Inst.Index,
+    gpa: std.mem.Allocator,
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!ZFnAbi.ParamInsts {
+    var arg_count: u32 = 0;
+    for (main_body) |inst| {
+        if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
+    }
+    if (arg_count < ZFnAbi.z_hidden_param_count) {
+        return sink.fail(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
+    }
+    const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
+    // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
+    // user list, so registering the release before they are set cannot read the undefined fields.
+    var param_insts: ZFnAbi.ParamInsts = .{
+        .task = undefined,
+        .frame = undefined,
+        .result = undefined,
+        .params = undefined,
+    };
+    errdefer param_insts.deinit(gpa);
+    var seen: u32 = 0;
+    for (main_body) |inst| {
+        if (AirView.tagOf(sema, inst) != .arg) continue;
+        seen += 1;
+        if (seen <= user_param_count) {
+            try param_insts.user_param_insts.append(gpa, inst);
+            continue;
+        }
+        const hidden_index = seen - user_param_count - 1;
+        const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
+        switch (role) {
+            .task => param_insts.task = inst,
+            .frame => param_insts.frame = inst,
+            .result => param_insts.result = inst,
+            .params => param_insts.params = inst,
+        }
+    }
+    return param_insts;
+}
+
+/// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
+/// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
+/// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
+fn lowerZTaskInst(
+    sema: *Sema,
+    body_tree: *const BodyTree,
+    task_arg: Air.Inst.Index,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    var task_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer task_insts.deinit(gpa);
+    try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
+    for (task_insts.items) |inst| {
+        const ty = InstView.dataAs(sema, inst, .ty_op).ty;
+        InstWriter.setTag(sema, inst, .bitcast);
+        InstWriter.setData(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
+    }
+}
+
+/// The per-zfn lowering transaction: one function body owns its AIR snapshot, the published
+/// frame/param facts, and the five domain children below, and drives the fixed stage order.
+const Session = @This();
+
+// --- Shared lowering context ---
+pt: Zcu.PerThread,
+sema: *Sema,
+func_index: InternPool.Index,
+gpa: std.mem.Allocator,
+failure_sink: *FailureChannel.FailureSink,
+// --- Transaction state ---
+/// AIR tables captured before the first mutation; restore returns the body to Sema's shape.
+snapshot: AirSnapshot = .{},
+/// Whether this transaction has published its frame type and parameter facts to the Zcu tables.
+published: bool = false,
+// --- Scope-gate facts ---
+/// Stable copy of the entry main body's member list, taken before the first AIR growth.
+main_body: []const Air.Inst.Index = &.{},
+/// Split hidden and user `.arg` instruction indices for the lowered zfn.
+param_insts: ZFnAbi.ParamInsts = .{
+    .user_param_insts = .empty,
+    .task = undefined,
+    .frame = undefined,
+    .result = undefined,
+    .params = undefined,
+},
+/// Published drive status type used to derive ABI base refs and terminal returns.
+drive_status_ty: Type = undefined,
+/// Resolved zfn result type used to build the result pointer and emit returns.
+result_ty: Type = undefined,
+/// Whether the result type has runtime bits; false skips result-pointer material and stores.
+result_has_bits: bool = false,
+// --- Domain children ---
+/// Planning-layer state: body tree, label tables, block parameters, emission order, spill record,
+/// graph, try provenance, and the operand-walk audit.
+plan: Plan,
+/// Cross-phase policy and reference tables; survives a plan rebuild.
+tables: SessionTables = .{},
+/// Parameter passing facts and the published StackParams tuple.
+param_fact: ParamFact = .{},
+/// Frame layout and storage placement result; frozen after publish.
+storage: Storage = .{},
+/// Flat output state built by the prologue and emitter.
+flat_body: FlatBody,
+
+/// Construct a session in place: the emission order and child tables borrow one another, so the
+/// session must not be copied after construction.
+fn init(
+    self: *Session,
+    pt: Zcu.PerThread,
+    func_index: InternPool.Index,
+    sema: *Sema,
+    sink: *FailureChannel.FailureSink,
+) void {
+    self.* = .{
+        .pt = pt,
+        .sema = sema,
+        .func_index = func_index,
+        .gpa = pt.zcu.gpa,
+        .failure_sink = sink,
+        .plan = undefined,
+        .flat_body = undefined,
+    };
+    self.plan.init(pt, sema, func_index, sink);
+    self.flat_body.init(sema);
+}
+
+fn deinit(self: *Session) void {
+    self.flat_body.deinit(self.gpa);
+    self.storage.deinit(self.gpa);
+    self.param_fact.deinit(self.gpa);
+    self.tables.deinit(self.gpa);
+    self.plan.deinit();
+    self.param_insts.deinit(self.gpa);
+    if (self.main_body.len != 0) self.gpa.free(self.main_body);
+}
+
+/// Lower one zfn body with the flat emitter under one snapshot: it owns the whole body or none of
+/// it. Drive expansion, planning, layout, spawn expansion, and emission all sit inside the same
+/// transaction; a refusal restores the AIR and drops any publication before returning.
+pub fn lowerZFnBody(
+    pt: Zcu.PerThread,
+    func_index: InternPool.Index,
+    sema: *Sema,
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
+    var session: Session = undefined;
+    session.init(pt, func_index, sema, sink);
+    defer session.deinit();
+    return session.run();
+}
+
+fn run(self: *Session) FailureChannel.Error!void {
+    self.snapshot = try AirSnapshot.capture(self.sema);
+    defer self.snapshot.release(self.sema);
+    var drive_count: u32 = 0;
+    for (self.sema.air_instructions.items(.tag)) |tag| {
+        switch (tag) {
+            .z_resume, .z_cancel => drive_count += 1,
+            else => {},
+        }
+    }
+    if (drive_count > 0) {
+        TaskDrive.expand(self.pt, self.sema, self.failure_sink) catch |err| {
+            try self.failure_sink.absorb(err);
+            self.rollback();
+            return error.ZLoweringFail;
+        };
+    }
+    self.lowerInner() catch |err| {
+        try self.failure_sink.absorb(err);
+        self.rollback();
+        return error.ZLoweringFail;
+    };
+    if (try AirChecks.checkLowered(self.sema)) |violation| {
+        log.debug("rollback: func={d}", .{@intFromEnum(self.func_index)});
+        self.rollback();
+        return self.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
+    }
+}
+
+/// Restore the AIR prefix and drop this transaction's published facts.
+fn rollback(self: *Session) void {
+    self.snapshot.restore(self.sema);
+    dropPublication(self.pt, self.func_index);
+    self.published = false;
+}
+
+/// Run the planning, layout, publication, expansion, emission, and verification stages in the
+/// order that works; each stage names what breaks when it moves, because the order is this
+/// function's content rather than its presentation:
+///
+///   . plan state     -- the body tree, label tables and audit describe the body before this function
+///                      appends anything, so they run first; the body list is copied out for the same
+///                      reason, since a later append moves the storage a live slice points into.
+///   . scope gate     -- refusals here cost nothing: this function has not appended anything yet, so
+///                      a refusal leaves the instruction stream exactly as the caller's snapshot will
+///                      restore it.
+///   . first growth   -- the try stand-ins appear here and never earlier; block-parameter
+///                      materialization follows the try lowering, and both must exist before the
+///                      emission order walks the body.
+///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
+///                      lives in, derived from emission position) and takes its spill slots from
+///                      `plan.spill_record`, so both have to be complete; the slot maps it fills are
+///                      what the prologue rewrites through.
+///   . publish        -- the storage frame is registered before the spawn sites expand, because a site sizes
+///                      the spawned task's allocation from the target frame, and that is also what lets
+///                      a worker spawn its own type.
+///   . expand         -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
+///                      `FrameSignature` proves the rebuild still asks for the published layout.
+///                      The placement audit follows that rebuild: its register-value denominator
+///                      comes from the rebuilt `plan.spill_record`, not the layout-time one.
+///   . prologue       -- the shared material is laid down after the expansion (it must describe the
+///                      final bodies) and before any body is emitted, because the bodies use it; the
+///                      argument definitions and the frame access come first for that reason.
+///   . emission       -- the walk lays down every plan body, then the two terminal tails: a body that
+///                      runs off its end falls through into the tail that follows it.
+///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
+///                      reads what emission recorded.
+fn lowerInner(self: *Session) FailureChannel.Error!void {
+    const pt = self.pt;
+    const sema = self.sema;
+    const gpa = self.gpa;
+    const zcu = pt.zcu;
+    const sink = self.failure_sink;
+    const entry_air_len = sema.air_instructions.len;
+    const entry_extra_len = sema.air_extra.items.len;
+    log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(self.func_index), entry_air_len });
+
+    // ---- Plan layer (read-only) ----
+    try self.plan.build(&.{});
+
+    // ---- Scope gate (no appends before this point) ----
+    self.drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
+        return sink.fail(.decodeAir("plan-drive-status-missing"));
+    const user_ret = zcu.zUserRetTypeOf(self.func_index);
+    var result_ty = Type.fromInterned(user_ret orelse
+        return sink.fail(.decodeAir("no-ret-ty")));
+    if (try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty)) |resolved| {
+        result_ty = resolved;
+    } else {
+        return sink.fail(.decodeAir("plan-ies-unresolved"));
+    }
+    self.result_ty = result_ty;
+    self.result_has_bits = result_ty.hasRuntimeBits(zcu);
+    const main_ref = AirView.mainBodyRef(sema).get();
+    if (main_ref.len == 0) return sink.fail(.decodeAir("empty-main"));
+    self.main_body = try gpa.dupe(Air.Inst.Index, main_ref);
+    self.param_insts = try splitBodyParamInsts(sema, self.main_body, gpa, sink);
+    try ParamFact.assertArgSequence(pt, sema, self.func_index, self.param_insts.user_param_insts.items);
+    try lowerZTaskInst(sema, &self.plan.body_tree, self.param_insts.task, gpa);
+    self.tables = try SessionTables.build(&self.plan);
+
+    // ---- Cross-suspend analysis ----
+    if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
+        abortCompilation(
+            "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
+            .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
+        );
+    }
+    try LoweredTry.lower(.{
+        .pt = pt,
+        .sema = sema,
+        .body_tree = &self.plan.body_tree,
+        .failure_sink = sink,
+        .lowered_try_of = &self.plan.lowered_try_of,
+        .call_site_of = &self.tables.call_site_of,
+    });
+    try self.plan.block_params.materialize(
+        sema,
+        &self.plan.body_tree,
+        &self.plan.label_tables,
+        self.tables.stack_param_merge_sites.items,
+        sink,
+    );
+    self.tables.relinkBlockParams(&self.plan.block_params);
+    try self.plan.buildEmissionAnalysis();
+    self.param_fact = try ParamFact.init(
+        pt,
+        sema,
+        self.func_index,
+        self.param_insts.user_param_insts.items,
+        &self.plan.emission_order,
+        &self.plan.graph,
+    );
+    try self.tables.decideRetLocation(pt, sema, &self.plan.emission_order, &self.plan.graph, self.result_ty);
+    try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
+
+    // ---- Mutation, publication, expansion, and emission ----
+    try self.layoutStorage();
+    try self.publish();
+    try self.expand();
+    try self.auditPlacement();
+    try self.prologue();
+    try self.emit();
+    try self.verify();
+}
+
+/// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
+/// allocas `Storage.init` issues are the first instructions the emission appends, and every
+/// read after them goes by index.
+fn layoutStorage(self: *Session) FailureChannel.Error!void {
+    self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, self.drive_status_ty, self.plan.label_tables.pc_ty);
+    const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.tables.call_site_of);
+    self.flat_body.child_ty = child.ty;
+    self.storage = try Storage.init(self.pt, self.sema, .{
+        .plan = &self.plan,
+        .tables = &self.tables,
+        .param_fact = &self.param_fact,
+        .child = child,
+        .writer = &self.flat_body.writer,
+        .emitted_body = &self.flat_body.emitted_body,
+    });
+    // The frame-byte report slices every group window, and the placement audit later walks the
+    // locals group through the same boundaries. Check them against the slot list here, so a
+    // mis-offset fails before either report derives counts from it.
+    self.storage.frame_layout.assertLayout();
+    try PlacementAudit.reportFrameBytes(self.pt, &self.storage, self.func_index);
+}
+
+/// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
+/// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
+/// and its register-value denominator is the one the emitted body actually has.
+fn auditPlacement(self: *Session) FailureChannel.Error!void {
+    try PlacementAudit.report(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
+}
+
+/// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation
+/// from the target frame and types its prologue from it, so a worker spawning its own type reads
+/// the frame of the body it is inside, and a mutual pair reads the partner's layout, which that
+/// partner published before it expanded anything. A body that fails after this point drops the
+/// publication again (`dropPublication`).
+///
+/// One key, one layout: the instance. A generic template's instances size their frames from their
+/// own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
+/// hold the last instance that published and would be wrong for every other one.
+/// `zfn_user_ret_types_by_nav` keeps the declaration nav key because a declared return type
+/// that is already concrete does not vary by instance; the task head is the compilation-wide
+/// `z_task_ty`, and the frame table never registers a template key.
+fn publish(self: *Session) FailureChannel.Error!void {
+    const zcu = self.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    // Reserve both maps before either write commits. The two tables are one publication: a
+    // failure after the frame key landed would leave a callee whose call sites see a frame but
+    // no parameter facts. After the reservations neither write can fail.
+    try zcu.zfn_frame_types.ensureUnusedCapacity(self.gpa, 1);
+    try zcu.zfn_param_facts.ensureUnusedCapacity(self.gpa, 1);
+    try self.param_fact.publishLocked(zcu, self.func_index);
+    zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.storage.frame_ty.toIntern());
+    self.published = true;
+}
+
+/// Expand every spawn site after the frame is published and before the walk lays the body
+/// down. The expansion reports how many sites it changed and which ones were rewritten in place;
+/// the count, not an instruction-count side effect, triggers the plan rebuild, and the rewritten
+/// indices extend `FrameSignature`'s operand scan past the instructions it appended. The proof
+/// still asks whether the rebuilt plan fits the published layout instead of assuming it. The tag
+/// scan is only an early exit for the common spawn-free body.
+fn expand(self: *Session) FailureChannel.Error!void {
+    var has_spawn_site = false;
+    for (self.sema.air_instructions.items(.tag)) |tag| {
+        if (tag == .z_spawn) {
+            has_spawn_site = true;
+            break;
+        }
+    }
+    if (!has_spawn_site) return;
+    var signature = try FrameSignature.capture(self.gpa, &self.plan, &self.tables);
+    defer signature.deinit(self.gpa);
+    var expansion: TaskSpawn.Expansion = .{};
+    defer expansion.deinit(self.gpa);
+    try TaskSpawn.expand(self.pt, self.sema, self.failure_sink, &expansion);
+    for (expansion.stack_allocs.items) |alloc_inst| {
+        try self.storage.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
+    }
+    if (expansion.count != 0) {
+        try self.plan.rebuild(self.tables.stack_param_merge_sites.items);
+        self.tables.relinkBlockParams(&self.plan.block_params);
+        try signature.assertMatches(.{
+            .plan = &self.plan,
+            .tables = &self.tables,
+            .storage = &self.storage,
+            .rewritten_insts = expansion.rewritten_insts.items,
+        });
+    }
+}
+
+/// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
+/// result pointers, the parameter reads, the spill stores and the block-param/call/yield reads.
+/// It runs after the expansion (it must describe the final bodies) and before any body is
+/// emitted, because the bodies use it.
+fn prologue(self: *Session) FailureChannel.Error!void {
+    const pt = self.pt;
+    const sema = self.sema;
+    const gpa = self.gpa;
+    const frame_ty = self.storage.frame_ty;
+    const frame_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, frame_ty)).toIntern());
+    // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
+    // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
+    // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
+    // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
+    for (self.main_body) |inst| {
+        if (AirView.tagOf(sema, inst) == .arg) try self.flat_body.emitted_body.append(gpa, inst);
+    }
+    const frame_access = try FrameLayout.emitFrameAccess(
+        &self.flat_body.writer,
+        frame_ptr_ty_ref,
+        self.param_insts.frame.toRef(),
+        self.flat_body.base_refs.pc_ptr_ty_ref,
+    );
+    const frame_ptr_inst = frame_access.frame_ptr_inst;
+    try self.flat_body.emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
+    // The result pointer is the shared delivery location; a body whose result has no runtime bits
+    // has none, so it emits no material and its call sites hand the callee a null.
+    const result_ptr: ?ResultPointer = if (!self.result_has_bits) null else try FrameLayout.emitResultPointer(
+        pt,
+        &self.flat_body.writer,
+        self.flat_body.base_refs.anyopaque_ptr_ty_ref,
+        self.param_insts.result.toRef(),
+        self.result_ty,
+    );
+    if (result_ptr) |ptr| try self.flat_body.emitted_body.appendSlice(gpa, &ptr.insts);
+    self.flat_body.frame_access = frame_access;
+    self.flat_body.result_ptr = result_ptr;
+    var body_prologue: BodyPrologue = .{
+        .pt = pt,
+        .func_index = self.func_index,
+        .sema = sema,
+        .gpa = gpa,
+        .writer = &self.flat_body.writer,
+        .emitted_body = &self.flat_body.emitted_body,
+        .tables = &self.tables,
+        .storage = &self.storage,
+        .spill_record = &self.plan.spill_record,
+        .emission_order = &self.plan.emission_order,
+        .graph = &self.plan.graph,
+        .param_insts = self.param_insts,
+        .param_fact = &self.param_fact,
+        .frame_ptr_inst = frame_ptr_inst,
+        .result_ptr = result_ptr,
+        .loads_before = &self.flat_body.loads_before,
+        .store_by_def = &self.flat_body.store_by_def,
+        .failure_sink = self.failure_sink,
+    };
+    try body_prologue.rewriteStorage();
+    try body_prologue.emitSpills();
+    try body_prologue.serveCallResultReads();
+    try body_prologue.serveYieldReads(self.param_insts.task);
+    try body_prologue.serveZeroWidthReads();
+    // Debug metadata is the last read of the finished storage decisions. A stripped module
+    // emits none of it, and the prologue adds no runtime material (see `emitDebugInfo`).
+    const zcu = pt.zcu;
+    const mod = requirePresent(
+        zcu.navFileScope(zcu.funcInfo(self.func_index).owner_nav).mod,
+        "a zfn body without an owner module: func={d}",
+        .{@intFromEnum(self.func_index)},
+    );
+    if (!mod.strip) {
+        try body_prologue.emitDebugInfo();
+    }
+}
+
+/// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The
+/// emitter is a local: only its cleanup count survives, because `verify` compares it with the
+/// body tree's count after the emitter's own lists are released.
+fn emit(self: *Session) FailureChannel.Error!void {
+    const gpa = self.gpa;
+    const frame_layout = &self.storage.frame_layout;
+    // A leaf body has no child zone: it is asked for its slot only where a call site names it.
+    const child_slot = if (frame_layout.window(.child).len() == 0) 0 else frame_layout.childSlot();
+    // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
+    // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
+    // checkPlan proved every site carries a continuation label, so the lookup cannot miss; a
+    // miss here would be the plan and its own audit disagreeing, which is not a program shape.
+    const entry_label = self.plan.label_tables.body_label_of.items[0];
+    var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_labels.deinit(gpa);
+    try dispatch_labels.append(gpa, entry_label);
+    for (self.plan.label_tables.suspend_points.items) |suspend_point| {
+        try dispatch_labels.append(gpa, requirePresent(
+            self.plan.label_tables.continuation_label_of.get(suspend_point),
+            "suspend point without a continuation label: inst={d}",
+            .{@intFromEnum(suspend_point)},
+        ));
+    }
+    // A dispatch miss is a structural invariant, not a program shape; the plan reserves its
+    // label id above the plan range.
+    const miss_label = self.plan.label_tables.missLabel();
+    const entry = try FrameLayout.emitEntryDispatch(
+        &self.flat_body.writer,
+        self.flat_body.frame_access.pc_ptr_inst.toRef(),
+        self.flat_body.base_refs.pc_ty,
+        dispatch_labels.items,
+        miss_label,
+    );
+    try self.flat_body.emitted_body.appendSlice(gpa, &.{
+        entry.pc_load_inst,
+        entry.dispatch_inst,
+        entry.miss_label_inst,
+        entry.miss_unreach_inst,
+    });
+    try self.flat_body.emitted_body.append(gpa, try self.flat_body.writer.appendZLabel(entry_label, .void_type));
+    // Recursive emission: the prologue has laid down the shared material, and the walk lays
+    // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
+    // anywhere leaves the AIR as it was.
+    var emitter: Emitter = .{
+        .pt = self.pt,
+        .sema = self.sema,
+        .gpa = gpa,
+        .failure_sink = self.failure_sink,
+        .writer = self.flat_body.writer,
+        .body_tree = &self.plan.body_tree,
+        .label_tables = &self.plan.label_tables,
+        .lowered_try_of = &self.plan.lowered_try_of,
+        .block_params = &self.plan.block_params,
+        .base_refs = self.flat_body.base_refs,
+        .frame_access = self.flat_body.frame_access,
+        .result_ptr = self.flat_body.result_ptr,
+        .child_slot_ty = self.flat_body.child_ty,
+        .task_arg_ref = self.param_insts.task.toRef(),
+        .child_slot = child_slot,
+        .done_label = self.plan.label_tables.doneLabel(),
+        .yield_label = self.plan.label_tables.yieldLabel(),
+        .next_label = self.plan.block_params.firstFreeLabel(),
+        .tables = &self.tables,
+        .storage = &self.storage,
+        .emitted_body = &self.flat_body.emitted_body,
+        .marks = &self.flat_body.member_marks,
+        .store_by_def = &self.flat_body.store_by_def,
+        .loads_before = &self.flat_body.loads_before,
+    };
+    defer emitter.deinit();
+    try emitter.finish();
+    // The walk is the only place a registered load or store can be laid down, so the totals
+    // are the proof that every registration found its instruction.
+    emitter.assertSplicesLaid();
+    self.flat_body.cleanup_bodies_spliced = emitter.cleanupBodiesSpliced();
+}
+
+/// Check the finished body before the pass commits, so a structural mistake fails and names
+/// itself instead of reaching the backend as a broken module. The cleanup count is the one
+/// piece the local emitter left behind for the cancel-cleanup wiring contract.
+fn verify(self: *Session) FailureChannel.Error!void {
+    const sema = self.sema;
+    const gpa = self.gpa;
+    const frame_ty = self.storage.frame_ty;
+    try EmittedBody.check(.{
+        .sema = sema,
+        .body = self.flat_body.emitted_body.items,
+        .frame_base_inst = self.flat_body.frame_access.frame_ptr_inst,
+        .result_ptr_inst = if (self.flat_body.result_ptr) |rp| rp.resultPtrInst() else null,
+        .done_label = self.plan.label_tables.doneLabel(),
+        .yield_label = self.plan.label_tables.yieldLabel(),
+        .block_params = &self.plan.block_params,
+        .missed_refs = self.plan.missed_refs,
+        .gpa = gpa,
+        .failure_sink = self.failure_sink,
+    });
+    EmittedBody.assertZFnFlatControl(sema, self.flat_body.emitted_body.items);
+    // The placement was decided before the spawn prologue and the emitter's appends existed; this
+    // is the same invariant asserted again on the body the backend will see. `try` belongs to the
+    // operand walk's allocation failure, not to the assertion.
+    try EmittedBody.assertAllocPlacements(
+        sema,
+        self.flat_body.emitted_body.items,
+        &self.storage,
+        &self.plan.emission_order,
+        &self.plan.graph,
+        gpa,
+    );
+    // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
+    // hold only while no access spans two regions; the rule and its two supporting facts are on the
+    // check itself.
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.tables.task_ty, frame_ty);
+    // The graph sized the frame before the emitter ran, so every edge it derived has to be a
+    // transfer the emitted body performs and every transfer has to be one it derived. A
+    // disagreement is silent in every later check: the placement walks the graph, and a missing
+    // edge there leaves a value in a register across a suspension.
+    try EmittedBody.assertGraphEdges(
+        sema,
+        self.flat_body.emitted_body.items,
+        self.flat_body.member_marks.items,
+        &self.plan.emission_order,
+        &self.plan.body_tree,
+        &self.plan.graph,
+        gpa,
+    );
+    try self.flat_body.writer.setMainBody(self.flat_body.emitted_body.items);
+    log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
+        @intFromEnum(self.func_index), self.plan.label_tables.body_label_of.items.len, self.plan.label_tables.suspend_points.items.len,
+    });
+    // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
+    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
+    // body had entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
+    // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
+    // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
+    // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
+    var cleanup_body_count: u32 = 0;
+    for (self.plan.body_tree.bodies.items) |info| {
+        if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
+    }
+    if (self.flat_body.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(
+        "cancel cleanup bodies spliced={d} tabled={d}",
+        .{ self.flat_body.cleanup_bodies_spliced, cleanup_body_count },
+    );
+}

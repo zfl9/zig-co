@@ -11,13 +11,14 @@ const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
-const FlatPlan = @import("./FlatPlan.zig");
+const LabelTables = @import("./LabelTables.zig");
+const LoweredTry = @import("./LoweredTry.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
-const PlanTables = @import("./PlanTables.zig");
-const SlotLayout = @import("./SlotLayout.zig");
+const SessionTables = @import("./SessionTables.zig");
+const Storage = @import("./Storage.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
@@ -66,8 +67,10 @@ failure_sink: *FailureChannel.FailureSink,
 writer: AirWriter,
 /// Planned body tree supplying each body id's members and kind.
 body_tree: *const BodyTree,
-/// Flat plan supplying body labels, suspend-point continuations, and the exit labels.
-plan: *const FlatPlan,
+/// Label tables supplying body labels, suspend-point continuations, and the exit labels.
+label_tables: *const LabelTables,
+/// Lowered-try stand-ins keyed by the original try instruction.
+lowered_try_of: *const LoweredTry.Table,
 /// Materialized block-parameter labels and the local call-site label cursor.
 block_params: *const BlockParams,
 /// Cached ABI refs for the done/yielded status values and shared pointer types.
@@ -77,10 +80,10 @@ frame_access: FrameAccess,
 /// The tables built before the frame: the call-site map, the values that deliver through a slot,
 /// and the function-level storage the prologue rewired. The emitter reads them; the one write is
 /// relinking a call-site argument copy when a save reader is redirected.
-tables: *PlanTables,
-/// The finished frame layout: which slots exist, and the two placements that keep a delivered
+tables: *SessionTables,
+/// The finished storage placement: which slots exist, and the two placements that keep a delivered
 /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
-layout: *const SlotLayout,
+storage: *const Storage,
 /// Store that parks a cross-suspend definition into its slot, laid down right after the
 /// definition itself.
 store_by_def: *const StoreByDef,
@@ -144,7 +147,7 @@ const PendingYieldEdge = struct {
     pc_value: Air.Inst.Ref,
 };
 
-/// Release the maps this emission owns. The emitted body and the plan tables belong to the
+/// Release the maps this emission owns. The emitted body and the label/plan tables belong to the
 /// caller; the loop-switch labels and the pending edges have no owner outside this struct.
 pub fn deinit(self: *Emitter) void {
     self.loop_switch_head.deinit(self.gpa);
@@ -173,11 +176,11 @@ fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
     return BodyTree.bodyRefById(self.sema, self.body_tree, body_id);
 }
 
-/// Entry label of a body. The plan's table is dense over body ids, so the one place that indexes
+/// Entry label of a body. The label table is dense over body ids, so the one place that indexes
 /// it is here: a body id the table does not reach is the plan and the body tree disagreeing, and
 /// `checkPlan` has already refused that shape.
 fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
-    return self.plan.body_label_of.items[body_id];
+    return self.label_tables.body_label_of.items[body_id];
 }
 
 /// A cold marker is emitted at its target label's entry, so that block must be entered only by the
@@ -330,7 +333,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             .{@intFromEnum(z_inst)},
         ).ref;
     }
-    if (self.layout.call_result_stack.get(z_inst)) |slot_ptr| return slot_ptr.toRef();
+    if (self.storage.call_result_stack.get(z_inst)) |slot_ptr| return slot_ptr.toRef();
     if (self.tables.call_result_frame.get(z_inst)) |slot| {
         const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
@@ -359,7 +362,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
 /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
 /// skips on that path are the agreed cost of not checking.
 ///
-/// A site whose done path is a pure return does not need the guard: `PlanTables.cancel_guard_elided`
+/// A site whose done path is a pure return does not need the guard: `SessionTables.cancel_guard_elided`
 /// admits only a site with no live plain defer whose continuation runs no caller code and reads
 /// no result (see `collectCallTails`). Both arms then reach the shared done exit, and the drive
 /// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
@@ -472,7 +475,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
     const task_ty = self.tables.task_ty orelse
         return self.failure_sink.fail(.decodeAir("task-ty"));
-    const continuation_label = self.plan.continuation_label_of.get(z_inst) orelse
+    const continuation_label = self.label_tables.continuation_label_of.get(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-cont"));
     const child_slot_ty = self.child_slot_ty orelse
         return self.failure_sink.fail(.decodeAir("call-child"));
@@ -495,8 +498,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
     const tuple_ty = site.param_fact.stackParamsType();
     const has_stack_params = site.param_fact.hasStackParams();
-    const zcall_stack: ?SlotLayout.ZcallStackParams = if (has_stack_params) blk: {
-        break :blk self.layout.zcall_stack_params orelse
+    const zcall_stack: ?Storage.ZcallStackParams = if (has_stack_params) blk: {
+        break :blk self.storage.zcall_stack_params orelse
             return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;
     const merge_label_inst: ?Air.Inst.Index = if (has_stack_params)
@@ -596,7 +599,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         params_arg,
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-    const suspend_ordinal = self.plan.suspend_ordinal_of.get(z_inst) orelse
+    const suspend_ordinal = self.label_tables.suspend_ordinal_of.get(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-suspend-ordinal"));
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
@@ -838,7 +841,7 @@ fn emitChild(
     const origin = comptime body_kind.bodyContainerToken();
     const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-body"));
-    const join = self.plan.join_label_of.get(inst) orelse
+    const join = self.label_tables.join_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
     const exit: BodyExit = if (body_kind == .loop_body)
         .{ .void_label = self.bodyLabel(child_id) }
@@ -916,7 +919,7 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             // An alloc anchored at its initializing store was laid down with the prologue instead,
             // so its definition dominates reads in later segments.
             .alloc => {
-                if (self.layout.allocEmission(inst) == .member) try self.emitted_body.append(self.gpa, inst);
+                if (self.storage.allocEmission(inst) == .member) try self.emitted_body.append(self.gpa, inst);
             },
             // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
             // own. Its former readers already name the surviving load; laying it down would leave a
@@ -1159,11 +1162,11 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureCh
 /// a per-occurrence body, so the block has one incoming edge. The error path is a body that
 /// returns, so its delivery is the walk's usual `ret` rewrite.
 fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureChannel.Error!void {
-    const lowered = self.plan.lowered_try_of.get(inst) orelse
+    const lowered = self.lowered_try_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-try-lowered"));
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-try-body"));
-    const try_join = self.plan.join_label_of.get(inst) orelse
+    const try_join = self.label_tables.join_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-try-join"));
     const cont = self.next_label;
     self.next_label += 1;
@@ -1246,15 +1249,15 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
 fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const continuation_label = self.plan.continuation_label_of.get(inst) orelse
+    const continuation_label = self.label_tables.continuation_label_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
-    const has_slot = self.layout.resume_value_direct.contains(inst) or self.tables.resume_value_frame.contains(inst);
+    const has_slot = self.storage.resume_value_direct.contains(inst) or self.tables.resume_value_frame.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
-    const suspend_ordinal = self.plan.suspend_ordinal_of.get(inst) orelse
+    const suspend_ordinal = self.label_tables.suspend_ordinal_of.get(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-yield-suspend-ordinal"));
     const pc_value = try self.resumePcRef(suspend_ordinal);
     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
@@ -1279,7 +1282,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// Close a loop body by branching back to the body it repeats.
 fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const loop_inst = InstView.dataAs(self.sema, inst, .repeat).loop_inst;
-    const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
+    const loop_body_id = self.label_tables.loop_body_of.get(loop_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-repeat"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id), .void_value));
 }
@@ -1294,7 +1297,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         "break targets noreturn container: inst={d} target={d}",
         .{ @intFromEnum(inst), @intFromEnum(target_block) },
     );
-    const target = self.plan.join_label_of.get(target_block) orelse
+    const target = self.label_tables.join_label_of.get(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, br_data.operand));
 }
@@ -1326,7 +1329,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
                 const slot_ptr = requirePresent(
-                    self.layout.ret_slot_ptr,
+                    self.storage.ret_slot_ptr,
                     "a framed ret location has no slot pointer",
                     .{},
                 );

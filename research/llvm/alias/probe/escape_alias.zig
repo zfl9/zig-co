@@ -2,7 +2,7 @@
 // frame slot is read again.
 //
 // `v` is frame-resident because its address escapes (`address_escape` in
-// src/z_lowering/SlotLayout.zig); `holder.?.* = 7` therefore writes the frame through a pointer
+// src/z_lowering/Storage.zig); `holder.?.* = 7` therefore writes the frame through a pointer
 // loaded from memory, which is not "based on" the frame parameter under the LangRef rules. The two
 // direct reads of `v` are frame-derived. Adding `noalias` to the frame parameter lets GVN fold the
 // second read to the first and the program returns 505 instead of 507.

@@ -123,7 +123,7 @@ def one_function(record, name, source_set=None, origin_name=None):
     """Return the record of the one function with this name, or fail naming the count.
 
     A merged pass record can hold several functions with the same local name (`build` exists on
-    `PlanSession`, `PlanTables` and `SuspensionGraph`); the origin file is what distinguishes the
+    `Plan`, `SessionTables` and `SuspensionGraph`); the origin file is what distinguishes the
     one the gate audits.
     """
     functions = [function for function in record["functions"] if function["name"] == name]

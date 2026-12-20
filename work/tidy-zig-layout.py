@@ -26,8 +26,8 @@ indentation or counts braces. It makes three independent layout decisions:
     that holds it gets one blank line;
   * top-level `test` blocks move to the end of the file as one trailing group, in source order,
     with their attached comments;
-  * a struct or array literal carries no type of its own: `var layout: SlotLayout = .{};` rather
-    than `var layout = SlotLayout{};`. The type moves into the declaration's annotation, and a
+  * a struct or array literal carries no type of its own: `var storage: Storage = .{};` rather
+    than `var storage = Storage{};`. The type moves into the declaration's annotation, and a
     literal that already has an annotation drops its redundant copy.
 
 `--order MANIFEST` is a separate mode: it moves the named top-level declarations into the
@@ -1013,8 +1013,8 @@ def plan_literal_types(
 ) -> tuple[list[Edit], list[str]]:
     """Move a literal's type out of the initializer and into the declaration's annotation.
 
-    `var layout = SlotLayout{};` constructs a complete value and then copies it into the
-    declaration, while `var layout: SlotLayout = .{};` hands the declaration's storage to the
+    `var storage = Storage{};` constructs a complete value and then copies it into the
+    declaration, while `var storage: Storage = .{};` hands the declaration's storage to the
     literal and initializes it in place. The difference is not only a copy the optimizer usually
     removes: the anonymous form initializes field by field against the destination, so the two
     spellings differ in what a field initializer may read. This rule prefers the anonymous form,

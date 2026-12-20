@@ -73,7 +73,7 @@ lowered_try_of: *const LoweredTry.Table,
 /// member of the parent body after the child body, so the join is a real node in the graph with
 /// its own fall-through successor; synthetic loop-switch and stack-merge labels are not members
 /// and run inside their site's node. Optional only for the small order fixtures that do not record
-/// a container; the session always supplies it.
+/// a container; `Plan` always supplies it.
 block_params: ?*const BlockParams = null,
 // --- Recorded order ---
 /// Recorded instruction order; a node id is an index into this list.
@@ -436,7 +436,7 @@ fn refuseRecord(
 }
 
 /// Size every table this module owns, record every body the plan holds, and fill the reverse-edge
-/// index. Sizing and step order live here instead of in the session because adding a table must not
+/// index. Sizing and step order live here instead of in `Plan`/`EmissionOrder` because adding a table must not
 /// depend on another module remembering to clear it. The graph and spill analysis are built on top
 /// by the caller: they need this order complete but own their own state.
 pub fn build(

@@ -59,7 +59,7 @@ pub const Group = enum {
 
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 /// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
-/// field of the frame tables in `PlanTables`); narrowing here would make
+/// field of the frame tables in `SessionTables`); narrowing here would make
 /// each of those agree with this file by cast instead of by type.
 pub const pc: usize = 0;
 
@@ -465,7 +465,7 @@ pub fn emitResultPointer(
 /// `miss_label`, whose `z_label` and `unreach` this function lays down. The label after the miss
 /// arm -- the first entry's `z_label` -- is the caller's.
 ///
-/// Not exported: its one consumer reads the four instructions directly (see `BodyPipeline.emit`).
+/// Not exported: its one consumer reads the four instructions directly (see `Session.emit`).
 const EntryDispatch = struct {
     pc_load_inst: Air.Inst.Index,
     dispatch_inst: Air.Inst.Index,

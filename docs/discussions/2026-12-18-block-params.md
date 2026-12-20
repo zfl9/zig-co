@@ -216,17 +216,17 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 ### 4.1 预物化 join 定义（`BlockParams`）
 
-当前管线在 `BodyPipeline.lowerZFnBodyInner` 中的关键顺序是：
-`PlanSession.build` → `PlanTables.build` → `LoweredTry.lower` →
-`PlanSession.buildEmissionAnalysis`（发射序、图、spill 分析）→ `ParamFact` →
-`decideRetLocation`/`collectCallResults` → `SlotLayout.init` → publish/expand（可能 rebuild）→
+当前管线在 `Session.lowerInner` 中的关键顺序是：
+`Plan.build` → `SessionTables.build` → `LoweredTry.lower` →
+`Plan.buildEmissionAnalysis`（发射序、图、spill 分析）→ `ParamFact` →
+`decideRetLocation`/`collectCallResults` → `Storage.init` → publish/expand（可能 rebuild）→
 prologue → emitter → verify。
 
 建议在 `LoweredTry.lower` 之后、`buildEmissionAnalysis` 之前增加一个块参数物化阶段
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
 
 1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
-   `PlanTables.collectValueContainers` 同一集合）。对源结果类型不是 `noreturn` 的容器：
+   `SessionTables.collectValueContainers` 同一集合）。对源结果类型不是 `noreturn` 的容器：
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
      `id = plan.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
@@ -235,18 +235,18 @@ prologue → emitter → verify。
      调试记录中的值引用一并重指，但需检查记录位置是否支配 label（见 §4.5）。
    `noreturn` 容器没有 break/结果读者，沿用既有无结果 join 处理，不物化块参数；
    零宽/void 容器仍然保留 `z_label(T)`，不再建立单独的零宽容器列表或做 T 规范化。
-2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`PlanTables.build`
+2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`SessionTables.build`
    在它之前运行，因此 `CallSite` 的 `user_args` 副本、`callee_ref` 等都要同步重指；
-   若后续决定把物化提前到 `PlanTables.build` 之前，可省去对已有站点的修补，但必须在
-   `PlanTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。若 `callee_ref` 可以
+   若后续决定把物化提前到 `SessionTables.build` 之前，可省去对已有站点的修补，但必须在
+   `SessionTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。若 `callee_ref` 可以
    是容器值，需给 `CallSite` 增加对应的重指入口，不能只修 `user_args`；同时更新
-   `BodyPipeline.lowerZFnBodyInner` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
-3. spawn 展开会重建 `PlanSession`（`FlatPlan` 的 join 标签可能重编号，虽然通常稳定）。
-   block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `PlanSession.build`（含 rebuild）
-   完成 `FlatPlan.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.join_label_of` 的
+   `Session.lowerInner` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
+3. spawn 展开会重建 `Plan`（`LabelTables` 的 join 标签可能重编号，虽然通常稳定）。
+   block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `Plan.build`（含 rebuild）
+   完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.join_label_of` 的
    新值刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/`InstWriter` 的原地写入口）。不要依赖
    “重建后 label 编号绝不变”这个未证明前提。
-4. `BlockParams` 是发射序、挂起图、`PointerFlow`、`SlotLayout`/序言/审计共同需要的读表；
+4. `BlockParams` 是发射序、挂起图、`PointerFlow`、`Storage`/序言/审计共同需要的读表；
    把它挂在 session 上并传给相关构建函数，避免各模块各自扫描 AIR 找 label。
 
 选择预建真实 AIR 指令而不是继续用容器指令或发射期临时 label，理由是：
@@ -295,7 +295,7 @@ prologue → emitter → verify。
   `PlacementAudit.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
   `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
 - `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
-  `SlotLayout.placeSpilledValues` 按 def 的 AIR tag（`.z_label` 选择 `appendLocalSlot(..., .block_param)`，
+  `Storage.placeSpilledValues` 按 def 的 AIR tag（`.z_label` 选择 `appendLocalSlot(..., .block_param)`，
   其余仍为 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` tally 分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
   direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
@@ -322,7 +322,7 @@ prologue → emitter → verify。
 
 Prologue：
 
-- 删除 `PlanTables.value_containers` / `value_container_frame`、`SlotLayout.value_container_stack`
+- 删除 `SessionTables.value_containers` / `value_container_frame`、`Storage.value_container_stack`
   / `placeValueContainers`、`Placement.valueContainer` / `valueContainerStaysInSegment`、
   `BodyPrologue.serveValueContainerReads` / `valueContainerSlotPtr` /
   `collectValueContainerWrites`、`SlotLoads` 的 `SlotWrite.deliveries` /
@@ -374,8 +374,8 @@ Emitter：
 
 随基础块参数一起删除/改名的现行对象：
 
-- `PlanTables.value_containers`、`value_container_frame`、相关 clear/collect 文档与字段；
-- `SlotLayout.value_container_stack`、`Placement.valueContainer`、
+- `SessionTables.value_containers`、`value_container_frame`、相关 clear/collect 文档与字段；
+- `Storage.value_container_stack`、`Placement.valueContainer`、
   `valueContainerStaysInSegment`、`placeValueContainers`；
 - `BodyPrologue.serveValueContainerReads`、`valueContainerSlotPtr`、
   `collectValueContainerWrites`、`PlacementAudit.valueContainer`、
@@ -511,7 +511,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    `WipPhi` 延迟完成、`phi` 前 marker 顺序；先让所有现有 void label / void `z_br` 继续通过
    完整 `run-tests`/`run-reject`/`run-unit`/`gates`，并加合成单测覆盖延迟 phi 与回边 shape。
 3. **lowering 基础块参数**：`BlockParams` 物化与重指、发射序/图 join 节点、
-   `SpillAnalysis`/`SlotLoads`/`SlotLayout`/`PlacementAudit` 的 block-param 账目、
+   `SpillAnalysis`/`SlotLoads`/`Storage`/`PlacementAudit` 的 block-param 账目、
    `PointerFlow` `.br` 目标映射、`Emitter.emitChild/emitBr`、移除 `value_container` 路径；
    同步事件、门、语料与文档。
 4. **独立消费者**：`stack params merge_label` 与 `loop-switch head` 分别提交，只使用本节
@@ -550,8 +550,8 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - 新增 `BlockParams.zig`（物化、container→label 映射、label id 同步）并登记到
   `src/z_lowering.zig` test 块与 `docs/maintenance.md` §1.0；
 - `EmissionOrder.zig`、`SuspensionGraph.zig`、`SpillAnalysis.zig`、`SpillRecord.zig`、
-  `SlotLayout.zig`、`SlotLoads.zig`、`FrameLayout.zig`、`PlacementAudit.zig`、
-  `PlanTables.zig`、`PlanSession.zig`、`BodyPipeline.zig`、`BodyPrologue.zig`、
+  `Storage.zig`、`SlotLoads.zig`、`FrameLayout.zig`、`PlacementAudit.zig`、
+  `SessionTables.zig`、`Plan.zig`、`Session.zig`、`BodyPrologue.zig`、
   `Emitter.zig`、`EmittedBody.zig`、`PointerFlow.zig`、`FrameSignature.zig`；
 - `src/codegen/llvm.zig`（预扫、`has_value`/phi/marker 顺序）；
 - 门/脚本：`check-air-data-lockstep.py`、`check-walk-lockstep.py`、
@@ -613,7 +613,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 5. **预物化 label 后，源 AIR 中容器的值读者全部重指到 label，包含 debug record 与
    `CallSite.user_args` 副本；是否接受这个重指面？**
-   我的意见：接受，并把 `BlockParams` 做成 session 持久表、每次 `FlatPlan.build` 后同步
+   我的意见：接受，并把 `BlockParams` 做成 session 持久表、每次 `LabelTables.build` 后同步
    label id。需要在实现前确认 spawn 展开后 label 编号刷新与 `PointerFlow` `.br` 的
    derive 第二目标一体处理。
 6. **无入边的物化 `z_label(T)`/无读者 unreachable 形状如何处理？（已用探针确认）**
@@ -634,12 +634,12 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 10. 后续独立消费者要点
 
-- **stack params merge_label**：`SlotLayout.ZcallStackParams` 删除 `params_slot_alloc`
+- **stack params merge_label**：`Storage.ZcallStackParams` 删除 `params_slot_alloc`
   与其 alloca；保留共享 `StackParams.storage_alloc`。`emitChildCall` 的非空 stack tuple
   setup 路径改为创建带 `?*const anyopaque` 类型的 merge `z_label`，setup `z_br(merge,
   tuple_opt)`，resume 路径 `z_br(merge, null_opt_const_anyopaque_ref)`，merge label 定义的块参数值
   直接作为 call 的 `params_arg`；两条 store 与 merge 处 load 删除。空 tuple 路径不变。
-  需要同步 `SlotLayout.placeZcallStackParams`、`FrameSignature` 的 off-frame 检查、
+  需要同步 `Storage.placeZcallStackParams`、`FrameSignature` 的 off-frame 检查、
   `param-stack`/placement 门与 stack-param 讨论档。
 - **loop-switch head**：`emitSwitch` 的 loop-switch head 由 `z_label(T)` 定义块参数，
   初入边用带分支实参的 `z_br(head, initial_operand)`（在显式 fallthrough 契约下不能直落），
@@ -805,12 +805,12 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 13.1 已落地形状
 
-- **`BlockParams.zig`**：`PlanSession` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`BodyPipeline`
+- **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Session`
   在 `LoweredTry.lower` 后、`buildEmissionAnalysis` 前调用 `materialize`：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
   零宽），`id = plan.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
-  结构字段 `br.block_inst` 不改；`PlanTables.relinkBlockParams` 同步 `CallSite.user_args` 与
-  `callee_ref`。`PlanSession.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
+  结构字段 `br.block_inst` 不改；`SessionTables.relinkBlockParams` 同步 `CallSite.user_args` 与
+  `callee_ref`。`Plan.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
   void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随
   刷新重建，供 Emitter 与 fallthrough 查类型。
 - **发射序与挂起图**：`EmissionOrder.recordBody` 在 `.block`/`.dbg_inline_block`/`.loop` 子体记录后
@@ -827,12 +827,12 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   路径解析。
 - **放置与账目**：`SpillRecord` 保留 `defs`（全部 spill，槽号顺序）并增加 `register_defs`/
   `block_param_defs`、`block_param_count/bytes`；`SpillAnalysis` 把有运行期位的 `z_label` 计入独立
-  block-param 分母，并把 spill 的 label 同时追加到两列表。`SlotLayout.placeSpilledValues` 按 tag
+  block-param 分母，并把 spill 的 label 同时追加到两列表。`Storage.placeSpilledValues` 按 tag
   选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.blockParam` 报
   `block-param-placement: func= total= direct= frame= direct_bytes= frame_bytes=`（无 stack），
   `registerValue` 只统计 `register_defs`。`BodyPrologue.emitSpills` 对 block_param 用
   `LiveAcrossSuspendKind.block_param` 并报 `block-param-load`（字段与 register-value-load 相同）。
-  `EmissionOrder`/`SlotLayout`/`SlotLoads`/`BodyPrologue`/`SlotLayout` 的 `value_container*` 专用表、
+  `EmissionOrder`/`Storage`/`SlotLoads`/`BodyPrologue`/`Storage` 的 `value_container*` 专用表、
   投递模型、`serveSlotReads`、`serveValueContainerReads` 与 `SlotWrite.deliveries` 全部删除；
   `FrameSlotSource.value_container` 改为 `block_param`；`InstLoc` 的 body-host 辅助函数更名为
   `singleBodyHost`/`writeSingleBody`，避免残留值容器命名。
@@ -856,7 +856,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 ### 13.2 实施取舍与需用户过目的点
 
 1. **物化时机与 rebuild 新增容器**：首次物化放在 `LoweredTry.lower` 后（按 §4.1），
-   `BlockParams.started` 使初始 `PlanSession.build` 不物化；spawn rebuild 时 `PlanSession.build`
+   `BlockParams.started` 使初始 `Plan.build` 不物化；spawn rebuild 时 `Plan.build`
    物化 expansion 新增的 void `.block` 并刷新全部 id。`FrameSignature` 单独放行无运行期位的新
    label；若将来 expansion 新增有运行期位的容器，会由该检查 abort。请确认接受此边界，或以
    `TaskSpawn` 显式生成其块参数材料替代。
@@ -887,7 +887,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    kind=block_param`。按讨论 §7 的后续消费者（loop-switch head）会天然产生回边；请在 loop-switch
    head 提交补该端到端 pin，或在此之前单独要求合成 AIR/backend 单测。
 7. **测试计数变化**：新增 `tests/zfn-block-param-loop-carried.zig`；tests 从 862 增至 863；unit
-   测试恢复为 158（曾删除的 SlotLayout 旧 value-container 单测不再存在，新增 BlockParams 空表单测）；
+   测试恢复为 158（曾删除的 Storage 旧 value-container 单测不再存在，新增 BlockParams 空表单测）；
    gates 总数保持 65（`value-container-load` 更名 `block-param-load`）。
 
 ### 13.3 验证读数（2026-12-19）
@@ -909,7 +909,7 @@ ReleaseSmall `run-tests-1219-033731`。
 
 ### 14.1 已落地形状
 
-- `SlotLayout.ZcallStackParams` 只保留 `storage_alloc`；`placeZcallStackParams` 不再分配
+- `Storage.ZcallStackParams` 只保留 `storage_alloc`；`placeZcallStackParams` 不再分配
   `params_slot_alloc`，只在存在至少一个非空 stack tuple 站点时分配共享字节数组存储（size 与
   alignment 独立取最大值）。
 - `Emitter` 新增 `emitBlockParamLabel(id, ty)`：验证前一条为 terminator 后追加 `z_label(ty)` 并返回其
@@ -922,7 +922,7 @@ ReleaseSmall `run-tests-1219-033731`。
   - 空 tuple 站点不建 merge label，第四实参保持 typed null；原 null store/load 与指针槽 alloca 全部删除。
 - merge label 在 `z_call` 站点的 origin run 内发射，不在 `BlockParams` 预物化表中（不跨挂起、不在
   AIR 分析输入里）；LLVM 后端预扫建立 `z_label_info`，在 merge 块首直接生成 `phi ptr`，setup 与
-  resume 分支分别登记 tuple 指针与 null 两条 incoming，无需 `SpillAnalysis`/`SlotLayout` 槽账目。
+  resume 分支分别登记 tuple 指针与 null 两条 incoming，无需 `SpillAnalysis`/`Storage` 槽账目。
 - `work/gates/check-param-stack.py` 更新：预优化与优化 IR 均断言没有 `alloca ptr`、非空站点第四实参
   是带 null incoming 的 `phi ptr`、每个站点单 call、共享 `[24 x i8] align 16` 存储仍在、空 tuple
   仍传 typed null 且零存储；spawn 的 per-site tuple alloca 断言不变。相关测试注释同步。
@@ -957,7 +957,7 @@ ReleaseSmall `run-tests-1219-033731`。
 >
 > 状态：按 §10 把非零宽 `loop_switch_br` 的 dispatch key 改成 head `z_label(T)` 块参数，初入与
 > `switch_dispatch` 回边都携带分支实参，head 块参数值直接作为 `z_switch_br` 的操作数；删除
-> `SlotLayout.loop_switch_stack`、`placeLoopSwitchOperands` 及 head/dispatch store/load。零宽/折叠
+> `Storage.loop_switch_stack`、`placeLoopSwitchOperands` 及 head/dispatch store/load。零宽/折叠
 > switch 保持 void head 与无参数路径；source `operand_alloc` 保留。以下记录实施取舍、过目点与读数。
 
 ### 15.1 已落地形状
@@ -969,9 +969,9 @@ ReleaseSmall `run-tests-1219-033731`。
 - `Emitter.emitSwitchDispatch`：运行期位操作数直接发 `z_br(head_label, br.operand)`；零宽操作数
   发 `z_br(head_label, .void_value)`；不再写 `loop_switch_stack`、不产生 load 或 store。仍拒绝未
   被 reader 重写处理的 call-result operand。
-- `SlotLayout` 删除 `loop_switch_stack`、`loop_switch_operand_count/bytes` 与
-  `placeLoopSwitchOperands`；`SlotLayout.init` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
-  直接从 `BodyPipeline` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
+- `Storage` 删除 `loop_switch_stack`、`loop_switch_operand_count/bytes` 与
+  `placeLoopSwitchOperands`；`Storage.init` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
+  直接从 `Session` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
   事件改为 `total/direct/frame/direct_bytes/frame_bytes`：全部操作数走 `direct` 块参数，
   `frame`/`frame_bytes` 恒 0。
 - 测试 `tests/loop-switch-stack-placement.zig` 更名为 `tests/loop-switch-head-placement.zig`，注释改写为
@@ -1044,8 +1044,8 @@ ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
   loop-switch head label 的运行期位数量/字节到 `SpillRecord.block_param_count/bytes`；Loop-switch
   head 在 emission order 中没有源读者，不进入 spill 集合、不产生帧槽或 `block-param-load`。
 - `PlacementAudit` 删除 `loopSwitch` 辅助函数与 `loop-switch-placement` 事件，`report` 的 locals
-  聚合从七个逐类事件变为六个；`BodyPipeline` 删除只为旧事件服务的 `loop_switch_insts` 收集与
-  `BodyEmission.loop_switch_insts` 字段，`SlotLayout` 输入不再携带 loop-switch 列表。
+  聚合从七个逐类事件变为六个；`Session` 删除只为旧事件服务的 `loop_switch_insts` 收集与
+  `Session` 不再携带 loop-switch 列表。
 - 门/脚本/文档同步：`check-log-schema.py` 删除 `loop-switch-placement`；
   `check-placement-reach.py` 删除独立 loop-switch line/字段解析，把 `loop-switch-head-placement`
   并入 `block-param-placement` 精确 pin（`total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`），
@@ -1134,7 +1134,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 `continue :sw next` 给内层 head label 分支实参，`break :sw value` 给外层 block join 分支实参。
 
 **合并入 block-param 家族的评估**：总体更好。原先 loop-switch head 是“也是块参数但独立记账”的
-特例：`PlacementAudit.loopSwitch` + 独立 `loop-switch-placement` 事件、`BodyPipeline`
+特例：`PlacementAudit.loopSwitch` + 独立 `loop-switch-placement` 事件、`Session`
 `loop_switch_insts` 集合、独立日志 schema/门解析，且 head label 在发射期临时生成；它不进入
 `BlockParams`，导致同一个块参数概念分散在两条账目和两套文档里。现在：
 
@@ -1164,11 +1164,11 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
   `kind_of_label` + 完整 `label_by_id`。
 - **物化与 id 归属**：`materialize` 在 `LoweredTry.lower` 后扫描 body tree 物化源容器 join 与
-  runtime-bit loop-switch head，并按 `PlanTables.stack_param_merge_sites`（`collectSites` 按 body 成员
+  runtime-bit loop-switch head，并按 `SessionTables.stack_param_merge_sites`（`collectSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
   `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
-  源 join id 取 rebuilt `FlatPlan.join_label_of`，合成 head/merge id 从
-  `FlatPlan.localLabelStart()`（`label_count + 3`）顺序分配；`refreshLabelIds` 每次物化/rebuild
+  源 join id 取 rebuilt `LabelTables.join_label_of`，合成 head/merge id 从
+  `LabelTables.localLabelStart()`（`label_count + 3`）顺序分配；`refreshLabelIds` 每次物化/rebuild
   重写所有 label id、重建 `label_by_id` 并发布 `firstFreeLabel` 给 `Emitter.next_label`。AIR 中不再
   存在临时 `id = 0` 的合成 label，也不再由 `Emitter` 调用 `InstWriter.setZLabelId`。
 - **发射与校验**：`Emitter.emitMaterializedLabel` 统一铺下三类物化 label；只有源容器 join
@@ -1185,8 +1185,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   除存在性与入边外，还要求每个表项的指令 index 就是 body 中该 id 的 `z_label` 指令本身。
 - **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
   分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
-  跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`PlanTables`
-  新增 `stack_param_merge_sites`；`PlanSession.build/rebuild` 接收该列表并传给 `materialize`。
+  跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`SessionTables`
+  新增 `stack_param_merge_sites`；`Plan.build/rebuild` 接收该列表并传给 `materialize`。
 - **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
   恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
   注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`

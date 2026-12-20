@@ -92,7 +92,7 @@ resume_of: []u32 = &.{},
 /// row, `no_suspend_bit` for every other node. A value a suspend point delivers must not be
 /// reported as crossing that same point: it comes into existence on the far side of it.
 ///
-/// Not `FlatPlan.suspend_ordinal_of`: that one numbers the resume `pc` cases in body-scan order
+/// Not `LabelTables.suspend_ordinal_of`: that one numbers the resume `pc` cases in body-scan order
 /// and ends up in the frame; this one is a bit position in the reach rows, follows emission order,
 /// and never leaves this graph. Sharing the word would invite a body that passes one for the other.
 suspend_bit: []u32 = &.{},

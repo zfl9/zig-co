@@ -365,7 +365,7 @@ pub const Error = Zcu.SemaError || error{ZLoweringFail};
 /// reports one failure (`Diagnostics.reportFailure`), and the expansion loops keep walking after a
 /// site refuses, so the earliest refusal must win however many steps run afterwards.
 ///
-/// The sink belongs to the body boundary. Per-body objects (`PlanSession`, `BodyPrologue`,
+/// The sink belongs to the body boundary. Per-body objects (`Plan`, `BodyPrologue`,
 /// `Emitter`, `EmittedBody`) hold a `*FailureSink` to it rather than a sink of their own, so one
 /// body has one ledger however many objects record into it. Inside the sink no field repeats the type (`first`, not
 /// `first_failure`); outside it, where no owner says which failure is meant, the name stays

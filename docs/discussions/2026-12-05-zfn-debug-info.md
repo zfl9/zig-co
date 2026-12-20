@@ -175,8 +175,8 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 | `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
 | `src/z_lowering/Emitter.zig` | 保留 `dbg_var_ptr`／`dbg_var_val`／`dbg_param_ptr`；`dbg_arg_inline` 丢；被 `debug_dropped` 挡住的记录跳过 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`：`frame` 参数记录、`const` home 选择、hidden 具名组 `z_task`／`z_frame`／`z_result`、组后缀、`debug-drop`；`emitParamDebugRecords`：`stack` 参数在每个非 absorbed 组的首驱 `dbg_var_val` 值记录（锚点/load 来自 `rewriteStackParamReaders`） |
-| `src/z_lowering/BodyPipeline.zig` | `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；`mod.strip` 时不调用 |
-| `src/z_lowering/PlanTables.zig` | `param_frame_field_ptr`（只复用已有指针）、`param_stack_load_sites`（每组 anchor/load 对）、`spill_slot_ptr`、`debug_dropped` |
+| `src/z_lowering/Session.zig` | `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；`mod.strip` 时不调用 |
+| `src/z_lowering/SessionTables.zig` | `param_frame_field_ptr`（只复用已有指针）、`param_stack_load_sites`（每组 anchor/load 对）、`spill_slot_ptr`、`debug_dropped` |
 | `src/codegen/llvm.zig` | `airDbgParamPtr` 的源码序 `arg_no`；`airDbgVarVal` 的 zfn `dbg.value` 路径；源码 `DISubroutineType`（跳过 comptime）；按 ABI 位置识别 task 类型；`dbg_param_ptr` 分派 |
 | `work/gates/check-tag-placement.py` | debug 臂与镜像 |
 | `work/gates/check-zfn-debug-info.py` | 三种正例与两种 strip 负例；`frame` formal 的序言 home、`stack` 参数首驱值记录的位置、名字、组后缀、Task 类型 |
@@ -196,7 +196,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   提升为帧槽，操作数会是指针。
 - **不做悬空引用**：记录不命名用户参数 `.arg`、`ret_ptr`、被 forward 的 load、容器结果或被
   丢弃的 def；home 规则与 `debug_dropped` 实现这条不变量。
-- **无放置副作用**：不改 `SlotLayout`／`SpillAnalysis`／`SlotLoads` 的读者集合，不改帧 slot 数、
+- **无放置副作用**：不改 `Storage`／`SpillAnalysis`／`SlotLoads` 的读者集合，不改帧 slot 数、
   load 条数或放置事件计数；不新增栈 alloca、帧 slot 或存储。AIR 里新增的只有调试记录；帧槽记录
   提升到 prologue 时复用同一条 AIR 记录。
 - **strip 不变**：`mod.strip` 构建不生成记录、不追加新 tag/指针；AIR、LLVM IR、机器码与加这套

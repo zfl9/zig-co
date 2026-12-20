@@ -116,7 +116,7 @@ lowered body 的 `z_switch_br` 直接命名 case body 的 label，未 lower 的�
 ### 3.2 拓扑先行，但图不读标签表
 
 设计稿注意到 `plan.body_label_of`、`plan.join_label_of`、`plan.continuation_label_of` 全部在
-`PlanSession.build` 里分配，**早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由
+`Plan.build` 里分配，**早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由
 `checkPlan` 的两项断言守着（label cursor 与已发标签一致、每个 body 的 break/continue/fall-through
 都解析到目标）。发射期 `next_label` 只分配 `label_count` **之上**的块：yield edge、cancel guard、
 loop-switch head、`zcall` 续点、try 续点。这些是线性拼接或在 `join_label_of` 汇合的内部块，
@@ -129,8 +129,8 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 ```
 
 实际落地没有采用这条标签公式：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链
-（`first_of` / `next_in_body` / `body_of_node`）与挂起续点派生边，不读 `FlatPlan` 的任何标签。
-`EmissionOrder` 已在本阶段完成记录，图随它在 `PlanSession` 中构建，因此仍满足“放置前拿到拓扑”，
+（`first_of` / `next_in_body` / `body_of_node`）与挂起续点派生边，不读 `LabelTables` 的任何标签。
+`EmissionOrder` 已在本阶段完成记录，图随它在 `Plan` 中构建，因此仍满足“放置前拿到拓扑”，
 同时与帧版式和 label 分配完全解耦。上面的公式只说明当时论证过拓扑前移的可行性，不是现行输入。
 
 ### 3.3 节点与边
@@ -263,8 +263,8 @@ classifyCrossing(d, u).crossing =
 | 站点 | 定义 | 读 | 备注 |
 |---|---|---|---|
 | 值级 spill（`SpillAnalysis.analyze` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
-| z 指令槽（`SlotLayout.Placement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
-| 容器槽（`SlotLayout.Placement.valueContainerStaysInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
+| z 指令槽（`Storage.Placement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
+| 容器槽（`Storage.Placement.valueContainerStaysInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
 | alloc 局部（`PointerFlow.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
@@ -306,7 +306,7 @@ use-before-def 检查，不是支配证明。cleanup 体的重复走查在落地
 | **B 建模缺口** | `.br` 的 operand、`.switch_dispatch`、`.loop_switch_br`、`.try_ptr` / `.try_ptr_cold` | 值只是经过一条 CFG 边，两侧都在同一个 walk 里 | 是，且不需要 CFG（见 §6） |
 
 「封闭世界」这条直觉真正成立的范围是 B 类，加上一条已经成立的事实：`alloc` 在栈籍路径上
-留在自己的发射位置（`lowerZFnBodyInner` 对 `alloc_stack` 成员 `continue`，body 照原样落下 `alloc`），
+留在自己的发射位置（`lowerInner` 对 `alloc_stack` 成员 `continue`，body 照原样落下 `alloc`），
 而 `buildAlloca` 把所有 alloca 放在入口块——**栈籍存储的寿命等于一次 drive，不会更长也不会更短**。
 于是层 2 可以改写成一句可判定的条件：
 
@@ -373,14 +373,14 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，`alwaysAssert` 级别，
-   失败走 `abortCompilation`。——**已完成**，入口是 `EmittedBody.assertGraphEdges`（`BodyEmission.verify`
+   失败走 `abortCompilation`。——**已完成**，入口是 `EmittedBody.assertGraphEdges`（`Session.verify`
    在 `EmittedBody.check` 之后调用）。它按 run 比较：emitter 的 origin mark 把每个位置归属到一条 AIR
    指令（`OriginMarks.zig`），块后继从发射出来的指令读，派生边先穿过 emitter 不发射的节点压缩。豁免与
    两方向判据见 §3.5 末。静态的 `suspension-graph-arms` 仍只回答“tag 有没有臂”，两者粒度不同（指令节点
    vs `z_label` 基本块），互补而非替代。
 
 **落地状态：完成。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
-`body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
+`body_of_node`），**不读 `LabelTables` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
 四条修正是实现期量出来的。
 
 **节点 1 验收读数**（指纹 `b913b356…`，Debug）：`run-tests` **661/661**、`run-reject` **98/98**、
@@ -414,7 +414,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `SlotLayout.promoteLocals` / `SlotLayout.Placement.zInstResultStaysInSegment` / `SlotLayout.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
+5. `Storage.promoteAllocs` / `Storage.Placement.zInstResultStaysInSegment` / `Storage.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令
@@ -522,7 +522,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 
 图的所有者已经落定：
 
-4. **图的消费者与所有者**：`SuspensionGraph` 独立成模块，作为 `PlanSession.graph` 与
+4. **图的消费者与所有者**：`SuspensionGraph` 独立成模块，作为 `Plan.graph` 与
    `EmissionOrder` 同期构建、同生命周期持有；它不再只服务放置判据，load-sharing 与
    frame-signature 审计也查询它。上游 `Air.Liveness` 不能当这张图的基础（§3.3 末）。
    后续出现新消费者时沿用这一所有权，不再建平行控制流模型。
@@ -602,7 +602,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
 扩展时按变更面查那份清单：
 
-- 新增 caller suspend point：`PlanSession.build` 的 `suspend_points` / `continuation_label_of` / `suspend_ordinal_of`，
+- 新增 caller suspend point：`Plan.build` 的 `suspend_points` / `continuation_label_of` / `suspend_ordinal_of`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`，emitter 的续点与
   dispatch 表，以及回边形状的测试。

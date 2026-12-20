@@ -3,7 +3,7 @@
 shapes.
 
 The gate name describes the observable property, not a module: there is no `AllocStorage`
-module (its pointer-flow role lives in `PointerFlow` and `SlotLayout`).
+module (its pointer-flow role lives in `PointerFlow` and `Storage`).
 
 The `alloc` promotion rule is an optimization: an `.alloc` left in the frame still runs, so the value
 assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a

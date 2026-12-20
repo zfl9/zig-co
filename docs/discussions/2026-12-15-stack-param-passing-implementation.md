@@ -36,7 +36,7 @@
 
 ### 2.2 分类决策与发布
 
-- `ParamFact.init` 在 callee 的 `BodyPipeline` 中用 `EmissionOrder.users` 取 emitted
+- `ParamFact.init` 在 callee 的 `Session` 中用 `EmissionOrder.users` 取 emitted
   reader 集，再用 `SuspensionGraph.crossesSuspend` 判每个 reader 与 `.arg` 之间是否跨挂起。
   `unknown` 计入 crossing（fail-closed 进 `frame`）：静态不可判定时保住持久帧槽，不冒险生成
   一个 resume 后可能解引用 null 的 tuple 读。
@@ -50,7 +50,7 @@
 
 ### 2.3 `zcall` 的共享存储与单 `.call` 形状
 
-- `SlotLayout.placeZcallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
+- `Storage.placeZcallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
   且只在存在至少一个非空 zcall tuple 站点时创建；`params` 实参不再是内存槽，不另建 alloca。
 - 存储的 `abiSize` 取所有站点 tuple 最大值，`abiAlignment` **独立**取所有站点 tuple 最大值；
   最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点。指针类型显式携带该最大
@@ -76,13 +76,13 @@
   `StackParams`，自然对齐来自 tuple 类型），写完字段后把指针作为第四实参传给首驱。不同 spawn
   站点不共享，也不复用宿主 zfn 的 zcall 共享槽：spawn 展开可以出现在普通函数或任意 zfn 位置，
   不应依赖或改变宿主栈布局。
-- `TaskSpawn.expand` 通过 `Expansion.stack_allocs` 把新 `.alloc` 交给宿主 `BodyPipeline`；
-  lowering 把它们并入 `SlotLayout.spawn_stack_allocs`，flat emitter 在 body 走查中按源码位置铺下
+- `TaskSpawn.expand` 通过 `Expansion.stack_allocs` 把新 `.alloc` 交给宿主 `Session`；
+  lowering 把它们并入 `Storage.spawn_stack_allocs`，flat emitter 在 body 走查中按源码位置铺下
   这些 `.alloc`；LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，所以展开式
-  在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `SlotLayout.alloc_stack`：后者是
+  在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `Storage.alloc_stack`：后者是
   `PointerFlow` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
   放置来源审计。
-- `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `SlotLayout.spawn_stack_allocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
+- `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `Storage.spawn_stack_allocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
   `FrameSignature` 把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查其使用不跨挂起 segment。
 - 否决的替代方案：复用宿主 zfn 的 zcall 共享槽（普通函数没有该槽，且会与宿主其它站点的生命期
   假设耦合）；把 spawn tuple 放进 root task 帧（重新引入持久帧字节，且 root 的 stack 参数按定义
@@ -105,7 +105,7 @@
 - `param-load` 事件记录两档参数：stack 参数的 `anchor_kind` 禁止出现 `entry`；门
   `check-param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
-- `ParamFact`/`PlanTables`/`SlotLayout` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
+- `ParamFact`/`SessionTables`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
   字段中读取。call-result 部署使用 `call_result_requests` / `call_result_delegated`，
   源 store 目的地不再由准入逻辑重放。`stack` 参数
   拒绝（没有持久 home，且防御性地避免 `.arg` 误落到 `.constant_or_abi_arg`）。地址逃逸 `&a`

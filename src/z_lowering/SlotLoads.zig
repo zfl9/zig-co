@@ -44,7 +44,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const Operands = @import("./Operands.zig");
-const PlanTables = @import("./PlanTables.zig");
+const SessionTables = @import("./SessionTables.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
@@ -75,7 +75,7 @@ writer: *AirWriter,
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 // --- Plan inputs ---
 /// Plan tables read for call-site relinking and written with the resolved loads.
-tables: *PlanTables,
+tables: *SessionTables,
 /// Emission order and user index that prove dominance and in-segment reach.
 emission_order: *const EmissionOrder,
 /// Suspension graph that classifies anchors reaching a suspension or sitting in a cycle.
@@ -1147,7 +1147,7 @@ pub fn installStackParamLoads(
     tuple_ty: Type,
     stack_field: u32,
     groups: *const ReaderGroups,
-    sites: *std.ArrayListUnmanaged(PlanTables.StackParamLoadSite),
+    sites: *std.ArrayListUnmanaged(SessionTables.StackParamLoadSite),
 ) FailureChannel.Error!LoadSummary {
     const pt = self.sema.pt;
     const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));

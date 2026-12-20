@@ -520,7 +520,7 @@ gate placement-reach python3 "$G/check-placement-reach.py"
 # while its pointer operand is a synchronous access. The value assertions in the pins cannot see
 # placement, so the counts and the `alloc-escape` attribution are the observable
 # (work/gates/check-alloc-placement-reach.py). The gate name states that observable property; there
-# is no AllocStorage module (its pointer-flow role lives in PointerFlow/SlotLayout).
+# is no AllocStorage module (its pointer-flow role lives in PointerFlow/Storage).
 gate alloc-placement-reach python3 "$G/check-alloc-placement-reach.py"
 # User-load forwarding: one store and two direct loads of a same-segment local can share the first
 # load, while a second store, an ordinary call between them, or a derived address keeps both. The

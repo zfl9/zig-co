@@ -116,7 +116,7 @@ DATA_COLUMN_FILES = {
     "InstView.zig",     # the typed decode: `rawData` feeds `data()`, which switches on the form
     "AirWriter.zig",    # the write pointer: `dataPtrOf`
     "Operands.zig",     # the rewrite walker hands each Ref back out of the member
-    "BodyPipeline.zig", # the rollback restores the column snapshot it took
+    "Session.zig", # the rollback restores the column snapshot it took
 }
 DATA_READER = "InstView.dataAs"
 
@@ -171,7 +171,7 @@ RAW_EXTRA_FILES = {
     "InstView.zig",       # the decode: windows, trailing tables and the switch table
     "Operands.zig",       # the rewrite walker: transient field pointers into the same words
     "AirWriter.zig",      # the writer: reservations, records and the in-place word write
-    "BodyPipeline.zig",   # rollback: restores the snapshot it took
+    "Session.zig",   # rollback: restores the snapshot it took
 }
 RAW_EXTRA_FUNCTIONS = {
     # The lowered-body check decodes the AIR main-body header (`Air.ExtraIndex.main_block`) before

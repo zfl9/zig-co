@@ -1,4 +1,4 @@
-//! Slot layout in the lowering pass.
+//! Storage placement and frame layout in the lowering pass.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -16,8 +16,8 @@ const FrameLayout = @import("./FrameLayout.zig");
 const PointerFlow = @import("./PointerFlow.zig");
 const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
-const PlanSession = @import("./PlanSession.zig");
-const PlanTables = @import("./PlanTables.zig");
+const Plan = @import("./Plan.zig");
+const SessionTables = @import("./SessionTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
@@ -46,7 +46,7 @@ const log = FailureChannel.log;
 /// 2. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
-/// 3. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame`.
+/// 3. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
 /// 4. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
 ///    or escape; this is a `frame.locals` slot with source `ret_slot`.
 /// 5. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
@@ -64,23 +64,23 @@ const log = FailureChannel.log;
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
 /// 9. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
 ///
-/// `spawn_stack_allocs` is filled by `BodyPipeline.expand` after `init`, when spawn sites add
+/// `spawn_stack_allocs` is filled by `Session.expand` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
 /// positions. LLVM's `buildAllocaInner` lifts every AIR `alloc` to the function entry block, so a
 /// spawn inside a loop still owns one static stack slot, not one per iteration.
 ///
 /// `frame_ty` is then the tuple over the resulting slot list; it is the value published to call
 /// sites and the one `FrameSignature` proves a rebuild still asks for.
-const SlotLayout = @This();
+const Storage = @This();
 
 // --- Frame shape ---
 /// The frame layout being sized: slot order, group starts, and slot sources.
-frame: FrameLayout = .{},
+frame_layout: FrameLayout = .{},
 /// The tuple type built over the final slot list; published to call sites and proved by FrameSignature.
 frame_ty: Type = undefined,
 // --- Local stack placement ---
 /// Source `.alloc` locals that keep their native-stack storage; the complement of
-/// `PlanTables.alloc_frame` inside `PlanTables.alloc_insts`.
+/// `SessionTables.alloc_frame` inside `SessionTables.alloc_insts`.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Stack locals whose segment question starts at the initializing store that establishes their
 /// live range instead of at the allocation itself. Only entries whose anchor differs from the
@@ -104,7 +104,7 @@ call_result_stack_align: InternPool.Alignment = .none,
 zcall_stack_params: ?ZcallStackParams = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
 /// per-drive stack storage the flat emitter lays at their body positions, distinct from source
-/// allocs in `alloc_stack` whose placement is partitioned by `promoteLocals`. LLVM emits every AIR
+/// allocs in `alloc_stack` whose placement is partitioned by `promoteAllocs`. LLVM emits every AIR
 /// `alloc` in the function entry block, so a spawn site inside a loop keeps one static slot.
 spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Resume-value placement ---
@@ -119,7 +119,7 @@ resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 ret_slot: ?u32 = null,
 /// Field pointer `BodyPrologue.rewriteStorage` builds for `ret_slot`; the emitter loads through
 /// it at terminal `ret_load`. Null until the prologue builds it; kept beside the slot instead of
-/// inside `PlanTables.RetLocation` so the layout decision stays immutable.
+/// inside `SessionTables.RetLocation` so the storage placement decision stays immutable.
 ret_slot_ptr: ?Air.Inst.Index = null,
 
 /// The per-drive zcall argument-passing storage, present only when at least one `zcall` site has
@@ -161,12 +161,12 @@ pub const ChildSlot = struct {
     }
 };
 
-/// The inputs of `SlotLayout.init`, named so the parameter list, the child summary and the two
+/// The inputs of `Storage.init`, named so the parameter list, the child summary and the two
 /// output sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the
-/// context every function in the file takes, not this layout's data.
-const SlotLayoutInput = struct {
-    session: *PlanSession,
-    tables: *PlanTables,
+/// context every function in the file takes, not this storage placement's data.
+const StorageInput = struct {
+    plan: *Plan,
+    tables: *SessionTables,
     /// The body's parameter facts.
     param_fact: *const ParamFact,
     child: ChildSlot,
@@ -175,26 +175,26 @@ const SlotLayoutInput = struct {
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
-/// The mutable view the private layout phases share. It exists so `init` stays a short phase script
+/// The mutable view the private storage placement phases share. It exists so `init` stays a short phase script
 /// whose call order is the contract, while each helper states the precondition it consumes. The
 /// list inputs are slices here: `init` reads them but never owns or grows them.
-const LayoutBuild = struct {
+const StorageBuild = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
-    session: *PlanSession,
-    tables: *PlanTables,
+    plan: *Plan,
+    tables: *SessionTables,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
-    layout: *SlotLayout,
+    storage: *Storage,
 
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
     /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
     /// neither takes a `frame.params` slot.
-    fn appendPreambleSlots(self: *LayoutBuild, entries: []const ParamFact.Entry) Zcu.SemaError!void {
+    fn appendPreambleSlots(self: *StorageBuild, entries: []const ParamFact.Entry) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
-        // `FlatPlan.pc_ty` is a `Type`; the layout's append family takes interned types, because a
-        // layout slot is storage and never a query.
-        try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
+        // `LabelTables.pc_ty` is a `Type`; Storage's append family takes interned types, because a
+        // frame slot is storage and never a query.
+        try self.storage.frame_layout.appendPcSlot(gpa, self.plan.label_tables.pc_ty.toIntern());
         var frame_slot: u32 = 0;
         for (entries) |entry| switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
@@ -206,7 +206,7 @@ const LayoutBuild = struct {
                 alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
                     declared_slot, frame_slot,
                 });
-                try self.layout.frame.appendParamSlot(gpa, InstView.dataAs(self.sema, entry.arg_inst, .arg).ty.toType().toIntern());
+                try self.storage.frame_layout.appendParamSlot(gpa, InstView.dataAs(self.sema, entry.arg_inst, .arg).ty.toType().toIntern());
                 frame_slot += 1;
             },
         };
@@ -217,7 +217,7 @@ const LayoutBuild = struct {
     /// tuple need not carry the strictest alignment. The alloca is entry-zone material and is
     /// reissued on every drive. The per-site `params` argument is the merge label's block parameter,
     /// not a memory slot.
-    fn placeZcallStackParams(self: *LayoutBuild) Zcu.SemaError!void {
+    fn placeZcallStackParams(self: *StorageBuild) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
         var max_size: u64 = 0;
@@ -240,7 +240,7 @@ const LayoutBuild = struct {
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);
-        self.layout.zcall_stack_params = .{
+        self.storage.zcall_stack_params = .{
             .storage_alloc = storage_alloc,
         };
     }
@@ -249,25 +249,25 @@ const LayoutBuild = struct {
     /// The `.alloc` root runs through the shared `PointerFlow` closure; this phase owns the alloc
     /// decision and all of its logging (`alloc-state-join`, `alloc-escape`, `alloc-promotion`) beside
     /// the frame-slot reservation they describe.
-    fn promoteLocals(self: *LayoutBuild) Zcu.SemaError!void {
+    fn promoteAllocs(self: *StorageBuild) Zcu.SemaError!void {
         const zcu = self.pt.zcu;
         const gpa = self.sema.gpa;
-        const frame = &self.layout.frame;
+        const frame_layout = &self.storage.frame_layout;
         // On-demand promotion: a local whose accesses stay in the segment that establishes it needs
         // no frame space, because no suspension outlives the access. The decision leans conservative
         // -- anything the visitor cannot see or classify puts the local back in the frame -- and the
         // count below is the measurement that judges it. The decision and its slot are recorded in the
         // same pass because the pointer flow reads the emission order and the graph, never the tables
         // this loop writes: no local's decision depends on an earlier local's slot.
-        var spawn_first_calls = try self.session.emission_order.collectSpawnFirstCalls();
+        var spawn_first_calls = try self.plan.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
         var walker: ReadOnlyWalker = .{ .sema = self.sema };
         for (self.tables.alloc_insts.items) |inst| {
             const roots = [_]Air.Inst.Index{inst};
             var result = try PointerFlow.analyze(.{
                 .sema = self.sema,
-                .emission_order = &self.session.emission_order,
-                .graph = &self.session.graph,
+                .emission_order = &self.plan.emission_order,
+                .graph = &self.plan.graph,
                 .spawn_first_calls = &spawn_first_calls,
                 .walker = &walker,
                 .root_kind = .alloc,
@@ -276,10 +276,10 @@ const LayoutBuild = struct {
             defer result.deinit(gpa);
             for (result.events.items) |event| switch (event) {
                 .state_join => |join| log.debug("alloc-state-join: func={d} inst={d} existing={s} incoming={s}", .{
-                    @intFromEnum(self.session.func_index), @intFromEnum(join.inst), @tagName(join.existing), @tagName(join.incoming),
+                    @intFromEnum(self.plan.func_index), @intFromEnum(join.inst), @tagName(join.existing), @tagName(join.incoming),
                 }),
                 .escape => |escape| log.debug("alloc-escape: func={d} inst={d} use_inst={d} tag={s} state={s}", .{
-                    @intFromEnum(self.session.func_index),
+                    @intFromEnum(self.plan.func_index),
                     @intFromEnum(escape.inst),
                     @intFromEnum(escape.use_inst),
                     @tagName(escape.tag),
@@ -288,18 +288,18 @@ const LayoutBuild = struct {
             };
             switch (result.placement) {
                 .stack => {
-                    if (result.anchor != inst) try self.layout.alloc_anchor.put(gpa, inst, result.anchor);
-                    try self.layout.alloc_stack.put(gpa, inst, {});
+                    if (result.anchor != inst) try self.storage.alloc_anchor.put(gpa, inst, result.anchor);
+                    try self.storage.alloc_stack.put(gpa, inst, {});
                 },
                 .frame => |reason| {
                     log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
-                        @intFromEnum(self.session.func_index), @intFromEnum(inst), @tagName(reason),
+                        @intFromEnum(self.plan.func_index), @intFromEnum(inst), @tagName(reason),
                     });
                     var fired_it = result.fired_reasons.iterator();
                     while (fired_it.next()) |also_reason| {
                         if (also_reason == reason) continue;
                         log.debug("alloc-promotion: func={d} inst={d} also_reason={s}", .{
-                            @intFromEnum(self.session.func_index), @intFromEnum(inst), @tagName(also_reason),
+                            @intFromEnum(self.plan.func_index), @intFromEnum(inst), @tagName(also_reason),
                         });
                     }
                     const alloc_ty = InstView.dataAs(self.sema, inst, .ty);
@@ -307,11 +307,11 @@ const LayoutBuild = struct {
                     // A zero-width local keeps its slot even though no value is ever written through it: the
                     // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
                     // suspend), and a field of a zero-width type has an offset without occupying bytes.
-                    const slot = try frame.appendLocalSlot(gpa, alloc_value_ty.toIntern(), .alloc);
+                    const slot = try frame_layout.appendLocalSlot(gpa, alloc_value_ty.toIntern(), .alloc);
                     // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
                     // would honor it. The frame is that storage now, so the declaration travels with the
                     // slot.
-                    frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
+                    frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
                     try self.tables.alloc_frame.put(gpa, inst, slot);
                 },
             }
@@ -322,39 +322,39 @@ const LayoutBuild = struct {
     /// `ret_ptr` analysis found a crossing access or escape. The slot type is the resolved user
     /// result type; the prologue redirects `ret_ptr` uses at its field pointer and the emitter
     /// copies it at terminal `ret_load`.
-    fn placeRetSlot(self: *LayoutBuild) Zcu.SemaError!void {
+    fn placeRetSlot(self: *StorageBuild) Zcu.SemaError!void {
         const ret_ty = switch (self.tables.ret_location) {
             .frame => |ty| ty,
             else => return,
         };
-        const slot = try self.layout.frame.appendLocalSlot(
+        const slot = try self.storage.frame_layout.appendLocalSlot(
             self.sema.gpa,
             ret_ty.toIntern(),
             .ret_slot,
         );
-        self.layout.ret_slot = slot;
+        self.storage.ret_slot = slot;
     }
 
     /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
     /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
     /// continuation, so no placement step has to run first.
-    fn collectCancelTails(self: *LayoutBuild) Zcu.SemaError!void {
-        try self.tables.collectCallTails(self.sema, &self.session.body_tree);
+    fn collectCancelTails(self: *StorageBuild) Zcu.SemaError!void {
+        try self.tables.collectCallTails(self.sema, &self.plan.body_tree);
     }
 
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
     /// are not in the request list and own no storage here.
-    fn placeCallResults(self: *LayoutBuild) Zcu.SemaError!void {
+    fn placeCallResults(self: *StorageBuild) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
-        const frame = &self.layout.frame;
+        const frame_layout = &self.storage.frame_layout;
         var stack_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer stack_sites.deinit(gpa);
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
         for (self.tables.call_result_requests.items) |z_inst| {
             const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            switch (Placement.callResult(self.session, z_inst)) {
+            switch (Placement.callResult(self.plan, z_inst)) {
                 .direct => abortCompilation("a call result reported a direct placement", .{}),
                 .stack => {
                     try stack_sites.append(gpa, z_inst);
@@ -363,7 +363,7 @@ const LayoutBuild = struct {
                     max_align = max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
                 },
                 .frame => |source| {
-                    const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
+                    const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
                     try self.tables.call_result_frame.put(gpa, z_inst, slot);
                 },
             }
@@ -382,23 +382,23 @@ const LayoutBuild = struct {
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);
-        self.layout.call_result_stack_alloc = storage_alloc;
-        self.layout.call_result_stack_bytes = max_size;
-        self.layout.call_result_stack_align = storage_align;
+        self.storage.call_result_stack_alloc = storage_alloc;
+        self.storage.call_result_stack_bytes = max_size;
+        self.storage.call_result_stack_align = storage_align;
         for (stack_sites.items) |z_inst| {
             const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern());
             const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
             try self.emitted_body.append(gpa, site_ptr);
-            try self.layout.call_result_stack.put(gpa, z_inst, site_ptr);
+            try self.storage.call_result_stack.put(gpa, z_inst, site_ptr);
         }
     }
 
     /// Read a resume value straight from the `.resuming` payload when no further suspension stands
     /// between the driver's write and the read; reserve a save slot otherwise.
-    fn placeResumeValues(self: *LayoutBuild) Zcu.SemaError!void {
+    fn placeResumeValues(self: *StorageBuild) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
-        const frame = &self.layout.frame;
+        const frame_layout = &self.storage.frame_layout;
         // A yield's resume value takes the same placements the call results and the spill slots
         // take. The driver writes the argument into the task's `.resuming` payload before
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
@@ -406,10 +406,10 @@ const LayoutBuild = struct {
         // in the frame that the resume value save fills, because only a save outlives the payload.
         for (self.tables.resume_value_requests.items) |inst| {
             const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
-            switch (Placement.resumeValue(self.session, inst)) {
-                .direct => try self.layout.resume_value_direct.put(gpa, inst, {}),
+            switch (Placement.resumeValue(self.plan, inst)) {
+                .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
                 .frame => |source| {
-                    const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), source);
+                    const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), source);
                     try self.tables.resume_value_frame.put(gpa, inst, slot);
                 },
                 .stack => abortCompilation("a resume value reported a stack placement", .{}),
@@ -418,9 +418,9 @@ const LayoutBuild = struct {
     }
 
     /// Reserve a frame slot for every spilled value the analysis named, carrying its recorded type.
-    fn placeSpilledValues(self: *LayoutBuild) Zcu.SemaError!void {
+    fn placeSpilledValues(self: *StorageBuild) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
-        const frame = &self.layout.frame;
+        const frame_layout = &self.storage.frame_layout;
         // The spill record's slots join the same group: a spilled register value is frame-resident
         // storage the same way a promoted local is, and nothing downstream can tell the two apart
         // once the frame is a tuple. The record still decides which values need one -- that analysis is
@@ -429,60 +429,60 @@ const LayoutBuild = struct {
         // Every definition in the record has runtime bits and a type the frame can hold: `SpillAnalysis.analyze`
         // admits one only after proving both, so this loop reserves a slot for each and `emitSpills`
         // can read the slot back. A miss is the analysis and this reservation disagreeing.
-        for (self.session.spill.defs.items) |def| {
-            const def_ty: Type = requirePresent(self.session.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        for (self.plan.spill_record.defs.items) |def| {
+            const def_ty: Type = requirePresent(self.plan.spill_record.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
             const source: FrameSlotSource = if (AirView.tagOf(self.sema, def) == .z_label) .block_param else .register_value;
-            const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), source);
-            try self.session.spill.slot_of.put(gpa, def, slot);
+            const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
+            try self.plan.spill_record.slot_of.put(gpa, def, slot);
         }
     }
 
     /// Reserve the single shared child-frame slot, sized by the call-site summary.
-    fn appendChildSlot(self: *LayoutBuild, child: ChildSlot) Zcu.SemaError!void {
+    fn appendChildSlot(self: *StorageBuild, child: ChildSlot) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
         if (child.ty) |child_slot_ty| {
-            const slot = try self.layout.frame.appendChildSlot(gpa, child_slot_ty.toIntern());
-            self.layout.frame.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
+            const slot = try self.storage.frame_layout.appendChildSlot(gpa, child_slot_ty.toIntern());
+            self.storage.frame_layout.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
         }
     }
 };
 
-/// Run the layout decisions in dependency order. The helpers are private so this call list stays the
+/// Run the storage placement decisions in dependency order. The helpers are private so this call list stays the
 /// contract; each helper states the precondition it consumes, and the phase checks that can fail
-/// silently live in the owning analysis (`PlanTables`) rather than in a comment here.
+/// silently live in the owning analysis (`SessionTables`) rather than in a comment here.
 pub fn init(
     pt: Zcu.PerThread,
     sema: *Sema,
-    input: SlotLayoutInput,
-) Zcu.SemaError!SlotLayout {
+    input: StorageInput,
+) Zcu.SemaError!Storage {
     const gpa = sema.gpa;
-    var layout: SlotLayout = .{};
-    errdefer layout.deinit(gpa);
-    var build: LayoutBuild = .{
+    var storage: Storage = .{};
+    errdefer storage.deinit(gpa);
+    var build: StorageBuild = .{
         .pt = pt,
         .sema = sema,
-        .session = input.session,
+        .plan = input.plan,
         .tables = input.tables,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
-        .layout = &layout,
+        .storage = &storage,
     };
     try build.appendPreambleSlots(input.param_fact.entries);
     try build.placeZcallStackParams();
-    try build.promoteLocals();
+    try build.promoteAllocs();
     try build.placeRetSlot();
     try build.collectCancelTails();
     try build.placeCallResults();
     try build.placeResumeValues();
     try build.placeSpilledValues();
     try build.appendChildSlot(input.child);
-    layout.frame_ty = try build.layout.frame.tupleType(gpa, pt);
-    return layout;
+    storage.frame_ty = try build.storage.frame_layout.tupleType(gpa, pt);
+    return storage;
 }
 
-pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
-    self.frame.deinit(gpa);
+pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
+    self.frame_layout.deinit(gpa);
     self.alloc_stack.deinit(gpa);
     self.alloc_anchor.deinit(gpa);
     self.call_result_stack.deinit(gpa);
@@ -494,7 +494,7 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
 /// that establishes its live range when the placement admitted that anchor, otherwise the
 /// allocation itself. Consumers that replay or audit the placement ask this instead of assuming the
 /// allocation is the anchor.
-pub fn allocAnchor(self: *const SlotLayout, alloc: Air.Inst.Index) Air.Inst.Index {
+pub fn allocAnchor(self: *const Storage, alloc: Air.Inst.Index) Air.Inst.Index {
     return self.alloc_anchor.get(alloc) orelse alloc;
 }
 
@@ -512,7 +512,7 @@ const AllocEmission = enum {
 /// Classify where an `.alloc` instruction's AIR definition is laid down. Both the prologue and the
 /// emitter ask this one question, so a new entry-zone alloc shape is decided once instead of being
 /// repeated at each emission site.
-pub fn allocEmission(self: *const SlotLayout, alloc: Air.Inst.Index) AllocEmission {
+pub fn allocEmission(self: *const Storage, alloc: Air.Inst.Index) AllocEmission {
     if (self.alloc_anchor.contains(alloc)) return .prologue;
     if (self.alloc_stack.contains(alloc) or self.spawn_stack_allocs.contains(alloc)) return .member;
     return .none;
@@ -534,9 +534,9 @@ pub fn allocEmission(self: *const SlotLayout, alloc: Air.Inst.Index) AllocEmissi
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
 /// what the producer already wrote. It is used only by resume values here; call-result delegation
-/// is decided in `PlanTables` and those sites never enter the slot placement. The constructors
+/// is decided in `SessionTables` and those sites never enter the slot placement. The constructors
 /// below answer one path's question and write no table: they read the tables their question needs
-/// and return the answer, which `SlotLayout.init` records where that path's tables live, because a
+/// and return the answer, which `Storage.init` records where that path's tables live, because a
 /// call result and a resume value each keep their own stack alloca, their own frame slot map and
 /// their own direct marker. Their segment queries stay private here because the same
 /// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
@@ -557,10 +557,10 @@ const Placement = union(enum) {
     /// never answers `.direct`. The callee's own ret-location contract guarantees its hidden
     /// result pointer is written only at the terminal return.
     fn callResult(
-        session: *PlanSession,
+        plan: *Plan,
         z_inst: Air.Inst.Index,
     ) Placement {
-        if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
+        if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, z_inst)) {
             return .stack;
         }
         return .{ .frame = .call_result };
@@ -570,8 +570,8 @@ const Placement = union(enum) {
     /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
     /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
     /// fills, because the next resume overwrites the payload.
-    fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) Placement {
-        if (zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
+    fn resumeValue(plan: *Plan, inst: Air.Inst.Index) Placement {
+        if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, inst)) return .{ .direct = null };
         return .{ .frame = .resume_value };
     }
 

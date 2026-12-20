@@ -24,7 +24,7 @@
   站点完成后的 continuation；cleanup 的 fall-through 仍是 `no_node`，没有普通 join。
 - `Emitter.emitCancelGuard` 只负责 cancel flag load、`.cold` 分支与目标 label 检查；cleanup 的
   `emitBody` splice 移到 `emitZCall`，在 guard 之后、done label 之前执行。输出顺序不变，
-  `cleanup_bodies_spliced` 与 `BodyPipeline.verify` 的 tabled/spliced 计数保留。
+  `cleanup_bodies_spliced` 与 `Session.verify` 的 tabled/spliced 计数保留。
 - `SlotLoads` 不再按 cleanup 域拆 reader：`CleanupProof`、`partitionReaders`、
   `cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、`cleanupBodyRepeats`、
   `CleanupLoadSummary`、`LoadAnchor.cleanup_entry` 与 `LoadAnchorKind.cleanup_entry` 均删除。
@@ -86,9 +86,9 @@ container-inner-delivery` 的 cleanups 内投递仍按 body 分组，`(2,2)`。�
 
 - `BodyKind.cleanup_body`、`bodyRefById`/`childBodyId` 与 `z_call` 的 body slot：表示一个 body。
 - `Emitter.emitCancelGuard` 的 cancel flag load、`.cold` 分支与 `emitZCall` 的 cleanup splice；
-  `cleanup_bodies_spliced` / `BodyPipeline.verify` 的接线审计。
+  `cleanup_bodies_spliced` / `Session.verify` 的接线审计。
 - `SuspensionGraph` 的 `z_call -> cleanup entry` cancel edge 与 cleanup terminal fall-through。
-- `PlanTables.cancel_guard_elided` / `collectCallTails`：有 cleanup child 的站点必须保留 guard。
+- `SessionTables.cancel_guard_elided` / `collectCallTails`：有 cleanup child 的站点必须保留 guard。
 - `BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 策略：只丢 cleanup 副本的 debug 记录，
   不泛化到所有 cloned body，也不影响 load/order。
 

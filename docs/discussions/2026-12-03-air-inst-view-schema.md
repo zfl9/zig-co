@@ -307,7 +307,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 `TypeFacts` 是 `InstView` 的叶依赖（`switchFold` 用它），`AirView` 不依赖它。
 
 - `AirWriter` 不 import `InstView`/`InstSchema`；`AirView` 不 import 其余三个。
-- 上层（Emitter/TaskDrive/InstLoc/BodyPipeline/…）import `InstView`（读）、`AirWriter`（构造）、
+- 上层（Emitter/TaskDrive/InstLoc/Session/…）import `InstView`（读）、`AirWriter`（构造）、
   `InstWriter`（重写）；不直接调 `AirView` 的 payload/Data 面。`AirView.of(...).typeOf/typeOfIndex`
   与 `tagOf` 属 raw/上游 API 使用，按 §9 的裁定保留。
 - `InstView` 只读、`InstWriter` 只写旧载荷以外的决定；两者由 `air-data` 的
@@ -334,7 +334,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
    唯一 raw 成员读是 `InstView.rawData`（私有，`data()` 的输入），原始 extra 读取仍走 `AirView`。
 
 `Operands`、`AirChecks`、`EmissionOrder.buildUsersIndex`、`PointerFlow`、`BodyPrologue`、
-`SlotLayout`、`TaskSpawn`、`InstLoc` 等各自只按 form 读，不再维护 tag→payload 的 switch。“读错成员”
+`Storage`、`TaskSpawn`、`InstLoc` 等各自只按 form 读，不再维护 tag→payload 的 switch。“读错成员”
 “漏一个 extra 字段”的检查点因此收敛到 `InstSchema` 与 `InstView` 的解码。
 
 ### 4.2 编译期能保证什么
@@ -474,7 +474,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 |---|---|
 | schema 本身写错，所有 consumer 一起错 | schema 是单一可信基；`check-air-data-lockstep.py`（`schema_agreement`）与 `check-walk-lockstep.py`（`schema_payload_agreement`）对账 `Air.zig` 文档/struct 与上游 liveness；对 schema 做 fault injection |
 | 新增 extra 字段后 schema 没更新 | 固定记录头窗口来自 `Air` struct 实际大小，raw 审计能看到字段；完整窗口缺失由 gate 发现；未知 tag 拒绝 |
-| 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`BodyPipeline` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLowered`（主头解码） |
+| 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLowered`（主头解码） |
 | `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `conventions.md` §7.1 |
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
@@ -565,9 +565,9 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   citation）、`data_entries`、`payload_entries`、`dataForm`、`payloadForm`。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。
 - `src/z_lowering/AirChecks.zig` / `EmittedBody.zig`：`scanMissedRefs` 的两个消费点。
-- `src/z_lowering/SlotLayout.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。
+- `src/z_lowering/Storage.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。
 - `src/z_lowering/BodyPrologue.zig`：`redirectUses`/`auditUses`（替换后检查）。
-- `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `SlotLayout.zig` / `InstLoc.zig`：
+- `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `Storage.zig` / `InstLoc.zig`：
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。
 - `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
   `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 missed-ref failure 字段；

@@ -158,7 +158,7 @@ fn reportDecodeNote(
 /// survived, and which one the report should name. One scan produces both, so the count and the
 /// named tag cannot drift apart if `Air.isZFrontendTag` changes.
 ///
-/// `z_task` counts too. It is value-shaped, and `BodyPipeline.lowerZTaskInst` rewrites it to a read
+/// `z_task` counts too. It is value-shaped, and `Session.lowerZTaskInst` rewrites it to a read
 /// of the hidden task parameter; a body that still carries one failed before or without that
 /// rewrite, so excluding it would hide the instruction the success-path assert rejects. The report
 /// names another surviving frontend tag first, because those tags name the constructs whose
@@ -191,7 +191,7 @@ pub fn scanUnlowered(tags: []const Air.Inst.Tag) UnloweredScan {
 }
 
 // The reporter has to see what the success-path assert rejects: `z_task` is value-shaped and
-// rewritten by `BodyPipeline.lowerZTaskInst`, so a scan that stopped at the five control-flow tags
+// rewritten by `Session.lowerZTaskInst`, so a scan that stopped at the five control-flow tags
 // would leave a kept `z_task` unnamed. The inserted labels are the mirror case -- they are what the
 // pass leaves for codegen, so counting them would make every lowered body look unlowered. When both
 // a leftover `z_task` and another frontend tag survive, the other tag is the subject because it

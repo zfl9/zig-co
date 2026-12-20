@@ -223,7 +223,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
 | 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达）；decl literal 调用 `.name(args...)`（§7.6）的期望类型不在表达式事实里，空的接收者 call fact 对已暴露容器上的同名静态函数保留 `pub`，非调用的 `.name` 字面量不产生证据。红行是真实余量；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
 | 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tidy-zig-layout.py --unused-decls`（门 `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
-| 问某条声明是否还用 typed literal 写（`var layout = SlotLayout{};` 而非 `var layout: SlotLayout = .{};`） | `python3 work/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
+| 问某条声明是否还用 typed literal 写（`var layout = Storage{};` 而非 `var layout: Storage = .{};`） | `python3 work/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
 | 问内部模块的单测是否仍会被 `test-unit` 注册 | 门 `test-registration`（`python3 work/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从门面 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
 | 问 lowering pass 源码里的 `test` 是否都写在文件根作用域 | 门 `test-scope`（`python3 work/gates/check-test-scopes.py`）：每条 test 的 owner 来自 `source-ast` 的 `test_declarations`（`null` 即文件根），并与 `root_declarations` 的 test 视图对账；嵌套即红。`test-registration` 管模块 import，本门管声明作用域，不能互相替代 |
 | 问合并源集（`lowering_sources`）里的 span 是否都是绝对偏移 | 门 `source-set-rebase`（`python3 work/gates/check-source-set-rebase.py`）：逐实体验证合并记录里的每个 `{start,end}` 等于“文件内 span + 该文件偏移”。**span 字段从桥的输出推导，不是一份键名清单**——清单漏一个字段就把一个事实静默留成文件内偏移，而读者仍按绝对偏移解释（`first_param_type_span` 随 schema 10 加入后就这样错了 458 处，只因恰好没有消费者读它而未被发现） |
@@ -768,11 +768,11 @@ release：0.15.2+co
 不追改，新增模块不得再制造例外。
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
-与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。自引用后直接进入字段块（字段组内部保持紧凑）；字段类型与字段索引常量放在自引用之前或字段块之后，不夹在二者中间，`tidy-zig-layout.py` 会为自引用与字段块之间补空行。文件同名类型（`const T = @This();` 及其字段）紧跟 imports/aliases，放在其他声明之前，读者打开文件先看到主题。文件头的类型块只留给跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，不要因为“类型都在开头”而把它推到几十行之外。只被另一个文件调用、又不操作本文件主题类型或不属于本文件主题命名空间的 free function 是放错位置的信号：移到消费者，或成为主题类型的命名构造器/主题命名空间的入口（`SlotLayout.ChildSlot.init`、`PlacementAudit.reportFrameBytes`）。
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。自引用后直接进入字段块（字段组内部保持紧凑）；字段类型与字段索引常量放在自引用之前或字段块之后，不夹在二者中间，`tidy-zig-layout.py` 会为自引用与字段块之间补空行。文件同名类型（`const T = @This();` 及其字段）紧跟 imports/aliases，放在其他声明之前，读者打开文件先看到主题。文件头的类型块只留给跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，不要因为“类型都在开头”而把它推到几十行之外。只被另一个文件调用、又不操作本文件主题类型或不属于本文件主题命名空间的 free function 是放错位置的信号：移到消费者，或成为主题类型的命名构造器/主题命名空间的入口（`Storage.ChildSlot.init`、`PlacementAudit.reportFrameBytes`）。
 
 不使用 `const Self = @This();`：fork 新增或改写的文件直接在类型位置写 `@This()`，`@This()` 已经足够短，且嵌套类型里再定义一个 `Self` 很容易出现内外两个同名别名。嵌套类型需要外层类型时，把 helper 收回外层容器或用显式类型名，不要靠别名穿透。上游沿用 `Self` 的文件不为此改动。
 纯过程集合同样用 PascalCase 命名，文件本身就是那个 namespace：`FailureChannel.zig`、`AirView.zig`、
-`TaskDrive.zig`、`BodyPipeline.zig` 都可直接写顶层函数，不再套 `pub const TaskDrive = struct { ... };`。文件顶层已经是
+`TaskDrive.zig`、`Session.zig` 都可直接写顶层函数，不再套 `pub const TaskDrive = struct { ... };`。文件顶层已经是
 一个 struct，`const TaskDrive = @This();` 只在该文件以 struct 为主角时使用；纯 namespace 不需要自引用。
 union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct，这种文件保留 `pub const Foo = ...;` 包装，
 或把它收进某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件里成为 `Owner.Child`；
@@ -787,10 +787,10 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 **receiver 方法调用**：函数声明在类型 `T` 的命名空间内，且第一个参数是 `T`、`*T` 或 `*const T`（操作该
 实例的 receiver）时，调用点写 `value.method(...)`／`ptr.method(...)`，不写 `T.method(value, ...)`。Zig 的
 点号调用只是把首参放到点号左侧，声明仍是普通函数（`fn liveAcrossSuspend(graph: *SuspensionGraph, ...)`、
-`fn build(session: *PlanSession, ...)`），receiver 参数名不强制叫 `self`。**反例是对称关系或比较 helper**：
+`fn build(plan: *Plan, ...)`），receiver 参数名不强制叫 `self`。**反例是对称关系或比较 helper**：
 `InstLoc.sameBody(a, b)` 没有“操作 a”的不对称 receiver 语义，点号写成 `a.sameBody(b)` 反而让 b 退居次席；
 这类两元关系保持 `Type.method(a, b)` 的 namespace 调用。静态入口与输入结构同理：`Type.eql(a, b, zcu)`、
-`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`SlotLayout.init(pt, ...)`。模块级自由函数
+`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.init(pt, ...)`。模块级自由函数
 （如 `Operands.walk(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改成方法，必须先改声明归属，
 不属本条。上游既有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本条执行。
 
@@ -811,7 +811,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
 
-**结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`SlotLayout.init(..., input: SlotLayoutInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`BodyEmission.init(input: BodyEmissionInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
+**结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`Storage.init(..., input: StorageInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
@@ -1050,7 +1050,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 
 - 判据是**可读性与重复次数**：路径跨越三个及以上层段（如
   `Failure.Internal.Check.LoweredAirViolation`）或在同一文件多次出现时，使用本地别名；单次出现、
-  短路径（如 `PlanTables.RetLocation`）保持完整限定。
+  短路径（如 `SessionTables.RetLocation`）保持完整限定。
 - 别名只服务本文件，默认不写 `pub`；若它本身是跨文件契约的一部分才公开。别名名使用路径末段的
   完整语义名，不做进一步缩写；出现同名冲突时保留完整路径或加真实区分词，不为缩短而改名。
 - 别名右侧保留完整路径作为唯一来源，让读者能直接回到定义；不得用别名隐藏跨模块归属或制造第二个概念名。
@@ -1077,7 +1077,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 块参数（源 block/inline join、合成 loop-switch head 与 stack 参数 merge） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`SlotLayout.promoteLocals`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`Storage.promoteAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
 | `alloc` 局部进帧 | `promotion`（`PointerFlow.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
@@ -1087,13 +1087,18 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
-| `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `SlotLayout.ret_slot`，prologue 填写的字段指针为 `SlotLayout.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
+| `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `Storage.ret_slot`，prologue 填写的字段指针为 `Storage.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
 | 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。两者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
 | 帧槽的读取者（操作数读该槽的指令） | `reader`（`groupReaders`、`isEmittedRead`；日志计数 `readers`） | 用 `load` 指读取者；代码里把 reader 另叫 `consumer` 一套 |
 | 帧槽的读回指令 | `load`（`LoadAnchor`、`LoadAnchorKind`、`LoadSummary`、`insertSlotLoads`、`*-load` 事件；一条 load 可服务多个 reader） | 用 `read` 指 load 指令；把 `readers` 叫 `loads`，或把 `readers` 叫 `uses`（那是操作数出现次数，不是 reader 数）；把 `.direct`／zero-width 的读也叫 load（它们没有 load） |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
 | def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifyCrossing` 的 `.crossing` 四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
-| 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
+| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记与 `plan/tables/param_fact/storage/flat_body`） | `BodyPipeline`、`Context` |
+| 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
+| 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
+| 存储放置结果 | `Storage`（`session.storage`；`frame_layout: FrameLayout`） | `SlotLayout`；把该对象叫 `layout` |
+| 跨阶段策略表 | `SessionTables`（`session.tables`） | `PlanTables`、裸 `Tables` |
+| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
 | 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |

@@ -85,7 +85,7 @@ comptime {
 /// Derive the spill set from the emission order and the suspension graph. The caller has built
 /// both: `users` and `pos_of` are complete, and the graph answers crossings over that same order.
 /// This step resets the record's derived fields and preserves the slot numbers the published frame
-/// reserved; it never assigns `slot_of` (`SlotLayout.init` owns that). A refusal names a definition
+/// reserved; it never assigns `slot_of` (`Storage.init` owns that). A refusal names a definition
 /// the frame slot cannot carry and is recorded in `sink` for the body boundary to report.
 pub fn analyze(
     pt: Zcu.PerThread,
@@ -93,7 +93,7 @@ pub fn analyze(
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     block_params: *const BlockParams,
-    spill: *SpillRecord,
+    spill_record: *SpillRecord,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
@@ -102,7 +102,7 @@ pub fn analyze(
     const ip = &zcu.intern_pool;
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
-    spill.resetPreservingSlots(gpa);
+    spill_record.resetPreservingSlots(gpa);
     // The block-parameter placement denominator covers every materialized `z_label(T)` with
     // runtime bits, whether a source container join or a synthetic loop-switch/stack-merge
     // label. Count it first so a suspension-free body still reports its placements. Synthetic
@@ -115,8 +115,8 @@ pub fn analyze(
         block_param_count += 1;
         block_param_bytes += try label_ty.abiSizeSema(pt);
     }
-    spill.block_param_count = block_param_count;
-    spill.block_param_bytes = block_param_bytes;
+    spill_record.block_param_count = block_param_count;
+    spill_record.block_param_bytes = block_param_bytes;
     if (emission_order.suspend_points.items.len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
@@ -188,14 +188,14 @@ pub fn analyze(
         if (!isFrameSlotType(def_ty.zigTypeTag(zcu))) {
             return sink.fail(.decodeAir("spill-type"));
         }
-        try spill.ty_of.put(gpa, def, def_ty);
-        try spill.defs.append(gpa, def);
+        try spill_record.ty_of.put(gpa, def, def_ty);
+        try spill_record.defs.append(gpa, def);
         if (is_block_param) {
-            try spill.block_param_defs.append(gpa, def);
+            try spill_record.block_param_defs.append(gpa, def);
         } else {
-            try spill.register_defs.append(gpa, def);
+            try spill_record.register_defs.append(gpa, def);
         }
     }
-    spill.register_count = register_count;
-    spill.register_bytes = register_bytes;
+    spill_record.register_count = register_count;
+    spill_record.register_bytes = register_bytes;
 }

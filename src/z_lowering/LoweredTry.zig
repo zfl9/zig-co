@@ -2,19 +2,20 @@
 //!
 //! A lowered try is a non-AIR concept: the try instruction stays in the body so the body tree can
 //! find its error path, while consumers follow a flag and a payload read instead. Keeping the type,
-//! the table and the producer together makes that lifetime readable in one file; the session still
-//! owns the table across a plan reset because it resets the whole plan.
+//! the table and the producer together makes that lifetime readable in one file; the plan still
+//! owns the table across a rebuild because the stand-ins stay in the AIR.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const Sema = @import("../Sema.zig");
+const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
+const CallSite = @import("./CallSite.zig");
 const Operands = @import("./Operands.zig");
-const PlanSession = @import("./PlanSession.zig");
-const PlanTables = @import("./PlanTables.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const WritableWalker = Operands.WritableWalker;
@@ -29,6 +30,18 @@ const StandIn = struct {
 
 pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 
+/// The inputs of one try-lowering pass. The table is passed directly instead of through the plan
+/// owner, so this producer does not depend upward on `Plan` or `SessionTables`; the call-site map
+/// is only needed to relink copied call arguments after a rewrite.
+const LowerInput = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    body_tree: *const BodyTree,
+    failure_sink: *FailureChannel.FailureSink,
+    lowered_try_of: *Table,
+    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
+};
+
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error path that always returns; the backend would lay that
 /// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
@@ -36,11 +49,10 @@ pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
 /// lays the path down with the rest of the body.
-pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!void {
-    const pt = session.pt;
-    const sema = session.sema;
-    const body_tree = &session.body_tree;
-    const plan = &session.plan;
+pub fn lower(input: LowerInput) FailureChannel.Error!void {
+    const pt = input.pt;
+    const sema = input.sema;
+    const body_tree = input.body_tree;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
@@ -49,7 +61,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
     defer tries.deinit(gpa);
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return session.failure_sink.fail(.decodeAir("try-lower"));
+            return input.failure_sink.fail(.decodeAir("try-lower"));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (AirView.tagOf(sema, inst)) {
@@ -83,7 +95,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
             .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
             .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
         });
-        try plan.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
+        try input.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
     }
     // The stand-ins are not body members, so every instruction has to be asked whether it names a
     // try. One read-only pass collects each instruction's operands; the writable walk then runs only
@@ -99,16 +111,16 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         collected.clearRetainingCapacity();
         const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!collected_outcome.ok) {
-            return session.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+            return input.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
         }
         for (collected.items) |operand| {
             if (operand == user) continue; // a self-reference is not a use the rewrite could drop
-            const lowered = plan.lowered_try_of.get(operand) orelse continue;
+            const lowered = input.lowered_try_of.get(operand) orelse continue;
             const outcome = try Operands.walk(&rewriter, user, .{
                 .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
             });
             if (!outcome.ok) {
-                return session.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+                return input.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
             }
             // The collect walk just reported this operand, so the replace walk has to find it: the
             // two walks share one arm list, and an answer that differed would send the rewrite to a
@@ -120,15 +132,15 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
             // was decoded. The walk above reaches that inner table, so the copy is relinked with it:
             // the same pairing `SlotLoads.redirectRead` performs for the prologue's rewrites, and
             // the one place where a call argument could otherwise be left naming the try.
-            if (tables.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
+            if (input.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
         }
         // A payload word the walk does not report can still name a try. Asking the raw window for the
         // whole replacement set answers that in one scan per instruction, where a probe per try would
         // re-scan the same payload once per try, and the scan skips the targets the walk did report:
         // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
-        const hit = (try Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items)) orelse continue;
-        return session.failure_sink.fail(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+        const hit = (try Operands.findPayloadRefIn(sema, user, input.lowered_try_of, collected.items)) orelse continue;
+        return input.failure_sink.fail(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
             @tagName(AirView.tagOf(sema, user)), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
         }));
     }

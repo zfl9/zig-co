@@ -11,7 +11,7 @@ const Type = @import("../Type.zig");
 /// path.
 ///
 /// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs`/`ty_of` and the
-/// totals, while `SlotLayout.init` assigns `slot_of`. Keeping the record a leaf lets the frame,
+/// totals, while `Storage.init` assigns `slot_of`. Keeping the record a leaf lets the frame,
 /// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
@@ -46,7 +46,7 @@ block_param_bytes: u64 = 0,
 /// The type of each spilled definition, keyed by instruction; `PlacementAudit` reads it to account
 /// for frame bytes independently of the frame layout.
 ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
-/// The slot number `SlotLayout.init` assigned. It survives `resetPreservingSlots` because the
+/// The slot number `Storage.init` assigned. It survives `resetPreservingSlots` because the
 /// frame that reserved it is not rebuilt; every other field is re-derived.
 slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 

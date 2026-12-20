@@ -183,7 +183,7 @@ frame。
   直接传 `params`，无指针槽，空 tuple 零存储。
   这解释了 `params` 组降到 2.3 B/帧仍占组和 19.5%。
 - **取消门卫**：`emitChildCall` 在非省列站点发 `load task.canceling`＋冷分支；纯尾站点通过
-  `PlanTables.collectCallTails` 省掉该 load/branch。`emitCancelGuard` 的清理臂是普通 child body，
+  `SessionTables.collectCallTails` 省掉该 load/branch。`emitCancelGuard` 的清理臂是普通 child body，
   cancel edge 是挂起点的远侧 successor，不再有独立 cleanup 域证明。
 - **`-ffuzz` 覆盖点**：新水线把源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 带到目标
   `z_label`；非 `-ffuzz` 构建不创建 fuzz table、不发 counter/blockaddress，因此不影响正常

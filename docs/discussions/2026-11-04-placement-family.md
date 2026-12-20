@@ -47,7 +47,7 @@
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
-`alloc-placement.total` 只覆盖 `PlanTables.alloc_insts`：pass 为 stack 放置追加的 entry-zone alloca
+`alloc-placement.total` 只覆盖 `SessionTables.alloc_insts`：pass 为 stack 放置追加的 entry-zone alloca
 和 Sema 的泛型调用占位 alloca 不属于放置主体。
 
 ## 2. 判据：segment、最小存储与跨挂起
@@ -123,7 +123,7 @@ zfn h() u32 {
 把地址交给闭包跟不出的持有者，理由为 `address_escape`。仅“取地址”不足以进帧：同段内可跟踪的
 派生访问仍可留栈（`alloc-derived-address-same-segment`）。
 
-完整判据是 `SlotLayout.promoteLocals` 的两条反向条件（`PointerFlow.PromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `Storage.promoteAllocs` 的两条反向条件（`PointerFlow.PromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -445,22 +445,22 @@ locals-placement.frame  = alloc.frame + call-result.frame
 
 ## 11. 源码锚点
 
-- `PlanTables.collectSites` 与 `PlanTables.collectStorage`：收集 call site、`alloc` 与 yield resume value；
-  `PlanTables.collectCallResults` 在发射序的 users index 就绪后定下 call result 的交付策略。
+- `SessionTables.collectSites` 与 `SessionTables.collectStorage`：收集 call site、`alloc` 与 yield resume value；
+  `SessionTables.collectCallResults` 在发射序的 users index 就绪后定下 call result 的交付策略。
   `BlockParams` 预物化块参数 label（源容器 join 与 loop-switch head）；loop-switch head 也登记在
   `BlockParams` 中，由 `block-param-placement` 计数。
-- `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
+- `Storage.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `SlotLayout.Placement.callResult` / `PlacementAudit.callResult`
-  / `PlanTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
-  且 caller 有运行期结果位置时委托；其余站点请求 `SlotLayout.placeCallResults` 选共享 `.stack` 槽或
+- `Storage.Placement.callResult` / `PlacementAudit.callResult`
+  / `SessionTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
+  且 caller 有运行期结果位置时委托；其余站点请求 `Storage.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
   `PlacementAudit.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
-- `SlotLayout.promoteLocals` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
-- `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
+- `Storage.promoteAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
+- `Storage.Placement.valueContainerStaysInSegment` / `Storage.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `register_count` 分母。
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的

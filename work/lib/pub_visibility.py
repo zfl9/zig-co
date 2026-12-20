@@ -224,7 +224,7 @@ class ReceiverPath:
 
     `start` is the index in the trimmed fact text where the selector starts. It is zero for a
     pure `<path>` or `@import("...")` receiver and nonzero when the index's broad receiver span
-    carries a function header in front of the selector (`promoteLocals(self: *LayoutBuild) SlotLayout`);
+    carries a function header in front of the selector (`promoteAllocs(self: *StorageBuild) Storage`);
     callers that need a whole declaration initializer require zero, while member facts use the
     selector wherever it starts.
     """
@@ -239,7 +239,7 @@ class FileSymbols:
     """The per-file scope map and expression facts used to resolve member receivers.
 
     `base` on a member fact is a span, not a parsed selector, and the index's run start can include
-    a preceding function-header `)` (`promoteLocals(self: *LayoutBuild) SlotLayout`). `parse_receiver` therefore
+    a preceding function-header `)` (`promoteAllocs(self: *StorageBuild) Storage`). `parse_receiver` therefore
     reads only the trailing selector from the fact text; the rest of this class builds the symbol
     table those selectors resolve against.
     """
@@ -885,7 +885,7 @@ def parse_receiver(base: str) -> ReceiverPath | None:
     """Extract the trailing selector from a member fact's receiver span.
 
     Fact spans start where the index's run starts, which can be a function header rather than the
-    selector (`promoteLocals(self: *LayoutBuild) SlotLayout`). Reading from the end keeps the selector and
+    selector (`promoteAllocs(self: *StorageBuild) Storage`). Reading from the end keeps the selector and
     rejects a receiver that is a plain expression (`foo()`), whose member does not name a file or
     container declaration. An import is recognized only when the selector ends with its `)`.
     """

@@ -16,8 +16,8 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
-const PlanTables = @import("./PlanTables.zig");
-const SlotLayout = @import("./SlotLayout.zig");
+const SessionTables = @import("./SessionTables.zig");
+const Storage = @import("./Storage.zig");
 const SlotLoads = @import("./SlotLoads.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const SpillRecord = @import("./SpillRecord.zig");
@@ -47,7 +47,7 @@ const log = FailureChannel.log;
 /// built, so the struct is built once the frame is final (the frame decides which slot a value gets)
 /// and lives until the emitter reads the two maps back.
 ///
-/// Phase order, in the order `BodyPipeline` runs it:
+/// Phase order, in the order `Session` runs it:
 ///
 /// | phase | operand entry | `z_call` argument table |
 /// |---|---|---|
@@ -64,7 +64,7 @@ const log = FailureChannel.log;
 /// call twice; an audit that used `visitOwnPayload` would miss the table. `Operands.walk` is the
 /// complete operand entry, so a phase that claims completeness must use it.
 ///
-/// Debug records (`emitDebugInfo`) run last and only read the finished layout; they redirect no
+/// Debug records (`emitDebugInfo`) run last and only read the finished storage placement; they redirect no
 /// operand and therefore do not appear in the table. The slot-load phases add their own evidence
 /// on top of the collection (`liveAcrossSuspend` for spills, the save/slot split for resume
 /// values); that evidence is the source's, not part of the operand entry.
@@ -87,11 +87,11 @@ writer: *AirWriter,
 /// Emitted body under construction; the prologue appends shared material here.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 /// Plan tables being finalized with parameter pointers, save readers, and storage decisions.
-tables: *PlanTables,
-/// Finished frame layout deciding frame slots, stack placement, and resume-value placement.
-layout: *SlotLayout,
+tables: *SessionTables,
+/// Finished storage placement deciding frame slots, stack placement, and resume-value placement.
+storage: *Storage,
 /// Cross-suspend spill record whose definitions the prologue parks and reloads.
-spill: *SpillRecord,
+spill_record: *SpillRecord,
 /// Emission order and user index that prove dominance for preheader and anchored loads.
 emission_order: *const EmissionOrder,
 /// Suspension graph that proves which anchors are resume-reachable or in a cycle.
@@ -242,7 +242,7 @@ fn rewriteStackParamReaders(
     );
     var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    var sites: std.ArrayListUnmanaged(PlanTables.StackParamLoadSite) = .empty;
+    var sites: std.ArrayListUnmanaged(SessionTables.StackParamLoadSite) = .empty;
     defer sites.deinit(self.gpa);
     const summary = try engine.installStackParamLoads(
         arg_inst,
@@ -306,7 +306,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         // send its uses at. `allocEmission` decides whether its AIR definition is laid down here
         // in the entry zone or at its body member position; only a frame local falls through to
         // the frame-slot rewrite below.
-        switch (self.layout.allocEmission(alloc_inst)) {
+        switch (self.storage.allocEmission(alloc_inst)) {
             .prologue => {
                 try self.emitted_body.append(self.gpa, alloc_inst);
                 continue;
@@ -339,7 +339,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
-    if (self.layout.ret_slot) |slot| {
+    if (self.storage.ret_slot) |slot| {
         switch (self.tables.ret_location) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
@@ -348,7 +348,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                     slot,
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
-                self.layout.ret_slot_ptr = slot_ptr;
+                self.storage.ret_slot_ptr = slot_ptr;
                 for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
@@ -390,7 +390,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 /// iteration.
 ///
 /// The surviving load is the first load after the store. Every later load is redirected to it and
-/// recorded in `PlanTables.alloc_forwarded_loads`, which is what makes the emitter drop the old
+/// recorded in `SessionTables.alloc_forwarded_loads`, which is what makes the emitter drop the old
 /// instruction instead of leaving a dead load in the pre-optimization IR. The preheader form moves
 /// the surviving load instead: `LoadsBefore` lays it down in front of the container and the same
 /// table skips it where it stood.
@@ -410,7 +410,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
         // rule leaves the whole local alone while any of its loads is spilled.
         var spilled_load = false;
         for (loads.items) |load| {
-            if (self.spill.ty_of.contains(load)) {
+            if (self.spill_record.ty_of.contains(load)) {
                 spilled_load = true;
                 break;
             }
@@ -777,12 +777,12 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
-    for (self.spill.defs.items) |def| {
+    for (self.spill_record.defs.items) |def| {
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
-        // after proving it has runtime bits, and `SlotLayout.init` reserves a slot for each. A miss
+        // after proving it has runtime bits, and `Storage.init` reserves a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
-        const def_ty: Type = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-        const slot: u32 = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
+        const def_ty: Type = requirePresent(self.spill_record.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        const slot: u32 = requirePresent(self.spill_record.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
@@ -875,9 +875,9 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
-        const is_stack = self.layout.call_result_stack.contains(z_inst);
+        const is_stack = self.storage.call_result_stack.contains(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
-            if (self.layout.call_result_stack.get(z_inst)) |site_ptr| break :blk site_ptr;
+            if (self.storage.call_result_stack.get(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
@@ -949,7 +949,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         if (readers.items.len == 0) continue;
         const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-        const is_direct = self.layout.resume_value_direct.contains(inst);
+        const is_direct = self.storage.resume_value_direct.contains(inst);
         const storage_ptr: Air.Inst.Index = if (is_direct) payload_slot: {
             // Issue the task/state access only once some direct yield has an emitted reader; a body
             // whose yields are all discarded reaches this branch zero times and emits no state
@@ -1025,11 +1025,11 @@ fn serveGroupedYieldReads(
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
     }
-    // A framed yield always has a slot reader. The layout framed the value because some emitted
-    // reader crosses a suspension (`SlotLayout.zInstResultStaysInSegment` asks `classifyCrossing`
+    // A framed yield always has a slot reader. `Storage` framed the value because some emitted
+    // reader crosses a suspension (`Storage.zInstResultStaysInSegment` asks `classifyCrossing`
     // with the yield's own path cut and its suspend bit masked), while this partition asks the
     // weaker `resumeSaveReachesReader` (`classifyFromStart`: no cut, the own bit counted), whose
-    // witnesses are a superset -- every reader that made the layout choose the frame gear is not a
+    // witnesses are a superset -- every reader that made `Storage` choose the frame gear is not a
     // save reader here and lands in `slot_readers`. The two enumerations differ only by
     // `isEmittedRead`'s `br` target clause, which cannot name a yield's user: a `br` delivers into
     // a container, never into a yield. A new clause that can drop a yield's crossing reader would
@@ -1477,7 +1477,7 @@ fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst
     // A hoisted stack alloc is laid down with the prologue material before the drive dispatch, so
     // its AIR definition dominates every body position and every debug record for the local,
     // including a record that stands before the initializing store.
-    if (AirView.tagOf(self.sema, anchor) == .alloc and self.layout.allocEmission(anchor) == .prologue)
+    if (AirView.tagOf(self.sema, anchor) == .alloc and self.storage.allocEmission(anchor) == .prologue)
         return true;
     return self.graph.anchorReachesInSegment(&self.emission_order.pos_of, anchor, record);
 }
@@ -1485,7 +1485,7 @@ fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst
 fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     const tag = AirView.tagOf(self.sema, inst);
     if (tag == .arg) return self.isHiddenParam(inst);
-    if (tag == .alloc) return self.layout.alloc_stack.contains(inst);
+    if (tag == .alloc) return self.storage.alloc_stack.contains(inst);
     if (!self.emission_order.pos_of.contains(inst)) return false;
     if (tag == .load) return !self.tables.alloc_forwarded_loads.contains(inst);
     return TagSets.isRegisterValue(tag);

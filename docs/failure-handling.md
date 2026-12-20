@@ -9,14 +9,14 @@
 |---|---|---|---|
 | `Failure` + `error.ZLoweringFail` | — | 嵌套 decoder/expansion 拒绝时把原因交给 `sink.fail`，并返回 `error.ZLoweringFail`；tag 只承担控制流，原因走侧通道（与 Sema 的 `error.AnalysisFail` + `zcu.failed_analysis` 同形）。这样拒绝走的是真错误路径，`errdefer` 在每条拒绝路径上都生效。 | 任意步骤 |
 | `return false` | 51 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `sink.fail(failure)` / `sink.absorb(err)` | 113 / 8 | `fail` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）的字段名统一为 `failure_sink`（与类型 `FailureSink` 同名），局部量与参数统一命名 `sink`。 | `FailureChannel.FailureSink` |
+| `sink.fail(failure)` / `sink.absorb(err)` | 113 / 8 | `fail` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`Session`、`Plan`、`FlatBody`、`Emitter`、`EmittedBody`、`BodyPrologue`）的字段名统一为 `failure_sink`（与类型 `FailureSink` 同名），局部量与参数统一命名 `sink`。 | `FailureChannel.FailureSink` |
 | `alwaysAssert(ok, why, args)` | 62 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 96 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `requirePresent(optional, why, args)` | 22 | `alwaysAssert` 的值位置形态：查表想必命中的 optional 解包。命中给值，未命中走 `abortCompilation` 并印出 `why`。它是 `.?` 的**唯一**替代拼法（见下两行）。 | 任意表达式位置 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
-`return false` 的处数包含大量普通谓词（`SlotLayout.Placement.callResult`、`SlotLayout.Placement.resumeValue` 等），
+`return false` 的处数包含大量普通谓词（`Storage.Placement.callResult`、`Storage.Placement.resumeValue` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -81,7 +81,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.fail(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`PlanSession.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop publication，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`Plan.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop publication，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
 ### 判定流程
@@ -99,7 +99,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`bodyContainerContinuation`、`bodyContainerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `internal.check.operand_walk` 只由走查的覆盖自检产生。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`bodyContainerContinuation`、`bodyContainerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `internal.check.operand_walk` 只由走查的覆盖自检产生。仍然 panic 的是带不回去的站点：`lowerInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -310,7 +310,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
-  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`PlanSession.build` 的
+  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`Plan.build` 的
   `internal.check.body_tree_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`body-tree:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
@@ -332,7 +332,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   AIR 的 `air-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
 - `rollback: func=...` —— `AirChecks.checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `AirChecks.checkLowered` 的失败路径写一行；`EmittedBody.check`／
-  `EmittedBody.checkSlotAlign`／`PlanSession.checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
+  `EmittedBody.checkSlotAlign`／`Plan.checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
 - `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— unlowered z 指令的条件行。它在
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
@@ -432,7 +432,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
 - `call-result-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
   runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_requests` 全体；
-  委托站点没有我们的 load，见 `PlanTables.collectCallResults`/`call_result_delegated`），
+  委托站点没有我们的 load，见 `SessionTables.collectCallResults`/`call_result_delegated`），
   字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
   不装 load。存储由 callee 终态写：它在 `ret` 处通过调用时传入的结果指针落值，而这次写发生在
   caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。`.stack`（共享 entry-zone

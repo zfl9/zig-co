@@ -174,7 +174,7 @@ pub fn stackParamsType(self: *const ParamFact) Type {
 }
 
 /// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
-/// parameters removed, in declaration order and with their types. `SlotLayout` builds the frame's
+/// parameters removed, in declaration order and with their types. `Storage` builds the frame's
 /// parameter section from the `.arg` sequence, every site addresses it by slot position, and the
 /// sites decide which arguments get a slot with `paramNeedsSlot` -- so the sequence and the
 /// declaration have to agree. When they do not, the sites and the callee are counting different

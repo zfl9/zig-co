@@ -16,7 +16,7 @@ const InstTable = @import("./InstTable.zig");
 const PointerFlow = @import("./PointerFlow.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
-const SlotLayout = @import("./SlotLayout.zig");
+const Storage = @import("./Storage.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
@@ -43,7 +43,7 @@ yield_label: u32,
 block_params: *const BlockParams = undefined,
 missed_refs: []const ?Operands.MissedRef,
 gpa: std.mem.Allocator,
-/// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
+/// The body boundary's ledger, for the same reason `Plan` carries one: these checks run
 /// inside the emitter's transaction, and the reason has to reach the boundary's report.
 failure_sink: *FailureChannel.FailureSink,
 
@@ -855,7 +855,7 @@ fn explainInvisibleOperand(
 /// cannot answer for carries a shape failure (`instruction`), so the wording names the construct
 /// instead of the stage that noticed it.
 ///
-/// A program shape never panics here. `BodyEmission.verify` runs `assertGraphEdges` over the same
+/// A program shape never panics here. `Session.verify` runs `assertGraphEdges` over the same
 /// body afterwards; the two entries build their block tables independently, and sharing that scan
 /// is a measured change, not a default.
 ///
@@ -939,17 +939,17 @@ pub fn assertZFnFlatControl(sema: *const Sema, body: []const Air.Inst.Index) voi
 pub fn assertAllocPlacements(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    layout: *const SlotLayout,
+    storage: *const Storage,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    if (layout.alloc_stack.count() == 0) return;
+    if (storage.alloc_stack.count() == 0) return;
     var walker: ReadOnlyWalker = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
     for (body) |inst| {
-        try assertStackUsesOf(sema, layout, emission_order, graph, &walker, &collected, inst);
+        try assertStackUsesOf(sema, storage, emission_order, graph, &walker, &collected, inst);
     }
 }
 
@@ -958,7 +958,7 @@ pub fn assertAllocPlacements(
 /// decode is the internal contradiction the entry point's doc describes, not a program shape.
 fn assertStackUsesOf(
     sema: *const Sema,
-    layout: *const SlotLayout,
+    storage: *const Storage,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     walker: *ReadOnlyWalker,
@@ -972,11 +972,11 @@ fn assertStackUsesOf(
         .{@tagName(AirView.tagOf(sema, inst))},
     );
     for (collected.items) |operand| {
-        if (!layout.alloc_stack.contains(operand)) continue;
+        if (!storage.alloc_stack.contains(operand)) continue;
         // The two verdicts ask different questions: only an instruction the emitter laid down has
         // a node in the emission order, so only that one can be asked about its segment.
         if (emission_order.pos_of.contains(inst)) {
-            assertLaidDownStackUse(sema, layout, emission_order, graph, operand, inst);
+            assertLaidDownStackUse(sema, storage, emission_order, graph, operand, inst);
         } else {
             assertAppendedStackUse(sema, operand, inst);
         }
@@ -987,7 +987,7 @@ fn assertStackUsesOf(
 /// The graph node is what makes the placement's own segment query askable again here.
 fn assertLaidDownStackUse(
     sema: *const Sema,
-    layout: *const SlotLayout,
+    storage: *const Storage,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     operand: Air.Inst.Index,
@@ -1009,7 +1009,7 @@ fn assertLaidDownStackUse(
         "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
         .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );
-    if (graph.crossesSuspend(&emission_order.pos_of, layout.allocAnchor(operand), user)) abortCompilation(
+    if (graph.crossesSuspend(&emission_order.pos_of, storage.allocAnchor(operand), user)) abortCompilation(
         "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
         .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );
@@ -1059,7 +1059,7 @@ fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.
 /// Every frame field pointer the pass derives directly from the frame base, plus the result
 /// pointer, must claim exactly the alignment the storage guarantees, and nothing more.
 ///
-/// The layout side of the same promise is `FrameLayout.requireSlotAlign`: a slot whose declaration
+/// The storage placement side of the same promise is `FrameLayout.requireSlotAlign`: a slot whose declaration
 /// asks for more than its type's alignment records that on the frame tuple's field metadata, which
 /// is what lets the pointers here keep the natural type instead of encoding the demand twice. An
 /// over-aligned claim is a lie LLVM acts on: for a `@Vector` slot it becomes an aligned move that

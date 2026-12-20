@@ -2,7 +2,7 @@
 //!
 //! Two instructions are built before the body is walked and laid into it later: the store that
 //! fills a value's slot, and the loads that read such a value back. `BodyPrologue` decides which
-//! values and reads need one; `BodyEmission` owns both tables; the emitter lays each entry down --
+//! values and reads need one; `FlatBody` owns both tables; the emitter lays each entry down --
 //! a store directly behind its definition, a load directly in front of the instruction it was
 //! registered against. The pair lives in a leaf module because all three need it and none of them
 //! is the right host: the prologue writes what the emitter reads.
