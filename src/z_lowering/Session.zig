@@ -251,6 +251,7 @@ pub fn lowerZFnBody(
 
     session.snapshot = try AirSnapshot.capture(session.sema);
     defer session.snapshot.release(session.sema);
+
     if (counts.drive_count > 0) {
         TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| {
             try session.failure_sink.absorb(err);
@@ -258,11 +259,13 @@ pub fn lowerZFnBody(
             return error.ZLoweringFail;
         };
     }
+
     session.runPipeline(counts.spawn_count) catch |err| {
         try session.failure_sink.absorb(err);
         session.rollback();
         return error.ZLoweringFail;
     };
+
     if (try AirChecks.checkLowered(session.sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
         session.rollback();
