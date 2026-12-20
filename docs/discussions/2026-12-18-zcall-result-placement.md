@@ -85,7 +85,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 
 `CallTailShape` 只保留两种形状：
 
-- `.direct_return`：站点满足 caller-result 委托条件；
+- `.delegated_direct_return`：站点满足 caller-result 委托条件；
 - `.zero_width_direct_return`：站点结果零宽，continuation 到达不产生 store 的零宽返回；`.ret`
   /`.ret_safe` 的操作数不必是站点本身，终端 `.ret_load` 仅在 caller 自身 `ret_location == .none`
   时视为空操作（runtime-bit caller 的 framed `.ret_load` 仍保留 guard）。

@@ -429,7 +429,7 @@ const CallTailShape = union(enum) {
     /// A `ret`/`ret_safe` names the call site directly and the caller-result delegation lets the
     /// callee write the caller's hidden result location. The continuation runs no caller code and
     /// reads no caller-side result.
-    direct_return,
+    delegated_direct_return,
     /// A zero-width result whose continuation reaches a return that stores nothing. `emitRet`
     /// lays down no store for a no-runtime-bit value; a trailing `ret_load` is the emitter's
     /// nothing-to-do arm only when the caller's own ret location is `.none`.
@@ -442,7 +442,7 @@ const CallTailShape = union(enum) {
 /// tail only when `call_result_delegated` admitted the caller-result delegation.
 fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
     if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
-    if (tables.call_result_delegated.contains(site)) return .direct_return;
+    if (tables.call_result_delegated.contains(site)) return .delegated_direct_return;
     return null;
 }
 
@@ -490,7 +490,7 @@ fn callContinuationIsPureReturn(
                     !AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool).hasRuntimeBits(sema.pt.zcu);
             },
             .ret_load => return switch (shape) {
-                .direct_return => false,
+                .delegated_direct_return => false,
                 .zero_width_direct_return => tables.ret_location == .none,
             },
             else => return false,
@@ -678,7 +678,7 @@ test "call tail shape follows the delegation and zero-width markers" {
 
     try tables.call_result_delegated.put(gpa, site, {});
     const direct = callTailShape(&tables, site).?;
-    try std.testing.expectEqual(CallTailShape.direct_return, std.meta.activeTag(direct));
+    try std.testing.expectEqual(CallTailShape.delegated_direct_return, std.meta.activeTag(direct));
 
     const zero_width_site: Air.Inst.Index = @enumFromInt(13);
     try tables.zero_width_calls.put(gpa, zero_width_site, {});

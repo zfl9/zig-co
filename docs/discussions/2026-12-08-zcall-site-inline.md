@@ -112,7 +112,7 @@ inline_eligible(site) :=
 
 第 ⑤ 条是 Sema 侧的类型同一性：**两侧返回类型必须 `.eql`**。理由在 §5 前提 1：只要 `return` 处会
 被插一条 coercion（典型是错误集变宽，`error{OOM}!T` → `anyerror!T`），`ret` 的操作数就不再是站点，
-`callTailShape` 落不到 `.direct_return`，今天是带 guard 的，内联后那条尾巴会执行。取 `.eql` 而不是
+`callTailShape` 落不到 `.delegated_direct_return`，今天是带 guard 的，内联后那条尾巴会执行。取 `.eql` 而不是
 “coercion 是恒等”，是因为前者不靠对 coercion 纯度的判断就能拿下；代价是推断错误集与集合变宽形状不
 内联（那两条本来也不在“每层参数副本”的收益面上）。
 
@@ -197,7 +197,7 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
    站点本身：`Sema.coerceExtra` 在 `dest_ty.eql(inst_ty)` 时原样返回操作数，不插指令。然后
    `PlanTables.placeCallResults` 按站点的**唯一** 落代码读者定形状：读这条指令的是 `ret` ⇒ `.result`；
    `all_reader_count == 1` 由判据保证；`targetAcceptsCalleeResult` 比较的是 callee 的 UserRet 与 `ret`
-   的类型，两者在判据下是同一个类型。于是 `PlanTables.callTailShape` 得到 `.direct_return` /
+   的类型，两者在判据下是同一个类型。于是 `PlanTables.callTailShape` 得到 `.delegated_direct_return` /
    `.zero_width_direct_return`。
 2. **continuation 是纯 return**。判据保证站点之后只有那条 `ret`，外加 `arg`/`ret_ptr`/`dbg_*` 这些
    不落代码的记录 ⇒ `PlanTables.callContinuationIsPureReturn` 接受。
@@ -300,7 +300,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 
 **纯尾把这次取消切断变成空的。** 站点是最终 `ret` 的操作数、站点处没有 live plain defer/errdefer 时，
 站点之后只有那条 `ret`/`ret_safe`（zero-width 则没有 store）；当前判据下投递形状是 `.caller_result` 委托
-或 zero-width，`PlanTables.callTailShape` 得到 `.direct_return`/`.zero_width_direct_return`，
+或 zero-width，`PlanTables.callTailShape` 得到 `.delegated_direct_return`/`.zero_width_direct_return`，
 `callContinuationIsPureReturn` 接受。源 store/ret/br 复制结果的站点不再省列，guard 保留；这些 continuation
 都不是 caller-authored 指令，也不读结果；因此这个站点会进
 `cancel_guard_elided`。换句话说，**“纯尾”不是内联的审美条件，而是“站点 guard 的取消切断在语义上
@@ -476,12 +476,12 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 `return` 之间出现任何节点（包括 identity `@as`）都不满足“站点是 `ret` 的操作数本身”。理由有三条：
 
 1. 判据不依赖 coercion 是否恒等、类型布局或读者计数，任何优化档、任何数据类型下判决相同；
-2. 现有 pass 侧的 `direct_return` guard 省列门需要继续看到这类站点（`tests/zcall-tail-cancel-pure`
+2. 现有 pass 侧的 `delegated_direct_return` guard 省列门需要继续看到这类站点（`tests/zcall-tail-cancel-pure`
    等用 identity `@as` 把站点留在普通路径），源码判据与 AIR 判据的重合面因此可测；
 3. 恒等 coercion 的收益只是多合一层；当前选择是性能上的保守，不是语义上的不可能（见下段）。
 
 **identity `@as` 本身内联是安全的**：Sema 折掉后 AIR 的 `ret` 操作数就是 `z_call`，
-`callTailShape` 得到 `direct_return`，取消 guard 的省略与不内联时一致。拒绝它不是因为会改变语义，
+`callTailShape` 得到 `delegated_direct_return`，取消 guard 的省略与不内联时一致。拒绝它不是因为会改变语义，
 而是判据层的保守：`inline_candidate` 在 AstGen 还没有类型；Sema 分析 call 时也还没轮到外层 `@as`，
 `.eql` 只能比较 UserRet 与 caller 返回类型，不能证明 `@as` 会折成恒等。非恒等 `@as` 会在 call
 与 `ret` 之间留下 coercion，站点就不再是 AIR 的 direct return，inline 的 cancel-guard 证明不成立。
@@ -547,7 +547,7 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 
 - `tests/zfn-inline*.zig` 的值、错误、取消与 defer 断言；
 - 门 `zcall-inline` 的 IR call-edge 对账；
-- 门 `zcall-tail-cancel` 仍覆盖 pass 的 `direct_return` 省列（identity `@as` 留下的站点）；
+- 门 `zcall-tail-cancel` 仍覆盖 pass 的 `delegated_direct_return` 省列（identity `@as` 留下的站点）；
 - `frame-bytes` 读数显示内联体没有 child 槽、拒绝形状仍有 child 槽。
 
 重开判据：出现一次 inline 路径多插/少插 z 指令而上述测试全部通过的形状；那时把自检做成沿 body tree
