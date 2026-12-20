@@ -599,7 +599,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 
 #### `Session.zig`
 - **职责**：`lowerZFnBody`（snapshot 事务边界）与 `runPipeline`（九相位的顺序声明）＋
-  `layoutStorage/publish/expand/auditPlacement/prologue/emit/verify` 七个发射方法＋
+  `initStorage/publish/expand/auditPlacement/prologue/emit/verify` 七个发射方法＋
   `LoweredTry.lower`＋`splitBodyParamInsts`/`ParamFact.assertArgSequence`/`lowerZTaskInst`；
   `FlatBody` 只保存发射态，阶段方法在 `Session`。
 - **不做**：具体的版面与发射（都在被调方）。

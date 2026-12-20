@@ -317,8 +317,8 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.tables.decideRetLocation(pt, sema, &self.plan.body_tree, &self.plan.block_params, &self.plan.emission_order, &self.plan.graph, self.result_ty);
     try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
 
-    // ---- Layout ----
-    try self.layoutStorage();
+    // ---- Storage, frame layout ----
+    try self.initStorage();
 
     // ---- Publish ----
     try self.publish();
@@ -398,10 +398,10 @@ fn lowerZTaskInst(self: *const Session) Zcu.SemaError!void {
     }
 }
 
-/// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
-/// allocas `Storage.init` issues are the first instructions the emission appends, and every
-/// read after them goes by index.
-fn layoutStorage(self: *Session) FailureChannel.Error!void {
+/// Initialize `Storage` and lay out the frame from the plan's slot maps. This is the mutation
+/// point: the allocas `Storage.init` issues are the first instructions the emission appends, and
+/// every read after them goes by index.
+fn initStorage(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
