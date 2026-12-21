@@ -480,7 +480,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `alloc_forwarded_loads`、`ret_ptr_insts`、`param_frame_field_ptr`/
   `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/`relinkBlockParams`/
   `collectCallResults`/`collectCallTails`/`collectStorage`。`ret_ptr_insts` 是收集输入，决策由
-  `Storage.decideRetLocation`/`Storage.placeRetLocation` 完成。
+  `Storage.decideRetLocation`/`Storage.Builder.placeRetLocation` 完成。
 - 不做：发射 load/store（`BodyPrologue`/`Emitter`）；不拥有 ret-location 决策或槽位。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
