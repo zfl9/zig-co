@@ -95,9 +95,9 @@ fn sumTallyFields(comptime SourceEnum: type, tallies: anytype) PlacementTally {
 /// The frame's locals group decomposed by the decision that asked for each slot. Filled from
 /// `FrameLayout.local_sources`, so these are the group's own counts rather than a second pass over
 /// the tables that requested the placements: Storage recorded one source per appended slot, and
-/// this struct is that record summed. The events below compare their table-derived counts against
-/// it, which is what makes "no slot exists that no placement accounts for" a check instead of a
-/// convention.
+/// this struct is that record summed. `report` compares each event's decision-derived frame tally
+/// against it, which is what makes "no slot exists that no placement accounts for" a check instead
+/// of a convention.
 const FrameSourceTallies = struct {
     alloc: PlacementTally = .{},
     call_result: PlacementTally = .{},
@@ -126,9 +126,10 @@ const FrameSourceTallies = struct {
     }
 };
 
-/// The frame's locals group decomposed by source, plus the widest slot's byte size. Every
-/// placement event reads its frame half from this one walk of `local_sources`; the separate
-/// byte totals it yields are the second reading the per-event assertions compare against.
+/// The frame's locals group decomposed by source, plus the widest slot's byte size. `report`
+/// takes the layout side from this one walk of `local_sources` and compares each placement event's
+/// decision-derived frame tally against it; the separate byte totals are the bytes those fields
+/// actually carry.
 const FrameSources = struct {
     by_source: FrameSourceTallies,
     total: PlacementTally,
@@ -164,40 +165,32 @@ const Event = struct {
     placed: Placed,
 };
 
-/// `.alloc` locals: the only category with a native-stack placement. Neither side is a subtraction:
-/// the stack half walks the table the promotion decision filled, and the frame half is the group's
-/// own `.alloc` share, so the two have to add up to the collected locals.
+/// `.alloc` locals: the only category with a native-stack placement. The stack half walks the
+/// table the promotion decision filled, and every other collected local takes `frame`; `report`
+/// then checks that frame tally against the layout's `.alloc` slots.
 fn alloc(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const SessionTables,
     storage: *const Storage,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     const alloc_total: usize = tables.alloc_insts.items.len;
-    var alloc_counts: Placed = .{ .frame = frame.alloc };
-    var alloc_frame_bytes: u64 = 0;
+    var alloc_counts: Placed = .{};
     for (tables.alloc_insts.items) |inst| {
         const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
         if (storage.alloc_stack.contains(inst)) {
             alloc_counts.stack.count += 1;
             alloc_counts.stack.bytes += slot_bytes;
         } else {
-            alloc_frame_bytes += slot_bytes;
+            alloc_counts.frame.count += 1;
+            alloc_counts.frame.bytes += slot_bytes;
         }
     }
     alwaysAssert(
         alloc_total == alloc_counts.total().count,
         "alloc placements do not partition the `.alloc` locals: total={d} stack={d} frame={d}",
         .{ alloc_total, alloc_counts.stack.count, alloc_counts.frame.count },
-    );
-    // The byte totals are two independent computations -- the local's type size here, the frame
-    // field's size in the source tally -- so agreeing is evidence both read the same slots.
-    alwaysAssert(
-        alloc_frame_bytes == frame.alloc.bytes,
-        "alloc frame bytes disagree with the frame fields: locals={d} fields={d}",
-        .{ alloc_frame_bytes, frame.alloc.bytes },
     );
     if (alloc_total > 0) {
         log.debug("alloc-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
@@ -221,10 +214,9 @@ fn callResult(
     pt: Zcu.PerThread,
     tables: *const SessionTables,
     storage: *const Storage,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
-    var call: Placed = .{ .frame = frame.call_result };
+    var call: Placed = .{};
     var requested_bytes: u64 = 0;
     var delegated_it = tables.call_result_delegated.keyIterator();
     while (delegated_it.next()) |z_inst| {
@@ -247,6 +239,9 @@ fn callResult(
             stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
             call.stack.count += 1;
             call.stack.bytes += result_bytes;
+        } else {
+            call.frame.count += 1;
+            call.frame.bytes += result_bytes;
         }
     }
     const call_total = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
@@ -306,58 +301,35 @@ fn callResult(
 fn retLocation(
     pt: Zcu.PerThread,
     storage: *const Storage,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
-    var ret_location: Placed = .{ .frame = frame.ret_slot };
-    const ty = storage.ret_location.valueType() orelse {
-        alwaysAssert(
-            frame.ret_slot.count == 0 and frame.ret_slot.bytes == 0,
-            "ret-location frame slot exists without a decision: count={d} bytes={d}",
-            .{ frame.ret_slot.count, frame.ret_slot.bytes },
-        );
-        return .{ .covered = 0, .placed = ret_location };
-    };
-    const bytes = try ty.abiSizeSema(pt);
-    const total: usize = 1;
-    const expected_frame: usize = switch (storage.ret_location) {
-        .none => abortCompilation("a ret-location value type exists without a placement decision", .{}),
-        .direct => blk: {
-            ret_location.direct.count += 1;
-            ret_location.direct.bytes += bytes;
-            break :blk 0;
+    var ret_location: Placed = .{};
+    const total: usize = switch (storage.ret_location) {
+        .none => 0,
+        .direct => |ty| blk: {
+            ret_location.direct = .{ .count = 1, .bytes = try ty.abiSizeSema(pt) };
+            break :blk 1;
         },
-        .frame => 1,
-    };
-    alwaysAssert(
-        ret_location.frame.count == expected_frame and
-            ret_location.frame.bytes == if (expected_frame == 1) bytes else 0,
-        "ret-location frame tally disagrees with the decision: count={d}/{d} bytes={d}/{d}",
-        .{
-            ret_location.frame.count,
-            expected_frame,
-            ret_location.frame.bytes,
-            if (expected_frame == 1) bytes else 0,
+        .frame => |ty| blk: {
+            ret_location.frame = .{ .count = 1, .bytes = try ty.abiSizeSema(pt) };
+            break :blk 1;
         },
-    );
+    };
     alwaysAssert(
         total == ret_location.total().count,
         "ret-location placements do not partition the decision: total={d} direct={d} frame={d}",
         .{ total, ret_location.direct.count, ret_location.frame.count },
     );
-    alwaysAssert(
-        ret_location.direct.bytes + ret_location.frame.bytes == bytes,
-        "ret-location bytes disagree with the result type: placed={d} type={d}",
-        .{ ret_location.direct.bytes + ret_location.frame.bytes, bytes },
-    );
-    log.debug("ret-location-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
-        @intFromEnum(func_index),
-        total,
-        ret_location.direct.count,
-        ret_location.frame.count,
-        ret_location.direct.bytes,
-        ret_location.frame.bytes,
-    });
+    if (total > 0) {
+        log.debug("ret-location-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+            @intFromEnum(func_index),
+            total,
+            ret_location.direct.count,
+            ret_location.frame.count,
+            ret_location.direct.bytes,
+            ret_location.frame.bytes,
+        });
+    }
     return .{ .covered = total, .placed = ret_location };
 }
 
@@ -369,17 +341,20 @@ fn resumeValue(
     sema: *const Sema,
     tables: *const SessionTables,
     storage: *const Storage,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
-    var resume_value: Placed = .{ .frame = frame.resume_value };
+    var resume_value: Placed = .{};
     var requested_bytes: u64 = 0;
     for (tables.resume_value_requests.items) |inst| {
         const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
         requested_bytes += value_bytes;
-        if (!storage.resume_value_direct.contains(inst)) continue;
-        resume_value.direct.count += 1;
-        resume_value.direct.bytes += value_bytes;
+        if (storage.resume_value_direct.contains(inst)) {
+            resume_value.direct.count += 1;
+            resume_value.direct.bytes += value_bytes;
+        } else {
+            resume_value.frame.count += 1;
+            resume_value.frame.bytes += value_bytes;
+        }
     }
     const resume_total = tables.resume_value_requests.items.len;
     alwaysAssert(
@@ -409,31 +384,23 @@ fn resumeValue(
 /// directly by its readers (`direct`, no slot) or parked in a frame slot when a read crosses a
 /// suspension (`frame`, source `FrameSlotSource.block_param`). The denominator is every
 /// materialized entry in `BlockParams` with runtime bits -- source container joins, loop-switch
-/// heads and stack-parameter merges; the frame half is read from Storage's own source tally,
-/// and the byte readings are compared for both halves.
+/// heads and stack-parameter merges; the frame half is derived from `block_param_defs`, with
+/// `direct` as the remainder, and `report` checks that frame tally against the layout's
+/// `FrameSlotSource.block_param` record.
 fn blockParam(
     pt: Zcu.PerThread,
     spill_record: *const SpillRecord,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     const block_param_total: usize = spill_record.block_param_count;
-    var block_param: Placed = .{ .frame = frame.block_param };
-    alwaysAssert(
-        block_param.frame.count == spill_record.block_param_defs.items.len,
-        "spilled block parameters do not match the frame slots: defs={d} frame={d}",
-        .{ spill_record.block_param_defs.items.len, block_param.frame.count },
-    );
+    var block_param: Placed = .{};
+    block_param.frame.count = spill_record.block_param_defs.items.len;
     var frame_bytes: u64 = 0;
     for (spill_record.block_param_defs.items) |def| {
         const def_ty = spill_record.ty_of.get(def) orelse abortCompilation("block parameter spill has no type", .{});
         frame_bytes += try def_ty.abiSizeSema(pt);
     }
-    alwaysAssert(
-        block_param.frame.bytes == frame_bytes,
-        "spilled block-parameter bytes disagree with the frame fields: defs={d} fields={d}",
-        .{ frame_bytes, block_param.frame.bytes },
-    );
+    block_param.frame.bytes = frame_bytes;
     alwaysAssert(
         block_param.frame.bytes <= spill_record.block_param_bytes,
         "spilled block parameters carry more bytes than their definitions: frame={d} total={d}",
@@ -473,24 +440,20 @@ fn blockParam(
 /// The group is counted from the spill record's own sets rather than from Storage: the `direct`
 /// half has no table to walk, because a value that never needed a slot left no record. The
 /// denominator is `SpillRecord.register_count`, which counts definitions that have runtime bits -- a
-/// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half still has
-/// an independent reading in `spill.ty_of`, which the byte assertion pins against the frame fields.
+/// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half is
+/// derived from `register_defs` and `spill.ty_of`, and `report` checks that tally against the
+/// layout's `FrameSlotSource.register_value` record.
 ///
 /// Reported here rather than in `SpillAnalysis.analyze` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
 fn registerValue(
     pt: Zcu.PerThread,
     spill_record: *const SpillRecord,
-    frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     const register_value_total: usize = spill_record.register_count;
-    var register_value: Placed = .{ .frame = frame.register_value };
-    alwaysAssert(
-        register_value.frame.count == spill_record.register_defs.items.len,
-        "spilled values do not match the frame slots: defs={d} frame={d}",
-        .{ spill_record.register_defs.items.len, register_value.frame.count },
-    );
+    var register_value: Placed = .{};
+    register_value.frame.count = spill_record.register_defs.items.len;
     alwaysAssert(
         spill_record.slot_of.count() == spill_record.register_defs.items.len + spill_record.block_param_defs.items.len,
         "spill slots do not cover every spilled definition: slots={d} register={d} block_param={d}",
@@ -502,11 +465,7 @@ fn registerValue(
             abortCompilation("spill definition has no type", .{});
         frame_bytes += try def_ty.abiSizeSema(pt);
     }
-    alwaysAssert(
-        register_value.frame.bytes == frame_bytes,
-        "spilled value bytes disagree with the frame fields: defs={d} fields={d}",
-        .{ frame_bytes, register_value.frame.bytes },
-    );
+    register_value.frame.bytes = frame_bytes;
     // The count assertion below pins the count half of the residue; the upper bound pins the byte
     // half, which is a bare subtraction into a `u64` and would wrap silently in a release build.
     alwaysAssert(
@@ -539,6 +498,21 @@ fn registerValue(
     return .{ .covered = register_value_total, .placed = register_value };
 }
 
+/// Cross-check one event's decision-derived frame tally against the layout record for the source
+/// that produces that frame slot. The two sides come from different tables, so agreement is
+/// evidence rather than a restatement.
+fn assertFramePlacement(
+    comptime event_name: []const u8,
+    placed: PlacementTally,
+    layout: PlacementTally,
+) void {
+    alwaysAssert(
+        placed.count == layout.count and placed.bytes == layout.bytes,
+        "placement event frame tally disagrees with the layout source: event={s} placed={d}/{d} fields={d}/{d}",
+        .{ event_name, placed.count, placed.bytes, layout.count, layout.bytes },
+    );
+}
+
 /// Placement audit (diagnostic only): where each value lives on its way to its consumer, what each
 /// placement carries in bytes of the delivered type, and the invariants those tallies have to
 /// satisfy. Every event reports the same shape:
@@ -549,11 +523,11 @@ fn registerValue(
 /// Every count is a property of the decisions rather than of the order the placements were decided
 /// in, which is why they are all reported here, after the last of them, instead of between them.
 ///
-/// The frame half of every event is read off Storage's own record (`FrameSourceTallies`), not
-/// re-derived from the tables that asked for slots. Both halves are then compared, so a value the
-/// placement tables believe is in the frame but Storage does not hold -- or a slot Storage
-/// holds that no placement claims -- fails here instead of showing up as a body whose events do not
-/// add up.
+/// Every event computes its tallies from the decisions that placed the values; each event's frame
+/// tally is then compared against the frame layout's own record (`FrameSourceTallies`). A value the
+/// placement decisions put in the frame but Storage holds no slot for -- or a slot Storage holds
+/// that no placement claims -- fails here instead of showing up as a body whose events do not add
+/// up.
 ///
 /// Call after the final plan rebuild following spawn expansion. The frame maps are fixed during
 /// layout and proved unchanged by `FrameSignature`; the register-value denominator is re-derived in
@@ -569,12 +543,19 @@ pub fn report(
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, storage);
 
-    const alloc_event = try alloc(pt, sema, tables, storage, frame_sources.by_source, func_index);
-    const call_result_event = try callResult(pt, tables, storage, frame_sources.by_source, func_index);
-    const ret_location_event = try retLocation(pt, storage, frame_sources.by_source, func_index);
-    const resume_value_event = try resumeValue(pt, sema, tables, storage, frame_sources.by_source, func_index);
-    const block_param_event = try blockParam(pt, spill_record, frame_sources.by_source, func_index);
-    const register_value_event = try registerValue(pt, spill_record, frame_sources.by_source, func_index);
+    const alloc_event = try alloc(pt, sema, tables, storage, func_index);
+    const call_result_event = try callResult(pt, tables, storage, func_index);
+    const ret_location_event = try retLocation(pt, storage, func_index);
+    const resume_value_event = try resumeValue(pt, sema, tables, storage, func_index);
+    const block_param_event = try blockParam(pt, spill_record, func_index);
+    const register_value_event = try registerValue(pt, spill_record, func_index);
+
+    assertFramePlacement("alloc", alloc_event.placed.frame, frame_sources.by_source.alloc);
+    assertFramePlacement("call-result", call_result_event.placed.frame, frame_sources.by_source.call_result);
+    assertFramePlacement("ret-location", ret_location_event.placed.frame, frame_sources.by_source.ret_slot);
+    assertFramePlacement("resume-value", resume_value_event.placed.frame, frame_sources.by_source.resume_value);
+    assertFramePlacement("block-param", block_param_event.placed.frame, frame_sources.by_source.block_param);
+    assertFramePlacement("register-value", register_value_event.placed.frame, frame_sources.by_source.register_value);
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
     // took, plus the frame's own field count and bytes. `total` partitions into `direct`, `stack`
