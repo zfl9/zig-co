@@ -21,8 +21,9 @@ loads in one segment; it must carry one load whose result serves both readers. T
 pin writes the local a second time, and the call-between pin puts an ordinary call between the
 loads; both must keep two loads. `alloc-two-reads-child-block` puts the reads in a single-entry
 child body, `alloc-two-reads-store-before-loop` puts them in a loop with the store before it, and
-`alloc-two-reads-store-in-loop` puts the store inside the loop body. The runtime assertions pass on
-either load count, which is why the IR is read at all.
+`alloc-two-reads-store-in-loop` puts the store inside the loop body. `zcall-alloc-load-arg` passes
+the second load as a zcall argument, so the call-site setup must be filled from the surviving load.
+The runtime assertions pass on either load count, which is why the IR is read at all.
 
 A body the emitter lays down twice owes the answer twice: `cancel-cleanup-alloc-two-reads` declares
 a local inside a `defer`, which the normal return path and the cancel clone each lower, so the
@@ -59,6 +60,9 @@ CASES = (
     ("alloc-two-reads-store-before-loop", 1, 1, "preheader", (3, 3, 0), 1),
     ("alloc-two-reads-store-in-loop", 1, 1, "body", (3, 3, 0), 1),
     ("alloc-two-reads-loop-call", 2, 1, "call", (3, 3, 0), 1),
+    # The second read is a zcall argument: forwarding rewrites the live inner call argument, and the
+    # site's setup reads it from that live call before the child frame is filled.
+    ("zcall-alloc-load-arg", 1, 1, "shared", (1, 1, 0), 1),
     # The defer body is lowered twice (the normal path and the cancel clone), so the local
     # under test exists twice; both copies take the same rule and each lays one load.
     ("cancel-cleanup-alloc-two-reads", 1, 1, "shared", (3, 2, 1), 2),

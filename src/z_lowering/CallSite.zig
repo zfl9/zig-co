@@ -11,6 +11,7 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
+const Operands = @import("./Operands.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
@@ -284,4 +285,62 @@ pub fn appendUserParamStores(
         written += 1;
     }
     return written;
+}
+
+test "loadLiveOperands follows a rewrite of the live inner call arguments" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    var writer: AirWriter = .{ .sema = &sema };
+    const old_arg = try writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = .void_value } });
+    const new_arg = try writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = .void_value } });
+    const callee_ref = Air.internedToRef(.u32_type);
+    const inner_call = try writer.appendCall(callee_ref, &.{
+        old_arg.toRef(), .void_value, .void_value, .void_value, .void_value,
+    });
+    const zcall_payload = try sema.addExtra(Air.ZCall{
+        .args_len = 5,
+        .inner_call = inner_call,
+        .cleanup_off = 0,
+        .cleanup_len = 0,
+    });
+    const z_inst = try writer.appendInst(.{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = Air.internedToRef(.u32_type),
+        .payload = zcall_payload,
+    } } });
+
+    var site: CallSite = .{
+        .user_args = .empty,
+        .frame_ty = Type.fromInterned(.void_type),
+        .callee_result_ty = Type.fromInterned(.void_type),
+    };
+    defer site.deinit(gpa);
+    try site.user_args.append(gpa, .{
+        .param_ty = Type.fromInterned(.u32_type),
+        .passing_mode = .frame,
+    });
+    var live: std.ArrayListUnmanaged(CallArg) = .empty;
+    defer live.deinit(gpa);
+
+    try std.testing.expectEqual(callee_ref, try site.loadLiveOperands(&sema, z_inst, gpa, &live));
+    try std.testing.expectEqual(@as(usize, 1), live.items.len);
+    try std.testing.expectEqual(old_arg.toRef(), live.items[0].ref);
+    try std.testing.expectEqual(Type.fromInterned(.u32_type), live.items[0].param_ty);
+    try std.testing.expectEqual(ZFnParamFact.PassingMode.frame, live.items[0].passing_mode);
+
+    var walker: Operands.WritableWalker = .{ .sema = &sema };
+    const outcome = try Operands.walk(&walker, inner_call, .{
+        .replace = .{ .old = old_arg, .new = new_arg.toRef() },
+    });
+    try std.testing.expect(outcome.ok);
+    try std.testing.expect(outcome.found);
+    try std.testing.expectEqual(callee_ref, try site.loadLiveOperands(&sema, z_inst, gpa, &live));
+    try std.testing.expectEqual(new_arg.toRef(), live.items[0].ref);
+    try std.testing.expectEqual(Type.fromInterned(.u32_type), live.items[0].param_ty);
+    try std.testing.expectEqual(ZFnParamFact.PassingMode.frame, live.items[0].passing_mode);
 }

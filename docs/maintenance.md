@@ -587,7 +587,8 @@ anchor。
   环前、两读在环内两次）把存活 load 移到 preheader；反例 `alloc-two-reads-store-between.zig`
   （第二条 store 夹在两读之间）、`alloc-two-reads-call-between.zig` 与
   `alloc-two-reads-loop-call.zig`（普通 call 夹在两读之间）、`alloc-two-reads-store-in-loop.zig`
-  （store 在环体内）必须保留保守形状。`work/gates/check-alloc-load.py`（门 `alloc-load`）读七例
+  （store 在环体内）必须保留保守形状；`zcall-alloc-load-arg.zig` 把第二条 load 作为 zcall 实参，
+  调用点 setup 必须从保留的那条 load 取实参。`work/gates/check-alloc-load.py`（门 `alloc-load`）读九例
   的 pre-opt IR 与 `alloc-load` 事件，按 store 计数定位被测局部，断言正例报
   `readers=2 loads=1`、反例没有事件（或保留两条 load），preheader 例的 load 块必须是回边目标、
   环内 store 例的 load 块必须不是回边目标，并确认每例 `alloc-placement` 的
@@ -689,7 +690,7 @@ anchor。
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：十一个 pin，direct 6 ＋ frame 3 ＋ 无 reader 2；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状；direct 快照 pin 钉 `ret-location-direct-resume-snapshot` 的 `continuation` 锚点；无 reader 两个断言 IR 无 task-field／payload 指针、无 load 行、`frame-bytes locals=0`）＋ `tests/zfn-resume-value-load-*`、`tests/ret-location-direct-resume-snapshot.zig`、`tests/zfn-resume-value-no-reader.zig`、`tests/zfn-resume-value-void.zig`；`BodyPrologue.serveResumeValueReads` 的 emitted-reader 门控、`serveGroupedResumeValueReads`／`serveDirectResumeValueReads` → `groupReaders`／`preheaderFor` 与 `SlotLoads.installContinuationSnapshot` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 load pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，dispatch pin 为三个普通 reader 各自 load；按 preheader／兄弟臂／单 reader／block 与父体的覆盖与拒绝／恢复点（`delivery`）形状钉住；另加一个 no-reader pin 验证共享 `.stack` 槽的 8 字节 align 8 ABI 指针且无 load；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`、`tests/zcall-result-no-reader.zig`；`BodyPrologue.serveCallResultReads` 与 `SlotLoads.groupReaders`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
-| 块参数／`alloc` 的读回 load 落点漂移 | `block-param-load` 门读自身事件与 direct/frame IR；`alloc-load` 门读 `alloc-load` 与七例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例）；两者与 `block-param-placement`／`alloc-placement` 成对 |
+| 块参数／`alloc` 的读回 load 落点漂移 | `block-param-load` 门读自身事件与 direct/frame IR；`alloc-load` 门读 `alloc-load` 与九例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例、zcall 实参转发）；两者与 `block-param-placement`／`alloc-placement` 成对 |
 
 ## 2. 改调试记录
 
