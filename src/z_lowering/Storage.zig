@@ -226,12 +226,12 @@ const StorageInput = struct {
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
-/// The transient build view the private storage placement phases share during one `Storage.init`
+/// The transient builder view the private storage placement phases share during one `Storage.init`
 /// call. It exists so `init` stays a short phase script whose call order is the contract, while
 /// each helper states the precondition it consumes; the frozen `Storage` is the product and this
-/// context never escapes `init`. The list inputs are slices here: `init` reads them but never
+/// builder never escapes `init`. The list inputs are slices here: `init` reads them but never
 /// owns or grows them.
-const BuildContext = struct {
+const Builder = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     plan: *Plan,
@@ -247,7 +247,7 @@ const BuildContext = struct {
     /// derivation, or pointer escape that can reach a suspension requires the callee's own frame
     /// result slot and terminal `.ret_load` copy. A body with no runtime-bit `ret_ptr` is `.none`;
     /// a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
-    fn placeRetLocation(self: *BuildContext) Zcu.SemaError!void {
+    fn placeRetLocation(self: *Builder) Zcu.SemaError!void {
         self.storage.ret_location = try decideRetLocation(
             self.plan,
             self.tables.ret_ptr_insts.items,
@@ -258,7 +258,7 @@ const BuildContext = struct {
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
     /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
     /// neither takes a `frame.params` slot.
-    fn appendPreambleSlots(self: *BuildContext, entries: []const ParamFact.Entry) Zcu.SemaError!void {
+    fn appendPreambleSlots(self: *Builder, entries: []const ParamFact.Entry) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         // `LabelTables.pc_ty` is a `Type`; Storage's append family takes interned types, because a
         // frame slot is storage and never a query.
@@ -285,7 +285,7 @@ const BuildContext = struct {
     /// tuple need not carry the strictest alignment. The alloca is entry-zone material and is
     /// reissued on every drive. The per-site `params` argument is the merge label's block parameter,
     /// not a memory slot.
-    fn placeZcallStackParams(self: *BuildContext) Zcu.SemaError!void {
+    fn placeZcallStackParams(self: *Builder) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
         var max_size: u64 = 0;
@@ -317,7 +317,7 @@ const BuildContext = struct {
     /// The `.alloc` root runs through the shared `PointerFlow` closure; this phase owns the alloc
     /// decision and all of its logging (`alloc-state-join`, `alloc-escape`, `alloc-promotion`) beside
     /// the frame-slot reservation they describe.
-    fn promoteAllocs(self: *BuildContext) Zcu.SemaError!void {
+    fn promoteAllocs(self: *Builder) Zcu.SemaError!void {
         const zcu = self.pt.zcu;
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
@@ -391,7 +391,7 @@ const BuildContext = struct {
     /// Reserve the frame slot for the `.ret_ptr`/`.ret_load` mechanism when the ret-location
     /// decision is `.frame`. The slot type is the resolved user result type; the prologue redirects
     /// `ret_ptr` uses at its field pointer and the emitter copies it at terminal `ret_load`.
-    fn placeRetSlot(self: *BuildContext) Zcu.SemaError!void {
+    fn placeRetSlot(self: *Builder) Zcu.SemaError!void {
         const ret_ty = switch (self.storage.ret_location) {
             .frame => |ty| ty,
             else => return,
@@ -407,13 +407,13 @@ const BuildContext = struct {
     /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
     /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
     /// continuation, so no placement step has to run first.
-    fn collectCancelTails(self: *BuildContext) Zcu.SemaError!void {
+    fn collectCancelTails(self: *Builder) Zcu.SemaError!void {
         try self.tables.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
     /// are not in the request list and own no storage here.
-    fn placeCallResults(self: *BuildContext) Zcu.SemaError!void {
+    fn placeCallResults(self: *Builder) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
@@ -465,7 +465,7 @@ const BuildContext = struct {
 
     /// Read a resume value straight from the `.resuming` payload when no further suspension stands
     /// between the driver's write and the read; reserve a save slot otherwise.
-    fn placeResumeValues(self: *BuildContext) Zcu.SemaError!void {
+    fn placeResumeValues(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
         // A yield's resume value takes the same placements the call results and the spill slots
@@ -487,7 +487,7 @@ const BuildContext = struct {
     }
 
     /// Reserve a frame slot for every spilled value the analysis named, carrying its recorded type.
-    fn placeSpilledValues(self: *BuildContext) Zcu.SemaError!void {
+    fn placeSpilledValues(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
         // The spill record's slots join the same group: a spilled register value is frame-resident
@@ -507,7 +507,7 @@ const BuildContext = struct {
     }
 
     /// Reserve the single shared child-frame slot, sized by the call-site summary.
-    fn appendChildSlot(self: *BuildContext, child: ChildSlot) Zcu.SemaError!void {
+    fn appendChildSlot(self: *Builder, child: ChildSlot) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
         if (child.ty) |child_slot_ty| {
@@ -518,7 +518,7 @@ const BuildContext = struct {
 
     /// Build the frame tuple over the final slot list and record it as `frame_ty`, the type
     /// published to call sites and the one `FrameSignature` proves a rebuild still asks for.
-    fn finishFrameType(self: *BuildContext) Zcu.SemaError!void {
+    fn finishFrameType(self: *Builder) Zcu.SemaError!void {
         self.storage.frame_ty = try self.storage.frame_layout.tupleType(self.sema.gpa, self.pt);
     }
 };
@@ -534,7 +534,7 @@ pub fn init(
     const gpa = sema.gpa;
     var storage: Storage = .{};
     errdefer storage.deinit(gpa);
-    var build: BuildContext = .{
+    var builder: Builder = .{
         .pt = pt,
         .sema = sema,
         .plan = input.plan,
@@ -544,17 +544,17 @@ pub fn init(
         .emitted_body = input.emitted_body,
         .storage = &storage,
     };
-    try build.placeRetLocation();
-    try build.appendPreambleSlots(input.param_fact.entries);
-    try build.placeZcallStackParams();
-    try build.promoteAllocs();
-    try build.placeRetSlot();
-    try build.collectCancelTails();
-    try build.placeCallResults();
-    try build.placeResumeValues();
-    try build.placeSpilledValues();
-    try build.appendChildSlot(input.child);
-    try build.finishFrameType();
+    try builder.placeRetLocation();
+    try builder.appendPreambleSlots(input.param_fact.entries);
+    try builder.placeZcallStackParams();
+    try builder.promoteAllocs();
+    try builder.placeRetSlot();
+    try builder.collectCancelTails();
+    try builder.placeCallResults();
+    try builder.placeResumeValues();
+    try builder.placeSpilledValues();
+    try builder.appendChildSlot(input.child);
+    try builder.finishFrameType();
     return storage;
 }
 
