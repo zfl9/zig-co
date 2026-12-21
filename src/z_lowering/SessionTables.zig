@@ -148,8 +148,8 @@ alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Return result location ---
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
-/// return-result mechanism; `Storage.placeRetLocation` analyzes them before `rewriteStorage`
-/// redirects their uses.
+/// return-result mechanism; `Storage.init` analyzes them through `decideRetLocation` before
+/// `rewriteStorage` redirects their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 // --- Prologue-built parameter, spill, and debug homes ---
 /// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`

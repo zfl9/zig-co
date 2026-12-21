@@ -522,9 +522,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
-  有序相位（`placeRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
-  `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
-  `placeSpilledValues` → `appendChildSlot`）；`decideRetLocation`/`allocAnchor`/`allocEmission`。
+  有序相位（`BuildContext.placeRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` →
+  `promoteAllocs` → `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
+  `placeSpilledValues` → `appendChildSlot` → `finishFrameType`）；`BuildContext` 是文件内私有的本次
+  `init` 构建视图，`Storage` 是冻结产物；`decideRetLocation`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
