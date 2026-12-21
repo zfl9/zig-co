@@ -553,7 +553,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`PlacementAudit.zig`**
 - 职责：`reportPlacements` 与六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
   `registerValue`，均收在 `Placements` 命名空间）＋ `locals-placement` 帧组视图；`reportFrameBytes`/`frame-bytes`/
-  `frame-padding`；`scanFrameSources` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
+  `frame-padding`；`FrameScan.scan` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
 - 不做：判决（`PointerFlow`/`Storage.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 

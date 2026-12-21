@@ -91,45 +91,44 @@ const Placements = struct {
         }
     };
 
-    /// The frame's locals group by `FrameSlotSource`: one counter per source, filled from
-    /// `FrameLayout.local_sources` and the locals-group field types. The slots are Storage's own
-    /// record, so comparing an event's `frame` counter against this array proves both sides saw
-    /// the same slots instead of trusting the decision tables twice.
-    const FrameSlots = [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter;
-
-    /// One walk of the locals group's source record plus the widest slot's byte size. `report`
-    /// takes the layout side from this scan and compares each placement event's `frame` counter
-    /// against `by_source`.
+    /// One walk of the frame's locals group: actual slots by `FrameSlotSource` (one counter per
+    /// source, filled from `FrameLayout.local_sources` and the locals-group field types) plus the
+    /// widest slot's byte size. `report` compares each placement event's `frame` counter against
+    /// `forSource`; the slots are Storage's own record, so agreement proves both sides saw the same
+    /// slots instead of trusting the decision tables twice.
     const FrameScan = struct {
-        by_source: FrameSlots,
-        max_slot_bytes: u64,
-    };
+        by_source: [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter,
+        max_slot_bytes: u64 = 0,
 
-    fn scanFrameSources(pt: Zcu.PerThread, storage: *const Storage) Zcu.SemaError!FrameScan {
-        var by_source: FrameSlots = @splat(.{});
-        var max_slot_bytes: u64 = 0;
-        const frame_layout = &storage.frame_layout;
-        const locals = frame_layout.window(.locals);
-        alwaysAssert(
-            frame_layout.local_sources.items.len == @as(usize, locals.len()),
-            "placement audit frame sources do not match the locals group: sources={d} fields={d}",
-            .{ frame_layout.local_sources.items.len, locals.len() },
-        );
-        for (frame_layout.types.items[locals.start..locals.end], frame_layout.local_sources.items) |field_ty, source| {
-            const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
-            const counter = &by_source[@intFromEnum(source)];
-            counter.count += 1;
-            counter.bytes += field_size;
-            max_slot_bytes = @max(max_slot_bytes, field_size);
+        fn scan(pt: Zcu.PerThread, storage: *const Storage) Zcu.SemaError!FrameScan {
+            var frame_scan: FrameScan = .{ .by_source = @splat(.{}) };
+            const frame_layout = &storage.frame_layout;
+            const locals = frame_layout.window(.locals);
+            alwaysAssert(
+                frame_layout.local_sources.items.len == @as(usize, locals.len()),
+                "placement audit frame sources do not match the locals group: sources={d} fields={d}",
+                .{ frame_layout.local_sources.items.len, locals.len() },
+            );
+            for (frame_layout.types.items[locals.start..locals.end], frame_layout.local_sources.items) |field_ty, source| {
+                const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
+                const counter = &frame_scan.by_source[@intFromEnum(source)];
+                counter.count += 1;
+                counter.bytes += field_size;
+                frame_scan.max_slot_bytes = @max(frame_scan.max_slot_bytes, field_size);
+            }
+            return frame_scan;
         }
-        return .{ .by_source = by_source, .max_slot_bytes = max_slot_bytes };
-    }
 
-    fn sumCounters(counters: []const Counter) Counter {
-        var sum: Counter = .{};
-        for (counters) |counter| sum.add(counter);
-        return sum;
-    }
+        fn forSource(self: *const FrameScan, slot_source: FrameSlotSource) Counter {
+            return self.by_source[@intFromEnum(slot_source)];
+        }
+
+        fn frameCount(self: *const FrameScan) Counter {
+            var sum: Counter = .{};
+            for (self.by_source) |counter| sum.add(counter);
+            return sum;
+        }
+    };
 
     /// `.alloc` locals: the only category with a native-stack destination. The stack counter walks
     /// the table the promotion decision filled, and every other collected local takes `frame`;
@@ -487,7 +486,7 @@ const Placements = struct {
     /// why they are all reported here, after the last of them, instead of between them.
     ///
     /// Every event computes its counts from the decisions that placed the values; each event's frame
-    /// counter is then compared against the frame layout's own record (`FrameSlots`). A value the
+    /// counter is then compared against the frame layout's own record (`FrameScan`). A value the
     /// placement decisions put in the frame but Storage holds no slot for -- or a slot Storage holds
     /// that no placement claims -- fails here instead of showing up as a body whose events do not add
     /// up.
@@ -504,7 +503,7 @@ const Placements = struct {
         spill_record: *const SpillRecord,
         func_index: InternPool.Index,
     ) Zcu.SemaError!void {
-        const scan = try scanFrameSources(pt, storage);
+        const scan = try FrameScan.scan(pt, storage);
 
         const events = [_]struct {
             name: []const u8,
@@ -521,10 +520,10 @@ const Placements = struct {
 
         var locals: Counts = .{};
         for (events) |event| {
-            assertFramePlacement(event.name, event.counts.frame, scan.by_source[@intFromEnum(event.source)]);
+            assertFramePlacement(event.name, event.counts.frame, scan.forSource(event.source));
             locals.add(event.counts);
         }
-        const layout_frame = sumCounters(&scan.by_source);
+        const layout_frame = scan.frameCount();
 
         alwaysAssert(
             locals.covered == locals.direct.count + locals.stack.count + locals.frame.count,

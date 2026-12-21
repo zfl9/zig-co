@@ -451,7 +451,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `BlockParams` 中，由 `block-param-placement` 计数。
 - `Storage.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
-- `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSlots`：`locals` 组的槽分配，
+- `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameScan`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
 - `Storage.Placement.callResult` / `PlacementAudit.Placements.callResult`
   / `SessionTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同

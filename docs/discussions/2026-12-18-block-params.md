@@ -303,7 +303,7 @@ prologue → emitter → verify。
   余数；`bytes` 由各块参数类型计算。`direct` 表示块参数值直接作为 SSA/phi 使用、没有槽；
   `frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack` 成员（不再有 entry-zone 容器 alloca）。
   零宽/void 块参数不进此账；
-- `locals-placement` 的聚合等式、`FrameSlots`、日志 schema 与
+- `locals-placement` 的聚合等式、`FrameScan`、日志 schema 与
   `check-placement-reach.py` 同步替换该成员；
 - 溢出的块参数读者继续走 `SlotLoads` 分组；`emitSpills` 按 def tag 选择 `block-param-load`
   （块参数）或 `register-value-load`（普通值），两者字段同形；`SuspensionGraph` 的
