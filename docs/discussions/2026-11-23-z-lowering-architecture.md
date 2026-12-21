@@ -568,7 +568,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Emitter.zig`**
 - 职责：平坦体递归发射：`finish`/`emitBody`/`emitBodyExit`、`emitChild`/`emitMaterializedLabel`、
   `emitChildCall`、`emitCancelGuard`、`emitSwitch`/`collectSwitchPlan`/`emitSwitchDispatch`、
-  `emitTryArm`、`emitYield`/`emitYieldResumeSave`、`emitBr`/`emitRet`/`emitRepeat`、`emitExitTail`/
+  `emitTryArm`、`emitYield`/`emitResumeValueSave`、`emitBr`/`emitRet`/`emitRepeat`、`emitExitTail`/
   `flushYieldEdges`；`mark`/`markFraming`、`assertLabelCanEnter`/`assertColdLabelTarget`、
   `assertSplicesLaid`、`cleanupBodiesEmitted`。
 - 不做：决定放置（问表）；每个 member 必须显式终结，容器 child 的 fallthrough 必须显式分支。

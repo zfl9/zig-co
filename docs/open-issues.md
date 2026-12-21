@@ -158,7 +158,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 1. **`alloc`**：`PointerFlow` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
 2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
 3. **`call_result`**：来源为 `.caller_result` 委托、共享 `.stack` 槽、`.frame` 槽。委托仅用于唯一 immediate `.ret`/`.ret_safe`、两侧经 `resolveInferredErrorSetUnion` 解析后 UserRet 精确相同且 caller 有运行期结果位置；callee 自己的 `ret_ptr` 结果位置由 `PointerFlow` 判定为 direct 或 frame 槽 + 终态复制，保证隐藏结果位置只由终态写入。委托写 caller 隐藏结果位置，无槽无 load/store，不是独立挡位。其余站点由 callee 写结果槽，caller 所有 reader 从槽读回并按 `SlotLoads` 分组：无 crossing 的入口区 `.stack` 槽共享一个 entry-zone alloca（大小/对齐取各站点最大值，每站点按自身类型取 bitcast 指针）；任一 crossing 用 `.frame` 槽。无 reader 站点仍建 `.stack` 槽并传合法对齐结果指针（ABI 契约），只是不装 load。取消 guard 仅对委托纯 ret 与零宽纯 ret 省略。
-4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveResumeValueReads`/`serveDirectResumeValueReads`/`serveGroupedResumeValueReads` 与 `Emitter.emitYieldResumeSave`/`redirectSaveReaders` 中实现；无 reader 不发 state access、payload／slot 指针与 load（`serveResumeValueReads` 先收 emitted reader，全部无 reader 时不调用 `payloadStatePointer`），由 `tests/zfn-resume-value-no-reader.zig`／`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门钉住。
+4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveResumeValueReads`/`serveDirectResumeValueReads`/`serveGroupedResumeValueReads` 与 `Emitter.emitResumeValueSave`/`redirectSaveReaders` 中实现；无 reader 不发 state access、payload／slot 指针与 load（`serveResumeValueReads` 先收 emitted reader，全部无 reader 时不调用 `payloadStatePointer`），由 `tests/zfn-resume-value-no-reader.zig`／`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门钉住。
 
 **边界与现状：**
 
@@ -171,7 +171,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 **优化候选（不改变四类 source）：**
 
-- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitYieldResumeSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为有 reader 的 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
+- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitResumeValueSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为有 reader 的 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
 
 **命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
 
@@ -206,7 +206,7 @@ crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这�
    然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
    （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
    `serveGroupedResumeValueReads` 分 `resume_value_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
-   `slot_readers`（分组 slot load），`emitYieldResumeSave` 发 `%v` 与 store。
+   `slot_readers`（分组 slot load），`emitResumeValueSave` 发 `%v` 与 store。
 
 同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`
 查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；

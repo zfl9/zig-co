@@ -411,7 +411,7 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, contin
 /// Readers the save reaches without another suspension use the payload load directly. The prologue
 /// records them by yield; pointing them here rather than at the slot is what removes the redundant
 /// slot load between the save and the first reader.
-fn emitYieldResumeSave(
+fn emitResumeValueSave(
     self: *Emitter,
     task_ty: Type,
     inst: Air.Inst.Index,
@@ -1283,7 +1283,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         // reports the same failure instead of a second, differently named one.
         const task_ty = self.tables.task_ty orelse
             return self.failure_sink.fail(.decodeAir("yield-task-ty"));
-        try self.emitYieldResumeSave(task_ty, inst, slot);
+        try self.emitResumeValueSave(task_ty, inst, slot);
     }
 }
 

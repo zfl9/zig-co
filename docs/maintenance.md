@@ -509,7 +509,7 @@ anchor。
 - `resume_value` 的 frame 半边（`resume_value_frame`）与 register value 共用引擎，未共享的锚点报 `continuation`
   （槽的唯一写点是 yield 续点）。与 save 同段、且在 yield 之后发射的 reader 不铺槽 load：
   `BodyPrologue.serveGroupedResumeValueReads` 把它们记进 `SessionTables.resume_value_save_readers`，
-  `Emitter.emitYieldResumeSave` 发出 payload load 后把它们指过去；只有跨下一个挂起点的 reader 才进
+  `Emitter.emitResumeValueSave` 发出 payload load 后把它们指过去；只有跨下一个挂起点的 reader 才进
   槽分组。事件 `readers` 数全部 reader，`loads` 只数槽 load。
 - `resume_value` 的 direct 半边（`resume_value_direct`）与 `resume_value_frame` 共用同一套分组
   （`BodyPrologue.serveDirectResumeValueReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
