@@ -459,7 +459,7 @@ const Placements = struct {
             return self.by_source[@intFromEnum(slot_source)];
         }
 
-        fn frameCount(self: *const FrameSlotCounts) Counter {
+        fn allSources(self: *const FrameSlotCounts) Counter {
             var sum: Counter = .{};
             for (self.by_source) |counter| sum.add(counter);
             return sum;
@@ -520,7 +520,7 @@ const Placements = struct {
             );
             locals.add(family.counts);
         }
-        const layout_frame = frame_slots.frameCount();
+        const layout_frame = frame_slots.allSources();
 
         alwaysAssert(
             locals.covered == locals.direct.count + locals.stack.count + locals.frame.count,
