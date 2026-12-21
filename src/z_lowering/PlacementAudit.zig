@@ -61,39 +61,36 @@ const PlacementTally = struct {
 /// to remember: the aggregate reads the three slots and the partition assertion covers them
 /// uniformly, instead of each event re-deriving its own sum.
 ///
-/// The `count`/`bytes` accessors take a `Placement` rather than returning the whole array
-/// because the call sites read one member at a time, and `placed(.frame).count` says which number it
-/// wants where `frame_by_source.call_result.count` says it twice.
+/// The three members are named by `Placement`'s tags so the aggregate can sum and merge them by
+/// inlining over the enum's fields without repeating the member list; event code reads the named
+/// member directly where it knows which placement it is touching.
 const Placed = struct {
     direct: PlacementTally = .{},
     stack: PlacementTally = .{},
     frame: PlacementTally = .{},
 
-    fn tallyPtr(self: *Placed, placement: Placement) *PlacementTally {
-        return switch (placement) {
-            .direct => &self.direct,
-            .stack => &self.stack,
-            .frame => &self.frame,
-        };
-    }
-
-    fn placed(self: *const Placed, placement: Placement) PlacementTally {
-        return switch (placement) {
-            .direct => self.direct,
-            .stack => self.stack,
-            .frame => self.frame,
-        };
+    fn add(self: *Placed, other: Placed) void {
+        inline for (@typeInfo(Placement).@"enum".fields) |field| {
+            const tally = &@field(self, field.name);
+            tally.add(@field(other, field.name));
+        }
     }
 
     /// Every value the event covers, whichever placement it took. The three members partition it.
     fn total(self: *const Placed) PlacementTally {
-        var sum: PlacementTally = .{};
-        inline for (@typeInfo(Placement).@"enum".fields) |field| {
-            sum.add(self.placed(@field(Placement, field.name)));
-        }
-        return sum;
+        return sumTallyFields(Placement, self);
     }
 };
+
+/// Sum the tally in every field named by an enum tag. A new enum tag cannot be summed without a
+/// matching field: `@field` fails at compile time instead of silently dropping the member.
+fn sumTallyFields(comptime SourceEnum: type, tallies: anytype) PlacementTally {
+    var sum: PlacementTally = .{};
+    inline for (@typeInfo(SourceEnum).@"enum".fields) |field| {
+        sum.add(@field(tallies, field.name));
+    }
+    return sum;
+}
 
 /// The frame's locals group decomposed by the decision that asked for each slot. Filled from
 /// `FrameLayout.local_sources`, so these are the group's own counts rather than a second pass over
@@ -125,11 +122,7 @@ const FrameSourceTallies = struct {
     /// so the enum is the single list of sources: a new source cannot be summed here without a
     /// matching field.
     fn total(self: *const FrameSourceTallies) PlacementTally {
-        var sum: PlacementTally = .{};
-        inline for (@typeInfo(FrameSlotSource).@"enum".fields) |field| {
-            sum.add(@field(self, field.name));
-        }
-        return sum;
+        return sumTallyFields(FrameSlotSource, self);
     }
 };
 
@@ -139,12 +132,12 @@ const FrameSourceTallies = struct {
 const FrameSources = struct {
     by_source: FrameSourceTallies,
     total: PlacementTally,
-    largest_slot_bytes: u64,
+    max_slot_bytes: u64,
 };
 
 fn frameSources(pt: Zcu.PerThread, storage: *const Storage) Zcu.SemaError!FrameSources {
     var by_source: FrameSourceTallies = .{};
-    var largest_slot_bytes: u64 = 0;
+    var max_slot_bytes: u64 = 0;
     const frame_layout = &storage.frame_layout;
     const locals = frame_layout.window(.locals);
     alwaysAssert(
@@ -157,9 +150,9 @@ fn frameSources(pt: Zcu.PerThread, storage: *const Storage) Zcu.SemaError!FrameS
         const tally = by_source.tallyPtr(source);
         tally.count += 1;
         tally.bytes += field_size;
-        largest_slot_bytes = @max(largest_slot_bytes, field_size);
+        max_slot_bytes = @max(max_slot_bytes, field_size);
     }
-    return .{ .by_source = by_source, .total = by_source.total(), .largest_slot_bytes = largest_slot_bytes };
+    return .{ .by_source = by_source, .total = by_source.total(), .max_slot_bytes = max_slot_bytes };
 }
 
 /// One placement event's tallies plus the number of values it covers, printed as `total`. `covered`
@@ -188,9 +181,8 @@ fn alloc(
     for (tables.alloc_insts.items) |inst| {
         const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
         if (storage.alloc_stack.contains(inst)) {
-            const tally = alloc_counts.tallyPtr(.stack);
-            tally.count += 1;
-            tally.bytes += slot_bytes;
+            alloc_counts.stack.count += 1;
+            alloc_counts.stack.bytes += slot_bytes;
         } else {
             alloc_frame_bytes += slot_bytes;
         }
@@ -241,9 +233,8 @@ fn callResult(
         const site: CallSite = requirePresent(tables.call_site_of.get(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
-        const tally = call.tallyPtr(.direct);
-        tally.count += 1;
-        tally.bytes += result_bytes;
+        call.direct.count += 1;
+        call.direct.bytes += result_bytes;
     }
     var stack_max_bytes: u64 = 0;
     var stack_max_align: InternPool.Alignment = .none;
@@ -254,9 +245,8 @@ fn callResult(
         if (storage.call_result_stack.contains(z_inst)) {
             stack_max_bytes = @max(stack_max_bytes, result_bytes);
             stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
-            const tally = call.tallyPtr(.stack);
-            tally.count += 1;
-            tally.bytes += result_bytes;
+            call.stack.count += 1;
+            call.stack.bytes += result_bytes;
         }
     }
     const call_total = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
@@ -333,9 +323,8 @@ fn retLocation(
     const expected_frame: usize = switch (storage.ret_location) {
         .none => abortCompilation("a ret-location value type exists without a placement decision", .{}),
         .direct => blk: {
-            const tally = ret_location.tallyPtr(.direct);
-            tally.count += 1;
-            tally.bytes += bytes;
+            ret_location.direct.count += 1;
+            ret_location.direct.bytes += bytes;
             break :blk 0;
         },
         .frame => 1,
@@ -389,9 +378,8 @@ fn resumeValue(
         const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
         requested_bytes += value_bytes;
         if (!storage.resume_value_direct.contains(inst)) continue;
-        const tally = resume_value.tallyPtr(.direct);
-        tally.count += 1;
-        tally.bytes += value_bytes;
+        resume_value.direct.count += 1;
+        resume_value.direct.bytes += value_bytes;
     }
     const resume_total = tables.resume_value_requests.items.len;
     alwaysAssert(
@@ -580,9 +568,9 @@ pub fn report(
     func_index: InternPool.Index,
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, storage);
-    const alloc_event = try alloc(pt, sema, tables, storage, frame_sources.by_source, func_index);
 
-    const call_event = try callResult(pt, tables, storage, frame_sources.by_source, func_index);
+    const alloc_event = try alloc(pt, sema, tables, storage, frame_sources.by_source, func_index);
+    const call_result_event = try callResult(pt, tables, storage, frame_sources.by_source, func_index);
     const ret_location_event = try retLocation(pt, storage, frame_sources.by_source, func_index);
     const resume_value_event = try resumeValue(pt, sema, tables, storage, frame_sources.by_source, func_index);
     const block_param_event = try blockParam(pt, spill_record, frame_sources.by_source, func_index);
@@ -594,26 +582,40 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.covered + call_event.covered + ret_location_event.covered + resume_value_event.covered + block_param_event.covered + register_value_event.covered;
+    const total =
+        alloc_event.covered +
+        call_result_event.covered +
+        ret_location_event.covered +
+        resume_value_event.covered +
+        block_param_event.covered +
+        register_value_event.covered;
+
     // The members are summed here once rather than by hand: alloc, ret-location, block-param and
     // register-value have no stack placement, so each event's empty members add nothing.
     // `block_param_event.direct` and `register_value_event.direct` are the remainders their
     // helpers computed from the spill record's two readings, so both are already members of
     // `placed`.
     var locals: Placed = .{};
-    inline for (.{ alloc_event.placed, call_event.placed, ret_location_event.placed, resume_value_event.placed, block_param_event.placed, register_value_event.placed }) |kind| {
-        inline for (@typeInfo(Placement).@"enum".fields) |field| {
-            locals.tallyPtr(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
-        }
+    inline for (.{
+        alloc_event.placed,
+        call_result_event.placed,
+        ret_location_event.placed,
+        resume_value_event.placed,
+        block_param_event.placed,
+        register_value_event.placed,
+    }) |event_placed| {
+        locals.add(event_placed);
     }
     const direct = locals.direct;
     const stack = locals.stack;
     const frame = locals.frame;
+
     alwaysAssert(
         total == direct.count + stack.count + frame.count,
         "local placements do not partition the values that asked for storage: total={d} direct={d} stack={d} frame={d}",
         .{ total, direct.count, stack.count, frame.count },
     );
+
     // The frame half has two independent readings -- the per-kind sums above and the group's own
     // field record -- so agreeing is evidence both visited the same slots.
     alwaysAssert(
@@ -621,20 +623,11 @@ pub fn report(
         "local placements disagree with the frame group: placements={d}/{d} fields={d}/{d}",
         .{ frame.count, frame.bytes, frame_sources.total.count, frame_sources.total.bytes },
     );
+
     if (total > 0) {
         log.debug(
             "locals-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
-            .{
-                @intFromEnum(func_index),
-                total,
-                direct.count,
-                stack.count,
-                frame.count,
-                direct.bytes,
-                stack.bytes,
-                frame.bytes,
-                frame_sources.largest_slot_bytes,
-            },
+            .{ @intFromEnum(func_index), total, direct.count, stack.count, frame.count, direct.bytes, stack.bytes, frame.bytes, frame_sources.max_slot_bytes },
         );
     }
 }
