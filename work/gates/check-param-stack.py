@@ -153,7 +153,7 @@ def worker_call_result_allocas(log: str) -> int:
     return sum(
         int(match.group(2))
         for line in log.splitlines()
-        for match in re.finditer(r"call-result-placement: func=(\d+) .*? alloca_count=(\d+)", line)
+        for match in re.finditer(r"call-result-placement: func=(\d+) .*? alloca=(\d+)", line)
         if match.group(1) == caller
     )
 

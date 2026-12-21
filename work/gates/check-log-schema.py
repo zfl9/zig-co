@@ -170,7 +170,7 @@ FIELD_KEYS = {
     "stack_bytes",
     "frame_bytes",
     "direct_bytes",
-    "alloca_count",
+    "alloca",
     "alloca_bytes",
     "alloca_align",
     # promotion and placement detail

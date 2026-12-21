@@ -492,7 +492,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   alloca 这个可能的终点，只有"自己的指令"或"帧"。这行记在**落槽**的地方，不记在分析跑的地方：
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
 - `call-result-placement: func=... total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
-  frame_bytes=... alloca_count=... alloca_bytes=... alloca_align=...` /
+  frame_bytes=... alloca=... alloca_bytes=... alloca_align=...` /
   `ret-location-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
   `block-param-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` /
   `resume-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
@@ -501,7 +501,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   无 emitted reader 的有运行期位 `@yield` 仍计入 `resume-value-placement` 的 `direct`（空 reader 集跨不过
   挂起），但不占槽、不发 load 或指针材料；`ResumeArg = void` 不进入该事件。
   调用结果的 `direct` 只计 caller-result 委托（写 caller 隐藏结果位置，0 槽 0 load 0 store）；
-  `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`alloca_count`
+  `stack` 是共享 entry-zone alloca 中的站点数，`frame` 是 `locals` 槽；`alloca`
   （0/1）、`alloca_bytes`、`alloca_align` 描述那一个物理共享槽，与逐站点字节和
   `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`ret-location-placement` 记一个
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），

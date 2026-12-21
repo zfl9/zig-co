@@ -202,7 +202,7 @@ const Placements = struct {
             );
             if (total > 0) {
                 log.debug(
-                    "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} alloca_count={d} alloca_bytes={d} alloca_align={d}",
+                    "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} alloca={d} alloca_bytes={d} alloca_align={d}",
                     .{
                         @intFromEnum(func_index),
                         total,

@@ -75,7 +75,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 - 大小取各站点结果类型的最大 `abiSize`，对齐取最大 `abiAlignment`（`[max_size]u8` 原生 alloca
   带该对齐）；每个站点在入口区生成按自己结果类型的 natural pointer bitcast，callee 与 load
   都使用该 typed 指针；
-- 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `alloca_count`/`alloca_bytes`/
+- 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `alloca`/`alloca_bytes`/
   `alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.Placements.PlacementCounts.callResult` 校验
   两者一致；
 - 不需要额外的重叠/liveness 证明：`.stack` 的判据是 `zInstResultStaysInSegment`，所有 reader
@@ -155,10 +155,10 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **大聚合 `call-result-placement` 与 IR**（`tests/zcall-result-large-aggregate.zig`）：
   - direct_root：`total=1 direct=1 stack=0 frame=0 direct_bytes=64`，共享 alloca 计数 0；
     pre-opt IR 0 alloca、0 memcpy；ReleaseFast opt 33 条指令、0 alloca、0 memop。
-  - store_root：`stack=1 stack_bytes=64 alloca_count=1 alloca_bytes=64
+  - store_root：`stack=1 stack_bytes=64 alloca=1 alloca_bytes=64
     alloca_align=8`；pre-opt IR 3 alloca、4×64B memcpy；ReleaseFast opt 40 条指令、
     0 alloca、2 个 memop（64B memset + 64B memmove）。
-  - container_root：`stack=2 stack_bytes=128 alloca_count=1 alloca_bytes=64
+  - container_root：`stack=2 stack_bytes=128 alloca=1 alloca_bytes=64
     alloca_align=8`；pre-opt IR 5 alloca、6×64B memcpy；ReleaseFast opt 54 条指令、
     0 alloca、0 memop（LLVM 将复制拆成标量字段写）。
   - loop-switch 形状 `switch-continue-call-result-operand`：`stack=1 stack_bytes=1`（共享
