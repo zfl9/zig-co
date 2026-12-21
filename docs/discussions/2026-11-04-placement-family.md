@@ -340,7 +340,7 @@ register-value-placement: func=<函数> total=<值定义> direct=<就地读> fra
 - `frame` 是跨挂起时停车在 `locals` 槽的定义数（`FrameSlotSource.register_value`）。
 - `total = direct + frame`，两个 `*_bytes` 是各自承载的类型的字节和。
 
-这行由 `PlacementAudit.Placements.registerValue` 在 `PlacementAudit.reportPlacements` 里打印，发生在最终 plan rebuild 之后；
+这行由 `PlacementAudit.Placements.PlacementCounts.registerValue` 在 `PlacementAudit.reportPlacements` 里打印，发生在最终 plan rebuild 之后；
 不记在 `SpillAnalysis.analyze` 里，因为重建会用同样的集合重跑分析，记在那里会把同一个体数两次。
 
 ### 为什么没有 `stack`
@@ -451,14 +451,14 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `BlockParams` 中，由 `block-param-placement` 计数。
 - `Storage.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
-- `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameScan`：`locals` 组的槽分配，
+- `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameSlotCounts`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `Storage.Placement.callResult` / `PlacementAudit.Placements.callResult`
+- `Storage.Placement.callResult` / `PlacementAudit.Placements.PlacementCounts.callResult`
   / `SessionTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点请求 `Storage.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
-  `PlacementAudit.Placements.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
+  `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
 - `Storage.promoteAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `Storage.Placement.valueContainerStaysInSegment` / `Storage.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
