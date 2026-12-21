@@ -36,33 +36,32 @@ const log = FailureChannel.log;
 /// frame's reason to exist -- surviving a suspension -- does not apply to them. Deciding that and
 /// laying the frame out happen together, since the decision is what asks for the slots.
 ///
-/// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
-/// from. Every step `init` calls appears here in the same order; the ones with a precondition state
-/// what would go wrong if they ran earlier:
+/// The order `Builder.build` runs the decisions in is a dependency chain, not a sequence a caller
+/// may pick from. Every step `build` calls appears here in the same order; the ones with a
+/// precondition state what would go wrong if they ran earlier:
 ///
 /// 1. `placeRetLocation`: analyze the function's `.ret_ptr` root through the shared
 ///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
 ///    and `collectCancelTails`.
-/// 2. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
-///    later slot index is derived from this prefix, so nothing may precede it; `stack` and `none`
-///    parameters own no `frame.params` slot.
-/// 3. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 2. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+///    caller-result delegation table and the zero-width set), the caller ret-location decision,
+///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
+/// 3. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
+///    slot-appending phase depends on this prefix, so nothing that appends a slot may precede it;
+///    `stack` and `none` parameters own no `frame.params` slot.
+/// 4. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
-/// 4. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 5. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+/// 5. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
+/// 6. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
 ///    `.frame`; this is a `frame.locals` slot with source `ret_slot`.
-/// 6. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
-///    caller-result delegation table and the zero-width set), the caller ret-location decision,
-///    and the body-tree continuation; it runs before emission, and its tables are already final
-///    after `collectCallResults`.
 /// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
 /// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
-///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
+///    the steps above, and the prologue reads both tables, so it runs before `build` returns.
 /// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
@@ -245,6 +244,23 @@ const Builder = struct {
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: Storage = .{},
 
+    /// Run the placement phases in dependency order. `Storage.init` constructs this builder,
+    /// invokes this entry point, and reads `storage`; the phase order and preconditions live here
+    /// and in the file header rather than in the caller.
+    fn build(self: *Builder) Zcu.SemaError!void {
+        try self.placeRetLocation();
+        try self.collectCancelTails();
+        try self.appendPreambleSlots();
+        try self.placeZcallStackParams();
+        try self.promoteAllocs();
+        try self.placeRetSlot();
+        try self.placeCallResults();
+        try self.placeResumeValues();
+        try self.placeSpilledValues();
+        try self.appendChildSlot();
+        try self.finishFrameType();
+    }
+
     /// Release every resource the builder holds after a refused phase. `storage` is the only
     /// heap-bearing field today; a field added later with owned storage registers its release here.
     fn deinit(self: *Builder) void {
@@ -417,7 +433,8 @@ const Builder = struct {
 
     /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
     /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
-    /// continuation, so no placement step has to run first.
+    /// continuation, so it needs only the caller ret-location decision and runs before any slot
+    /// placement.
     fn collectCancelTails(self: *Builder) Zcu.SemaError!void {
         try self.tables.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
@@ -638,9 +655,10 @@ const Builder = struct {
     };
 };
 
-/// Run the storage placement decisions in dependency order. The helpers are private so this call list stays the
-/// contract; each helper states the precondition it consumes, and the phase checks that can fail
-/// silently live in the owning analysis (`SessionTables`) rather than in a comment here.
+/// Construct the transient `Builder` for one function, run its placement phases, and return the
+/// finished `Storage`. `Builder.build` is the phase script and its call order is the contract; the
+/// phase checks that can fail silently live in the owning analysis (`SessionTables`) rather than in
+/// a comment here.
 pub fn init(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -658,17 +676,7 @@ pub fn init(
         .emitted_body = input.emitted_body,
     };
     errdefer builder.deinit();
-    try builder.placeRetLocation();
-    try builder.appendPreambleSlots();
-    try builder.placeZcallStackParams();
-    try builder.promoteAllocs();
-    try builder.placeRetSlot();
-    try builder.collectCancelTails();
-    try builder.placeCallResults();
-    try builder.placeResumeValues();
-    try builder.placeSpilledValues();
-    try builder.appendChildSlot();
-    try builder.finishFrameType();
+    try builder.build();
     return builder.storage;
 }
 

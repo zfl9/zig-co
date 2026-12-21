@@ -116,7 +116,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` → `relinkBlockParams` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts / delivery policy | `ParamFact.init` → `collectCallResults` | 参数档位读 `crossesSuspend`；call-result 政策要问 users 索引；ret-location 决策在 `Storage.init` 的第一个 helper 完成 | 档位错位、结果槽缺请求或误委托 |
-| 6. layout | `Storage.init`（`placeRetLocation` → 固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 6. layout | `Storage.init`（`Builder.build`：`placeRetLocation` → 固定相位顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `relinkBlockParams` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.reportPlacements` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
@@ -522,14 +522,15 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
-  有序相位（`Builder.placeRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` →
-  `promoteAllocs` → `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
-  `placeSpilledValues` → `appendChildSlot` → `finishFrameType`）；`Builder` 是文件内私有的本次
-  `init` 构建器，`Storage` 是冻结产物；`decideRetLocation`/`allocAnchor`/`allocEmission`。
+  构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`placeRetLocation` →
+  `collectCancelTails` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
+  `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
+  `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；`Storage` 是冻结产物；
+  `decideRetLocation`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
-- 第一处：文件头的顺序表与 `init` 调用序。
+- 第一处：文件头的顺序表与 `Builder.build` 调用序。
 
 **`SlotLoads.zig`**
 - 职责：slot load 引擎：`groupReaders`/`groupByBody`/`preheaderFor`/`mergeForwardGroups`/
@@ -706,9 +707,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - **`else => .escape` 是 fail-closed**：读不懂的地址 use 进帧，代价是帧字节而不是静默错值。
 - **单测只钉纯逻辑与边界形状**：运行期语义与发射面由语料与公开门负责；不要为"分支没有单测"
   强加不存在的运行期单测。
-- **`Storage.init` 的长函数是相位脚本**：helper 调用序就是契约，`appendPreambleSlots`/
-  `placeZcallStackParams`/`promoteAllocs`/`placeRetSlot`/`collectCancelTails`/`placeCallResults`/
-  `placeResumeValues`/`placeSpilledValues`/`appendChildSlot` 保持拆分。
+- **`Builder.build` 是相位入口脚本**：helper 调用序就是契约；`Storage.init` 只构造 builder、
+  跑 `Builder.build` 并返回 `storage`。`placeRetLocation`/`collectCancelTails`/
+  `appendPreambleSlots`/`placeZcallStackParams`/`promoteAllocs`/`placeRetSlot`/
+  `placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`/`finishFrameType`
+  保持拆分。
 - **构造与分类用穷尽 switch 或单点表**：`TagSets`/`InstSchema`/`FrameSlotSource`/`Placement` 的
   成员变化应在编译期或自检中显式决策，不写静默 else 兜底。
 
