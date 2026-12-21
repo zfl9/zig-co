@@ -116,7 +116,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` → `relinkBlockParams` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts / delivery policy | `ParamFact.init` → `collectCallResults` | 参数档位读 `crossesSuspend`；call-result 政策要问 users 索引；ret-location 决策在 `Storage.init` 的第一个 helper 完成 | 档位错位、结果槽缺请求或误委托 |
-| 6. layout | `Storage.init`（`decideRetLocation` → 固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 6. layout | `Storage.init`（`placeRetLocation` → 固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `relinkBlockParams` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.report` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
@@ -480,7 +480,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `alloc_forwarded_loads`、`ret_ptr_insts`、`param_frame_field_ptr`/
   `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/`relinkBlockParams`/
   `collectCallResults`/`collectCallTails`/`collectStorage`。`ret_ptr_insts` 是收集输入，决策由
-  `Storage.retLocationDecision`/`Storage.decideRetLocation` 完成。
+  `Storage.retLocationDecision`/`Storage.placeRetLocation` 完成。
 - 不做：发射 load/store（`BodyPrologue`/`Emitter`）；不拥有 ret-location 决策或槽位。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
@@ -522,7 +522,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
-  有序相位（`decideRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
+  有序相位（`placeRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
   `placeSpilledValues` → `appendChildSlot`）；`retLocationDecision`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、

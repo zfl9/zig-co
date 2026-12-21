@@ -40,7 +40,7 @@ const log = FailureChannel.log;
 /// from. Every step `init` calls appears here in the same order; the ones with a precondition state
 /// what would go wrong if they ran earlier:
 ///
-/// 1. `decideRetLocation`: analyze the function's `.ret_ptr` root through the shared
+/// 1. `placeRetLocation`: analyze the function's `.ret_ptr` root through the shared
 ///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
 ///    and `collectCancelTails`.
 /// 2. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
@@ -117,7 +117,7 @@ spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Return result location ---
-/// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `decideRetLocation` and
+/// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `placeRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
 /// that type and reserves its slot in `ret_slot` (whose prologue-built pointer lives in
 /// `ret_slot_ptr`), and `.none` carries nothing.
@@ -245,7 +245,7 @@ const StorageBuild = struct {
     /// derivation, or pointer escape that can reach a suspension requires the callee's own frame
     /// result slot and terminal `.ret_load` copy. A body with no runtime-bit `ret_ptr` is `.none`;
     /// a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
-    fn decideRetLocation(self: *StorageBuild) Zcu.SemaError!void {
+    fn placeRetLocation(self: *StorageBuild) Zcu.SemaError!void {
         self.storage.ret_location = try retLocationDecision(
             self.plan,
             self.tables.ret_ptr_insts.items,
@@ -536,7 +536,7 @@ pub fn init(
         .emitted_body = input.emitted_body,
         .storage = &storage,
     };
-    try build.decideRetLocation();
+    try build.placeRetLocation();
     try build.appendPreambleSlots(input.param_fact.entries);
     try build.placeZcallStackParams();
     try build.promoteAllocs();
