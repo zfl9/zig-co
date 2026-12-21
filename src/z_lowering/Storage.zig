@@ -43,30 +43,33 @@ const log = FailureChannel.log;
 /// 1. `placeRetLocation`: analyze the function's `.ret_ptr` root through the shared
 ///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
 ///    and `collectCancelTails`.
-/// 2. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+/// 2. `collectCallResults`: choose each runtime-bit call result's delivery policy (caller-result
+///    delegation or a caller-side slot request) from the emission order's users index; writes
+///    policy tables only and must run before `collectCancelTails` and `placeCallResults`.
+/// 3. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
-/// 3. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
+/// 4. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
 ///    slot-appending phase depends on this prefix, so nothing that appends a slot may precede it;
 ///    `stack` and `none` parameters own no `frame.params` slot.
-/// 4. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 5. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
-/// 5. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 6. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+/// 6. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
+/// 7. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
 ///    `.frame`; this is a `frame.locals` slot with source `ret_slot`.
-/// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 8. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+/// 9. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `build` returns.
-/// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+/// 10. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 10. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
-/// 11. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
+/// 11. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 12. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
 ///     asks for.
 ///
@@ -249,6 +252,7 @@ const Builder = struct {
     /// and in the file header rather than in the caller.
     fn build(self: *Builder) Zcu.SemaError!void {
         try self.placeRetLocation();
+        try self.collectCallResults();
         try self.collectCancelTails();
         try self.appendPreambleSlots();
         try self.placeZCallStackParams();
@@ -279,6 +283,14 @@ const Builder = struct {
             self.tables.ret_ptr_insts.items,
             self.result_ty,
         );
+    }
+
+    /// Choose each runtime-bit call result's delivery policy before layout consumes it: delegation
+    /// to the caller's hidden result location or a caller-side slot request. It reads the emission
+    /// order's users index and the resolved result type, writes policy tables only, and must run
+    /// before `collectCancelTails` and `placeCallResults`.
+    fn collectCallResults(self: *Builder) Zcu.SemaError!void {
+        try self.tables.collectCallResults(self.plan, self.result_ty);
     }
 
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.

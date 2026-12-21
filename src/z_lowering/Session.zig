@@ -312,9 +312,6 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         &self.plan.graph,
     );
 
-    // ---- Delivery policy ----
-    try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
-
     // ---- Storage, frame layout ----
     try self.initStorage();
 

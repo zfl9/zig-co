@@ -115,8 +115,8 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
-| 5. parameter facts / delivery policy | `ParamFact.init` → `collectCallResults` | 参数档位读 `crossesSuspend`；call-result 政策要问 users 索引；ret-location 决策在 `Storage.init` 的第一个 helper 完成 | 档位错位、结果槽缺请求或误委托 |
-| 6. layout | `Storage.init`（`Builder.build`：`placeRetLocation` → 固定相位顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
+| 6. layout | `Storage.init`（`Builder.build`：`placeRetLocation` → `collectCallResults` → 固定相位顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表、call-result 政策与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.reportPlacements` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
@@ -142,8 +142,8 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 `register_count`/`block_param_count` 等分母；它不分配槽（`slot_of` 归 `Storage`），也不重定位或重发值。
 它和 `SuspensionGraph` 同批重建，这样 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的
 spill 集合，而帧槽号由 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
-`Storage.init` 是**布局阶段**：按固定顺序把已定判决落成槽位与 entry-zone 材料，其中
-`placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs`、
+`Storage.init` 是**布局阶段**：`Builder.build` 先完成 `placeRetLocation` 与 `collectCallResults` 两个策略判决，
+再按固定顺序把已定判决落成槽位与 entry-zone 材料，其中 `placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs`、
 `Storage.Builder.Placement.callResult`/`resumeValue` 虽在 `Storage` 内，但它们的输入/输出也与帧槽
 分配相连（`PointerFlow` 判决、`ret_location`、call-result 委托表），且 `Storage.init` 的
 helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
@@ -248,8 +248,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
 3. **读取点晚于定义点的隐藏操作数**：`UsersIndex` 只回答"哪条指令的 operands 读某个定义"，并把
    读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走 `Operands.walk`
    而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
-4. **顺序敏感的"空表"**：`collectCallResults` 要等 `EmissionOrder.users`；`collectCallTails` 在
-   `Storage.init` 内、等 `call_result_delegated`/`ret_location` 定稿后运行；`FrameSignature.capture`
+4. **顺序敏感的"空表"**：`collectCallResults` 在 `Storage.init` 的 `Builder.build` 中紧跟 `placeRetLocation` 运行、要等 `EmissionOrder.users`；`collectCallTails` 在同一条 Builder 相位链内、等 `call_result_delegated`/`ret_location` 定稿后运行；`FrameSignature.capture`
    必须在 `TaskSpawn.expand` 前；`PlacementAudit.reportPlacements` 必须在 `Plan.rebuild` 后。空表通常答 `null`
    而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
 
@@ -524,7 +523,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`placeRetLocation` →
-  `collectCancelTails` → `appendPreambleSlots` → `placeZCallStackParams` → `promoteAllocs` →
+  `collectCallResults` → `collectCancelTails` → `appendPreambleSlots` → `placeZCallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
   `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；`Storage` 是冻结产物；
   `decideRetLocation`/`allocAnchor`/`allocEmission`。
@@ -709,7 +708,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - **单测只钉纯逻辑与边界形状**：运行期语义与发射面由语料与公开门负责；不要为"分支没有单测"
   强加不存在的运行期单测。
 - **`Builder.build` 是相位入口脚本**：helper 调用序就是契约；`Storage.init` 只构造 builder、
-  跑 `Builder.build` 并返回 `storage`。`placeRetLocation`/`collectCancelTails`/
+  跑 `Builder.build` 并返回 `storage`。`placeRetLocation`/`collectCallResults`/`collectCancelTails`/
   `appendPreambleSlots`/`placeZCallStackParams`/`promoteAllocs`/`placeRetSlot`/
   `placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`/`finishFrameType`
   保持拆分。

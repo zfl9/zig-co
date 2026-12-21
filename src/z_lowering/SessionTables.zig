@@ -21,9 +21,9 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// Tables the storage placement and the emitter read back while a zfn body is lowered: decoded call sites,
 /// the values that need a delivery slot, and the function-level storage the prologue rewires.
 ///
-/// They fill in three steps: `build` collects sites and storage from the planned bodies,
-/// `collectCallResults` asks the emission order's users index who reads each result and records
-/// the caller-result delegation, and `Storage.init` decides the ret-location placement and turns
+/// They fill in steps: `build` collects sites and storage from the planned bodies; `Storage.init`
+/// first decides the ret-location placement and runs `collectCallResults` (asks the emission
+/// order's users index who reads each result and records the caller-result delegation), then turns
 /// the remaining requests into slots and cancel tails. The tables are allocated before the frame
 /// because the frame sizes what they ask for, and they outlive the frame because the emitter reads
 /// them again when it places the reads.
@@ -33,7 +33,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `SessionTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
-/// | `collectCallResults` | `SessionTables` / `Session` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
+/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
 /// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
 /// | prologue phases | `BodyPrologue` | `param_frame_field_ptr`, `spill_slot_ptr`, `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only | none |
@@ -282,13 +282,14 @@ fn collectSites(
     try self.collectZeroWidthCalls(pt, sema);
 }
 
-/// Settle each call result's placement: only a `.ret`/`.ret_safe` that reads the site immediately
-/// in the same body and names the same resolved result type delegates delivery to the caller's
-/// hidden result location (the `direct` source). Every other runtime-bit site asks for a
+/// Settle each call result's delivery policy: only a `.ret`/`.ret_safe` that reads the site
+/// immediately in the same body and names the same resolved result type delegates delivery to the
+/// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
 /// caller-side slot -- an entry-zone stack slot when every read stays in the segment that produces
 /// it, a frame slot when a read crosses a suspension. The question is about laid-down reads, so it
-/// runs after `buildEmissionTables` and reads its users index; the result tables are empty until
-/// this point.
+/// runs inside `Storage.init` after `buildEmissionTables` and reads its users index; the result
+/// tables are empty until this point. `Storage.Builder.build` calls it before `collectCancelTails`
+/// and `placeCallResults`.
 ///
 /// The execution-point requirement is what keeps the callee's terminal write and the skipped caller
 /// store in the same instance at the same time. A single-read count only says no other reader
@@ -305,11 +306,12 @@ fn collectSites(
 /// callee writes early.
 pub fn collectCallResults(
     self: *SessionTables,
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    emission_order: *const EmissionOrder,
+    plan: *Plan,
     result_ty: Type,
 ) Zcu.SemaError!void {
+    const pt = plan.pt;
+    const sema = plan.sema;
+    const emission_order = &plan.emission_order;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const caller_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
@@ -545,9 +547,10 @@ fn collectStorage(
 /// `error.ZLoweringFail`, so the `errdefer` below releases the partial tables on that path as
 /// well as on an allocation error.
 ///
-/// The cancel-guard decision is not one of these: `Storage.init` runs `collectCallTails` after
-/// the call-result policy has settled. The policy itself asks who reads each result, and that
-/// answer is the emission order's users index (`collectCallResults`).
+/// The cancel-guard decision is not one of these: `Storage.init` runs `collectCallResults` after
+/// the emission order exists and `collectCallTails` after the call-result policy has settled. The
+/// policy itself asks who reads each result, and that answer is the emission order's users index
+/// (`collectCallResults`).
 pub fn build(plan: *Plan) FailureChannel.Error!SessionTables {
     const pt = plan.pt;
     const sema = plan.sema;
