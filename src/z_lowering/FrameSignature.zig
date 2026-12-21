@@ -145,6 +145,11 @@ pub fn deinit(self: *FrameSignature, gpa: std.mem.Allocator) void {
 /// that differs, because a hit here means the expansion and the frame disagree about a slot and
 /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
 /// fails while a check runs is still an allocation that failed.
+///
+/// The ret-location recomputation reuses `SessionTables.ret_ptr_insts` collected before the
+/// capture: spawn expansion emits no `.ret_ptr` instruction, so the pre-expansion root list is
+/// still complete. An expansion that could emit one would have to refresh that list before this
+/// proof compares the decision.
 pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaError!void {
     const plan = input.plan;
     const label_tables = &plan.label_tables;
