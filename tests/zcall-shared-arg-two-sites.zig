@@ -5,9 +5,8 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // One cross-suspend value handed to two zcall sites in sequence. Each call site's setup must
-// read the load the pass placed for that call site; a shared plan-copy rewrite made the second
-// setup read the first call site's load, which does not dominate it, and the flat emitter handed
-// LLVM a module that aborted with "Instruction does not dominate all uses". Expect 2.
+// read the load the pass placed for that call site; reading the other site's load does not
+// dominate this site, which the emitted-body verifier rejects before LLVM sees it. Expect 2.
 zfn callee(v: u32) u32 {
     @yield();
     return v;

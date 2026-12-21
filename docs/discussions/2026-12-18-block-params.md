@@ -230,17 +230,17 @@ prologue → emitter → verify。
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
      `id = plan.label_tables.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
-   - 用 `Operands.walk` 的 `.replace`（及类似的 call-site `user_args` 修补）把所有把容器
-     当作值操作的 Ref 改成 `label_inst.toRef()`。`br.block_inst` 等结构目标字段不改；
+   - 用 `Operands.walk` 的 `.replace` 把所有把容器
+     当作值操作的 Ref 改成 `label_inst.toRef()`（`CallSite` 不缓存实参 ref，发射时从 live
+     inner `.call` 读取）。`br.block_inst` 等结构目标字段不改；
      调试记录中的值引用一并重指，但需检查记录位置是否支配 label（见 §4.5）。
    `noreturn` 容器没有 break/结果读者，沿用既有无结果 join 处理，不物化块参数；
    零宽/void 容器仍然保留 `z_label(T)`，不再建立单独的零宽容器列表或做 T 规范化。
 2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`SessionTables.build`
-   在它之前运行，因此 `CallSite` 的 `user_args` 副本、`callee_ref` 等都要同步重指；
-   若后续决定把物化提前到 `SessionTables.build` 之前，可省去对已有站点的修补，但必须在
-   `SessionTables`/`BodyTree` 都还只读的边界之前完成，不能落在只读半段。若 `callee_ref` 可以
-   是容器值，需给 `CallSite` 增加对应的重指入口，不能只修 `user_args`；同时更新
-   `Session.runPipeline` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
+   在它之前运行并保存站点元数据（参数类型/传递档位/帧类型/结果类型）；实参 ref 与 callee ref
+   由 `CallSite.loadLiveOperands` 在发射站点时从 live inner `.call` 读取，因此 AIR 改写后不需要
+   跨表重指。`Session.runPipeline` 的 first-growth 相位注释/断言描述 `LoweredTry` 与
+   `BlockParams.materialize`。
 3. spawn 展开会重建 `Plan`（`LabelTables` 的 join 标签可能重编号，虽然通常稳定）。
    block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `Plan.build`（含 rebuild）
    完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.label_tables.join_label_of` 的
@@ -611,11 +611,10 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 以下细节建议在实施前/实施中确认：
 
-5. **预物化 label 后，源 AIR 中容器的值读者全部重指到 label，包含 debug record 与
-   `CallSite.user_args` 副本；是否接受这个重指面？**
-   我的意见：接受，并把 `BlockParams` 做成 session 持久表、每次 `LabelTables.build` 后同步
-   label id。需要在实现前确认 spawn 展开后 label 编号刷新与 `PointerFlow` `.br` 的
-   derive 第二目标一体处理。
+5. **预物化 label 后，源 AIR 中容器的值读者全部重指到 label（包含 debug record）；`CallSite`
+   不保存实参 ref 或 `callee_ref` 副本，emitter 发射站点时从 live AIR 读取，所以没有副本重指面。**
+   我的意见：按此实现，并把 `BlockParams` 做成 session 持久表、每次 `LabelTables.build` 后同步
+   label id；spawn 展开后 label 编号刷新与 `PointerFlow` `.br` 的 derive 第二目标一体处理。
 6. **无入边的物化 `z_label(T)`/无读者 unreachable 形状如何处理？（已用探针确认）**
    探针结论（2026-12-18，raw AIR）：`const x: void = b: { break :b {}; };` 的 `.block` 被 Sema
    消掉；零宽 `Empty` 块保留 `.block(Empty)` 且 `.br` 带唯一值常量，物化为
@@ -809,8 +808,8 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   在 `LoweredTry.lower` 后、`buildEmissionTables` 前调用 `materialize`：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
   零宽），`id = plan.label_tables.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
-  结构字段 `br.block_inst` 不改；`SessionTables.relinkBlockParams` 同步 `CallSite.user_args` 与
-  `callee_ref`。`Plan.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
+  结构字段 `br.block_inst` 不改；`CallSite` 不缓存实参 ref/`callee_ref`，emitter 发射站点时
+  经 `loadLiveOperands` 从 live inner `.call` 读取。`Plan.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
   void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随
   刷新重建，供 Emitter 与 fallthrough 查类型。
 - **发射序与挂起图**：`EmissionOrder.recordBody` 在 `.block`/`.dbg_inline_block`/`.loop` 子体记录后

@@ -14,7 +14,6 @@ const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
-const CallSite = @import("./CallSite.zig");
 const Operands = @import("./Operands.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
@@ -31,15 +30,13 @@ const StandIn = struct {
 pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 
 /// The inputs of one try-lowering pass. The table is passed directly instead of through the plan
-/// owner, so this producer does not depend upward on `Plan` or `SessionTables`; the call-site map
-/// is only needed to relink copied call arguments after a rewrite.
+/// owner, so this producer does not depend upward on `Plan` or `SessionTables`.
 const LowerInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
     failure_sink: *FailureChannel.FailureSink,
     lowered_try_of: *Table,
-    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
 };
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
@@ -128,11 +125,6 @@ pub fn lower(input: LowerInput) FailureChannel.Error!void {
             alwaysAssert(outcome.found, "a collected operand was not replaced: use_inst={d} def_inst={d}", .{
                 @intFromEnum(user), @intFromEnum(operand),
             });
-            // A `z_call` keeps its arguments on the inner call, and the site copied them when it
-            // was decoded. The walk above reaches that inner table, so the copy is relinked with it:
-            // the same pairing `SlotLoads.redirectRead` performs for the prologue's rewrites, and
-            // the one place where a call argument could otherwise be left naming the try.
-            if (input.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
         }
         // A payload word the walk does not report can still name a try. Asking the raw window for the
         // whole replacement set answers that in one scan per instruction, where a probe per try would

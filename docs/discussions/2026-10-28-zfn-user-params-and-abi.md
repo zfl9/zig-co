@@ -167,8 +167,8 @@ child frame 指针重新 load。
 执行位置发（prologue、reader 旁或容器 preheader；cleanup body 的 reader 走同一套规则，
 cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 
-序言回退时 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
-指令做 `WritableWalker` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
+序言回退时 `redirectUses` 对 `0..inst_count` 的全部 AIR 指令做 `WritableWalker` 替换（包含 `z_call`
+的 inner `.call` 实参表；`CallSite` 不缓存实参 ref，发射站点时从 live AIR 读取）。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
 所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
 

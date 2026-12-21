@@ -14,15 +14,17 @@ const InstView = @import("./InstView.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
-/// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
-/// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
-/// child frame type and the callee's user result type. A child frame is persistent: re-driving the
-/// same site re-enters through its continuation via dispatch, without repeating the call setup.
+/// One admitted `zcall` call-site record as the body tree sees it: the user parameter metadata
+/// (declared types and passing modes), the child frame type and the callee's user result type.
+/// Operand refs are not mirrored here: the live inner `.call` is their single owner, and
+/// `loadLiveOperands` reads them when the emitter lays the site down. A child frame is persistent:
+/// re-driving the same site re-enters through its continuation via dispatch, without repeating
+/// the call setup.
 const CallSite = @This();
 
-callee_ref: Air.Inst.Ref,
-user_args: std.ArrayListUnmanaged(CallArg),
+user_args: std.ArrayListUnmanaged(UserArg),
 frame_ty: Type,
 /// The callee's published parameter facts, copied at decode time so the site does not depend on
 /// the Zcu table's later lifetime.
@@ -32,11 +34,17 @@ param_fact: ZFnParamFact = .{},
 /// against.
 callee_result_ty: Type,
 
-/// One call argument together with the type that gives it meaning at its site: the callee's declared
-/// parameter type and its published passing mode, in both call-site records (`zcall` and `@spawn`).
-/// Keeping the pair in one record prevents the parallel lists from drifting apart, and using the
-/// declared type rather than the argument's own type makes the slot decision ask the question the
-/// callee's body answered.
+/// The stable part of a `zcall` user argument: the callee's declared parameter type and its
+/// published passing mode. The value ref stays on the live inner `.call`; `loadLiveOperands`
+/// pairs it with this metadata at emission time.
+const UserArg = struct {
+    param_ty: Type,
+    passing_mode: ZFnParamFact.PassingMode,
+};
+
+/// One call argument with its live value ref, declared parameter type and passing mode, as the
+/// argument-storing emitters read it. `SpawnSite` fills the record at decode and consumes it
+/// during expansion; `CallSite.loadLiveOperands` fills it from the live inner call at emission.
 pub const CallArg = struct {
     ref: Air.Inst.Ref,
     param_ty: Type,
@@ -80,9 +88,10 @@ pub fn decode(
     if (extra_idx < ZFnAbi.z_hidden_param_count) {
         return sink.fail(.decodeAir("decode"));
     }
-    // The argument table is read after the callee is brought up to date below, not here: that call
-    // re-enters Sema (`ensureFuncBodyUpToDate`), and a slice of `air_extra` held across it would be
-    // valid only because the callee owns its own tables -- a premise this file does not establish.
+    // The argument table's length and callee ref are read here, but no `air_extra` slice is held:
+    // the callee is brought up to date below, and that call re-enters Sema
+    // (`ensureFuncBodyUpToDate`). The user argument refs are not copied into this record; the
+    // emitter reads them from the live inner call at emission time (`loadLiveOperands`).
     const user_arg_len = extra_idx - ZFnAbi.z_hidden_param_count;
     const callee_ref = call.operand;
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
@@ -115,7 +124,6 @@ pub fn decode(
         return sink.fail(.decodeAir("decode"));
     }
     var site: CallSite = .{
-        .callee_ref = callee_ref,
         .user_args = .empty,
         .frame_ty = undefined,
         .callee_result_ty = callee_result_ty,
@@ -169,23 +177,58 @@ pub fn decode(
     if (site.param_fact.passing_modes.len != user_arg_len) {
         return sink.fail(.decodeAir("decode"));
     }
-    // The argument list is filled last because nothing before this point reads it; if a refusal or
-    // an allocation error follows, the `errdefer` above releases it. The cursor re-derives the table
-    // for each word, so no slice taken before the last Sema re-entry above outlives it. Only the
-    // user prefix is kept: the hidden trailing parameters are named by position in the ABI, not by
-    // the call site, so pairing each argument with its callee parameter type here makes the record
-    // exact.
+    // The argument metadata is filled last because nothing before this point reads it; if a refusal
+    // or an allocation error follows, the `errdefer` above releases it. The cursor re-derives the
+    // table for each word, so no slice taken before the last Sema re-entry above outlives it. Only
+    // the user prefix is kept: the hidden trailing parameters are named by position in the ABI,
+    // not by the call site, so pairing each argument with its callee parameter type here makes
+    // the record exact. The value refs are read from the live inner call at emission time;
+    // `loadLiveOperands` is the single reader.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_len));
     const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - ZFnAbi.z_hidden_param_count];
     for (user_param_types, 0..) |param_ty, arg_idx| {
-        const arg_ref = InstView.windowAt(Air.Inst.Ref, call.args, @intCast(arg_idx));
         site.user_args.appendAssumeCapacity(.{
-            .ref = arg_ref,
             .param_ty = Type.fromInterned(param_ty),
             .passing_mode = site.param_fact.passing_modes[arg_idx],
         });
     }
     return site;
+}
+
+/// Read the site's live operands from its inner `.call`, pair them with the decoded metadata, and
+/// return the live callee ref. Every rewrite phase (lowered try, materialized block-parameter
+/// labels, prologue storage redirects, slot loads) updates the inner call in place, so reading it
+/// here at emission time removes the need for a mirrored operand copy that each phase has to keep
+/// synchronized. `out` receives owned entries because the emitter appends to `air_extra` while
+/// writing the child frame, which would move a borrowed window.
+pub fn loadLiveOperands(
+    self: *const CallSite,
+    sema: *const Sema,
+    z_inst: Air.Inst.Index,
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(CallArg),
+) Zcu.SemaError!Air.Inst.Ref {
+    const inner_call_inst = InstView.payloadAs(sema, z_inst, .ty_pl_z_call).inner_call;
+    alwaysAssert(AirView.tagOf(sema, inner_call_inst) == .call, "a zcall's inner instruction is not a call: z_inst={d} inner={d}", .{
+        @intFromEnum(z_inst), @intFromEnum(inner_call_inst),
+    });
+    const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
+    const arg_count: usize = call.args.len;
+    alwaysAssert(
+        arg_count == self.user_args.items.len + ZFnAbi.z_hidden_param_count,
+        "a zcall argument table drifted from its decoded metadata: z_inst={d} args={d} user_args={d}",
+        .{ @intFromEnum(z_inst), arg_count, self.user_args.items.len },
+    );
+    out.clearRetainingCapacity();
+    try out.ensureTotalCapacity(gpa, @intCast(self.user_args.items.len));
+    for (self.user_args.items, 0..) |meta, arg_idx| {
+        out.appendAssumeCapacity(.{
+            .ref = InstView.windowAt(Air.Inst.Ref, call.args, @intCast(arg_idx)),
+            .param_ty = meta.param_ty,
+            .passing_mode = meta.passing_mode,
+        });
+    }
+    return call.operand;
 }
 
 /// Which parameter section `appendUserParamStores` writes. The values mirror the
@@ -241,28 +284,4 @@ pub fn appendUserParamStores(
         written += 1;
     }
     return written;
-}
-
-/// A call site copies its operands into the child frame from the plan, and the emitter reads that
-/// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
-/// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle. The caller selects the one site whose z instruction the walk just rewrote;
-/// another site's read can sit past a terminator or in another arm, and storing it there would leave
-/// this setup reading an operand that does not dominate it.
-pub fn relinkArg(self: *CallSite, def: Air.Inst.Index, replacement: Air.Inst.Ref) void {
-    for (self.user_args.items) |*arg| {
-        const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
-        if (arg_inst == def) arg.ref = replacement;
-    }
-}
-
-/// Re-point every reference the site copied out of the source AIR, including the callee copy's
-/// value slot. The call's inner argument window is already rewritten by the AIR walk; this keeps
-/// the site's owned copies in step with it when a materialized block parameter label replaces a
-/// source container result.
-pub fn relinkValue(self: *CallSite, def: Air.Inst.Index, replacement: Air.Inst.Ref) void {
-    if (self.callee_ref.toIndexAllowNone()) |callee_inst| {
-        if (callee_inst == def) self.callee_ref = replacement;
-    }
-    self.relinkArg(def, replacement);
 }

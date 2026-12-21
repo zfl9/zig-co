@@ -5,9 +5,8 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // The shared-argument shape with a plain register definition (the spill path) instead of a
-// block parameter: both paths sync a call site's plan copy, so both must relink only the call site
-// they rewrote. The second call site's setup read the first call site's load here too (the
-// dangling-operand path), so this pins the spill side of the same rule. Expect 6.
+// block parameter: each call site's setup is filled from the live inner `.call`, so each site
+// reads the spill load placed for it rather than the other site's load. Expect 6.
 zfn callee(v: u32) u32 {
     @yield();
     return v;

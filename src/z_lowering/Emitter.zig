@@ -78,8 +78,7 @@ base_refs: ZFnAbi.BaseRefs,
 /// Frame and pc pointers laid down by the prologue.
 frame_access: FrameAccess,
 /// The tables built before the frame: the call-site map, the values that deliver through a slot,
-/// and the function-level storage the prologue rewired. The emitter reads them; the one write is
-/// relinking a call-site argument copy when a save reader is redirected.
+/// and the function-level storage the prologue rewired. The emitter reads them.
 tables: *SessionTables,
 /// The finished storage placement: which slots exist, and the two placements that keep a delivered
 /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
@@ -114,6 +113,10 @@ next_label: u32,
 /// list belongs to the caller and the walk appends through this pointer, so one release covers
 /// every exit.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+/// Scratch copy of the current call site's live user argument values, read from the live inner
+/// `.call` before its child-frame stores are emitted. The owned copy keeps the refs alive across
+/// the appends that write the frame, which may move `air_extra`.
+user_args: std.ArrayListUnmanaged(CallSite.CallArg) = .empty,
 /// The run this walk is laying down, one mark per instruction it begins. The edge check compares
 /// the flat body with the suspension graph, and the flat body alone cannot say which instruction's
 /// arm wrote a branch: the branch tags have no instruction of their own in it.
@@ -154,6 +157,7 @@ const PendingYieldEdge = struct {
 pub fn deinit(self: *Emitter) void {
     self.loop_switch_head.deinit(self.gpa);
     self.pending_yield_edges.deinit(self.gpa);
+    self.user_args.deinit(self.gpa);
 }
 
 /// Number of cancel cleanup bodies laid down. Read after `emitExitTail`: the walk is the only
@@ -435,8 +439,7 @@ fn emitResumeValueSave(
 }
 
 /// Point the readers the prologue assigned to the save's payload load at it. They run after the
-/// save in emission order, so the operand rewrite still lands before the reader is emitted; the
-/// call-site argument copies hold this yield as a value too and are relinked in the same walk.
+/// save in emission order, so the operand rewrite still lands before the reader is emitted.
 fn redirectSaveReaders(
     self: *Emitter,
     inst: Air.Inst.Index,
@@ -452,7 +455,6 @@ fn redirectSaveReaders(
         alwaysAssert(outcome.found, "a resume save reader holds no reference to the yield: reader={d}", .{
             @intFromEnum(reader),
         });
-        if (self.tables.call_site_of.getPtr(reader)) |site| site.relinkArg(inst, payload_load.toRef());
     }
 }
 
@@ -472,8 +474,11 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 /// finished in this drive never reads the caller's pc, so the done path runs on to the caller's
 /// next member. The continuation comes from the plan instead, because only a wake-up enters it.
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChannel.Error!void {
-    const site = self.tables.call_site_of.get(z_inst) orelse
+    const site = self.tables.call_site_of.getPtr(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-site"));
+    // Read the live inner call before any append below: `user_args` is the owned snapshot of the
+    // site's current argument refs, and the callee bitcast consumes the returned live ref.
+    const callee_ref = try site.loadLiveOperands(self.sema, z_inst, self.gpa, &self.user_args);
     // `collectSites` already refused a call site without a task type; this is the emitter's
     // re-read of the same plan entry, so it reports the same failed read instead of panicking
     // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
@@ -526,7 +531,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             self.pt,
             .frame,
             setup_child_typed.toRef(),
-            site.user_args.items,
+            self.user_args.items,
             self.emitted_body,
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
@@ -539,7 +544,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
                 self.pt,
                 .stack,
                 setup_tuple_ptr.toRef(),
-                site.user_args.items,
+                self.user_args.items,
                 self.emitted_body,
             );
             FrameLayout.assertStackParamFieldsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
@@ -594,7 +599,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     const entry_ty = task_ty.fieldType(TaskAbi.Layout.entry, self.pt.zcu);
     const erased_callee = try self.writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
-        site.callee_ref,
+        callee_ref,
     );
     const call = try self.writer.appendCall(erased_callee.toRef(), &.{
         self.task_arg_ref,

@@ -1,7 +1,7 @@
 // A `try` used as a zcall argument: the try instruction's own value is the payload read the pass
-// substitutes for every use, and the call site keeps its arguments in a copy made before that
-// rewrite. Both the live argument table and the copy therefore have to end up naming the payload
-// read, or the child frame is filled from an instruction the flat body never lays down.
+// substitutes for every use. The emitter reads the site's operands from the live inner `.call`
+// when it lays the site down, so the child frame is filled from the payload read instead of an
+// instruction the flat body never lays down.
 // Expect: link succeeds, RUN=0; the caller returns (7 + 1) + 3 == 11.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

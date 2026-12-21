@@ -52,7 +52,7 @@ const log = FailureChannel.log;
 ///
 /// | phase | operand entry | `z_call` argument table |
 /// |---|---|---|
-/// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body; the call-site `user_args` copy is patched directly | no `walk`; the inner `.call` is its own body member |
+/// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body | no `walk`; the inner `.call` is its own body member |
 /// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
 /// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
 /// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
@@ -123,7 +123,6 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
         .failure_sink = self.failure_sink,
         .writer = self.writer,
         .emitted_body = self.emitted_body,
-        .tables = self.tables,
         .body_tree = self.body_tree,
         .emission_order = self.emission_order,
         .graph = self.graph,
@@ -693,24 +692,10 @@ const RewriteContext = enum {
     }
 };
 
-/// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the
-/// call argument tables (a copy the emitter reads later, so it needs the same redirect). A
+/// Swap every use of `old` for `new` among the body's first `inst_count` instructions. A
 /// reference still in place afterwards is one the walk did not see, and the body cannot be laid
 /// down with it left behind. `context` names the rewrite in the debug log.
 fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: RewriteContext) FailureChannel.Error!void {
-    // The call-site tables are not a view of the AIR, so rewriting them first cannot make the walk
-    // below enumerate more (or fewer) references; one order for all three redirects keeps this
-    // method the only place either happens.
-    {
-        var site_it = self.tables.call_site_of.valueIterator();
-        while (site_it.next()) |site| {
-            for (site.user_args.items) |*arg| {
-                if (arg.ref.toIndexAllowNone()) |arg_inst| {
-                    if (arg_inst == old) arg.ref = new;
-                }
-            }
-        }
-    }
     var walker: WritableWalker = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);

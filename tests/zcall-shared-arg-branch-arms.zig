@@ -7,8 +7,8 @@ pub const ZContext = struct {
 // The same shared cross-suspend argument with one call site per cond_br arm: the else-arm setup
 // must read the load placed in its own arm, not the load the then arm placed. Pin the emitted
 // dominance as well as the value: the else arm resumes through the entry dispatch without the
-// then arm's load, so a shared plan copy has to be caught by the verifier instead of reaching
-// the backend. Expect 2.
+// then arm's load, so a stale site operand is caught by the verifier instead of reaching the
+// backend. Expect 2.
 zfn callee(v: u32) u32 {
     @yield();
     return v;

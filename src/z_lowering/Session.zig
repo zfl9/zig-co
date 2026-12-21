@@ -290,7 +290,6 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         .body_tree = &self.plan.body_tree,
         .failure_sink = sink,
         .lowered_try_of = &self.plan.lowered_try_of,
-        .call_site_of = &self.tables.call_site_of,
     });
     try self.plan.block_params.materialize(
         sema,
@@ -299,7 +298,6 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         self.tables.stack_param_merge_sites.items,
         sink,
     );
-    self.tables.relinkBlockParams(&self.plan.block_params);
 
     // ---- Emission tables ----
     try self.plan.buildEmissionTables();
@@ -467,7 +465,6 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     }
     if (expansion.count != 0) {
         try self.plan.rebuild(self.tables.stack_param_merge_sites.items);
-        self.tables.relinkBlockParams(&self.plan.block_params);
         try signature.assertMatches(.{
             .plan = &self.plan,
             .tables = &self.tables,

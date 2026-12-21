@@ -1103,14 +1103,15 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
 | 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（zcall 与 spawn 两侧都用 `callee_result_ty`；帧类型用 `CallSite.frame_ty` / `SpawnSite.frame_ty`） | 单字母 `R` |
-| 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
+| 调用侧实参 / callee 侧形参 | `user_args`（`CallSite` 的 `[]UserArg` 元数据、`SpawnSite` 的 `[]CallArg` 带值 ref）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
 | 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
 | 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
 
 `Air.hasZTag` 回答“还有任何 z tag”，frontend z tag 用 `Air.isZFrontendTag`，inserted 用 `Air.isZInsertedTag`，
 待展开族用 `needsExpansionTag`；不要让一个谓词同时承担这三种问题。跨结构复用同一个概念必须同名：
-`user_args` 是调用侧的 `[]CallArg`，callee 侧的 `.arg` 序列叫 `user_param_insts`（形参槽的来源，
-不是实参记录）；`CallArg.param_ty` 是 callee 声明的类型。换名只有一种正当理由：角色真的不同。
+`user_args` 是调用侧的实参记录，callee 侧的 `.arg` 序列叫 `user_param_insts`（形参槽的来源，
+不是实参记录）；`UserArg.param_ty`/`CallArg.param_ty` 是 callee 声明的类型，`CallArg.ref` 是发射
+时从 live AIR 取的值引用。换名只有一种正当理由：角色真的不同。
 
 **同一个量一个名字**：一个值在同一文件被两处读取时不得两个拼法（`state_ptr` 与 `state_ptr_idx`
 并存，迟早只改一处）。save/restore 写 `prev_<field>`（`prev_z_defer_depth`）；token 局部量按

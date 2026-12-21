@@ -75,8 +75,6 @@ writer: *AirWriter,
 /// Emitted body under construction; entry loads are appended here directly.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 // --- Plan inputs ---
-/// Plan tables read for call-site relinking and written with the resolved loads.
-tables: *SessionTables,
 /// Body tree whose body ownership the load grouping queries.
 body_tree: *const BodyTree,
 /// Emission order and user index that prove dominance and in-segment reach.
@@ -1217,8 +1215,7 @@ fn loadRedirect(
 
 /// Point one reader at `replacement`, and require that the rewrite landed. The
 /// replacement is a slot load for a value that crosses a suspend, or the type's one value for a
-/// value that has no bits. The call-site argument tables are a copy of the body's operands, so
-/// they are relinked here rather than at each read shape.
+/// value that has no bits.
 ///
 /// A reader with no reference left is the shape a second rewrite of the same instruction leaves
 /// behind: the first replacement stands, the second load is dead, and the insertion it reports
@@ -1235,7 +1232,6 @@ fn redirectRead(
     const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
     if (!outcome.ok) return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
     alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
-    if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
 }
 
 /// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the

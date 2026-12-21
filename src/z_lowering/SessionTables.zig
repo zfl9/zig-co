@@ -7,7 +7,6 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
-const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -37,7 +36,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | `collectCallResults` | `SessionTables` / `Session` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
 /// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
 /// | prologue phases | `BodyPrologue` | `param_frame_field_ptr`, `spill_slot_ptr`, `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
-/// | emission | `Emitter` | read-only, except the call-site argument relink | none |
+/// | emission | `Emitter` | read-only | none |
 ///
 /// The invariants that make the phase split checkable:
 ///   * `zero_width_calls` and `call_result_requests` are disjoint: a result with no runtime
@@ -58,7 +57,9 @@ const SessionTables = @This();
 /// verifier. Bodies with none of those never read it; the collectors that need it refuse a miss.
 task_ty: ?Type = null,
 // --- Call sites and per-site policies ---
-/// Decoded call site per `z_call` instruction; the emitter reads callee, arguments, and frame type from it.
+/// Decoded call site per `z_call` instruction; the emitter reads parameter metadata, frame type,
+/// result type and delivery policy from it, while the live inner `.call` owns the operand refs
+/// (`CallSite.loadLiveOperands`).
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
 /// `z_call` sites whose callee takes a non-empty stack-parameter tuple, in body-member order.
 /// Each site has one synthetic merge block parameter materialized by `BlockParams`; its type is
@@ -231,8 +232,8 @@ fn collectSites(
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
-    // Decode every call site up front: the emitter needs the callee and the argument types, and
-    // the decode itself can fail. The callee result type is the z instruction's own, not
+    // Decode every call site up front: the emitter needs the parameter metadata, child frame type
+    // and result type, and the decode itself can fail. The callee result type is the z instruction's own, not
     // the function's -- a `zcall` may deliver a type the caller's result does not carry
     // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
     // value lands rather than assuming one location for every call site.
@@ -279,19 +280,6 @@ fn collectSites(
     // The sites with runtime bits are settled later, when the emission order can answer who
     // reads them (`collectCallResults`); the ones without bits take the value path here.
     try self.collectZeroWidthCalls(pt, sema);
-}
-
-/// Re-point the call-site copies of every materialized block-parameter value. The AIR walk in
-/// `BlockParams.materialize` already rewrote the live instructions; a copied `user_args` entry or
-/// `callee_ref` keeps the source container index until this runs.
-pub fn relinkBlockParams(self: *SessionTables, block_params: *const BlockParams) void {
-    for (0..block_params.entryCount()) |index| {
-        if (block_params.kindAt(index) != .container) continue;
-        const container = block_params.ownerAt(index);
-        const label = block_params.labelAt(index);
-        var site_it = self.call_site_of.valueIterator();
-        while (site_it.next()) |site| site.relinkValue(container, label.toRef());
-    }
 }
 
 /// Settle each call result's placement: only a `.ret`/`.ret_safe` that reads the site immediately

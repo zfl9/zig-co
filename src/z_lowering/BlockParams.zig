@@ -83,7 +83,7 @@ pub fn labelAt(self: *const BlockParams, index: usize) Air.Inst.Index {
     return self.entries.items[index].label;
 }
 
-pub fn kindAt(self: *const BlockParams, index: usize) EntryKind {
+fn kindAt(self: *const BlockParams, index: usize) EntryKind {
     return self.entries.items[index].kind;
 }
 
