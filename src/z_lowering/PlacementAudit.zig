@@ -1,6 +1,6 @@
 //! Placement audit in the lowering pass.
 //!
-//! `reportPlacements` logs the six placement events and cross-checks their frame counters against
+//! `reportPlacements` logs one line per placement value family and cross-checks their frame counters against
 //! the layout's `FrameSlotSource` record; `reportFrameBytes` separately reports frame group bytes
 //! and padding. Both reports live inside their own namespace structs so only the two public entry
 //! points occupy the file root.
@@ -23,7 +23,7 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
-/// Report the placement events after the final plan rebuild and cross-check them against the frame
+/// Report the six placement value families after the final plan rebuild and cross-check them against the frame
 /// layout's locals-group record.
 pub fn reportPlacements(
     pt: Zcu.PerThread,
@@ -45,11 +45,11 @@ pub fn reportFrameBytes(
     try FrameBytes.report(pt, storage, func_index);
 }
 
-/// The placement report's private namespace. Six events compute their counts from the decisions
-/// that placed the values; the layout side is scanned once from `FrameLayout.local_sources` and
-/// compared against each event's `frame` counter by source.
+/// The placement report's private namespace. Six value-family constructors compute their counts
+/// from the decisions that placed the values; the layout side is read once from
+/// `FrameLayout.local_sources` and compared against each family's `frame` counter by source.
 const Placements = struct {
-    /// One destination's count over the values an event covers: how many took it, and the byte
+    /// One destination's count over the values a family covers: how many took it, and the byte
     /// size of the types they carry. Bytes are the delivered type's size, not the frame's, so a
     /// destination that keeps a value out of the frame still reports the traffic it keeps out.
     const Counter = struct {
@@ -62,12 +62,12 @@ const Placements = struct {
         }
     };
 
-    /// One event's counts by destination. A kind that cannot take a destination leaves its counter
+    /// One value family's counts by destination. A kind that cannot take a destination leaves its counter
     /// empty, so "which destinations can this kind reach" is a value rather than a convention the
     /// reporter has to remember: the aggregate reads the three slots and the partition assertion
-    /// covers them uniformly, instead of each event re-deriving its own sum.
+    /// covers them uniformly, instead of each family re-deriving its own sum.
     ///
-    /// `covered` is the event's independent source-table count. The three destination counters
+    /// `covered` is the family's independent source-table count. The three destination counters
     /// partition it, and `report` sums `covered` for the aggregate partition check.
     ///
     /// `direct` is the consumer's own location -- no storage of the pass's, so the reader loads the
@@ -78,8 +78,8 @@ const Placements = struct {
     /// one such alloca. `frame` is a slot in the coroutine frame, the only placement whose storage
     /// outlives the segment that filled it.
     ///
-    /// The six event constructors (`alloc`, `callResult`, `retLocation`, `resumeValue`, `blockParam`,
-    /// `registerValue`) each read one decision source and return the event's placement counts.
+    /// The six value-family constructors (`alloc`, `callResult`, `retLocation`, `resumeValue`, `blockParam`,
+    /// `registerValue`) each read one decision source and return the family's placement counts.
     const PlacementCounts = struct {
         covered: usize = 0,
         direct: Counter = .{},
@@ -224,7 +224,7 @@ const Placements = struct {
         /// Ret-location placement for the `.ret_ptr`/`.ret_load` mechanism: a zfn with a runtime-bit
         /// composite return placeholder either writes the caller's hidden result location directly
         /// (`direct`, no slot, no copy) or owns one `frame.locals` slot (`frame`) whose contents are copied
-        /// at terminal `ret_load`. The event covers that one function-level decision per body; a scalar
+        /// at terminal `ret_load`. The family covers that one function-level decision per body; a scalar
         /// body has no `ret_ptr` subject and reports zero.
         fn retLocation(
             pt: Zcu.PerThread,
@@ -430,7 +430,7 @@ const Placements = struct {
 
     /// One walk of the frame's locals group: actual slots by `FrameSlotSource` (one counter per
     /// source, filled from `FrameLayout.local_sources` and the locals-group field types) plus the
-    /// widest slot's byte size. `report` compares each placement event's `frame` counter against
+    /// widest slot's byte size. `report` compares each value family's `frame` counter against
     /// `bySource`; the slots are Storage's own record, so agreement proves both sides saw the same
     /// slots instead of trusting the decision tables twice.
     const FrameSlotCounts = struct {
@@ -468,19 +468,19 @@ const Placements = struct {
 
     /// Placement audit (diagnostic only): where each value lives on its way to its consumer, what
     /// each destination carries in bytes of the delivered type, and the invariants those counters
-    /// have to satisfy. Every event reports one log line:
+    /// have to satisfy. Each value family reports one log line:
     /// the covered value count, the destination names (`direct` / `stack` / `frame`) as counts, and
-    /// `*_bytes` as the sizes of the delivered types in that destination. An event whose covered
+    /// `*_bytes` as the sizes of the delivered types in that destination. A family whose covered
     /// count is zero prints nothing: an absent line reads as zero, so a body's counts are its lines
-    /// and the aggregate tools divide by the bodies that emitted the event. Every count is a
+    /// and the aggregate tools divide by the bodies that emitted the line. Every count is a
     /// property of the decisions rather than of the order the placements were decided in, which is
     /// why they are all reported here, after the last of them, instead of between them.
     ///
-    /// Every event computes its counts from the decisions that placed the values; each event's frame
+    /// Each value family computes its counts from the decisions that placed the values; its frame
     /// counter is then compared against the frame layout's own record (`FrameSlotCounts`). A value the
     /// placement decisions put in the frame but Storage holds no slot for -- or a slot Storage holds
-    /// that no placement claims -- fails here instead of showing up as a body whose events do not add
-    /// up.
+    /// that no placement claims -- fails here instead of showing up as a body whose value families do
+    /// not add up.
     ///
     /// Call after the final plan rebuild following spawn expansion. The frame maps are fixed during
     /// layout and proved unchanged by `FrameSignature`; the register-value denominator is re-derived in
@@ -496,7 +496,7 @@ const Placements = struct {
     ) Zcu.SemaError!void {
         const frame_slots = try FrameSlotCounts.init(pt, &storage.frame_layout);
 
-        const events = [_]struct {
+        const value_families = [_]struct {
             name: []const u8,
             source: FrameSlotSource,
             counts: PlacementCounts,
@@ -510,15 +510,15 @@ const Placements = struct {
         };
 
         var locals: PlacementCounts = .{};
-        for (events) |event| {
-            const placed_frame = event.counts.frame;
-            const frame_fields = frame_slots.bySource(event.source);
+        for (value_families) |family| {
+            const placed_frame = family.counts.frame;
+            const frame_fields = frame_slots.bySource(family.source);
             alwaysAssert(
                 placed_frame.count == frame_fields.count and placed_frame.bytes == frame_fields.bytes,
-                "placement event frame count disagrees with the layout source: event={s} placed={d}/{d} fields={d}/{d}",
-                .{ event.name, placed_frame.count, placed_frame.bytes, frame_fields.count, frame_fields.bytes },
+                "placement family frame count disagrees with the layout source: family={s} placed={d}/{d} fields={d}/{d}",
+                .{ family.name, placed_frame.count, placed_frame.bytes, frame_fields.count, frame_fields.bytes },
             );
-            locals.add(event.counts);
+            locals.add(family.counts);
         }
         const layout_frame = frame_slots.frameCount();
 
