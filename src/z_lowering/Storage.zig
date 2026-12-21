@@ -228,10 +228,11 @@ const StorageInput = struct {
 
 /// The transient builder view the private storage placement phases share during one `Storage.init`
 /// call. It exists so `init` stays a short phase script whose call order is the contract, while
-/// each helper states the precondition it consumes; the frozen `Storage` is the product and this
-/// builder never escapes `init`. Every input and output sink lives on the builder, so each phase
-/// method is argument-free and the call list in `init` is the whole contract. The list inputs are
-/// slices here: `init` reads them but never owns or grows them.
+/// each helper states the precondition it consumes; the frozen `Storage` is the product, owned by
+/// the builder until `init` returns it by value, and this builder never escapes `init`. Every input
+/// and output sink lives on the builder, so each phase method is argument-free and the call list
+/// in `init` is the whole contract. The list inputs are slices here: `init` reads them but never
+/// owns or grows them.
 const Builder = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -242,7 +243,7 @@ const Builder = struct {
     child: ChildSlot,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
-    storage: *Storage,
+    storage: Storage = .{},
 
     /// Analyze the function's merged `.ret_ptr` ret-location root through `PointerFlow` and record
     /// `.none`, `.direct`, or `.frame`. The analysis runs before `placeRetSlot` and before
@@ -639,9 +640,6 @@ pub fn init(
     sema: *Sema,
     input: StorageInput,
 ) Zcu.SemaError!Storage {
-    const gpa = sema.gpa;
-    var storage: Storage = .{};
-    errdefer storage.deinit(gpa);
     var builder: Builder = .{
         .pt = pt,
         .sema = sema,
@@ -652,8 +650,8 @@ pub fn init(
         .child = input.child,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
-        .storage = &storage,
     };
+    errdefer builder.storage.deinit(sema.gpa);
     try builder.placeRetLocation();
     try builder.appendPreambleSlots();
     try builder.placeZcallStackParams();
@@ -665,7 +663,7 @@ pub fn init(
     try builder.placeSpilledValues();
     try builder.appendChildSlot();
     try builder.finishFrameType();
-    return storage;
+    return builder.storage;
 }
 
 /// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
