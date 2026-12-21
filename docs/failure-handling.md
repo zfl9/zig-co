@@ -459,7 +459,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   发射条件：六个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
   "带该事件的体"而不是"所有体"。每个 body 的打印顺序固定为 `alloc` → `call-result` →
   `ret-location` → `resume-value` → `block-param` → `register-value` → `locals` →
-  `frame-bytes` → `frame-padding`；这是 `PlacementAudit.report` 的打印顺序，不由 `FrameSlotSource`
+  `frame-bytes` → `frame-padding`；这是 `PlacementAudit.reportPlacements` 的打印顺序，不由 `FrameSlotSource`
   的成员序推导，`locals` 是聚合，排在所有成员事件之后。
 - placement、frame 与 load 等逐函数事件都把 `func=` 紧跟事件头，归属直接按该字段认领，不再依赖
   日志先后或后续 `emit: func=N` 的区块边界；同一函数的多行即使与其它函数的分析交错，也按 `func`

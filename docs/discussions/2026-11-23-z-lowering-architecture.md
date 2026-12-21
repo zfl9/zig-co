@@ -119,7 +119,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 6. layout | `Storage.init`（`placeRetLocation` → 固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `relinkBlockParams` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
-| 9. placement audit | `PlacementAudit.report` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
+| 9. placement audit | `PlacementAudit.reportPlacements` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
 | 10. prologue / emission / verification | `prologue` → `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数） | 序言必须描述展开后的最终体，且先于任何体 | 序言读到被替换前的操作数 |
 
 ### 2.1 `LoweredTry.lower` 与 `BlockParams.materialize` 为什么是第一次增长
@@ -250,7 +250,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
    而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
 4. **顺序敏感的"空表"**：`collectCallResults` 要等 `EmissionOrder.users`；`collectCallTails` 在
    `Storage.init` 内、等 `call_result_delegated`/`ret_location` 定稿后运行；`FrameSignature.capture`
-   必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 后。空表通常答 `null`
+   必须在 `TaskSpawn.expand` 前；`PlacementAudit.reportPlacements` 必须在 `Plan.rebuild` 后。空表通常答 `null`
    而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
 
 ---
@@ -551,9 +551,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。
 
 **`PlacementAudit.zig`**
-- 职责：`report` 与六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
-  `registerValue`）＋ `locals-placement` 帧组视图；`reportFrameBytes`/`frame-bytes`/
-  `frame-padding`；`frameSources` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
+- 职责：`reportPlacements` 与六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
+  `registerValue`，均收在 `Placements` 命名空间）＋ `locals-placement` 帧组视图；`reportFrameBytes`/`frame-bytes`/
+  `frame-padding`；`scanFrameSources` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
 - 不做：判决（`PointerFlow`/`Storage.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 

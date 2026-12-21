@@ -642,12 +642,12 @@ pub fn allocEmission(self: *const Storage, alloc: Air.Inst.Index) AllocEmission 
 /// carries the reason a promotion happened, and is never `direct`, because an `alloc` has storage by
 /// definition.
 ///
-/// The three arms are the buckets every placement tally is indexed by (`PlacementAudit.Placement`),
-/// and each concrete answer carries what its own question needs: a call-result or resume-value
-/// placement carries its frame-slot source. The concrete types stay distinct because the questions
-/// do: an `alloc` asks "where does this storage live", and its answer decides how every use of the
-/// address is rewritten; a value asks "which storage covers this live range", and its answer decides
-/// where one definition is read from. Each is private to its own file and carries the bare name
+/// The three arms are the destination buckets of the placement audit's counts, each concrete
+/// answer carrying what its own question needs: a call-result or resume-value placement carries its
+/// frame-slot source. The concrete types stay distinct because the questions do: an `alloc` asks
+/// "where does this storage live", and its answer decides how every use of the address is
+/// rewritten; a value asks "which storage covers this live range", and its answer decides where
+/// one definition is read from. Each is private to its own file and carries the bare name
 /// `Placement` there, so the file, not a prefix, says which question was answered.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads

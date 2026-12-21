@@ -292,18 +292,18 @@ prologue → emitter → verify。
   `SpillRecord.defs`/`ty_of`（供 `emitSpills` 统一回填），但**分篮统计**：
   `register_count`/`register_bytes` 只计普通寄存器值，块参数的总数/字节单独记录（如
   `SpillRecord` 的 `block_param_count`/`block_param_bytes` 或由 `BlockParams` 派生）。
-  `PlacementAudit.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
+  `PlacementAudit.Placements.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
   `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
 - `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
   `Storage.placeSpilledValues` 按 def 的 AIR tag（`.z_label` 选择 `appendLocalSlot(..., .block_param)`，
-  其余仍为 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` tally 分别对账。
+  其余仍为 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
   direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
   类型有运行期位的 `z_label` 数，`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
   余数；`bytes` 由各块参数类型计算。`direct` 表示块参数值直接作为 SSA/phi 使用、没有槽；
   `frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack` 成员（不再有 entry-zone 容器 alloca）。
   零宽/void 块参数不进此账；
-- `locals-placement` 的聚合等式、`FrameSourceTallies`、日志 schema 与
+- `locals-placement` 的聚合等式、`FrameSlots`、日志 schema 与
   `check-placement-reach.py` 同步替换该成员；
 - 溢出的块参数读者继续走 `SlotLoads` 分组；`emitSpills` 按 def tag 选择 `block-param-load`
   （块参数）或 `register-value-load`（普通值），两者字段同形；`SuspensionGraph` 的
@@ -828,7 +828,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - **放置与账目**：`SpillRecord` 保留 `defs`（全部 spill，槽号顺序）并增加 `register_defs`/
   `block_param_defs`、`block_param_count/bytes`；`SpillAnalysis` 把有运行期位的 `z_label` 计入独立
   block-param 分母，并把 spill 的 label 同时追加到两列表。`Storage.placeSpilledValues` 按 tag
-  选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.blockParam` 报
+  选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.Placements.blockParam` 报
   `block-param-placement: func= total= direct= frame= direct_bytes= frame_bytes=`（无 stack），
   `registerValue` 只统计 `register_defs`。`BodyPrologue.emitSpills` 对 block_param 用
   `LiveAcrossSuspendKind.block_param` 并报 `block-param-load`（字段与 register-value-load 相同）。

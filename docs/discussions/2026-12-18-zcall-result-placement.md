@@ -76,7 +76,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
   带该对齐）；每个站点在入口区生成按自己结果类型的 natural pointer bitcast，callee 与 load
   都使用该 typed 指针；
 - 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `stack_alloca_count`/`stack_alloca_bytes`/
-  `stack_alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.callResult` 校验
+  `stack_alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.Placements.callResult` 校验
   两者一致；
 - 不需要额外的重叠/liveness 证明：`.stack` 的判据是 `zInstResultStaysInSegment`，所有 reader
   都在产生结果的同一 segment；其他 `zcall` 本身是挂起点，若 reader 落在下一次挂起之后它就会

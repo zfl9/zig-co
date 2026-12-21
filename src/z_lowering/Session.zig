@@ -477,11 +477,11 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     }
 }
 
-/// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
+/// Report the placement counts after the final plan rebuild. The frame maps are fixed by
 /// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
 /// and its register-value denominator is the one the emitted body actually has.
 fn auditPlacement(self: *Session) FailureChannel.Error!void {
-    try PlacementAudit.report(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
+    try PlacementAudit.reportPlacements(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
 }
 
 /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
