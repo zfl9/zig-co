@@ -315,12 +315,12 @@ fn callResult(
 /// body has no `ret_ptr` subject and reports zero.
 fn retLocation(
     pt: Zcu.PerThread,
-    tables: *const SessionTables,
+    storage: *const Storage,
     frame: FrameSourceTallies,
     func_index: InternPool.Index,
 ) Zcu.SemaError!Event {
     var ret_location: Placed = .{ .frame = frame.ret_slot };
-    const ty = tables.ret_location.valueType() orelse {
+    const ty = storage.ret_location.valueType() orelse {
         alwaysAssert(
             frame.ret_slot.count == 0 and frame.ret_slot.bytes == 0,
             "ret-location frame slot exists without a decision: count={d} bytes={d}",
@@ -330,7 +330,7 @@ fn retLocation(
     };
     const bytes = try ty.abiSizeSema(pt);
     const total: usize = 1;
-    const expected_frame: usize = switch (tables.ret_location) {
+    const expected_frame: usize = switch (storage.ret_location) {
         .none => abortCompilation("a ret-location value type exists without a placement decision", .{}),
         .direct => blk: {
             const tally = ret_location.tallyPtr(.direct);
@@ -583,7 +583,7 @@ pub fn report(
     const alloc_event = try alloc(pt, sema, tables, storage, frame_sources.by_source, func_index);
 
     const call_event = try callResult(pt, tables, storage, frame_sources.by_source, func_index);
-    const ret_location_event = try retLocation(pt, tables, frame_sources.by_source, func_index);
+    const ret_location_event = try retLocation(pt, storage, frame_sources.by_source, func_index);
     const resume_value_event = try resumeValue(pt, sema, tables, storage, frame_sources.by_source, func_index);
     const block_param_event = try blockParam(pt, spill_record, frame_sources.by_source, func_index);
     const register_value_event = try registerValue(pt, spill_record, frame_sources.by_source, func_index);

@@ -315,7 +315,6 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     );
 
     // ---- Delivery policy ----
-    try self.tables.decideRetLocation(pt, sema, &self.plan.body_tree, &self.plan.block_params, &self.plan.emission_order, &self.plan.graph, self.result_ty);
     try self.tables.collectCallResults(pt, sema, &self.plan.emission_order, self.result_ty);
 
     // ---- Storage, frame layout ----
@@ -412,6 +411,7 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
         .plan = &self.plan,
         .tables = &self.tables,
         .param_fact = &self.param_fact,
+        .result_ty = self.result_ty,
         .child = child,
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
@@ -457,7 +457,7 @@ fn publish(self: *Session) FailureChannel.Error!void {
 /// spawn count is only an early exit for the common spawn-free body.
 fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     if (spawn_count == 0) return;
-    var signature = try FrameSignature.capture(self.gpa, &self.plan, &self.tables);
+    var signature = try FrameSignature.capture(self.gpa, &self.plan, &self.storage);
     defer signature.deinit(self.gpa);
     var expansion: TaskSpawn.Expansion = .{};
     defer expansion.deinit(self.gpa);

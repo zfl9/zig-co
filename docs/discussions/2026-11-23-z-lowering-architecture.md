@@ -115,8 +115,8 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` → `relinkBlockParams` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
-| 5. parameter facts / delivery policy | `ParamFact.init` → `SessionTables.decideRetLocation` → `collectCallResults` | 参数档位读 `crossesSuspend`；ret-location 读原 `ret_ptr` 根；call-result 政策要问 users 索引 | 档位错位、结果槽缺请求或误委托 |
-| 6. layout | `Storage.init`（固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、四张请求表）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 5. parameter facts / delivery policy | `ParamFact.init` → `collectCallResults` | 参数档位读 `crossesSuspend`；call-result 政策要问 users 索引；ret-location 决策在 `Storage.init` 的第一个 helper 完成 | 档位错位、结果槽缺请求或误委托 |
+| 6. layout | `Storage.init`（`decideRetLocation` → 固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、请求表与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `relinkBlockParams` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.report` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
@@ -179,7 +179,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `PointerFlow` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | `Placement`/`Result.anchor`/事件 | `Storage`（`alloc_stack`/`alloc_frame`/`alloc_anchor`）与 `SessionTables.ret_location`（`ret_slot`） |
+| `PointerFlow` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | `Placement`/`Result.anchor`/事件 | `Storage`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_slot`） |
 | `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `Storage` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
 | `Storage.Placement` | 非委托 call result 与 resume value 的读者段判据 | `stack`/`frame`（resume 另有 `direct`） | 共享 entry-zone `.stack` alloca、`call_result`/`resume_value` 槽 |
 
@@ -477,10 +477,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：策略与站点表：`task_ty`、`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/
   `call_result_requests`/`call_result_frame`、`cancel_guard_elided`、`zero_width_calls`/`zero_width_yields`、
   `resume_value_requests`/`resume_value_frame`/`resume_value_save_readers`、`alloc_insts`/`alloc_frame`/
-  `alloc_forwarded_loads`、`ret_ptr_insts`/`ret_location`、`param_frame_field_ptr`/
+  `alloc_forwarded_loads`、`ret_ptr_insts`、`param_frame_field_ptr`/
   `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/`relinkBlockParams`/
-  `decideRetLocation`/`retLocationDecision`/`collectCallResults`/`collectCallTails`/`collectStorage`。
-- 不做：发射 load/store（`BodyPrologue`/`Emitter`）；只拥有政策表与决策输入。
+  `collectCallResults`/`collectCallTails`/`collectStorage`。`ret_ptr_insts` 是收集输入，决策由
+  `Storage.retLocationDecision`/`Storage.decideRetLocation` 完成。
+- 不做：发射 load/store（`BodyPrologue`/`Emitter`）；不拥有 ret-location 决策或槽位。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
 
@@ -520,11 +521,12 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Storage.zig`**
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
-  `resume_value_direct`、`ret_slot`/`ret_slot_ptr`；`Storage.init` 有序相位
-  （`appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` → `placeRetSlot` →
-  `collectCancelTails` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
-  `appendChildSlot`）；`allocAnchor`/`allocEmission`。
-- 不做：判决理由（`PointerFlow`/`SpillAnalysis`/`Storage.Placement` 产出）；它把判决变成槽位与 entry-zone 材料。
+  `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
+  有序相位（`decideRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
+  `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
+  `placeSpilledValues` → `appendChildSlot`）；`retLocationDecision`/`allocAnchor`/`allocEmission`。
+- 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、
+  entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
 - 第一处：文件头的顺序表与 `init` 调用序。
 
@@ -538,10 +540,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：文件头入口组合表与 `groupReaders`/`preheaderFor`。
 
 **`FrameSignature.zig`**
-- 职责：`capture`（air_len、pc_ty、suspend_points、spill_defs、ret_location）与
+- 职责：`capture`（air_len、pc_ty、suspend_points、spill_defs、`Storage.RetLocation`）与
   `assertMatches`（比较重建后的 pc_ty/suspend_points/spill_defs/ret_location；扫描新增指令只允许
   `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
-  `rewritten_insts` 与新增指令的 off-frame operand crossing）。
+  `rewritten_insts` 与新增指令的 off-frame operand crossing）；纯重算入口是
+  `Storage.retLocationDecision`。
 - 前提：重算 ret-location 复用捕获前的 `SessionTables.ret_ptr_insts`，因为 spawn 展开不产生 `.ret_ptr`；
   新增该能力时必须先刷新根列表。
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。

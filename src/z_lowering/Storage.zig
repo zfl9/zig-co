@@ -40,29 +40,33 @@ const log = FailureChannel.log;
 /// from. Every step `init` calls appears here in the same order; the ones with a precondition state
 /// what would go wrong if they ran earlier:
 ///
-/// 1. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
+/// 1. `decideRetLocation`: analyze the function's `.ret_ptr` root through the shared
+///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
+///    and `collectCancelTails`.
+/// 2. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
 ///    later slot index is derived from this prefix, so nothing may precede it; `stack` and `none`
 ///    parameters own no `frame.params` slot.
-/// 2. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 3. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
-/// 3. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 4. `placeRetSlot`: the zfn's own `ret_ptr` result slot when its uses cross a suspension
-///    or escape; this is a `frame.locals` slot with source `ret_slot`.
-/// 5. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
-///    caller-result delegation table and the zero-width set) and the body-tree continuation; it
-///    runs before emission, and its tables are already final after `collectCallResults`.
-/// 6. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 4. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
+/// 5. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+///    `.frame`; this is a `frame.locals` slot with source `ret_slot`.
+/// 6. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+///    caller-result delegation table and the zero-width set), the caller ret-location decision,
+///    and the body-tree continuation; it runs before emission, and its tables are already final
+///    after `collectCallResults`.
+/// 7. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 7. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `init` returns.
-/// 8. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+/// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 9. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 10. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
 ///
 /// `spawn_stack_allocs` is filled by `Session.expand` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
@@ -112,15 +116,60 @@ spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-// --- Return result slot ---
-/// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_ptr` accesses cross a
-/// suspension or escape; null when all `ret_ptr` uses redirect straight to the hidden result
-/// location (or the result has no runtime bits). Only the `.frame` arm fills it.
+// --- Return result location ---
+/// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `decideRetLocation` and
+/// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
+/// that type and reserves its slot in `ret_slot` (whose prologue-built pointer lives in
+/// `ret_slot_ptr`), and `.none` carries nothing.
+ret_location: RetLocation = .none,
+/// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_location` is `.frame`;
+/// null when all `ret_ptr` uses redirect straight to the hidden result location (or the result has
+/// no runtime bits).
 ret_slot: ?u32 = null,
 /// Field pointer `BodyPrologue.rewriteStorage` builds for `ret_slot`; the emitter loads through
 /// it at terminal `ret_load`. Null until the prologue builds it; kept beside the slot instead of
-/// inside `SessionTables.RetLocation` so the storage placement decision stays immutable.
+/// inside `RetLocation` so the storage placement decision stays immutable.
 ret_slot_ptr: ?Air.Inst.Index = null,
+
+/// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
+///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
+///   * `.direct: Type` redirects every `ret_ptr` use to the caller-supplied hidden result location,
+///     carrying the resolved return value type used for byte accounting;
+///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through `ret_slot`
+///     and copies it to the hidden location at terminal `.ret_load`; `rewriteStorage` builds the
+///     slot pointer into `ret_slot_ptr` and the emitter loads through it in `emitRet`.
+pub const RetLocation = union(enum) {
+    none,
+    direct: Type,
+    frame: Type,
+
+    /// The return value type carried by `.direct` and `.frame`; null for `.none`.
+    pub fn valueType(self: RetLocation) ?Type {
+        return switch (self) {
+            .none => null,
+            .direct => |ty| ty,
+            .frame => |ty| ty,
+        };
+    }
+
+    /// Compare two decisions by tag and value type.
+    pub fn sameDecision(self: RetLocation, other: RetLocation) bool {
+        return switch (self) {
+            .none => switch (other) {
+                .none => true,
+                else => false,
+            },
+            .direct => |ty| switch (other) {
+                .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
+                else => false,
+            },
+            .frame => |ty| switch (other) {
+                .frame => |other_ty| ty.toIntern() == other_ty.toIntern(),
+                else => false,
+            },
+        };
+    }
+};
 
 /// The per-drive zcall argument-passing storage, present only when at least one `zcall` site has
 /// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
@@ -169,6 +218,8 @@ const StorageInput = struct {
     tables: *SessionTables,
     /// The body's parameter facts.
     param_fact: *const ParamFact,
+    /// The resolved user return type the ret-location decision analyzes.
+    result_ty: Type,
     child: ChildSlot,
     /// The instruction writer and the body list the entry-zone allocas are appended to.
     writer: *AirWriter,
@@ -183,9 +234,24 @@ const StorageBuild = struct {
     sema: *Sema,
     plan: *Plan,
     tables: *SessionTables,
+    result_ty: Type,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: *Storage,
+
+    /// Analyze the function's merged `.ret_ptr` ret-location root through `PointerFlow` and record
+    /// `.none`, `.direct`, or `.frame`. The analysis runs before `placeRetSlot` and before
+    /// `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema AIR: every access, observation,
+    /// derivation, or pointer escape that can reach a suspension requires the callee's own frame
+    /// result slot and terminal `.ret_load` copy. A body with no runtime-bit `ret_ptr` is `.none`;
+    /// a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
+    fn decideRetLocation(self: *StorageBuild) Zcu.SemaError!void {
+        self.storage.ret_location = try retLocationDecision(
+            self.plan,
+            self.tables.ret_ptr_insts.items,
+            self.result_ty,
+        );
+    }
 
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
     /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
@@ -320,12 +386,11 @@ const StorageBuild = struct {
         }
     }
 
-    /// Reserve the frame slot for the `.ret_ptr`/`ret_load` mechanism when the pre-layout
-    /// `ret_ptr` analysis found a crossing access or escape. The slot type is the resolved user
-    /// result type; the prologue redirects `ret_ptr` uses at its field pointer and the emitter
-    /// copies it at terminal `ret_load`.
+    /// Reserve the frame slot for the `.ret_ptr`/`.ret_load` mechanism when the ret-location
+    /// decision is `.frame`. The slot type is the resolved user result type; the prologue redirects
+    /// `ret_ptr` uses at its field pointer and the emitter copies it at terminal `ret_load`.
     fn placeRetSlot(self: *StorageBuild) Zcu.SemaError!void {
-        const ret_ty = switch (self.tables.ret_location) {
+        const ret_ty = switch (self.storage.ret_location) {
             .frame => |ty| ty,
             else => return,
         };
@@ -341,7 +406,7 @@ const StorageBuild = struct {
     /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
     /// continuation, so no placement step has to run first.
     fn collectCancelTails(self: *StorageBuild) Zcu.SemaError!void {
-        try self.tables.collectCallTails(self.sema, &self.plan.body_tree);
+        try self.tables.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
@@ -466,10 +531,12 @@ pub fn init(
         .sema = sema,
         .plan = input.plan,
         .tables = input.tables,
+        .result_ty = input.result_ty,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
         .storage = &storage,
     };
+    try build.decideRetLocation();
     try build.appendPreambleSlots(input.param_fact.entries);
     try build.placeZcallStackParams();
     try build.promoteAllocs();
@@ -481,6 +548,40 @@ pub fn init(
     try build.appendChildSlot(input.child);
     storage.frame_ty = try build.storage.frame_layout.tupleType(gpa, pt);
     return storage;
+}
+
+/// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
+/// rebuilt emission order and return the `ret_ptr`/`ret_load` ret-location it asks for. `null`
+/// means the body carries no runtime-bit `ret_ptr` subject.
+pub fn retLocationDecision(
+    plan: *Plan,
+    ret_ptr_insts: []const Air.Inst.Index,
+    result_ty: ?Type,
+) Zcu.SemaError!RetLocation {
+    const pt = plan.pt;
+    const sema = plan.sema;
+    const ty = result_ty orelse return .none;
+    if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
+    const gpa = sema.gpa;
+    var spawn_first_calls = try plan.emission_order.collectSpawnFirstCalls();
+    defer spawn_first_calls.deinit(gpa);
+    var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
+    var result = try PointerFlow.analyze(.{
+        .sema = sema,
+        .body_tree = &plan.body_tree,
+        .block_params = &plan.block_params,
+        .emission_order = &plan.emission_order,
+        .graph = &plan.graph,
+        .spawn_first_calls = &spawn_first_calls,
+        .walker = &walker,
+        .root_kind = .ret_ptr,
+        .roots = ret_ptr_insts,
+    });
+    defer result.deinit(gpa);
+    return switch (result.placement) {
+        .stack => .{ .direct = ty },
+        .frame => .{ .frame = ty },
+    };
 }
 
 pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {

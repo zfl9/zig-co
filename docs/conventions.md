@@ -1050,7 +1050,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 
 - 判据是**可读性与重复次数**：路径跨越三个及以上层段（如
   `Failure.Internal.Check.LoweredAirViolation`）或在同一文件多次出现时，使用本地别名；单次出现、
-  短路径（如 `SessionTables.RetLocation`）保持完整限定。
+  短路径（如 `Storage.RetLocation`）保持完整限定。
 - 别名只服务本文件，默认不写 `pub`；若它本身是跨文件契约的一部分才公开。别名名使用路径末段的
   完整语义名，不做进一步缩写；出现同名冲突时保留完整路径或加真实区分词，不为缩短而改名。
 - 别名右侧保留完整路径作为唯一来源，让读者能直接回到定义；不得用别名隐藏跨模块归属或制造第二个概念名。

@@ -1332,7 +1332,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // the writes through `ret_ptr` already targeted the caller's hidden result location and the
     // terminal copy is skipped.
     if (source_tag == .ret_load) {
-        switch (self.tables.ret_location) {
+        switch (self.storage.ret_location) {
             .frame => |ty| {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));

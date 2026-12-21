@@ -344,7 +344,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
     if (self.storage.ret_slot) |slot| {
-        switch (self.tables.ret_location) {
+        switch (self.storage.ret_location) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
                     Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, ty)).toIntern()),
@@ -1098,7 +1098,7 @@ fn serveDirectResumeValueReads(
     readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    switch (self.tables.ret_location) {
+    switch (self.storage.ret_location) {
         .direct => {
             const summary = try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers);
             log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{

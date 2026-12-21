@@ -53,8 +53,8 @@ pc_ty: Type,
 suspend_points: []Air.Inst.Index,
 spill_defs: []Air.Inst.Index,
 /// The `.ret_ptr`/`ret_load` ret-location decision the published frame was sized for; rebuild
-/// recomputes it through `SessionTables.retLocationDecision`.
-ret_location: SessionTables.RetLocation,
+/// recomputes it through `Storage.retLocationDecision`.
+ret_location: Storage.RetLocation,
 
 /// Named because `plan`, `spill_record`, `emission_order` and `graph` must all describe the rebuilt
 /// body while `storage` describes the published frame; mixing one side would make the proof answer
@@ -120,14 +120,14 @@ const UseCheck = struct {
 pub fn capture(
     gpa: std.mem.Allocator,
     plan: *const Plan,
-    tables: *const SessionTables,
+    storage: *const Storage,
 ) Zcu.SemaError!FrameSignature {
     var signature: FrameSignature = .{
         .air_len = @intCast(plan.sema.air_instructions.len),
         .pc_ty = plan.label_tables.pc_ty,
         .suspend_points = &.{},
         .spill_defs = &.{},
-        .ret_location = tables.ret_location,
+        .ret_location = storage.ret_location,
     };
     errdefer signature.deinit(gpa);
     signature.suspend_points = try gpa.dupe(Air.Inst.Index, plan.label_tables.suspend_points.items);
@@ -167,15 +167,10 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill_record.defs.items)) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
-    const rebuilt_ret_location = try SessionTables.retLocationDecision(
-        plan.pt,
-        sema,
-        &plan.body_tree,
-        &plan.block_params,
-        emission_order,
-        &plan.graph,
+    const rebuilt_ret_location = try Storage.retLocationDecision(
+        plan,
         input.tables.ret_ptr_insts.items,
-        input.tables.ret_location.valueType(),
+        input.storage.ret_location.valueType(),
     );
     if (!rebuilt_ret_location.sameDecision(self.ret_location)) {
         abortCompilation("spawn expansion changed the ret-location placement the published frame was sized for", .{});

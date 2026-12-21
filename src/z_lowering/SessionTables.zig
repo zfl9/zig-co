@@ -18,29 +18,24 @@ const Plan = @import("./Plan.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const Operands = @import("./Operands.zig");
-const PointerFlow = @import("./PointerFlow.zig");
-const SuspensionGraph = @import("./SuspensionGraph.zig");
 
 /// Tables the storage placement and the emitter read back while a zfn body is lowered: decoded call sites,
 /// the values that need a delivery slot, and the function-level storage the prologue rewires.
 ///
-/// They fill in four steps: `build` collects sites and storage from the planned bodies,
-/// `decideRetLocation` analyzes the function's `ret_ptr` ret-location root before the frame
-/// is laid out, `collectCallResults` asks the emission order's users index who reads each result
-/// and records the caller-result delegation, and `Storage.init` turns the remaining requests
-/// into slots and decides the cancel tails. The tables are allocated before the frame because the
-/// frame sizes what they ask for, and they outlive the frame because the emitter reads them again
-/// when it places the reads.
+/// They fill in three steps: `build` collects sites and storage from the planned bodies,
+/// `collectCallResults` asks the emission order's users index who reads each result and records
+/// the caller-result delegation, and `Storage.init` decides the ret-location placement and turns
+/// the remaining requests into slots and cancel tails. The tables are allocated before the frame
+/// because the frame sizes what they ask for, and they outlive the frame because the emitter reads
+/// them again when it places the reads.
 ///
 /// Phase finality, in the order the pass runs:
 ///
 /// | phase | owner | tables it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `SessionTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
-/// | `decideRetLocation` | `SessionTables` / `Session` | `ret_location` (payload carries the value type; final and not rewritten after layout) | the frame slot index in `Storage.ret_slot` and its prologue-built pointer in `Storage.ret_slot_ptr` |
 /// | `collectCallResults` | `SessionTables` / `Session` | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
-/// | `Storage.init` | `Storage` | `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
+/// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
 /// | prologue phases | `BodyPrologue` | `param_frame_field_ptr`, `spill_slot_ptr`, `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only, except the call-site argument relink | none |
 ///
@@ -153,13 +148,9 @@ alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Return result location ---
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
-/// return-result mechanism; `decideRetLocation` analyzes them before `rewriteStorage` redirects
-/// their uses.
+/// return-result mechanism; `Storage.decideRetLocation` analyzes them before `rewriteStorage`
+/// redirects their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The `.ret_ptr`/`.ret_load` mechanism's decision for this zfn. `.direct` carries the resolved
-/// return value type, `.frame` carries that type and reserves its slot in `Storage.ret_slot`
-/// (whose prologue-built pointer lives in `Storage.ret_slot_ptr`), and `.none` carries nothing.
-ret_location: RetLocation = .none,
 // --- Prologue-built parameter, spill, and debug homes ---
 /// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
 /// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
@@ -175,47 +166,6 @@ spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empt
 /// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
 /// reason the record is absent, not a second placement decision.
 debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-
-/// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
-///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
-///   * `.direct: Type` redirects every `ret_ptr` use to the caller-supplied hidden result location,
-///     carrying the resolved return value type used for byte accounting;
-///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through
-///     `Storage.ret_slot` and copies it to the hidden location at terminal `.ret_load`;
-///     `rewriteStorage` builds the slot pointer into `Storage.ret_slot_ptr` and the emitter
-///     loads through it in `emitRet`.
-pub const RetLocation = union(enum) {
-    none,
-    direct: Type,
-    frame: Type,
-
-    /// The return value type carried by `.direct` and `.frame`; null for `.none`.
-    pub fn valueType(self: RetLocation) ?Type {
-        return switch (self) {
-            .none => null,
-            .direct => |ty| ty,
-            .frame => |ty| ty,
-        };
-    }
-
-    /// Compare two decisions by tag and value type.
-    pub fn sameDecision(self: RetLocation, other: RetLocation) bool {
-        return switch (self) {
-            .none => switch (other) {
-                .none => true,
-                else => false,
-            },
-            .direct => |ty| switch (other) {
-                .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
-                else => false,
-            },
-            .frame => |ty| switch (other) {
-                .frame => |other_ty| ty.toIntern() == other_ty.toIntern(),
-                else => false,
-            },
-        };
-    }
-};
 
 /// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
 /// instruction itself.
@@ -474,9 +424,9 @@ fn callTailShape(tables: *const SessionTables, site: Air.Inst.Index) ?CallTailSh
 fn callContinuationIsPureReturn(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    tables: *const SessionTables,
     site: Air.Inst.Index,
     shape: CallTailShape,
+    caller_ret_location_is_none: bool,
 ) bool {
     const body_id = body_tree.body_of.get(site) orelse return false;
     const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
@@ -506,7 +456,7 @@ fn callContinuationIsPureReturn(
             },
             .ret_load => return switch (shape) {
                 .delegated_direct_return => false,
-                .zero_width_direct_return => tables.ret_location == .none,
+                .zero_width_direct_return => caller_ret_location_is_none,
             },
             else => return false,
         }
@@ -547,6 +497,7 @@ pub fn collectCallTails(
     self: *SessionTables,
     sema: *const Sema,
     body_tree: *const BodyTree,
+    caller_ret_location_is_none: bool,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var site_it = self.call_site_of.keyIterator();
@@ -556,7 +507,7 @@ pub fn collectCallTails(
             if (cleanupBodyHasRuntimeEffect(sema, body_tree, cleanup_id)) continue;
         }
         const shape = callTailShape(self, site) orelse continue;
-        if (!callContinuationIsPureReturn(sema, body_tree, self, site, shape)) continue;
+        if (!callContinuationIsPureReturn(sema, body_tree, site, shape, caller_ret_location_is_none)) continue;
         try self.cancel_guard_elided.put(gpa, site, {});
     }
 }
@@ -598,76 +549,6 @@ fn collectStorage(
     if (self.resume_value_requests.items.len != 0 and self.task_ty == null) {
         return sink.fail(.decodeAir("yield-task-ty"));
     }
-}
-
-/// Analyze the function's merged `.ret_ptr` ret-location root for the `ret_ptr`/`ret_load`
-/// mechanism. The analysis runs before `Storage.init` and before `rewriteStorage` mutates
-/// `ret_ptr` uses, over the raw Sema AIR: every access/observe/derive that can reach a suspension,
-/// and every pointer escape, requires the callee's own frame result slot and terminal `.ret_load`
-/// copy. A body with no runtime-bit `ret_ptr` returns `.none`; a runtime-bit body whose uses stay
-/// in the terminal segment with no escape is `.direct`.
-pub fn decideRetLocation(
-    self: *SessionTables,
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    body_tree: *const BodyTree,
-    block_params: *const BlockParams,
-    emission_order: *const EmissionOrder,
-    graph: *SuspensionGraph,
-    result_ty: Type,
-) Zcu.SemaError!void {
-    const subject = result_ty.hasRuntimeBits(pt.zcu) and self.ret_ptr_insts.items.len != 0;
-    if (!subject) {
-        self.ret_location = .none;
-        return;
-    }
-    self.ret_location = try retLocationDecision(
-        pt,
-        sema,
-        body_tree,
-        block_params,
-        emission_order,
-        graph,
-        self.ret_ptr_insts.items,
-        result_ty,
-    );
-}
-
-/// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
-/// rebuilt emission order and return the `ret_ptr`/`ret_load` ret-location it asks for. `null`
-/// means the body carries no runtime-bit `ret_ptr` subject.
-pub fn retLocationDecision(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    body_tree: *const BodyTree,
-    block_params: *const BlockParams,
-    emission_order: *const EmissionOrder,
-    graph: *SuspensionGraph,
-    ret_ptr_insts: []const Air.Inst.Index,
-    result_ty: ?Type,
-) Zcu.SemaError!RetLocation {
-    const ty = result_ty orelse return .none;
-    if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
-    const gpa = sema.gpa;
-    var spawn_first_calls = try emission_order.collectSpawnFirstCalls();
-    defer spawn_first_calls.deinit(gpa);
-    var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
-    var result = try PointerFlow.analyze(.{
-        .sema = sema,
-        .body_tree = body_tree,
-        .block_params = block_params,
-        .emission_order = emission_order,
-        .graph = graph,
-        .spawn_first_calls = &spawn_first_calls,
-        .walker = &walker,
-        .root_kind = .ret_ptr,
-        .roots = ret_ptr_insts,
-    });
-    defer result.deinit(gpa);
-    return switch (result.placement) {
-        .stack => .{ .direct = ty },
-        .frame => .{ .frame = ty },
-    };
 }
 
 /// Build the pre-layout tables. The collection passes are separate because they answer different

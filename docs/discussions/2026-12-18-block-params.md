@@ -219,7 +219,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 当前管线在 `Session.runPipeline` 中的关键顺序是：
 `Plan.build` → `SessionTables.build` → `LoweredTry.lower` →
 `Plan.buildEmissionTables`（发射序、图、spill 分析）→ `ParamFact` →
-`decideRetLocation`/`collectCallResults` → `Storage.init` → publish/expand（可能 rebuild）→
+`ParamFact` → `collectCallResults` → `Storage.init`（含 `decideRetLocation`）→ publish/expand（可能 rebuild）→
 prologue → emitter → verify。
 
 建议在 `LoweredTry.lower` 之后、`buildEmissionTables` 之前增加一个块参数物化阶段
