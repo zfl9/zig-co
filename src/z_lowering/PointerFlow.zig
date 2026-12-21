@@ -481,16 +481,16 @@ const Flow = struct {
         errdefer flow.deinit();
         if (input.roots.len == 0) abortCompilation("pointer flow started without a root", .{});
         flow.anchor = input.roots[0];
-        if (input.root_kind == .alloc and input.roots.len != 1) abortCompilation("alloc flow started with {d} roots", .{input.roots.len});
+        if (input.root_kind == .alloc) {
+            if (input.roots.len != 1) abortCompilation("alloc flow started with {d} roots", .{input.roots.len});
+            flow.anchor = allocEstablishmentAnchor(input.sema, input.body_tree, input.emission_order, input.roots[0]);
+        }
         for (input.roots) |root| {
             if (!input.emission_order.pos_of.contains(root)) {
                 abortCompilation("pointer flow root is outside the emission order: inst={d}", .{@intFromEnum(root)});
             }
             try flow.states.put(input.sema.gpa, root, .address);
             try flow.worklist.append(input.sema.gpa, root);
-        }
-        if (input.root_kind == .alloc) {
-            flow.anchor = allocEstablishmentAnchor(input.sema, input.body_tree, input.emission_order, input.roots[0]);
         }
         return flow;
     }
