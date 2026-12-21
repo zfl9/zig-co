@@ -49,7 +49,7 @@ const log = FailureChannel.log;
 /// 3. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
 ///    slot-appending phase depends on this prefix, so nothing that appends a slot may precede it;
 ///    `stack` and `none` parameters own no `frame.params` slot.
-/// 4. `placeZcallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 4. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
 ///    per-site merge label, so no pointer slot is allocated.
 /// 5. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
@@ -103,8 +103,8 @@ call_result_stack_bytes: u64 = 0,
 /// Strictest alignment among the `.stack` call-result result types; `.none` when absent.
 call_result_stack_align: InternPool.Alignment = .none,
 // --- Stack-parameter storage ---
-/// The per-drive zcall argument-passing slots; see `ZcallStackParams`.
-zcall_stack_params: ?ZcallStackParams = null,
+/// The per-drive zcall argument-passing slots; see `ZCallStackParams`.
+zcall_stack_params: ?ZCallStackParams = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
 /// per-drive stack storage the flat emitter lays at their body positions, distinct from source
 /// allocs in `alloc_stack` whose placement is partitioned by `promoteAllocs`. LLVM emits every AIR
@@ -175,7 +175,7 @@ pub const RetLocation = union(enum) {
 /// and strictest site tuple. It lives in the entry zone and is reissued by every drive. The
 /// `?*const anyopaque` argument the call receives is the block parameter of the site's merge
 /// `z_label(T)`, so no pointer slot is allocated.
-pub const ZcallStackParams = struct {
+pub const ZCallStackParams = struct {
     storage_alloc: Air.Inst.Index,
 };
 
@@ -251,7 +251,7 @@ const Builder = struct {
         try self.placeRetLocation();
         try self.collectCancelTails();
         try self.appendPreambleSlots();
-        try self.placeZcallStackParams();
+        try self.placeZCallStackParams();
         try self.promoteAllocs();
         try self.placeRetSlot();
         try self.placeCallResults();
@@ -312,7 +312,7 @@ const Builder = struct {
     /// tuple need not carry the strictest alignment. The alloca is entry-zone material and is
     /// reissued on every drive. The per-site `params` argument is the merge label's block parameter,
     /// not a memory slot.
-    fn placeZcallStackParams(self: *Builder) Zcu.SemaError!void {
+    fn placeZCallStackParams(self: *Builder) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
         var max_size: u64 = 0;

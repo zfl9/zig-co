@@ -50,7 +50,7 @@
 
 ### 2.3 `zcall` 的共享存储与单 `.call` 形状
 
-- `Storage.placeZcallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
+- `Storage.placeZCallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
   且只在存在至少一个非空 zcall tuple 站点时创建；`params` 实参不再是内存槽，不另建 alloca。
 - 存储的 `abiSize` 取所有站点 tuple 最大值，`abiAlignment` **独立**取所有站点 tuple 最大值；
   最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点。指针类型显式携带该最大

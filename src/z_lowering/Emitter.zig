@@ -502,7 +502,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
     const tuple_ty = site.param_fact.stackParamsType();
     const has_stack_params = site.param_fact.hasStackParams();
-    const zcall_stack: ?Storage.ZcallStackParams = if (has_stack_params) blk: {
+    const zcall_stack: ?Storage.ZCallStackParams = if (has_stack_params) blk: {
         break :blk self.storage.zcall_stack_params orelse
             return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;

@@ -137,7 +137,7 @@ slot_pos += 1
 `zcall` 的子帧在 `emitChildCall` 里做同一件事（写进父帧的 `child` 槽），
 并用同一个 `assertPrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 `frame` 参数 `store` 在 continuation label **之前**完成；有 `stack` 参数的站点把所有非空
-站点共享的 entry-zone tuple 存储（`Storage.placeZcallStackParams`：max `abiSize` 与 max
+站点共享的 entry-zone tuple 存储（`Storage.placeZCallStackParams`：max `abiSize` 与 max
 `abiAlignment` 分别取最大）铺在 entry zone。setup 路径以 `z_br(merge, tuple_opt)`、resume 续体
 路径以 `z_br(merge, null)` 进入 merge `z_label(?*const anyopaque)`，块参数值直接作为唯一一条
 call 的第四参（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）；没有 `params`
@@ -153,7 +153,7 @@ child frame 指针重新 load。
 ### 4.2 callee：入口读槽与改指
 
 `Storage.init` 先 `appendPcSlot` 建 `pc`，再对 `ZFnParamFact.PassingMode` 标为 `frame` 的 `.arg`
-逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZcallStackParams` 另建共享输入存储。
+逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZCallStackParams` 另建共享输入存储。
 在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把
 “站点按 `slot_pos` ／ tuple 字段写”和“callee 按 `.arg` 序号读”绑在一起；破坏它只会表现为
@@ -268,7 +268,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | `.arg` 的产生 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner`（`typeHasOnePossibleValue`） |
 | 原型 / 调试类型 | `iterateParamTypes`；`lowerDebugType` 的 `.@"fn"`（跳过 comptime） |
 | callee 侧 `undef` | `airArg` |
-| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`placeZcallStackParams` |
+| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`placeZCallStackParams` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |

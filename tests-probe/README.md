@@ -24,7 +24,7 @@ Shape probes (each header states its expected result or rejection):
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
-Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
+ZCall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
 a load the way a resume value's do. `serveCallResultReads` groups both `.stack` and `.frame` reads the
 same way -- at an anchor that dominates its readers: the earliest reader of a body, a `block`/`inline`

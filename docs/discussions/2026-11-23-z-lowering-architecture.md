@@ -523,7 +523,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`placeRetLocation` →
-  `collectCancelTails` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
+  `collectCancelTails` → `appendPreambleSlots` → `placeZCallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
   `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；`Storage` 是冻结产物；
   `decideRetLocation`/`allocAnchor`/`allocEmission`。
@@ -709,7 +709,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   强加不存在的运行期单测。
 - **`Builder.build` 是相位入口脚本**：helper 调用序就是契约；`Storage.init` 只构造 builder、
   跑 `Builder.build` 并返回 `storage`。`placeRetLocation`/`collectCancelTails`/
-  `appendPreambleSlots`/`placeZcallStackParams`/`promoteAllocs`/`placeRetSlot`/
+  `appendPreambleSlots`/`placeZCallStackParams`/`promoteAllocs`/`placeRetSlot`/
   `placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`/`finishFrameType`
   保持拆分。
 - **构造与分类用穷尽 switch 或单点表**：`TagSets`/`InstSchema`/`FrameSlotSource`/`Placement` 的
