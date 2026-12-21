@@ -36,8 +36,8 @@ result_ptr: ?ResultPointer = null,
 loads_before: LoadsBefore = .{},
 /// Store splice table filled by the prologue and consumed by the emitter.
 store_by_def: StoreByDef = .{},
-/// Cancel cleanups spliced onto call sites; `verify` compares the count with the body tree's total.
-cleanup_bodies_spliced: u32 = 0,
+/// Cancel cleanup bodies laid down by the emitter; `verify` compares the count with the body tree's total.
+cleanup_bodies_emitted: u32 = 0,
 
 pub fn init(sema: *Sema) FlatBody {
     return .{ .writer = .{ .sema = sema } };

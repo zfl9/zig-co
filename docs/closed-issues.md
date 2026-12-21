@@ -115,7 +115,7 @@ cleanup body-host 方案不是本条的“完全体”，而是另一条形状�
    successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。本条只否决
    “前移到 Sema、由 Sema 合成普通 `if`／exit”的旧形状；现行实现的机制见
    `docs/discussions/2026-12-13-cleanup-child-body.md`。
-3. **守卫省略会分叉。** `SessionTables.collectCallTails` 的 `cancel_guard_elided` 只对没有 cleanup 的站点生效。cleanup 站点移到 Sema 后，lowering 仍要为其余站点保留 guard，于是出现两套 guard 机制；要统一就得把 elision 也搬进 Sema／计划层，动态次数（用户优先级第一）与代码量都变差。
+3. **守卫省略会分叉。** `SessionTables.collectCallTails` 的 `cancel_guard_elided` 只对无运行期 cleanup 的纯尾站点生效。cleanup 站点移到 Sema 后，lowering 仍要为含运行期 cleanup 的站点保留 guard，于是出现两套 guard 机制；要统一就得把 elision 也搬进 Sema／计划层，动态次数（用户优先级第一）与代码量都变差。
 
 代价与收益：cleanup 特化面（含注释与证明）约 900 行，去掉注释后约 200–260 行（2026-12-05 读数）；替换成 Sema 合成 `block`／`cond_br`、无 store 退出与全 walker 维护后，净删约 250–400 行，约 lowering pass 的百分之一。动态执行次数没有收益（guard 仍要 task cast + canceling load + cond_br，cleanup 仍只跑一次）；live range／frame 的改善没有配对读数支持，当前 cleanup reader 的 frame 放置是保守侧。Sema 已是相对上游最大的侵入面（见 `fork-divergence.md`），新控制流合成与新 AIR tag 只会扩大它。
 

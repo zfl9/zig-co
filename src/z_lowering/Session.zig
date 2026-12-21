@@ -635,7 +635,7 @@ fn emit(self: *Session) FailureChannel.Error!void {
     // The walk is the only place a registered load or store can be laid down, so the totals
     // are the proof that every registration found its instruction.
     emitter.assertSplicesLaid();
-    self.flat_body.cleanup_bodies_spliced = emitter.cleanupBodiesSpliced();
+    self.flat_body.cleanup_bodies_emitted = emitter.cleanupBodiesEmitted();
 }
 
 /// Check the finished body before the pass commits, so a structural mistake fails and names
@@ -690,18 +690,19 @@ fn verify(self: *Session) FailureChannel.Error!void {
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(self.func_index), self.plan.label_tables.body_label_of.items.len, self.plan.label_tables.suspend_points.items.len,
     });
-    // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
-    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
-    // body had entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
-    // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
-    // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
-    // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
+    // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been laid down
+    // by the emitter. A cleanup tabled but never laid down would leave the scopes the caller body
+    // had entered unrun while the task still reports `.canceled`, so this aborts rather than
+    // refusing -- a refusal would read as an unsupported shape instead of the bug it is. The two
+    // sides are independent: the body tree counts what the plan holds, the emitter counts what it
+    // laid down. A site whose guard was elided still lays down its runtime-free cleanup as an
+    // unreachable terminated block, so the count covers both reachable and unreachable cleanups.
     var cleanup_body_count: u32 = 0;
     for (self.plan.body_tree.bodies.items) |info| {
         if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
     }
-    if (self.flat_body.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(
-        "cancel cleanup bodies spliced={d} tabled={d}",
-        .{ self.flat_body.cleanup_bodies_spliced, cleanup_body_count },
+    if (self.flat_body.cleanup_bodies_emitted != cleanup_body_count) abortCompilation(
+        "cancel cleanup bodies emitted={d} tabled={d}",
+        .{ self.flat_body.cleanup_bodies_emitted, cleanup_body_count },
     );
 }

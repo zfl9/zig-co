@@ -123,12 +123,14 @@ marks: *std.ArrayListUnmanaged(OriginMarks.Mark),
 loads_laid: u32 = 0,
 /// Stores this walk has laid down, for the same accounting as `loads_laid`.
 stores_laid: u32 = 0,
-/// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
-/// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
-/// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
-/// A count rather than a set: each site splices at most once and the comparison is a total, so
-/// the identity of a spliced site adds nothing a total does not already answer.
-cleanup_bodies_spliced: u32 = 0,
+/// Cancel cleanup bodies this emission laid down. The plan's success path compares the count
+/// against the cleanup bodies the body tree tabled (see the wiring contract there); a cleanup
+/// tabled but never laid down would silently skip the defers live at its site. Every tabled
+/// cleanup is emitted once: a kept guard branches to its label, while an elided guard's
+/// runtime-free cleanup is an unreachable terminated block. A count rather than a set: each
+/// site owns at most one cleanup and the comparison is a total, so the identity of an emitted
+/// site adds nothing a total does not already answer.
+cleanup_bodies_emitted: u32 = 0,
 /// Head label of each loop switch, opened where the switch stands and jumped back to by its
 /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
 loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -154,10 +156,11 @@ pub fn deinit(self: *Emitter) void {
     self.pending_yield_edges.deinit(self.gpa);
 }
 
-/// Number of cancel cleanup bodies spliced onto their sites. Read after `emitExitTail`: the
-/// walk is the only writer, and the caller uses the total for the wiring contract.
-pub fn cleanupBodiesSpliced(self: *const Emitter) u32 {
-    return self.cleanup_bodies_spliced;
+/// Number of cancel cleanup bodies laid down. Read after `emitExitTail`: the walk is the only
+/// writer, and the caller uses the total for the wiring contract; it includes a runtime-free
+/// cleanup left as an unreachable block under an elided guard.
+pub fn cleanupBodiesEmitted(self: *const Emitter) u32 {
+    return self.cleanup_bodies_emitted;
 }
 
 /// Prove the walk laid down every registered splice. The prologue registers a store per spilled
@@ -347,9 +350,10 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
 /// code runs. A pending cancel cuts the rest of this body: without the cut a
 /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
 /// request is meant to stop. The cut still owes
-/// the defers that were live at this site: their bodies are spliced onto the cancel arm
-/// ahead of the `.done` return, so a cancel unwinds the scopes the caller body had entered
-/// instead of skipping them (an unentered defer is not in the recorded set, so it does not run).
+/// the defers that were live at this site: their bodies are laid down as the site's cleanup
+/// child and reached from the cancel arm ahead of the `.done` return, so a cancel unwinds the
+/// scopes the caller body had entered instead of skipping them (an unentered defer is not in the
+/// recorded set, so it does not run).
 ///
 /// Cutting rather than continuing is also what keeps a function-end cleanup unnecessary, and the
 /// reason is the drive tail rather than this guard alone: the tail records a body that returned
@@ -363,10 +367,10 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
 /// skips on that path are the agreed cost of not checking.
 ///
 /// A site whose done path is a pure return does not need the guard: `SessionTables.cancel_guard_elided`
-/// admits only a site with no live plain defer whose continuation runs no caller code and reads
-/// no result (see `collectCallTails`). Both arms then reach the shared done exit, and the drive
-/// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
-/// observable. Every other site keeps the guard.
+/// admits only a site whose cleanup child (if any) has no runtime instruction and whose continuation
+/// runs no caller code and reads no result (see `collectCallTails`). Both arms then reach the shared
+/// done exit, and the drive tail still translates a set flag to `.canceled`, so skipping the load
+/// changes nothing observable. Every other site keeps the guard.
 ///
 /// The cancel prong is `.cold` when the arm has its own cleanup body: that body's label is
 /// single-entry (the site's cancel edge is its only reader), so the marker can stand at the head
@@ -1231,17 +1235,21 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
 /// lands on.
 ///
 /// The label's number is taken here, before the child call emits, because the call site draws
-/// numbers of its own from the same counter while it works. The cleanup is emitted after the guard
-/// the child call lays down: the guard's cancel prong branches to the cleanup label, and the body
-/// then branches back to the retirement path itself. It is a terminal child, not a join arm, so it
-/// is spliced here rather than entered through a container.
+/// numbers of its own from the same counter while it works. When the site keeps its cancel guard,
+/// the cleanup is emitted after the guard: the guard's cancel prong branches to the cleanup label
+/// and the body branches back to the retirement path itself. When the guard is elided, the site's
+/// cleanup is permitted only when it carries no runtime instruction (`collectCallTails`), and it
+/// is still emitted and counted as an unreachable terminated block with no incoming edge; the
+/// graph's derived cancel edge to it is exempted by the reachability rule in `assertGraphEdges`.
+/// It is a terminal child either way, not a join arm, so it is laid down here rather than entered
+/// through a container.
 fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const join = self.next_label;
     self.next_label += 1;
     try self.emitChildCall(inst, join);
     if (self.body_tree.childBodyId(inst, .cleanup_body, .none)) |body_id| {
         try self.emitBody(body_id, .done);
-        self.cleanup_bodies_spliced += 1;
+        self.cleanup_bodies_emitted += 1;
     }
     try self.markFraming();
     try self.emitLabel(join);

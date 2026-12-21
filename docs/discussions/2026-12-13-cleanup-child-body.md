@@ -23,8 +23,10 @@
 - `SuspensionGraph` 给 `z_call` 增加 `z_call -> cleanup entry` 的 cancel edge。`resume_of` 仍只指
   站点完成后的 continuation；cleanup 的 fall-through 仍是 `no_node`，没有普通 join。
 - `Emitter.emitCancelGuard` 只负责 cancel flag load、`.cold` 分支与目标 label 检查；cleanup 的
-  `emitBody` splice 移到 `emitZCall`，在 guard 之后、done label 之前执行。输出顺序不变，
-  `cleanup_bodies_spliced` 与 `Session.verify` 的 tabled/spliced 计数保留。
+  `emitBody` 铺下移到 `emitZCall`，在站点调用之后、站点 join label 之前铺下，cleanup 体自身以
+  共享 done label 结束。guard 保留时 cancel prong 转向 cleanup label；guard 省略（cleanup 只含
+  无运行期记录）时 cleanup 仍铺成不可达终止块并被计数。输出顺序不变，`cleanup_bodies_emitted`
+  与 `Session.verify` 的 tabled/emitted 计数保留。
 - `SlotLoads` 不再按 cleanup 域拆 reader：`CleanupProof`、`partitionReaders`、
   `cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、`cleanupBodyRepeats`、
   `CleanupLoadSummary`、`LoadAnchor.cleanup_entry` 与 `LoadAnchorKind.cleanup_entry` 均删除。
@@ -84,10 +86,11 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 ### 2.4 仍然必需的 cleanup 代码
 
 - `BodyKind.cleanup_body`、`bodyRefById`/`childBodyId` 与 `z_call` 的 body slot：表示一个 body。
-- `Emitter.emitCancelGuard` 的 cancel flag load、`.cold` 分支与 `emitZCall` 的 cleanup splice；
-  `cleanup_bodies_spliced` / `Session.verify` 的接线审计。
+- `Emitter.emitCancelGuard` 的 cancel flag load、`.cold` 分支与 `emitZCall` 的 cleanup 铺下；
+  `cleanup_bodies_emitted` / `Session.verify` 的接线审计。
 - `SuspensionGraph` 的 `z_call -> cleanup entry` cancel edge 与 cleanup terminal fall-through。
-- `SessionTables.cancel_guard_elided` / `collectCallTails`：有 cleanup child 的站点必须保留 guard。
+- `SessionTables.cancel_guard_elided` / `collectCallTails`：cleanup child 含运行期指令时保留
+  guard；只含无运行期记录的 cleanup 不 veto，站点仍可省 guard（cleanup 体仍作为不可达终止块铺下）。
 - `BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 策略：只丢 cleanup 副本的 debug 记录，
   不泛化到所有 cloned body，也不影响 load/order。
 
@@ -99,5 +102,5 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 - 全量 Debug：`run-tests` 822/822、`run-reject` 148/148、`run-unit` 157/157、`gates` 61/61（最终读数见
   `open-issues.md` §2 与提交信息）。
 - `check-body-container-lockstep` 的四端改为 `body_host`；`check-walk-lockstep` 的 body 集合改为
-  `body_host` 并单独钉 `z_call` cleanup 的 walk/splice；`check-tag-placement` 继续把 `z_call` 当
+  `body_host` 并单独钉 `z_call` cleanup 的 walk/emission；`check-tag-placement` 继续把 `z_call` 当
   non-register；`check-suspension-graph-arms` 仍把 `z_call` 当 suspend point。

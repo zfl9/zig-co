@@ -230,7 +230,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 ### 4.3 发射态与 splice
 
 `FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
-`frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_spliced`。
+`frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`。
 `SpliceTables.LoadsBefore`（anchor → 指令列表）与 `StoreByDef`（def → store）由 `BodyPrologue`
 写入、`Emitter` 铺下；`Emitter.assertSplicesLaid` 对账总数。`OriginMarks` 把发射位置映射到
 AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yield edge）归 `no_origin`。
@@ -570,14 +570,14 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `emitChildCall`、`emitCancelGuard`、`emitSwitch`/`collectSwitchPlan`/`emitSwitchDispatch`、
   `emitTryArm`、`emitYield`/`emitYieldResumeSave`、`emitBr`/`emitRet`/`emitRepeat`、`emitExitTail`/
   `flushYieldEdges`；`mark`/`markFraming`、`assertLabelCanEnter`/`assertColdLabelTarget`、
-  `assertSplicesLaid`、`cleanupBodiesSpliced`。
+  `assertSplicesLaid`、`cleanupBodiesEmitted`。
 - 不做：决定放置（问表）；每个 member 必须显式终结，容器 child 的 fallthrough 必须显式分支。
 - 牵动：`tag-placement`/`terminator-arms`/`body-containers`/`dispatch-shape`/`zcall-*`/`branch-hints`。
 - 第一处：`emitBody` 成员循环与 `emitChildCall`。
 
 **`FlatBody.zig`**
 - 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
-  `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_spliced`；`init`/`deinit`。
+  `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`；`init`/`deinit`。
 - 不做：阶段顺序与决策；由 `Session` 在序言/发射前填充。
 
 ### 7.6 装配与验证层

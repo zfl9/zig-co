@@ -95,7 +95,8 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
      遇到 store、call、算术、结果读、普通容器、`z_yield`、`z_call`、cleanup 等一律拒绝；
    - `br` 必须是该 body 的终止成员；用 body 嵌套深度/访问集防环（body tree 本身 parent-first，
      深度有上限）。
-4. **保留既有 veto**：站点有 cleanup child 时 `collectCallTails` 仍然直接跳过；内层站点自己的
+4. **保留既有 veto**：站点 cleanup child 含运行期指令时 `collectCallTails` 仍然直接跳过；
+   只含无运行期记录的 cleanup 不 veto。内层站点自己的
    `callTailShape` 仍必须成立（当前只有委托或零宽直接返回命中）。
 5. **不要选“把 inline block 提前摊平”**：那会丢 `.dbg_inline_block` 的 debug scope，等于为了
    lowering 的省列改 Sema 的调试信息；也不要把内层站点的结果改写成外层结果指针，那会动 inline
