@@ -434,11 +434,11 @@ const Placements = struct {
     /// `bySource`; the slots are Storage's own record, so agreement proves both sides saw the same
     /// slots instead of trusting the decision tables twice.
     const FrameSlotCounts = struct {
-        by_source: [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter,
+        by_source: [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter = @splat(.{}),
         max_slot_bytes: u64 = 0,
 
         fn init(pt: Zcu.PerThread, frame_layout: *const FrameLayout) Zcu.SemaError!FrameSlotCounts {
-            var slot_counts: FrameSlotCounts = .{ .by_source = @splat(.{}) };
+            var self: FrameSlotCounts = .{};
             const locals = frame_layout.window(.locals);
             alwaysAssert(
                 frame_layout.local_sources.items.len == @as(usize, locals.len()),
@@ -447,16 +447,16 @@ const Placements = struct {
             );
             for (frame_layout.types.items[locals.start..locals.end], frame_layout.local_sources.items) |field_ty, source| {
                 const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
-                const counter = &slot_counts.by_source[@intFromEnum(source)];
+                const counter = &self.by_source[@intFromEnum(source)];
                 counter.count += 1;
                 counter.bytes += field_size;
-                slot_counts.max_slot_bytes = @max(slot_counts.max_slot_bytes, field_size);
+                self.max_slot_bytes = @max(self.max_slot_bytes, field_size);
             }
-            return slot_counts;
+            return self;
         }
 
-        fn bySource(self: *const FrameSlotCounts, slot_source: FrameSlotSource) Counter {
-            return self.by_source[@intFromEnum(slot_source)];
+        fn bySource(self: *const FrameSlotCounts, source: FrameSlotSource) Counter {
+            return self.by_source[@intFromEnum(source)];
         }
 
         fn allSources(self: *const FrameSlotCounts) Counter {
@@ -494,7 +494,7 @@ const Placements = struct {
         spill_record: *const SpillRecord,
         func_index: InternPool.Index,
     ) Zcu.SemaError!void {
-        const frame_slots = try FrameSlotCounts.init(pt, &storage.frame_layout);
+        const frame_slot_counts = try FrameSlotCounts.init(pt, &storage.frame_layout);
 
         const value_families = [_]struct {
             name: []const u8,
@@ -512,7 +512,7 @@ const Placements = struct {
         var locals: PlacementCounts = .{};
         for (value_families) |family| {
             const placed_frame = family.counts.frame;
-            const frame_fields = frame_slots.bySource(family.source);
+            const frame_fields = frame_slot_counts.bySource(family.source);
             alwaysAssert(
                 placed_frame.count == frame_fields.count and placed_frame.bytes == frame_fields.bytes,
                 "placement family frame count disagrees with the layout source: family={s} placed={d}/{d} fields={d}/{d}",
@@ -520,7 +520,7 @@ const Placements = struct {
             );
             locals.add(family.counts);
         }
-        const layout_frame = frame_slots.allSources();
+        const layout_frame = frame_slot_counts.allSources();
 
         alwaysAssert(
             locals.covered == locals.direct.count + locals.stack.count + locals.frame.count,
@@ -536,7 +536,7 @@ const Placements = struct {
         if (locals.covered > 0) {
             log.debug(
                 "locals-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
-                .{ @intFromEnum(func_index), locals.covered, locals.direct.count, locals.stack.count, locals.frame.count, locals.direct.bytes, locals.stack.bytes, locals.frame.bytes, frame_slots.max_slot_bytes },
+                .{ @intFromEnum(func_index), locals.covered, locals.direct.count, locals.stack.count, locals.frame.count, locals.direct.bytes, locals.stack.bytes, locals.frame.bytes, frame_slot_counts.max_slot_bytes },
             );
         }
     }
