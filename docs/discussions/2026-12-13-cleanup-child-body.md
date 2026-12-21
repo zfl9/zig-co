@@ -69,10 +69,9 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 | `cancel-cleanup-spill-arm-reads` | `(4,3)` | `(4,4)` |
 | `cancel-cleanup-call-result-arm-reads` | `(4,3)` | `(4,4)` |
 | `cancel-cleanup-call-result-inner-loop` | cleanup entry `(2,1)` | `(2,2) cycle_container`，cleanup 内环的 preheader |
-| `cancel-cleanup-value-container-two-reads` | cleanup entry 1 + 普通 2 | `(4,4) def_reader` |
+| `cancel-cleanup-block-param-two-reads` | cleanup entry 1 + 普通 2 | `(4,4) def_reader` |
 
-`zfn-param-cleanup-two-reads` 仍由同 block 的两条 reader 共享 `body_first`；`cancel-cleanup-value-
-container-inner-delivery` 的 cleanups 内投递仍按 body 分组，`(2,2)`。这些变化是普通规则的直接结果；
+`zfn-param-cleanup-two-reads` 仍由同 block 的两条 reader 共享 `body_first`；`cancel-cleanup-block-param-inner-delivery` 的 cleanups 内投递仍按 body 分组，`(2,2)`。这些变化是普通规则的直接结果；
 门按 `def_reader`/`body_first`/`cycle_container`/`entry` 更新，不恢复 cleanup 专用 proof。
 
 ### 2.3 不是所有“靠前”的 anchor 都能服务 cleanup

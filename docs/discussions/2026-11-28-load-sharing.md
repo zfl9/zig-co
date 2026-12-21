@@ -2,7 +2,9 @@
 
 > 记录日期 2026-11-28；按当前树维护。2026-12-13 起 cleanup body 是普通 child body，本文中
 > `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形，现行机制见
-> `2026-12-13-cleanup-child-body.md`；其余 load 共享规则仍按本文。
+> `2026-12-13-cleanup-child-body.md`。2026-12-19 起值容器槽机制退役，`br` 投递改为块参数
+> `z_label(T)`/`z_br(label,arg)` 的普通单写点定义（见 `2026-12-18-block-params.md`）；本文涉及
+> `.deliveries` / value container 的段落是当时设计记录，不再描述现行引擎，其余 load 共享规则仍按本文。
 >
 > 本文说明 load 共享的写模型、分组规则、锚点判据与正确性
 > 证明，是设计记录，**不作判据**。现行规则在 `docs/maintenance.md` §1.2.8／§1.2.9、
@@ -24,9 +26,9 @@ fallback（§4.6），不是无条件最优。
 
 - **核心共享**。分组、preheader、三个 merge、cleanup 组、安装与读分类都由
   `SlotLoads.zig` 的同一份实现回答；来源只提供 `SlotReadSpec`（写点、可用性、清理证明、reader 集）。
-- **不是所有来源一个模型**。params 走 `insertSlotLoads`（带 entry fallback）；spilled defs、
-  resume value、call result 走 `groupReaders`；value container 是同一引擎的 `.deliveries` 扩展；
-  `alloc` 单 store 是独立的 store-load 转发，不是 load 共享。
+- **不是所有来源一个模型**。params 走 `insertSlotLoads`（带 entry fallback）；spilled defs
+  （含跨挂起块参数）、resume value、call result 走 `groupReaders`；历史 value container 的
+  `.deliveries` 扩展已随值容器退役删除；`alloc` 单 store 是独立的 store-load 转发，不是 load 共享。
 - **正确性不靠“单写点 + 多 readers”的口号**，而靠锚点可用性：锚点必须在每个到达 reader 的
   drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
 - **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；结构环上的组才尝试 preheader，
@@ -381,7 +383,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   （§5.6）。跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 进帧，
   恢复后由槽 load 读回，不在 reader 侧重发。
 - 事件与门：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
-  `call-result-load`、`value-container-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
+  `call-result-load`、`block-param-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
   `anchor_kind`，参数另有 `reason`。缺行即零，与 placement 事件同约定。
 
 ## 7. 最优性：动态次数优先的边界
@@ -438,7 +440,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | `check-register-value-load.py` | body_first／cycle_container／cleanup_entry／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
 | `check-resume-value-load.py` | frame 与 direct 两个挡位；body_first／cycle_container／delivery；cleanup 不适用 |
 | `check-call-result-load.py` | `.stack`／`.frame` 槽的 reader 分组与 no-reader `.stack` 槽 ABI pin；body_first／cycle_container／branch／delivery／per_reader／no_reader |
-| `check-value-container-load.py` | `.stack`／`.frame` 共同锚点；preheader；cleanup 的 `cleanup_entry` 与 proof 拒绝时的 body 分组（投递在 cleanup 内）； |
+| `check-block-param-load.py` | 物化块参数的 `block-param-placement` direct/frame 计数与字节、`block-param-load` 锚点与分组，以及 pre-opt IR 的 phi／spill store／槽 load 形状 |
 | `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 钉 load 条数与使用者 |
 
 口径：六个事件都报 `readers`（这个槽服务的 reader 数）与 `loads`（真正铺下的条数），两者相等是

@@ -1,6 +1,6 @@
 // Large 64-byte aggregate result through the three current call-result paths: caller-result
 // delegation (direct return), caller-side .stack/.frame slot copied by a source store, and a
-// block value container fed by a call result. Expect: the fields sum to the requested seeds.
+// block-parameter join fed by a call result. Expect: the fields sum to the requested seeds.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

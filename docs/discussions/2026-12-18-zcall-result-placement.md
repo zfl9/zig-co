@@ -6,6 +6,11 @@
 > `state.done` 载荷与 `.resuming` 载荷共享存储的问题不在本次初始实现内。同日后续方案已把每个
 > zfn 的 `ret_ptr` 结果位置条件性放进 frame（`PointerFlow` 共享闭包 + 终态复制）并删除整套
 > `remat_defs`/`emitRematPlace`，现行语义以 `docs/z-spec.md` §6 与 `docs/maintenance.md` 为准。
+>
+> 后续变更（2026-12-19）：值容器槽体系退役，`br` / `switch_dispatch` 的值投递改由块参数
+> `z_label(T)` / `z_br(label, arg)` 承载，loop-switch head 也参数化；本文涉及 value container
+> 与 loop-switch 操作数槽的段落是当时设计记录，现行机制见 `2026-12-18-block-params.md` 与
+> `docs/z-spec.md`。
 
 ## 1. 决定
 
@@ -25,6 +30,8 @@
 
 `.store`/`.store_safe` 目的地、`.value_container`（`br` 进入容器）与 `.switch_dispatch`
 （loop-switch 操作数槽）三种 direct 投递全部删除；源 AIR 的 store/ret/br 都是普通 reader。
+（后续块参数化把 `br` 分支实参交给 `z_label(T)` 块参数、把 `switch_dispatch` 改为
+`z_br(head, value)` 回边，值容器槽与 loop-switch 操作数槽均不再存在。）
 `Delivery.zig` 与 place 重放代数（`DeliveryPlace`/`DeliveryRoot`/`DeliveryStep`）、
 `delivery_steps`、`store_filled`、`loop_switch_delivery`、`call_result_target`、
 `param_entry_load` 一并退役。`source-visible` 目的地只由 caller 尾代码写：callee 写结果槽后，
@@ -111,11 +118,10 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 
 ## 2. 取舍与未采用方向
 
-- **代价**：非委托的大聚合返回、store 目的地、value container 与 loop-switch 操作数不再有
-  direct 拷贝消除。store 目的地至少多一次结果槽 store/load 与 caller 尾 store；value
-  container 多一份结果槽到容器的复制；loop-switch 多一份结果槽到 switch 操作数槽的 load/store。
-  ReleaseFast 优化后 LLVM 可折叠部分小槽（见 §3 的 IR 读数），Debug/ReleaseSmall 仍能看到实际
-  槽与复制。以 `tests/zcall-result-large-aggregate.zig` 的 64-byte `Big` 为例，pre-opt IR 中
+- **代价**：非委托的大聚合返回与 store 目的地不再有 direct 拷贝消除。store 目的地至少多一次
+  结果槽 store/load 与 caller 尾 store；块参数 join 的跨挂起值在 label 处 spill store、读者按组
+  槽 load；loop-switch head 的回边以 `z_br(head, value)` 送入 phi（无专用操作数槽）。ReleaseFast
+  优化后 LLVM 可折叠部分小槽（见 §3 的 IR 读数），Debug/ReleaseSmall 仍能看到实际槽与复制。以 `tests/zcall-result-large-aggregate.zig` 的 64-byte `Big` 为例，pre-opt IR 中
   store_root 有 3 个 alloca 与 4 个 64B `memcpy`（共 256B，含源码初始化/返回复制），
   container_root 有 5 个 alloca 与 6 个 64B `memcpy`（共 384B），而委托的 direct_root 有 0 个
   alloca/0 个 `memcpy`。这是可见的指令/字节代价，换来语义统一（源目的地只在 caller guard
@@ -126,7 +132,8 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   的形状退到 `.frame`，不丢正确性。没有采用“要求 root 结果写必须 terminal 否则拒绝”的
   严格拒绝路线，也没有在本条内实现 root 专用结果暂存或 `Task.state` 布局改动（后者是另一条
   open issue 的待讨论方向）。
-- **不保留 direct store/value_container/switch_dispatch**：没有为 store 目的地保留
+- **不保留 direct store/value_container/switch_dispatch**：没有为 store 目的地（以及后来的块参数
+  join／loop-switch head）保留
   `compileDeliveryPlace`/replay 机制；其复杂度与目标准入分支大于少数大聚合拷贝消除的收益，
   并且 store 直接写目的地会在取消路径上违反“源目的地在 guard 之后写”的语义。
 - **不做**：块参数与 block-param `z_label(T)`/`z_br(分支实参)`、Emitter 隐式 fallthrough 契约化、
@@ -184,8 +191,8 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
   共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
   `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数门。
-- **非委托站点的代价是可观察的。** `store_delivery`/value-container/loop-switch 删掉 direct 后，
-  store/容器/switch 路径增加结果槽 load/store/copy；`tests/zcall-result-large-aggregate.zig` 的
+- **非委托站点的代价是可观察的。** `store_delivery`/值容器/loop-switch 删掉 direct 后，
+  store/容器/switch 路径增加结果槽 load/store/copy（块参数化后改由块参数 phi/spill 承载）；`tests/zcall-result-large-aggregate.zig` 的
   IR 字节读数与 §3 的 ReleaseFast/ReleaseSmall 定向结果只是样本，未跑全量 Release 矩阵；
   若后续发现大聚合热路径回退，优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是
   恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。

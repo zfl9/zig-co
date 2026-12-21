@@ -151,7 +151,7 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 | 不变量 | 为什么成立 | 怎么测 |
 |---|---|---|
 | 挂起类 z 元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 另算 |
-| 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
+| 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.label_tables.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
 | 切断目标重合 | 无后缀 ⇒ “切到内联体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径钉子 |
 
 第三条是 §5 取消论证的干净版本：callee body 内部的切断点、顺序与 cleanup 集合一个没动，只是切断的出口从
@@ -674,8 +674,8 @@ lowering pass 对它的处理分两层：
   只有它包着的普通 CFG 块。
 
 帧与取消因此没有新的语义：inline block 不产生 child frame，callee 的 alloc/值落在 caller 的帧
-里；block 若携值，按普通 value container 的规则拿槽（`SessionTables.value_containers` 本来就把
-`dbg_inline_block` 算在内）。取消判定只看 `z_call`；内联站点没有 `z_call`，内部站点各自按
+里；block 若携值，按普通块参数 `z_label(T)` 定义块参数值（`BlockParams` 对 `.dbg_inline_block`
+同样物化 join；跨挂起时由 `SpillAnalysis` 按普通值 spill），不再有容器槽。取消判定只看 `z_call`；内联站点没有 `z_call`，内部站点各自按
 `callTailShape` 判定。代价是调试信息少一个 inline scope，行/变量记录仍在扁平体里；这对
 `inline fn` 调用本来就是这样，不是站点内联新引入的。
 

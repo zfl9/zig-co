@@ -63,7 +63,7 @@ home 的唯一来源是**运行时本来就需要的存储或值**：
 一条值记录就会新增栈存储 slot，违反上面的 home 约束。普通函数保持 upstream 行为。
 
 **记录不参与放置**：`TagSets.isDebugRecord` 把记录排除在读者集合之外；记录不迫使新的帧槽、spill
-或 load，也不改变 `param-load`／`register-value-load`／`value-container-load` 等放置门的读数。
+或 load，也不改变 `param-load`／`register-value-load`／`block-param-load` 等放置门的读数。
 放置门是放置规则的规格；调试信息不能反过来移动放置。代价是“只被调试记录使用、又没有存储”的
 变量看不到，这是明确边界。
 
@@ -262,5 +262,5 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 - **全套件**：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、`sweep.sh`、
   `run-shape.sh`；`zig fmt --check`；`work-tree`。放置门
   （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
-  `value-container-load`、`alloc-load`）读数不变；若变，先查哪条记录被当成 reader，不改门期望。
+  `block-param-load`、`alloc-load`）读数不变；若变，先查哪条记录被当成 reader，不改门期望。
   当前水线在 `docs/open-issues.md` §2。

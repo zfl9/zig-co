@@ -156,9 +156,9 @@ alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// return-result mechanism; `decideRetLocation` analyzes them before `rewriteStorage` redirects
 /// their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The `.ret_ptr`/`.ret_load` mechanism's decision for this zfn. Its payload carries what only
-/// that arm needs: `.direct` carries the resolved return value type, `.frame` carries that type
-/// and the prologue-built frame slot pointer, and `.none` carries nothing.
+/// The `.ret_ptr`/`.ret_load` mechanism's decision for this zfn. `.direct` carries the resolved
+/// return value type, `.frame` carries that type and reserves its slot in `Storage.ret_slot`
+/// (whose prologue-built pointer lives in `Storage.ret_slot_ptr`), and `.none` carries nothing.
 ret_location: RetLocation = .none,
 // --- Prologue-built parameter, spill, and debug homes ---
 /// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`

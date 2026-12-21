@@ -79,8 +79,8 @@ node.init();
 只有两种去向：留在原生栈，或进入帧的 `locals` 组。
 
 局部组的槽只有一个入口：`appendLocalSlot` 建槽，`FrameSlotSource` 记录它为谁而建
-（`alloc` / `call_result` / `resume_value` / `value_container` / `register_value`）；`register_value`
-那一档只给 `plan.spill_record.defs`。
+（`alloc` / `call_result` / `resume_value` / `block_param` / `ret_slot` / `register_value`）；
+`register_value` 那一档只给 `plan.spill_record.defs`。
 
 ### 3.3 发射前把 `&node` 重写成帧槽地址
 

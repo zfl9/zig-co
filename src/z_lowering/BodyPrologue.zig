@@ -274,9 +274,9 @@ fn rewriteStackParamReaders(
 
 /// Point the body's uses at the material that replaces a function-level value: a frame load for a
 /// parameter, a slot pointer for a local that left the stack, or the caller's result location for
-/// the return pointer. Runs before any label or dispatch lands, because the operand walker
-/// refuses unknown tags (`z_label` among them) and the replacement refs have to dominate every
-/// reader.
+/// the return pointer. Runs before the emitter lays down any body label or dispatch, because the
+/// replacement refs have to dominate every reader; materialized `z_label` instructions already
+/// in the AIR are walked like any other definition.
 pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // The body as it stood before any of this material existed. A slot pointer the pass built, or
     // load carries no function-level value, so only the original instructions can hold a

@@ -32,7 +32,7 @@ zfn 的 `@yield` 与 `zcall` 可在任意嵌套位置挂起，后续 drive 必�
 - 支配关系与挂起可达图。
 
 Emitter 将最终控制流统一输出为**单层 flat CFG**。任何挂起/恢复点都只是同一扁平标签命名空间
-中的 `z_label(id)`，入口分派通过稠密 `z_switch_br(frame.pc)` 直接跳转；无需在嵌套容器内部
+中的 `z_label(T)` 块参数标签，入口分派通过稠密 `z_switch_br(frame.pc)` 直接跳转；无需在嵌套容器内部
 构造新的入口边。代价是失去结构化嵌套提供的隐式不变量，必须依赖显式的平展控制流验证、标签
 唯一性检查与 flat `SuspensionGraph`。
 
@@ -117,8 +117,8 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
 
 | AIR tag | LLVM 映射 |
 |---|---|
-| `z_label(id)` | 按 id 惰性获取/创建 LLVM basic block（`getZLabelBlock(id)`），将 IRBuilder 插入点切换到该基本块；规范要求前一条指令已终止，不生成额外控制流 |
-| `z_br(id)` | 无条件分支 `br label %ZLabel` |
+| `z_label(T)` | 按 id 惰性获取/创建 LLVM basic block（`getZLabelBlock(id)`），将 IRBuilder 插入点切换到该基本块；规范要求前一条指令已终止，不生成额外控制流。`T` 有运行期位或为函数类型时在块首建块参数 `phi`（`WipPhi`，由 `finishZLabelPhis` 延迟完成）；void/零宽 label 不建 `phi` |
+| `z_br(label, branch_arg)` | 无条件分支 `br label %ZLabel`；目标 `z_label(T)` 有运行期位时把解析后的 `branch_arg` 与当前块记为延迟 `phi` 的 incoming pair，void/零宽目标只做块边记账 |
 | `z_cond_br(cond, then_id, else_id)` | 条件分支 `br i1 %cond, label %then, label %else`；`likely`/`unlikely`/`unpredictable` 映射为 LLVM 分支权重/hint |
 | `z_switch_br` | 复用上游 `switch_br` 的 `buildSwitchDispatch`/`lowerSwitchDispatch` 路径：对条件、范围与权重采用相同处理；各 case/else 直接指向对应 `z_label` 基本块，无内联 case body 与 case trampoline 基本块 |
 

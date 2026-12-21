@@ -646,7 +646,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。body �
 compositor，站点数不限），因为站点是被替换而不是与 callee 并存。
 
 #### 5.3 leaf 的 @yield 展开
-1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.suspend_points` 的顺序编）
+1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.label_tables.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的

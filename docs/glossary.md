@@ -122,8 +122,8 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | plain-arm | 双臂形状、无主干挂起点（`suspend_points` 空）：每臂独立尾 | 装配 gate 注释 |
-| sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.join_label_of` |
-| join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.join_label_of` |
+| sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.label_tables.join_label_of` |
+| join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.label_tables.join_label_of` |
 | straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `BodyTree` / `LabelTables.build` |
 | flat | 主干挂起点平铺（外层右嵌套重排） | flat 装配注释 |
 
@@ -133,10 +133,10 @@
 |---|---|---|
 | yield | 一次 drive 的挂起出口：lowered zfn 返回 `DriveStatus.yielded`（驱动侧看到挂起） | `Emitter.yield_label` |
 | done | 一次 drive 的完成出口：lowered zfn 返回 `DriveStatus.done` | `Emitter.done_label` |
-| join | 双臂 → 尾部恢复点汇入点（join shape；pc 永不取） | `plan.join_label_of` |
-| sink | 双臂完成汇入点（sink shape 单一恢复点；pc 永不取） | `plan.join_label_of` |
+| join | 双臂 → 尾部恢复点汇入点（join shape；pc 永不取） | `plan.label_tables.join_label_of` |
+| sink | 双臂完成汇入点（sink shape 单一恢复点；pc 永不取） | `plan.label_tables.join_label_of` |
 | 条件臂 / 臂恢复点 | loop/switch 体内的恢复点 | `emitBody` |
-| cont | 继续点（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.continuation_label_of` |
+| cont | 继续点（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.label_tables.continuation_label_of` |
 
 ## 机制 / 纪律
 

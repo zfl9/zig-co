@@ -228,7 +228,7 @@ prologue → emitter → verify。
 1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
    `SessionTables.collectValueContainers` 同一集合）。对源结果类型不是 `noreturn` 的容器：
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
-     `id = plan.join_label_of[container]`；
+     `id = plan.label_tables.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
    - 用 `Operands.walk` 的 `.replace`（及类似的 call-site `user_args` 修补）把所有把容器
      当作值操作的 Ref 改成 `label_inst.toRef()`。`br.block_inst` 等结构目标字段不改；
@@ -243,7 +243,7 @@ prologue → emitter → verify。
    `Session.runPipeline` 的 first-growth 相位注释/断言（目前只描述 `LoweredTry`）。
 3. spawn 展开会重建 `Plan`（`LabelTables` 的 join 标签可能重编号，虽然通常稳定）。
    block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `Plan.build`（含 rebuild）
-   完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.join_label_of` 的
+   完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.label_tables.join_label_of` 的
    新值刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/`InstWriter` 的原地写入口）。不要依赖
    “重建后 label 编号绝不变”这个未证明前提。
 4. `BlockParams` 是发射序、挂起图、`PointerFlow`、`Storage`/序言/审计共同需要的读表；
@@ -808,7 +808,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Session`
   在 `LoweredTry.lower` 后、`buildEmissionTables` 前调用 `materialize`：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
-  零宽），`id = plan.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
+  零宽），`id = plan.label_tables.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
   结构字段 `br.block_inst` 不改；`SessionTables.relinkBlockParams` 同步 `CallSite.user_args` 与
   `callee_ref`。`Plan.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
   void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随
@@ -864,7 +864,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    `.block(noreturn)` 作为 last member；旧 emitter 依赖 synthetic join + 隐式 void fallthrough 终止
    死块。块参数化后 runtime join 不能收 `.void_value`，因此改为 noreturn 容器不发射 join label、
    `emitBody` 在该成员后直接 return。该选择删除了不可达的 synthetic label 块，但意味着
-   `plan.join_label_of` 中 noreturn 容器的 label id 不再出现在 flat body；请过目是否接受（当前
+   `plan.label_tables.join_label_of` 中 noreturn 容器的 label id 不再出现在 flat body；请过目是否接受（当前
    测试与 `checkFlatBranchArgs` 均只要求物化 label 有入边）。
 3. **`assertAppendedStackUse` 的 `z_br` 例外**：pass 追加的 `z_br` 可携带栈局部地址作为 branch
    argument（`alloc-br-block-result` 等）；源 `.br` 已在 `PointerFlow` 的 derive 闭包中分类，而

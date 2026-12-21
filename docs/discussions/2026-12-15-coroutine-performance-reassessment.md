@@ -9,6 +9,9 @@
 > 环境：i7-12700H（10 核 20 线程）、WSL2 Linux 6.6、20 个逻辑 CPU、约 9 GiB 可用内存；
 > 墙钟读数只在本机同一批内可比，跨机不可比。
 >
+> 口径更新（2026-12-19）：值容器槽机制退役并改由块参数 `z_label(T)` 承载；下文测量读数中的
+> `value_container` / `value-container-*` 是当时事件与门名，数字保留原水线，现行账目为
+> `block-param-placement` / `block-param-load`（见 `2026-12-18-block-params.md`）。
 > 本文回答三个问题：当前编译器把每层协程开销压到了哪里、哪些优化在语料里实际覆盖到了什么程度、
 > 代表性事件循环程序还剩下哪些可量化的成本。上一份成本评估记于 2026-10-28，本文不重复其推导；
 > 它给出的目标口径（单线程事件循环、任务不跨线程、按头＋帧＋size-class 计内存）仍是本文的口径。
@@ -389,8 +392,8 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
    dispatch 级别的常数，不改帧字节。
 3. **内联体尾 `zcall` 的 cancel guard 漏省（已知 open）**：保守保留一条 `canceling` load＋
    条件分支；只影响“内联 compositor 里还有未内联尾站点”的嵌套形状，不影响正确性。实现要点在
-   `open-issues.md`：给 `BodyTree` 暴露 inline merge 归属，把 `value_container` 的受限 inline
-   merge 接成 continuation 递归，并保留既有 veto。
+   `open-issues.md`：给 `BodyTree` 暴露 inline merge 归属，把 inline merge 的块参数 join
+   受限地接成 continuation 递归，并保留既有 veto。
 4. **嵌套帧对齐 padding**：深层 align-8 `zcall` 链每层 8 B（1 B pc＋7 B padding），`chain-depth-16`
    的 160 B 帧中 119 B 是 padding；语料均值只显示 4.0% 可回收，是因为极端形状占比小。若未来要
    优化，需要改变 pc/child 版式（spec 级）或通过内联消层；不建议在 release 窗口为平均 4% 重开。

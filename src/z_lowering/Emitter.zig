@@ -544,8 +544,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}), tuple_opt.toRef());
             try self.emitted_body.appendSlice(self.gpa, &.{ tuple_const_ptr, tuple_opt, setup_jump });
         } else {
-            // Without a stack tuple the setup falls through to the continuation. Spell the edge
-            // explicitly: the continuation label may only be entered by a terminated block.
+            // Without a stack tuple the setup continues to the continuation; spell that edge
+            // explicitly because the continuation label may only be entered by a terminated block.
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(continuation_label, .void_value));
         }
     }
@@ -959,9 +959,9 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             .z_yield => {
                 try self.emitYield(inst);
             },
-            // A loop body is entered by falling into it and re-entered from the `repeat` at
-            // its own tail; a resume edge jumps to the continuation inside it. The join a
-            // `br` breaks out to is the container's own after label, where the members that
+            // A loop body is entered by an explicit branch from its container and re-entered from
+            // the `repeat` at its own tail; a resume edge jumps to the continuation inside it. The
+            // join a `br` breaks out to is the container's own after label, where the members that
             // follow the loop resume.
             .loop => {
                 try self.emitChild(inst, .loop_body);

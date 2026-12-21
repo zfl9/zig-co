@@ -241,8 +241,9 @@ fn dropPublication(self: *const Session) void {
 ///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
 ///                      argument definitions and the frame access come first for that reason.
-///   . emission       -- the walk lays down every plan body, then the two terminal tails: a body that
-///                      runs off its end falls through into the tail that follows it.
+///   . emission       -- the walk lays down every plan body, then the two terminal tails: every
+///                      body edge is an explicit branch, and the entry body's fall-through branches
+///                      to the done label that opens the tail.
 ///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
 fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {

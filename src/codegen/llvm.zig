@@ -5556,8 +5556,8 @@ pub const FuncGen = struct {
                     break :res res;
                 },
 
-                // z-dialect inserted label: `z_label` is pure labeling (cuts blocks, no value, via
-                // airZLabel).
+                // z-dialect inserted label: `z_label(T)` opens the block and defines its block
+                // parameter value (via airZLabel, including the phi for runtime-bit types).
                 .z_label          => { try self.airZLabel(inst); continue; },
 
                 // z-dialect: unlowered z instructions were reported before the switch, so reaching
@@ -6638,12 +6638,15 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-dialect: `z_label(id)` lowering. The label opens a block that a preceding explicit
+    /// z-dialect: `z_label(T)` lowering. The label opens a block that a preceding explicit
     /// branch (or a terminator after which the pass laid the block down) already targets, so the
-    /// current LLVM block must already be terminated and the label only moves the cursor. An
-    /// implicit fallthrough here would be an edge the AIR carries no branch for; the lowering
-    /// pass enforces the explicit-terminator contract in `EmittedBody.assertFlatBlockShape` and this
-    /// is the backend's defensive assertion. The per-label markers `airZCondBr` recorded -- the
+    /// current LLVM block must already be terminated and the label only moves the cursor. A
+    /// runtime-bit or function block parameter opens a `WipPhi` at the block head before any
+    /// block-entry marker; its incoming pairs were reserved by `scanZLabels` and are completed by
+    /// `finishZLabelPhis` after the whole flat body is emitted. An implicit fallthrough here would
+    /// be an edge the AIR carries no branch for; the lowering pass enforces the explicit-terminator
+    /// contract in `EmittedBody.assertFlatBlockShape` and this is the backend's defensive
+    /// assertion. The per-label markers `airZCondBr` recorded -- the
     /// cold marker and, in `-ffuzz`, the coverage point -- are emitted here and consumed, and the
     /// end-of-body checks in `updateFunc` refuse any entry the lowering never reached.
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -6697,9 +6700,11 @@ pub const FuncGen = struct {
         }
     }
 
-    /// z-dialect: `z_br(id)` lowering = static direct jump (`br label[id]`; every
-    /// statically known target takes this, the entry dispatch being the only dynamic jump
-    /// and a `switch_br`). Edge bookkeeping same as any branch into a label block.
+    /// z-dialect: `z_br(label, branch_arg)` lowering = static direct jump (`br label[id]`; every
+    /// statically known target takes this, the entry dispatch being the only dynamic jump and a
+    /// `switch_br`). A value-carrying target resolves `branch_arg` and records it with the current
+    /// block as a delayed phi incoming pair; void and zero-width targets keep the ordinary block
+    /// edge bookkeeping.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZBr, pl_op.payload).data;

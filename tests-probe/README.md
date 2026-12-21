@@ -140,7 +140,7 @@ been filed yet, so none of those shapes remains here.
 
 The `zst-*` and `comptime-param-*` batches that used to be staged here are pinned in
 `tests/zst-*` and `tests/comptime-param-*`: result delivery (`u0`, one-variant enum/union,
-`[N]u0`, packed, error-union and optional payloads), value containers, `zcall`/`@yield`
+`[N]u0`, packed, error-union and optional payloads), block parameters, `zcall`/`@yield`
 consumers (call arguments, branches, optional wrap, volatile store), zero-width locals and
 aggregates, and zero-width/comptime parameters. Every reader of a value with no runtime bits
 names that type's one value; no slot, store or load is made for it, and a zero-bit result hands

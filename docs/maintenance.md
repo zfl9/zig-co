@@ -179,7 +179,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   它们前面的那条 run。`.block`/`.loop`/`.dbg_inline_block` 的入口显式分支归容器节点（图对容器节点派生
   “进入子体”边）；降低后的 try 容器没有 run，由替身节点承载边。归属错了不会静默：`assertGraphEdges`
   会把那条转移配到错的派生边上而 ICE。
-- `Emitter.finish` 是发射入口：`emitBody(0, null)` 与 `emitExitTail()` 的顺序由它绑定，调用方不再分两步。
+- `Emitter.finish` 是发射入口：`emitBody(0, .done)` 与 `emitExitTail()` 的顺序由它绑定，调用方不再分两步。
   新增发射面 tag/边形状时同步 `tag-placement`/`body-containers` 与语料；`emitBody` fallback 里的重复
   `AirView.tagOf` 是 `check-tag-placement.py` 的文本锚点，不当冗余删。
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
