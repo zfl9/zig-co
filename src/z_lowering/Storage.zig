@@ -246,7 +246,7 @@ const StorageBuild = struct {
     /// result slot and terminal `.ret_load` copy. A body with no runtime-bit `ret_ptr` is `.none`;
     /// a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
     fn placeRetLocation(self: *StorageBuild) Zcu.SemaError!void {
-        self.storage.ret_location = try retLocationDecision(
+        self.storage.ret_location = try decideRetLocation(
             self.plan,
             self.tables.ret_ptr_insts.items,
             self.result_ty,
@@ -553,7 +553,7 @@ pub fn init(
 /// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
 /// rebuilt emission order and return the `ret_ptr`/`ret_load` ret-location it asks for. `null`
 /// means the body carries no runtime-bit `ret_ptr` subject.
-pub fn retLocationDecision(
+pub fn decideRetLocation(
     plan: *Plan,
     ret_ptr_insts: []const Air.Inst.Index,
     result_ty: ?Type,

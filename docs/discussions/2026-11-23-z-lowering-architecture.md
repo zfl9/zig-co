@@ -480,7 +480,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `alloc_forwarded_loads`、`ret_ptr_insts`、`param_frame_field_ptr`/
   `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/`relinkBlockParams`/
   `collectCallResults`/`collectCallTails`/`collectStorage`。`ret_ptr_insts` 是收集输入，决策由
-  `Storage.retLocationDecision`/`Storage.placeRetLocation` 完成。
+  `Storage.decideRetLocation`/`Storage.placeRetLocation` 完成。
 - 不做：发射 load/store（`BodyPrologue`/`Emitter`）；不拥有 ret-location 决策或槽位。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
@@ -524,7 +524,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
   有序相位（`placeRetLocation` → `appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `collectCancelTails` → `placeCallResults` → `placeResumeValues` →
-  `placeSpilledValues` → `appendChildSlot`）；`retLocationDecision`/`allocAnchor`/`allocEmission`。
+  `placeSpilledValues` → `appendChildSlot`）；`decideRetLocation`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
@@ -544,7 +544,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `assertMatches`（比较重建后的 pc_ty/suspend_points/spill_defs/ret_location；扫描新增指令只允许
   `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
   `rewritten_insts` 与新增指令的 off-frame operand crossing）；纯重算入口是
-  `Storage.retLocationDecision`。
+  `Storage.decideRetLocation`。
 - 前提：重算 ret-location 复用捕获前的 `SessionTables.ret_ptr_insts`，因为 spawn 展开不产生 `.ret_ptr`；
   新增该能力时必须先刷新根列表。
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。
