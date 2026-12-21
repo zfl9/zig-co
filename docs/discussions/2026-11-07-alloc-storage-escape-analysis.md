@@ -27,6 +27,9 @@ use（debug record 等 `TagSets.isDebugRecord` 忽略），仅当它是直接写
 `address_escape` 进帧。`Storage.promoteAllocs` 把 anchor 记入 `alloc_anchor`；`Storage.allocAnchor`
 供最终体复验与帧展开证明查询同一锚点，`Storage.allocEmission` 把这类栈局部的 AIR `.alloc` 定义统一发在
 prologue entry zone（不改变 AIR 指令与发射序），使定义支配后续 segment 的读与全部 debug record。
+原因是扁平体在入口 `z_switch_br(pc)` 派发前先执行序言材料，而 resume 直接进入 continuation label，
+会绕过原 body 中位于续点之前的成员；anchor store 可能正好位于某个挂起之后，若 `.alloc` 留在原成员位置，
+续点后的 store 会读到未执行的定义。LLVM 本就把 AIR alloc 提到入口块，但 AIR 层自身仍需满足支配/可见性检查。
 
 ## 目标与非目标
 

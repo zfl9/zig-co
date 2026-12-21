@@ -402,6 +402,11 @@ const FlowInput = struct {
 /// non-silent use is a direct store to the allocation and that store dominates every other
 /// non-silent use; any other shape keeps the allocation as the anchor, so the analysis stays
 /// fail-closed across branches, loops and multiple initialization paths.
+///
+/// The anchor replaces only the segment query's definition point; the AIR `.alloc` instruction
+/// itself still has to dominate the store on resumed drives. `Storage.allocEmission` therefore
+/// lays the definition down in the prologue entry zone, before the pc dispatch, rather than at
+/// its original body member position a continuation can skip.
 fn allocEstablishmentAnchor(
     sema: *const Sema,
     body_tree: *const BodyTree,
