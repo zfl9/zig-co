@@ -476,10 +476,11 @@ const Flow = struct {
             .walker = input.walker,
             .root_kind = input.root_kind,
             .roots = input.roots,
-            .anchor = input.roots[0],
+            .anchor = undefined,
         };
         errdefer flow.deinit();
         if (input.roots.len == 0) abortCompilation("pointer flow started without a root", .{});
+        flow.anchor = input.roots[0];
         if (input.root_kind == .alloc and input.roots.len != 1) abortCompilation("alloc flow started with {d} roots", .{input.roots.len});
         for (input.roots) |root| {
             if (!input.emission_order.pos_of.contains(root)) {
