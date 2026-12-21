@@ -453,14 +453,14 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameSlotCounts`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `Storage.Placement.callResult` / `PlacementAudit.Placements.PlacementCounts.callResult`
+- `Storage.Builder.Placement.callResult` / `PlacementAudit.Placements.PlacementCounts.callResult`
   / `SessionTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点请求 `Storage.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
   `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `alloca_*`。
 - `Storage.promoteAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
-- `Storage.Placement.valueContainerStaysInSegment` / `Storage.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
+- `Storage.Builder.Placement.valueContainerStaysInSegment` / `Storage.Builder.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `register_count` 分母。
 - `PlacementAudit.reportPlacements` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的

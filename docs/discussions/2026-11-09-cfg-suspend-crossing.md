@@ -264,7 +264,7 @@ classifyCrossing(d, u).crossing =
 | 站点 | 定义 | 读 | 备注 |
 |---|---|---|---|
 | 值级 spill（`SpillAnalysis.analyze` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
-| z 指令槽（`Storage.Placement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
+| z 指令槽（`Storage.Builder.Placement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
 | 块参数 spill（`SpillAnalysis.analyze` / `emitSpills` 的 `z_label` 分支） | 物化 `z_label(T)` 定义 | 跨挂起读者 | 单写点：label 处 store，读者按组 load |
 | alloc 局部（`PointerFlow.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
@@ -415,7 +415,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `Storage.promoteAllocs` / `Storage.Placement.zInstResultStaysInSegment` / `Storage.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
+5. `Storage.promoteAllocs` / `Storage.Builder.Placement.zInstResultStaysInSegment` / `Storage.Builder.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令

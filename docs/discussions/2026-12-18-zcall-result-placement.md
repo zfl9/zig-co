@@ -57,7 +57,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 - 计算在 body emission/verification 完成后由 `Session.publishResultWrites` 发布到
   `Zcu.zfn_result_writes_terminal`；`CallSite.decode` 读为 `callee_result_writes_terminal`，缺失
   默认 `false`（保守走 frame）。
-- 非终态 callee 的调用站点在 `Storage.Placement.callResult` 强制 `.frame`，并在
+- 非终态 callee 的调用站点在 `Storage.Builder.Placement.callResult` 强制 `.frame`，并在
   `SessionTables.collectCallResults` 拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
   drive 重发、或重发的 caller 隐藏结果位置不会丢提前写入的字节。
 - 契约检查是偏保守的：无法证明的写/未知节点落到 `false`，代价只是帧槽，不会把不安全的写

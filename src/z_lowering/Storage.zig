@@ -521,6 +521,109 @@ const Builder = struct {
     fn finishFrameType(self: *Builder) Zcu.SemaError!void {
         self.storage.frame_ty = try self.storage.frame_layout.tupleType(self.sema.gpa, self.pt);
     }
+
+    /// Where a value path puts a value it has to place. The two value paths return it -- call result
+    /// and resume value -- so "two maps, who contains whom" becomes one expression at the call site.
+    /// An `alloc` instruction answers the same question through `PointerFlow.Placement`: that one also
+    /// carries the reason a promotion happened, and is never `direct`, because an `alloc` has storage by
+    /// definition.
+    ///
+    /// The three arms are the destination buckets of the placement audit's counts, each concrete
+    /// answer carrying what its own question needs: a call-result or resume-value placement carries its
+    /// frame-slot source. The concrete types stay distinct because the questions do: an `alloc` asks
+    /// "where does this storage live", and its answer decides how every use of the address is
+    /// rewritten; a value asks "which storage covers this live range", and its answer decides where
+    /// one definition is read from. Each is private to its own owner and carries the bare name
+    /// `Placement` there, so the namespace, not a prefix, says which question was answered.
+    ///
+    /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
+    /// what the producer already wrote. It is used only by resume values here; call-result delegation
+    /// is decided in `SessionTables` and those sites never enter the slot placement. The constructors
+    /// below answer one path's question and write no table: they read the tables their question needs
+    /// and return the answer, which `Builder` records where that path's tables live, because a
+    /// call result and a resume value each keep their own stack alloca, their own frame slot map and
+    /// their own direct marker. Their segment queries stay private here because the same
+    /// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
+    /// for a call result and the resume payload for a yield. Keeping the query path-agnostic is what
+    /// lets call result and resume value share it.
+    ///
+    /// `block_param` and `register_value` get no constructor on purpose. A spilled definition (block
+    /// parameter or register value) is the `SpillRecord`'s answer rather than a question asked here;
+    /// giving either an empty constructor would say "this path decides" where it does not.
+    const Placement = union(enum) {
+        direct: ?Air.Inst.Index,
+        stack,
+        frame: FrameSlotSource,
+
+        /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
+        /// segment that produces the result; a read crossing a suspension takes the frame slot.
+        /// Caller-result delegation is already excluded from the request list, so this constructor
+        /// never answers `.direct`. The callee's own ret-location contract guarantees its hidden
+        /// result pointer is written only at the terminal return.
+        fn callResult(
+            plan: *Plan,
+            z_inst: Air.Inst.Index,
+        ) Placement {
+            if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, z_inst)) {
+                return .stack;
+            }
+            return .{ .frame = .call_result };
+        }
+
+        /// A resume value is written into the task's `.resuming` payload by the driver before it
+        /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
+        /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
+        /// fills, because the next resume overwrites the payload.
+        fn resumeValue(plan: *Plan, inst: Air.Inst.Index) Placement {
+            if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, inst)) return .{ .direct = null };
+            return .{ .frame = .resume_value };
+        }
+
+        /// Whether every read of a z instruction's result stays in the segment that produces it, so that
+        /// no suspension ever stands between the value and a read of it. `callResult` and `resumeValue`
+        /// ask it: a call site's callee writes the result in the segment that resumes past the z
+        /// instruction, and a yield's resume value save stores the `.resuming` payload's value into its
+        /// slot in that same segment, so in both cases the reads are the caller's own uses and no later
+        /// write reaches the slot.
+        ///
+        /// The z instruction is a suspend point, so its live range starts at the continuation; the graph
+        /// query knows that, and it also knows about the read a loop carries back, which the read's
+        /// emission position alone cannot show. Only a read the users index recorded counts: the index
+        /// holds the laid-down instructions and their operand edges, so a superseded Sema index and a
+        /// reader the walk cannot enumerate have no edge and cannot move the value into the frame.
+        fn zInstResultStaysInSegment(
+            emission_order: *const EmissionOrder,
+            graph: *SuspensionGraph,
+            z_inst: Air.Inst.Index,
+        ) bool {
+            // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
+            // and `resume_value_requests`), and a successful recording covers every member of every body it
+            // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
+            // `false` would put the value in a frame slot the correct answer may not need, and would leave the
+            // inconsistency that produced it silently in place.
+            if (!emission_order.pos_of.contains(z_inst)) {
+                abortCompilation("a z instruction carrying a placement request is outside the emission order: inst={d}", .{
+                    @intFromEnum(z_inst),
+                });
+            }
+            var users = emission_order.users.cursor(z_inst);
+            while (users.next()) |user| {
+                if (user == z_inst) continue;
+                // A record the emitter lays no instruction down for performs no runtime read, even when
+                // the operand walk still visits it (`dbg_arg_inline`), so it cannot move the value out of
+                // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
+                // `serveReads` ask keeps the placement sites agreeing on what a laid-down reader is: a
+                // value held in the frame for a dropped record would take a slot no emitted instruction reads.
+                if (TagSets.isDebugRecord(AirView.tagOf(emission_order.sema, user))) continue;
+                // The result is delivered by the segment that resumes past the z instruction, and the reads
+                // that share that segment never see a suspension between the two. A read a loop carries back
+                // does, even though it is written down in this same segment: the z instruction's own earlier
+                // execution is what wrote the slot the read finds.
+                if (graph.liveAcrossSuspend(&emission_order.pos_of, .z_value, z_inst, user)) return false;
+            }
+            return true;
+        }
+    };
 };
 
 /// Run the storage placement decisions in dependency order. The helpers are private so this call list stays the
@@ -635,106 +738,3 @@ pub fn allocEmission(self: *const Storage, alloc: Air.Inst.Index) AllocEmission 
     if (self.alloc_stack.contains(alloc) or self.spawn_stack_allocs.contains(alloc)) return .member;
     return .none;
 }
-
-/// Where a value path puts a value it has to place. The two value paths return it -- call result
-/// and resume value -- so "two maps, who contains whom" becomes one expression at the call site.
-/// An `alloc` instruction answers the same question through `PointerFlow.Placement`: that one also
-/// carries the reason a promotion happened, and is never `direct`, because an `alloc` has storage by
-/// definition.
-///
-/// The three arms are the destination buckets of the placement audit's counts, each concrete
-/// answer carrying what its own question needs: a call-result or resume-value placement carries its
-/// frame-slot source. The concrete types stay distinct because the questions do: an `alloc` asks
-/// "where does this storage live", and its answer decides how every use of the address is
-/// rewritten; a value asks "which storage covers this live range", and its answer decides where
-/// one definition is read from. Each is private to its own file and carries the bare name
-/// `Placement` there, so the file, not a prefix, says which question was answered.
-///
-/// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
-/// what the producer already wrote. It is used only by resume values here; call-result delegation
-/// is decided in `SessionTables` and those sites never enter the slot placement. The constructors
-/// below answer one path's question and write no table: they read the tables their question needs
-/// and return the answer, which `Storage.init` records where that path's tables live, because a
-/// call result and a resume value each keep their own stack alloca, their own frame slot map and
-/// their own direct marker. Their segment queries stay private here because the same
-/// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
-/// for a call result and the resume payload for a yield. Keeping the query path-agnostic is what
-/// lets call result and resume value share it.
-///
-/// `block_param` and `register_value` get no constructor on purpose. A spilled definition (block
-/// parameter or register value) is the `SpillRecord`'s answer rather than a question asked here;
-/// giving either an empty constructor would say "this path decides" where it does not.
-const Placement = union(enum) {
-    direct: ?Air.Inst.Index,
-    stack,
-    frame: FrameSlotSource,
-
-    /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
-    /// segment that produces the result; a read crossing a suspension takes the frame slot.
-    /// Caller-result delegation is already excluded from the request list, so this constructor
-    /// never answers `.direct`. The callee's own ret-location contract guarantees its hidden
-    /// result pointer is written only at the terminal return.
-    fn callResult(
-        plan: *Plan,
-        z_inst: Air.Inst.Index,
-    ) Placement {
-        if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, z_inst)) {
-            return .stack;
-        }
-        return .{ .frame = .call_result };
-    }
-
-    /// A resume value is written into the task's `.resuming` payload by the driver before it
-    /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
-    /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
-    /// fills, because the next resume overwrites the payload.
-    fn resumeValue(plan: *Plan, inst: Air.Inst.Index) Placement {
-        if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, inst)) return .{ .direct = null };
-        return .{ .frame = .resume_value };
-    }
-
-    /// Whether every read of a z instruction's result stays in the segment that produces it, so that
-    /// no suspension ever stands between the value and a read of it. `callResult` and `resumeValue`
-    /// ask it: a call site's callee writes the result in the segment that resumes past the z
-    /// instruction, and a yield's resume value save stores the `.resuming` payload's value into its
-    /// slot in that same segment, so in both cases the reads are the caller's own uses and no later
-    /// write reaches the slot.
-    ///
-    /// The z instruction is a suspend point, so its live range starts at the continuation; the graph
-    /// query knows that, and it also knows about the read a loop carries back, which the read's
-    /// emission position alone cannot show. Only a read the users index recorded counts: the index
-    /// holds the laid-down instructions and their operand edges, so a superseded Sema index and a
-    /// reader the walk cannot enumerate have no edge and cannot move the value into the frame.
-    fn zInstResultStaysInSegment(
-        emission_order: *const EmissionOrder,
-        graph: *SuspensionGraph,
-        z_inst: Air.Inst.Index,
-    ) bool {
-        // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
-        // and `resume_value_requests`), and a successful recording covers every member of every body it
-        // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
-        // `false` would put the value in a frame slot the correct answer may not need, and would leave the
-        // inconsistency that produced it silently in place.
-        if (!emission_order.pos_of.contains(z_inst)) {
-            abortCompilation("a z instruction carrying a placement request is outside the emission order: inst={d}", .{
-                @intFromEnum(z_inst),
-            });
-        }
-        var users = emission_order.users.cursor(z_inst);
-        while (users.next()) |user| {
-            if (user == z_inst) continue;
-            // A record the emitter lays no instruction down for performs no runtime read, even when
-            // the operand walk still visits it (`dbg_arg_inline`), so it cannot move the value out of
-            // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
-            // `serveReads` ask keeps the placement sites agreeing on what a laid-down reader is: a
-            // value held in the frame for a dropped record would take a slot no emitted instruction reads.
-            if (TagSets.isDebugRecord(AirView.tagOf(emission_order.sema, user))) continue;
-            // The result is delivered by the segment that resumes past the z instruction, and the reads
-            // that share that segment never see a suspension between the two. A read a loop carries back
-            // does, even though it is written down in this same segment: the z instruction's own earlier
-            // execution is what wrote the slot the read finds.
-            if (graph.liveAcrossSuspend(&emission_order.pos_of, .z_value, z_inst, user)) return false;
-        }
-        return true;
-    }
-};

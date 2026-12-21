@@ -140,7 +140,7 @@ const no_suspend_bit: u32 = std.math.maxInt(u32);
 /// The member answers "which placement path asked", not "which frame slot the value lands in".
 /// `alloc` and `register_value` happen to name a `FrameSlotSource`, `z_value` and `block_param` do not:
 /// a call result and a `@yield` resume value share `z_value` because they share the segment query
-/// (`Placement.zInstResultStaysInSegment`) even though the frame files them under two sources.
+/// (`Storage.Builder.Placement.zInstResultStaysInSegment`) even though the frame files them under two sources.
 /// Giving that predicate two kinds would make the log say more than the predicate knows.
 ///
 /// Not `pub`: the callers pass an inferred enum literal, so no other file names this type. The log

@@ -348,7 +348,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
 - `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
-  `frame_slot` 与 `stack_field`；`Storage.placeCallResults`/`Placement.callResult` 不再涉及 store
+  `frame_slot` 与 `stack_field`；`Storage.placeCallResults`/`Storage.Builder.Placement.callResult` 不再涉及 store
   目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
   帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由

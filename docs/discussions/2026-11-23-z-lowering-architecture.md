@@ -144,7 +144,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 spill 集合，而帧槽号由 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
 `Storage.init` 是**布局阶段**：按固定顺序把已定判决落成槽位与 entry-zone 材料，其中
 `placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs`、
-`Storage.Placement.callResult`/`resumeValue` 虽在 `Storage` 内，但它们的输入/输出也与帧槽
+`Storage.Builder.Placement.callResult`/`resumeValue` 虽在 `Storage` 内，但它们的输入/输出也与帧槽
 分配相连（`PointerFlow` 判决、`ret_location`、call-result 委托表），且 `Storage.init` 的
 helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
@@ -181,7 +181,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 |---|---|---|---|
 | `PointerFlow` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | `Placement`/`Result.anchor`/事件 | `Storage`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_slot`） |
 | `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `Storage` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
-| `Storage.Placement` | 非委托 call result 与 resume value 的读者段判据 | `stack`/`frame`（resume 另有 `direct`） | 共享 entry-zone `.stack` alloca、`call_result`/`resume_value` 槽 |
+| `Storage.Builder.Placement` | 非委托 call result 与 resume value 的读者段判据 | `stack`/`frame`（resume 另有 `direct`） | 共享 entry-zone `.stack` alloca、`call_result`/`resume_value` 槽 |
 
 三条判据都读 `SuspensionGraph`，但互不换算；`FrameSlotSource` 六来源
 （`alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot`）覆盖 locals 组，
@@ -441,7 +441,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `crossesSuspend`/`isSameSegment`/`anchorReachesInSegment`/`resumeSaveReachesReader`、
   `inCycle`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一 back-edge 事件记录点）、`build`
   （含 lowered-try 替身边、z_call cancel edge、switch fold/else、容器/分支/回边）。
-- 不做：值级判定（`SpillAnalysis`/`Storage.Placement`）；只回答关系。
+- 不做：值级判定（`SpillAnalysis`/`Storage.Builder.Placement`）；只回答关系。
 - 牵动：`suspension-graph-arms`、`live-across-suspend-reach`、四态单测。
 - 第一处：模块 doc 与 `build` 的边臂。
 
@@ -554,7 +554,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`reportPlacements` 与六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
   `registerValue`，均作为 `Placements.PlacementCounts` 的构造器）＋ `locals-placement` 帧组视图；`reportFrameBytes`/`frame-bytes`/
   `frame-padding`；`FrameSlotCounts.init` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
-- 不做：判决（`PointerFlow`/`Storage.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
+- 不做：判决（`PointerFlow`/`Storage.Builder.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 
 ### 7.5 发射层
