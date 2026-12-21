@@ -117,7 +117,7 @@ const Placements = struct {
             }
             alwaysAssert(
                 counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "alloc placements do not partition the `.alloc` locals: total={d} stack={d} frame={d}",
+                "alloc placements do not partition the `.alloc` locals: covered={d} stack={d} frame={d}",
                 .{ covered, counts.stack.count, counts.frame.count },
             );
             if (covered > 0) {
@@ -175,7 +175,7 @@ const Placements = struct {
             }
             alwaysAssert(
                 call.covered == call.direct.count + call.stack.count + call.frame.count,
-                "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
+                "call-result placements do not partition the requested results: covered={d} direct={d} stack={d} frame={d}",
                 .{ covered, call.direct.count, call.stack.count, call.frame.count },
             );
             alwaysAssert(
@@ -246,7 +246,7 @@ const Placements = struct {
             counts.covered = covered;
             alwaysAssert(
                 counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "ret-location placements do not partition the decision: total={d} direct={d} frame={d}",
+                "ret-location placements do not partition the decision: covered={d} direct={d} frame={d}",
                 .{ covered, counts.direct.count, counts.frame.count },
             );
             if (covered > 0) {
@@ -288,7 +288,7 @@ const Placements = struct {
             }
             alwaysAssert(
                 counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",
+                "resume-value placements do not partition the requested resume values: covered={d} direct={d} frame={d}",
                 .{ covered, counts.direct.count, counts.frame.count },
             );
             alwaysAssert(
@@ -332,7 +332,7 @@ const Placements = struct {
             counts.frame.bytes = frame_bytes;
             alwaysAssert(
                 counts.frame.bytes <= spill_record.block_param_bytes,
-                "spilled block parameters carry more bytes than their definitions: frame={d} total={d}",
+                "spilled block parameters carry more bytes than their definitions: frame={d} definitions={d}",
                 .{ counts.frame.bytes, spill_record.block_param_bytes },
             );
             counts.direct = .{
@@ -341,7 +341,7 @@ const Placements = struct {
             };
             alwaysAssert(
                 counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "block-param placements do not partition the definitions: total={d} direct={d} frame={d}",
+                "block-param placements do not partition the definitions: covered={d} direct={d} frame={d}",
                 .{ covered, counts.direct.count, counts.frame.count },
             );
             if (covered > 0) {
@@ -399,7 +399,7 @@ const Placements = struct {
             // half, which is a bare subtraction into a `u64` and would wrap silently in a release build.
             alwaysAssert(
                 counts.frame.bytes <= spill_record.register_bytes,
-                "spilled values carry more bytes than their definitions: frame={d} total={d}",
+                "spilled values carry more bytes than their definitions: frame={d} definitions={d}",
                 .{ counts.frame.bytes, spill_record.register_bytes },
             );
             counts.direct = .{
@@ -408,7 +408,7 @@ const Placements = struct {
             };
             alwaysAssert(
                 counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "register-value placements do not partition the definitions: total={d} direct={d} frame={d}",
+                "register-value placements do not partition the definitions: covered={d} direct={d} frame={d}",
                 .{ covered, counts.direct.count, counts.frame.count },
             );
             if (covered > 0) {
@@ -496,47 +496,58 @@ const Placements = struct {
     ) Zcu.SemaError!void {
         const frame_slot_counts = try FrameSlotCounts.init(pt, &storage.frame_layout);
 
-        const value_families = [_]struct {
+        const value_table = [_]struct {
             name: []const u8,
             source: FrameSlotSource,
-            counts: PlacementCounts,
+            placement: PlacementCounts,
         }{
-            .{ .name = "alloc", .source = .alloc, .counts = try PlacementCounts.alloc(pt, sema, tables, storage, func_index) },
-            .{ .name = "call-result", .source = .call_result, .counts = try PlacementCounts.callResult(pt, tables, storage, func_index) },
-            .{ .name = "ret-location", .source = .ret_slot, .counts = try PlacementCounts.retLocation(pt, storage, func_index) },
-            .{ .name = "resume-value", .source = .resume_value, .counts = try PlacementCounts.resumeValue(pt, sema, tables, storage, func_index) },
-            .{ .name = "block-param", .source = .block_param, .counts = try PlacementCounts.blockParam(pt, spill_record, func_index) },
-            .{ .name = "register-value", .source = .register_value, .counts = try PlacementCounts.registerValue(pt, spill_record, func_index) },
+            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, tables, storage, func_index) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, tables, storage, func_index) },
+            .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, storage, func_index) },
+            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, tables, storage, func_index) },
+            .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, spill_record, func_index) },
+            .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, spill_record, func_index) },
         };
 
-        var locals: PlacementCounts = .{};
-        for (value_families) |family| {
-            const placed_frame = family.counts.frame;
-            const frame_fields = frame_slot_counts.bySource(family.source);
+        var locals_placement: PlacementCounts = .{};
+        for (value_table) |value| {
+            const placed = value.placement.frame;
+            const fields = frame_slot_counts.bySource(value.source);
             alwaysAssert(
-                placed_frame.count == frame_fields.count and placed_frame.bytes == frame_fields.bytes,
-                "placement family frame count disagrees with the layout source: family={s} placed={d}/{d} fields={d}/{d}",
-                .{ family.name, placed_frame.count, placed_frame.bytes, frame_fields.count, frame_fields.bytes },
+                placed.count == fields.count and placed.bytes == fields.bytes,
+                "placement value frame count disagrees with the layout source: value={s} placed={d}/{d} fields={d}/{d}",
+                .{ value.name, placed.count, placed.bytes, fields.count, fields.bytes },
             );
-            locals.add(family.counts);
+            locals_placement.add(value.placement);
         }
-        const layout_frame = frame_slot_counts.allSources();
 
         alwaysAssert(
-            locals.covered == locals.direct.count + locals.stack.count + locals.frame.count,
-            "local placements do not partition the values that asked for storage: total={d} direct={d} stack={d} frame={d}",
-            .{ locals.covered, locals.direct.count, locals.stack.count, locals.frame.count },
-        );
-        alwaysAssert(
-            locals.frame.count == layout_frame.count and locals.frame.bytes == layout_frame.bytes,
-            "local placements disagree with the frame group: placements={d}/{d} fields={d}/{d}",
-            .{ locals.frame.count, locals.frame.bytes, layout_frame.count, layout_frame.bytes },
+            locals_placement.covered == locals_placement.direct.count + locals_placement.stack.count + locals_placement.frame.count,
+            "locals-placement does not partition the values that asked for storage: covered={d} direct={d} stack={d} frame={d}",
+            .{ locals_placement.covered, locals_placement.direct.count, locals_placement.stack.count, locals_placement.frame.count },
         );
 
-        if (locals.covered > 0) {
+        const frame_fields = frame_slot_counts.allSources();
+        alwaysAssert(
+            locals_placement.frame.count == frame_fields.count and locals_placement.frame.bytes == frame_fields.bytes,
+            "locals-placement disagrees with the frame group: placed={d}/{d} fields={d}/{d}",
+            .{ locals_placement.frame.count, locals_placement.frame.bytes, frame_fields.count, frame_fields.bytes },
+        );
+
+        if (locals_placement.covered > 0) {
             log.debug(
                 "locals-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
-                .{ @intFromEnum(func_index), locals.covered, locals.direct.count, locals.stack.count, locals.frame.count, locals.direct.bytes, locals.stack.bytes, locals.frame.bytes, frame_slot_counts.max_slot_bytes },
+                .{
+                    @intFromEnum(func_index),
+                    locals_placement.covered,
+                    locals_placement.direct.count,
+                    locals_placement.stack.count,
+                    locals_placement.frame.count,
+                    locals_placement.direct.bytes,
+                    locals_placement.stack.bytes,
+                    locals_placement.frame.bytes,
+                    frame_slot_counts.max_slot_bytes,
+                },
             );
         }
     }
