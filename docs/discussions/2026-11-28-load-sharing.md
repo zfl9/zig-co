@@ -371,7 +371,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 - `isEmittedRead` 是唯一的读过滤：`emitsNothing`（debug record 等不发射的指令）、`br` 的目标就是容器（那是投递，
   不是读）。call-result 的源 store 是普通读者；参数收集与 `auditUses` 用同一问法，避免新增“不是 reader”的形状只改一处。
 - 每个来源各写一遍“遍历 `users` + `isEmittedRead`”的读者收集（`rewriteParamReaders`、
-  `emitSpills`、`serveCallResultReads`、`serveGroupedYieldReads`、`serveDirectYieldReads`、
+  `emitSpills`、`serveCallResultReads`、`serveGroupedResumeValueReads`、`serveDirectResumeValueReads`、
   `serveSlotReads`）；过滤条件一致，是重复的收集代码，不是判据重复。收成辅助函数的方向在
   `open-issues.md` 的 SlotLoads 接口契约里。
 - `insertSlotLoads` 与 `groupReaders` 的步骤顺序目前各写一遍：`partitionReaders` →

@@ -550,7 +550,7 @@ users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读�
 #### `BodyPrologue.zig`（967 行，6 pub）
 - **职责**：六个 `place*`/`rewrite*` 相位：`rewriteStorage`（形参 / 提升局部 / ret_ptr 的使用重指）、
   `emitSpills`（spill 槽指针 ＋ store 记录）、`serveValueContainerReads`、`serveCallResultReads`、
-  `serveYieldReads`、`serveZeroWidthReads`。
+  `serveResumeValueReads`、`serveZeroWidthReads`。
 - **不做**：判决。它执行 `Storage` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
 - **牵动**：`param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
   放置之后，`maintenance.md` §1.2.8）。

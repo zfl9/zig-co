@@ -265,7 +265,7 @@ zfn yield_crossing() u32 {
 
 没有 emitted reader 的 `@yield()`（例如 `_ = @yield();`）仍按空 reader 集归 `direct`，但既没有
 slot 也没有 load，并且连只为读回服务的 state access 与 `.resuming` payload 指针都不发：
-`BodyPrologue.serveYieldReads` 先收集 emitted reader，0 reader 的 yield 直接跳过，全部 yield 都
+`BodyPrologue.serveResumeValueReads` 先收集 emitted reader，0 reader 的 yield 直接跳过，全部 yield 都
 无 reader 时不调用 `payloadStatePointer`。`ResumeArg = void` 进 `zero_width_yields`，同样无任何
 payload 材料、也不进入 `resume-value-placement`。钉子：`tests/zfn-resume-value-no-reader.zig`、
 `tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门的 pre-opt IR 检查。

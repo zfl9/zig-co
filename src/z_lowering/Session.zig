@@ -546,7 +546,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     try body_prologue.rewriteStorage();
     try body_prologue.emitSpills();
     try body_prologue.serveCallResultReads();
-    try body_prologue.serveYieldReads(self.param_insts.task);
+    try body_prologue.serveResumeValueReads(self.param_insts.task);
     try body_prologue.serveZeroWidthReads();
     // Debug metadata is the last read of the finished storage decisions. A stripped module
     // emits none of it, and the prologue adds no runtime material (see `emitDebugInfo`).

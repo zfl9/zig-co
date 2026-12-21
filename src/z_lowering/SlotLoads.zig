@@ -321,7 +321,7 @@ const LoadSummary = struct {
 ///
 /// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
 /// name a branch they can never reach: a call result and a resume value are handed a non-optional
-/// slot by their own placement (see `serveCallResultReads` / `serveYieldReads`), so their `slot_ptr`
+/// slot by their own placement (see `serveCallResultReads` / `serveResumeValueReads`), so their `slot_ptr`
 /// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
 /// is the same defect as a placement for values that have no storage.
 const ReadSource = union(enum) {

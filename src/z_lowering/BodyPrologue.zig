@@ -56,7 +56,7 @@ const log = FailureChannel.log;
 /// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
 /// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
 /// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
-/// | `serveYieldReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
+/// | `serveResumeValueReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
 ///
 /// `redirectUses` and `auditUses` differ on purpose: the rewrite visits each instruction's own
@@ -941,7 +941,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// A yield with no emitted reader has nothing to read back: it emits no state access, no payload or
 /// slot pointer and no load, and its placement still stays in `resume_value_direct` because an empty reader
 /// set crosses no suspension. The yield instruction itself still parks through the emitter.
-pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
+pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const engine = self.slotLoads();
     var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
@@ -986,17 +986,17 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             break :frame_slot field_ptr;
         };
         if (is_direct) {
-            try self.serveDirectYieldReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
+            try self.serveDirectResumeValueReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
             continue;
         }
-        try self.serveGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
+        try self.serveGroupedResumeValueReads(inst, yield_ty, storage_ptr, entry_root, readers.items);
     }
 }
 
 /// Lay down one framed resume value's loads: one per group of readers, exactly like a spilled
 /// register value. An unshared load names the read after the yield's continuation, which is why
 /// its anchor kind is `continuation` rather than `def_reader`.
-fn serveGroupedYieldReads(
+fn serveGroupedResumeValueReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
     yield_ty: Type,
@@ -1089,7 +1089,7 @@ fn serveGroupedYieldReads(
 /// placement guarantees every reader stays in that segment, so the snapshot is a plain value and
 /// needs no frame slot. A directly placed resume value in a function whose ret location is not
 /// `.direct` keeps the ordinary reader grouping.
-fn serveDirectYieldReads(
+fn serveDirectResumeValueReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
     yield_ty: Type,
