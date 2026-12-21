@@ -1,781 +1,721 @@
 # `src/z_lowering` 架构与阅读指南
 
-> 记录日期 2026-11-23；结构读数取自树 `2569546c`（源码指纹 `509f4fa6…`），行为水线见 `docs/open-issues.md`。
-> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,729 行（2026-11-23 读数）。
-> 性质：**架构设计记录与代码阅读指南**；只作参考、不作判据。语义权威是 `z-spec.md`，维护面契约是 `maintenance.md` §1，
-> 失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。本文只回答一件事：
-> **打开一个文件之前，读者该先知道什么**——它服务流水线的哪一段、上游是谁、
-> 下游是谁、改它会牵动哪些门与钉子、哪些地方读起来像缺陷其实是别处的契约。
->
-> 本文的行号、函数规模与计数都是 2026-11-23 的测量产物（`work/instruments/source-metrics.py`）。
-> 重构一日之内就会推走它们，函数名才是主语；要重取就重跑工具，不要从本文的数字反推行号。
+> 记录日期 2026-12-21；结构读数取自当前树：`src/z_lowering.zig` 门面 63 行，
+> `src/z_lowering/` 44 个内部文件、26,477 行（含 inline test）。
+> 性质：**架构设计记录与代码阅读指南**；只作参考、不作判据。语义权威是 `z-spec.md`，
+> 维护面契约是 `maintenance.md` §1，失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。
+> 本文回答打开一个文件之前该知道的事：它服务流水线的哪一段、上游是谁、下游是谁、
+> 改它会牵动哪些门与钉子、哪些地方读起来像缺陷其实是别处的契约。
+> 行号、函数规模与计数会随重构漂移；重取用 `work/instruments/source-metrics.py` 等现有仪器，
+> 不从本文的数字反推行号。
 
 ---
 
 ## 0. 一句话模型
 
-`src/z_lowering` 把 **Sema 发出的、带 z 指令的 AIR 体**，就地改写成 **普通 AIR 体**：一个 zfn 变成
-一个使用 zfn ABI 的普通机器函数，一个含 `@spawn`／`@resume`／`@cancel` 的普通函数被就地展开。
-改写分五段，**一条 zfn 体走全部五段，普通函数只走前两段**：
+`src/z_lowering` 把 **Sema 发出的、带 z 指令的 AIR 体**，就地改写成 **普通 AIR 体**：
+一个 zfn 变成一个使用 zfn ABI 的普通机器函数，一个含 `@spawn`／`@resume`／`@cancel` 的
+普通函数被就地展开。改写分五段，**一条 zfn 体走全部阶段，普通函数只展开 drive/spawn**：
 
 ```
-        ┌── 识别（只读） ──┐   ┌── 规划（只读） ──┐   ┌──── 变异 ────┐   ┌── 发射 ──┐   ┌── 自检 ──┐
-Sema ──►│ Pass 计数/分类    │──►│ BodyTree        │──►│ 帧版式+槽映射 │──►│ 平坦走查 │──►│ 提交前  │──► codegen
-AIR     │ drive/spawn 展开  │   │ LabelTables        │   │ spawn 展开    │   │ 两条出口 │   │ 三道    │
-        │ (普通函数在此结束)│   │ EmissionOrder   │   │ 序言重写      │   │          │   │ 检查    │
-        └──────────────────┘   │ SuspensionGraph  │   └──────────────┘   └──────────┘   └─────────┘
-                                │ SessionTables       │
-                                │ SpillAnalysis    │
-                                └──────────────────┘
+        ┌── 识别（只读） ──┐   ┌── 规划（只读） ──┐   ┌──── 变异/布局 ────┐   ┌── 发射 ──┐   ┌── 自检 ──┐
+Sema ──►│ Pass 计数/分类    │──►│ Plan: BodyTree    │──►│ BlockParams 物化   │──►│ 序言 +  │──►│ EmittedBody │──► codegen
+AIR     │ 普通函数: drive/  │   │ LabelTables       │   │ 帧版式/槽分配      │   │ 平坦走查 │   │ AirChecks   │
+        │ spawn 原地展开    │   │ EmissionOrder     │   │ spawn 展开/重建    │   │ 两条出口 │   │             │
+        └──────────────────┘   │ SuspensionGraph   │   └────────────────────┘   └──────────┘   └─────────────┘
+                               │ SpillAnalysis     │
+                               │ SessionTables     │
+                               └───────────────────┘
 ```
 
-一条不变量贯穿五段：**只读相位不增长 AIR，增长之后的读不再用旧视图**。`runPipeline` 把这条线
-写成一条可断言的边界：相位 1–2 结束时表长必须与入口相等，否则 `abortCompilation` 报
+一条不变量贯穿五段：**只读相位不增长 AIR，增长之后的读不再用旧视图**。`Session.runPipeline`
+把这条线写成可断言的边界：相位 1–2 结束时表长必须与入口相等，否则 `abortCompilation` 报
 `plan layer appended AIR tables before the first growth`。线的一侧是"可以持有切片"，另一侧是
 "每次读都要重新取视图或按索引"（`conventions.md` §7.1 的 `air_extra` 借用纪律）。
 **阅读一个文件时，先判断它在线的哪一侧。**
 
-扁平 CFG 发射器的完整设计记录——结构化 body 树无法承载任意挂起续点的原因、AIR
-`instructions`/`extra` 与 `main_body` 的索引模型、原地扩展与 `emitted_body` 发布方式，以及
-`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的 LLVM 后端映射——见
-`docs/discussions/2026-12-17-flat-cfg-emitter.md`。
+扁平 CFG 发射器的完整设计记录见 `docs/discussions/2026-12-17-flat-cfg-emitter.md`；
+块参数（`z_label(T)`／`z_br` 分支实参）的设计与落地见 `docs/discussions/2026-12-18-block-params.md`；
+zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-zcall-result-placement.md`。
 
 ---
 
 ## 1. 层与依赖
 
-依赖是契约（`maintenance.md` §1.0），不是观察。层序按"能被谁 import"排：
+依赖是契约（`maintenance.md` §1.0），不是观察。按"能被谁 import"排：
 
-| 层 | 文件 | 依赖 | 一句话职责 |
-|---|---|---|---|
-| 叶子 | `FailureChannel` | 只上游（`Air`/`Zcu`） | 失败类型、断言原语、日志 scope |
-| 叶子 | `AirView` | `FailureChannel` | AIR 视图、body 偏移句柄、body 写原语 |
-| 叶子 | `TypeFacts` | `FailureChannel` | Sema 类型问答与类型派生 ref |
-| 叶子 | `TagSets` | 只上游 | 五个 tag 集合 ＋ 编译期审计 |
-| 叶子 | `InstTable` / `UsersIndex` / `SpillRecord` / `SpliceTables` | 只上游（`InstTable`/`UsersIndex`/`SpliceTables` 另取 `FailureChannel` 的断言） | 稠密表、反向边、spill 记录、两张 splice 表 |
-| 读取 | `Operands` | 叶子 | 操作数走查（find/replace/check/collect） |
-| 读取 | `BodyTree` | 叶子 | 体树扫描（纯读） |
-| 记录 | `LabelTables` | 读取 | 标签、挂起点、续点编号 |
-| 记录 | `EmissionOrder` | 读取 ＋ `Operands`/`UsersIndex` | 发射序、成员链、users 索引、`branches_of`、spawn 首驱集合 |
-| 记录 | `SuspensionGraph` | 记录 | 发射序 CFG ＋ 挂起位集 ＋ 四态分类 |
-| 记录 | `SpillAnalysis` | 记录 ＋ `SpillRecord` | 跨挂起寄存器值集合 |
-| 布局 | `FrameLayout` | 叶子 | 帧版式数据结构与序言发射原语 |
-| 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`ZFnAbi`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
-| 布局 | `SessionTables` | 记录 ＋ `CallSite` | 站点、call-result 委托/槽请求、取消尾判据 |
-| 布局 | `Storage` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费（含共享 `.stack` alloca） |
-| 布局 | `PointerFlow` | 记录 | `alloc` 存储判决（独立命名空间） |
-| 布局 | `Plan` | 记录 ＋ `LabelTables` | 把上面几步合成"一次规划" |
-| 发射 | `BodyPrologue` | 布局 | 序言重写（形参/`alloc`/结果/容器/挂起值） |
-| 发射 | `Emitter` | 布局 | 平坦走查（体、调用点、开关、出口） |
-| 发射 | `AirWriter` | 叶子 | AIR append 原语工厂（`SpliceTables` 同层，只提供两张表） |
-| 装配 | `EmittedBody` | 记录 ＋ 布局 | 提交前的三道自检（成员/支配/槽对齐/出口对、放置重放、ABI 三区间） |
-| 装配 | `PlacementAudit` | 布局 | 八个放置事件（七个值族 ＋ `locals-placement`）与 `FrameLayout.local_sources` 的两半对账 |
-| 装配 | `Session` | 发射 | 一条 zfn 体的驱动：snapshot ＋ 九相位 |
-| 装配 | `TaskDrive` | 读取 | 两种体共用：`@resume`/`@cancel` 就地展开 |
-| 装配 | `TaskSpawn` | 记录 | 两种体：`@spawn` 展开 |
-| 装配 | `TaskAbi` | `ZFnAbi` | task ABI：head 解析、状态/取消字段原语与终态序列 |
-| 装配 | `ZFnAbi` | 叶子 | zfn ABI：隐藏参数角色/类型、DriveStatus 与擦除类型基 ref 派生 |
-| 装配 | `InstLoc` | 读取 | 指令定位与原位改写 |
-| 装配 | `AirChecks` | 读取 | snapshot ＋ 自检 |
-| 装配 | `Diagnostics` | 读取 | 诊断成文 |
-| 装配 | `Pass` | 装配 | 入口：计数、分类、分派、终局报告 |
+| 层 | 文件 | 一句话职责 |
+|---|---|---|
+| 叶子 | `FailureChannel` | 失败类型、断言原语、日志 scope |
+| 叶子 | `TagSets` | tag 集合与编译期审计（`count=223`） |
+| 叶子 | `AirView` | AIR 视图、`BodyRef`/`BodyCursor`、extra 窗口边界检查 |
+| 叶子 | `InstSchema` | tag → `DataForm`/`PayloadForm` 单表 |
+| 叶子 | `TypeFacts` | Sema 类型问答与类型派生 ref |
+| 叶子 | `InstTable`/`UsersIndex`/`SpillRecord`/`SpliceTables`/`OriginMarks` | 稠密表、def→users 反向边、spill 记录、两张 splice 表、发射归属标记 |
+| 叶子 | `ZFnAbi` | zfn ABI 常量、隐藏参数类型、`BaseRefs` 派生 |
+| 读取 | `InstView` | typed AIR/payload 解码、窗口读取、`switchFold`/`childBodies`/`isEmittedRead` |
+| 读取 | `AirWriter` | AIR append 与原地写原语工厂 |
+| 读取 | `InstWriter` | 先解码旧载荷再重写 tag/data/body/cleanup slot |
+| 读取 | `Operands` | 操作数走查（find/replace/check/collect）与 `DefinitionVisibility` |
+| 读取 | `BodyTree` | body 树扫描与成员/父链/switch arm 查询 |
+| 记录 | `LabelTables` | 标签、挂起点、续点编号、pc slot 类型 |
+| 记录 | `LoweredTry` | try 替身表与 producer |
+| 记录 | `EmissionOrder` | 发射序、users 索引、成员链、body 归属、spawn 首驱集合 |
+| 记录 | `SuspensionGraph` | 发射序 CFG、挂起位集、四态跨挂起分类 |
+| 记录 | `SpillAnalysis` | 跨挂起寄存器值/块参数集合与计数 |
+| 记录 | `BlockParams` | 物化 `z_label(T)` 表（源容器 join、loop-switch head、stack-merge） |
+| 记录 | `PointerFlow` | 共享指针派生闭包：`.alloc` 根与 `.ret_ptr` 根 |
+| 布局 | `FrameLayout` | 帧槽列、组窗口、对齐、序言发射原语 |
+| 布局 | `CallSite` | 一个 `.z_call` 的解码结果与子帧参数区写入 |
+| 布局 | `ParamFact` | 每参数传递事实（`none`/`stack`/`frame`）与 `StackParams` 类型 |
+| 布局 | `SessionTables` | 站点表、投递策略、ret-location 决策、取消尾判据、收集阶段 |
+| 布局 | `Storage` | `Storage.init` 有序相位、帧版式与栈表落点 |
+| 布局 | `SlotLoads` | 帧槽 load 的分组、preheader、entry fallback、续点快照与重定向 |
+| 布局 | `FrameSignature` | spawn 展开后的帧重证明 |
+| 发射 | `BodyPrologue` | 参数/alloc/ret_ptr 重写、spill、call-result、resume-value、零宽、debug |
+| 发射 | `Emitter` | 平坦体递归走查（容器、调用点、开关、try、yield、出口） |
+| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表 |
+| 装配 | `EmittedBody` | 提交前自检：成员/支配/槽对齐/出口对/图边/隐藏区间 |
+| 装配 | `PlacementAudit` | 六个值族放置事件与 `locals-placement` 两半对账 |
+| 装配 | `InstLoc` | 任意 AIR 指令定位与原位改写（含 drive/spawn 展开搜索） |
+| 装配 | `TaskDrive` | `@resume`/`@cancel` 展开 |
+| 装配 | `TaskSpawn` | `@spawn` 展开 |
+| 装配 | `TaskAbi` | task head 解析、状态/取消/终态原语 |
+| 装配 | `Session` | per-zfn 事务根：snapshot、阶段驱动、发布/回滚、pipeline |
+| 装配 | `AirChecks` | lowered AIR 自检与 `assertBodyShape`/`checkEmitOrder` |
+| 装配 | `Diagnostics` | 失败成文与 unlowered 扫描 |
+| 入口 | `Pass` | 计数、分类、普通函数展开、zfn 分派、终局报告 |
 
-`SessionTables`、`Storage` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：前者拥有策略表，后者把判决落成
-栈表/帧槽；pass 内没有文件环（`maintenance.md` §1.0）。
+`SessionTables`、`Storage` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：前者拥有策略表，
+后者把判决落成栈表/帧槽；pass 内没有文件环。
 
-### fan-in 读数（谁被最多文件依赖）
+### fan-in 读数（2026-12-21，按 `@import("./X.zig")` 的次数）
 
 | 被依赖 | 次数 | 含义 |
 |---|---|---|
-| `FailureChannel` | 29 | 唯一基础层：失败、断言、日志。**改它的公开面等于改全 pass** |
-| `AirView` | 24 | 唯一 AIR 读入口。跨 append 的读纪律在这里成文 |
-| `BodyTree` | 11 | 体结构的唯一权威 |
-| `AirWriter`, `TypeFacts` | 10 | append 工厂 / 类型派生 |
-| `EmissionOrder`, `FrameLayout`, `Operands`, `TagSets`, `TaskAbi`／`ZFnAbi`（2026-11-23 读数按拆分前单模块计） | 8 | 各自一个概念域 |
-| `Storage`, `SpillRecord`, `InstTable` | 5 | 布局结果 / spill 记录 / 稠密表 |
-| `Pass`（最外层） | 0 被依赖 | 只有 `PerThread.zig` 一个外部消费者 |
+| `FailureChannel` | 38 | 唯一基础层：失败、断言、日志。改公开面等于改全 pass |
+| `InstView` / `AirView` | 26 / 24 | typed 视图 / raw 视图；读纪律分别在解码与边界 |
+| `BodyTree` / `TypeFacts` / `TagSets` / `AirWriter` | 16 / 16 / 15 / 15 | 结构、类型、分类、写入口 |
+| `Operands` | 13 | 操作数走查与可见性 |
+| `EmissionOrder` / `SuspensionGraph` / `ZFnAbi` | 11 / 10 / 10 | 发射序、跨挂起判据、ABI |
 
-fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 的 29 是因为它承担三件事
-（失败类型 / 断言原语 / log scope）；`AirView` 的 24 是因为它是唯一读入口——两者是设计使然。
+fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 的 38 是因为它承担失败类型、
+断言原语与 log scope；`InstView`/`AirView` 是读入口；它们是设计使然。
 
 ---
 
-## 2. 流水线：九个相位与它们的顺序契约
+## 2. 流水线：相位与顺序契约
 
-`Session.runPipeline` 顶部的注释写的是这套顺序本身，下表是它的展开而不是另立一套：
-注释的 `layout` 一条在这里分成 emission order / delivery policy / layout 三行（三者的前置条件不同），
-注释最后的 prologue / emission / verification 三条在这里并作一行（调用点相邻）。阅读时对照它
-读调用点，而不是读自己的直觉：
+`Session.runPipeline` 顶部的注释声明顺序本身；下表是展开与理由。**移动相位前先回答"前一步产出的
+表由谁消费"**：
 
-| 相位（代码里的名字） | 调用 | 为什么必须在这一步 | 移动它会发生什么 |
+| 相位 | 调用 | 为什么必须在这一步 | 移动它会怎样 |
 |---|---|---|---|
-| 1. plan layer（只读） | `Plan.init` / `Plan.build` | 体树与标签表描述 append 之前的体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
-| 3. first growth | `LoweredTry.lower` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
-| 4. emission order | `Plan.buildEmissionTables`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
-| 5. delivery policy / ret location | `SessionTables.decideRetLocation` → `SessionTables.collectCallResults` | 结果位置决策读原始 AIR 的 `ret_ptr` 根，投递策略要问"谁读这个结果" | 决策漏掉跨挂起/逃逸访问或投递读到空 users 索引，答案退化为错误档位或恒 `null` |
-| 6. layout | `Storage.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
-| 7. publish | `zfn_frame_types.put` | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧 → 拒降 |
-| 8. expand | `TaskSpawn.expand` ＋ 重建 plan ＋ `FrameSignature.assertMatches` ＋ `PlacementAudit.report` | 展开改体，所以重建；签名证明重建仍要同一份帧；放置账取重建后的 spill 分母 | 重建后的 plan 与已分配尺寸不符 → 静默错版式；早于重建记账 → 日志描述展开前的体 |
-| 9. prologue / emission / verification | `prologue` → `emit` → `verify` | 序言必须描述最终体，且必须先于任何体 | 序言读到被替换前的操作数 |
+| 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
+| 2. scope gate（无 append） | 结果类型解析、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
+| 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` → `relinkBlockParams` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
+| 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
+| 5. parameter facts / delivery policy | `ParamFact.init` → `SessionTables.decideRetLocation` → `collectCallResults` | 参数档位读 `crossesSuspend`；ret-location 读原 `ret_ptr` 根；call-result 政策要问 users 索引 | 档位错位、结果槽缺请求或误委托 |
+| 6. layout | `Storage.init`（固定 helper 顺序）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧版式输入（发射序、图、spill、四张请求表）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
+| 8. expand | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `relinkBlockParams` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
+| 9. placement audit | `PlacementAudit.report` | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变 | 审计数字描述展开前的体 |
+| 10. prologue / emission / verification | `prologue` → `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数） | 序言必须描述展开后的最终体，且先于任何体 | 序言读到被替换前的操作数 |
 
-**这条顺序是内容而不是排版。** 三条最容易被误合并的边：
+### 2.1 `LoweredTry.lower` 与 `BlockParams.materialize` 为什么是第一次增长
 
-- 相位 3 之后视图失效（下方 §4.1），所以相位 4–9 的每次读都必须重新取。
-- 相位 5 的表在相位 4 之后才能填空，而相位 6 读它；把它挪到相位 3 会读到空表且不报错（§5.4）。
-- 相位 8 的重建必须在相位 9 之前，因为序言要描述展开后的体；`FrameSignature` 是这两步之间的证明，
-  不是可选的保险。放置审计也跟在重建之后：`register-value-placement` 的分母取自重建后的 spill，
-  帧槽表本身则由签名证明未变。
+- Sema 的 `try` 在 AIR 里是"载荷值 ＋ 必 `ret` 的错误路径"；`LoweredTry.lower` 追加
+  `is_non_err[_ptr]` 与 `unwrap_errunion_payload[_ptr]` 两条替身，把消费者重指到载荷。
+  替身不是体成员，发射序走查通过 `stand_in_body_of` / `lowered_try_of` 找回它们；`try`
+  指令本身留着给 `BodyTree` 找错误体。
+- 源 `.block`/`.dbg_inline_block` 的 join 结果现在是块参数：`BlockParams.materialize` 为每个
+  可物化容器追加 `z_label(T)`，把源容器值读者重指到 label；runtime-bit `loop_switch_br` 追加
+  合成 head 参数；有非空 stack 参数的 `z_call` 追加 merge 参数。它在 `LoweredTry.lower` 之后、
+  `buildEmissionTables` 之前，仍在 snapshot 事务内，失败整体回滚。
+- 这些追加会改变 AIR 长度与 `air_extra`，因此**之前的只读视图全部失效**；之后的每次读取按
+  index 或通过 `BodyRef`/`InstView` 重新取。
 
-**"第一次增长"有两个含义，别混。** 相位 3 是**只读半段**的第一次增长（try 替身），相位 6 是**发射半段**
-的第一次增长（`Storage.init` 发出的 alloca）。两处各有自己的文档句，说的是同一件事的两个阶段。
+### 2.2 `SpillAnalysis` 与 `Storage.init` 的阶段分工
 
-### 2.1 `LoweredTry.lower` 为什么是第一次增长
-
-Sema 的 `try` 在 AIR 里是“载荷值 ＋ 一条必 `ret` 的错误路径”，而错误路径里的 `ret` 会被 zfn ABI 改写。
-pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条替身，把消费者重指到载荷，
-`try` 指令本身留着给体树找回它的错误体。**替身不是体成员**，所以发射序走查必须能通过
-`stand_in_body_of` 问到它属于哪个体——这就是相位 3 必须早于相位 4 的唯一原因。
-
-配套的三个细节：
-
-- 重指走 `Operands.walk` 的 `.replace` 上下文，`outcome.found` 同时回答“找到了吗”。一次换掉两问
-  是为了不再跑一遍成员预走查；`found = false` 且 `findRefPayloadOffset` 命中 ⇒ 把 target/location
-  写进 missed-ref 的 `failure:` 记录并拒绝。
-- 替身的 payload 读是**新的值定义**，所以它进入发射序、获得节点，跨挂起分析看到的是普通值。
-- 重建 plan 时替身表留在 `plan.lowered_try_of` 里，`Plan.rebuild()` 不改它；`LabelTables.build`
-  只重扫标签与续点，`Plan.build` 重新扫描 `missed_refs`：替身已经在 AIR 里，不应被重新发现一遍。
+`SpillAnalysis.analyze` 是 `buildEmissionTables` 里的**纯派生**：输入是 `EmissionOrder.users`、
+`pos_of`、`SuspensionGraph`、`BlockParams`，输出是 `SpillRecord.defs`/`ty_of` 以及
+`register_count`/`block_param_count` 等分母；它不分配槽（`slot_of` 归 `Storage`），也不重定位或重发值。
+它和 `SuspensionGraph` 同批重建，这样 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的
+spill 集合，而帧槽号由 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
+`Storage.init` 是**布局阶段**：按固定顺序把已定判决落成槽位与 entry-zone 材料，其中
+`placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs`、
+`Storage.Placement.callResult`/`resumeValue` 虽在 `Storage` 内，但它们的输入/输出也与帧槽
+分配相连（`PointerFlow` 判决、`ret_location`、call-result 委托表），且 `Storage.init` 的
+helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
 ---
 
-## 3. 概念地图（按"一件事一个文件"排）
+## 3. 概念地图（一件事一个文件）
 
-阅读时最容易犯的错，是把两个相邻但不同的问题当成一个。下面每一行都是**故意分开**的：
-
-### 3.1 体结构：BodyTree ↔ EmissionOrder
+### 3.1 体结构：`BodyTree` ↔ `EmissionOrder`
 
 | 问题 | 谁回答 | 不回答什么 |
 |---|---|---|
-| 这段 AIR 有哪些体，每个体有哪些成员 | `BodyTree`（纯读，带 `max_body_nesting` 上限） | 发射顺序（它按体 id / 扫描顺序） |
-| 发射器会按什么顺序把它们写下去 | `EmissionOrder`（`order` / `first_of` / `next_in_body` / `body_of_node`） | 体的成员范围（问 `BodyTree`） |
-| 每条定义被谁读 | `EmissionOrder.users`（`UsersIndex` 的唯一实例） | 在哪一点读（见 §5.3 的隐藏操作数陷阱） |
-| 一个 container 的 `br` 来自哪里 | `EmissionOrder.branches_of` | 该 `br` 是否真的投放了值 |
+| 有哪些 body、每个 body 有哪些成员、父子关系与 kind | `BodyTree`（含 `max_body_nesting=1024`、`yield_sites`） | 发射顺序 |
+| 发射器按什么顺序铺下、每条指令的 node/position、谁读某个定义 | `EmissionOrder`（`order`/`pos_of`/`first_of`/`next_in_body`/`body_of_node`/`stand_in_body_of`/`users`/`branches_of`） | 体的成员范围 |
+| 源容器 join 的 `z_label(T)` 是谁 | `BlockParams`（`label_of_owner`、`kind_of_label`、`label_by_id`） | 发射顺序；它按 body 扫描顺序物化 |
 
-两者必须同步下降（`check-body-container-lockstep.py` 从三个枚举对表）。少下降一个 tag 的后果不对称：
-- `EmissionOrder` 多走一个 tag → emitter 不发的节点（图上有、体里没有）；
-- `EmissionOrder` 少走一个 tag → emitter 发出的指令没有节点（跨挂起判据只能答 `unknown`）。
+两者必须同步下降（`check-body-container-lockstep.py`）：`EmissionOrder.recordBody`、`Emitter.emitBody`、
+`InstView.childBodies` 与 `TagSets.body_container` 的集合必须一致；`recordBody` 还要把物化 join label
+记录成 child body 之后的 parent 成员节点。漏一边的后果都是静默的（多走 tag 生成无主节点，少走 tag
+让发出的指令没有节点），靠门而不是靠小心。
 
-两向都是**静默**的，所以靠门而不是靠小心。
+### 3.2 跨挂起判据：`SuspensionGraph`
 
-### 3.2 跨挂起判据：SuspensionGraph
+放置判据在代码里的唯一形式是 `SuspensionGraph.classifyCrossing`：`.none` / `.forward` / `.back_edge` /
+`.unknown`，只有 `.none` 保住栈籍。挂起点是**潜在挂起**：`zcall` 即使同步完成也切 segment；`z_yield`
+结束当前 drive。定义在挂起点上时从续点起算（`availabilityPoint`）。绕回定义的路径无条件剪掉：
+重跑定义送的是新值。`unknown` 是保守答案且算作跨挂起。图的边由 `build` 按 `EmissionOrder` 与
+`BodyTree` 派生，必须覆盖所有控制流 tag、lowered-try 替身、switch fold/loop-switch head、
+cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提交前把它与发射体实际
+转移双向对拍。
 
-放置判据（`z-spec.md` §3.1）在代码里的唯一形式是 `SuspensionGraph.classifyCrossing`：
-`.crossing` 四态 `none` / `forward` / `back_edge` / `unknown`，只有 `none` 保住栈籍；
-放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费它。三个易读错的地方：
-
-1. **挂起点是潜在挂起**：`zcall` 即使 callee 同步完成也切 segment。所以 `zcall` 的 out-edge 留在同一
-   drive 里（`is_yield = false`），`@yield` 的 out-edge 属于下一次 drive。
-2. **定义在挂起点上时从续点起算**（`availabilityPoint`）。"它自己那次挂起不算"这条不是宽容，是语义：
-   值在挂起点的另一侧才开始存在。
-3. **绕回定义的路径无条件剪掉**：重跑定义送的是新值。这条曾经写作"def 在 loop 里才剪"，已退役
-   （`maintenance.md` §1.3）。
-
-`unknown` 是唯一的保守答案，且**算作跨挂起**。图答不出来（一侧不在图里、挂起点没有 emitter 写过的续点）
-时不要试图补一个近似——补出来的近似只会把"看起来同 segment，实际跨挂起"留在后面。
-
-### 3.3 放置判据的三层：PointerFlow / Storage / SessionTables
-
-放置（placement）在代码里有三个**互不重叠**的判决对象，名字相近但范围不同：
+### 3.3 放置判据的三层
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `Storage.promoteAllocs` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
-| `SpillAnalysis.analyze` | 一个**寄存器值**是否跨挂起 | `SpillRecord.defs` | `locals` 组的槽（`FrameSlotSource.register_value`） |
-| `Storage.Placement.*`（`Storage`） | 非委托 call result / container / yield resume 的消费者在哪 | `stack` / `frame`（yield resume 另有 `direct`） | 共享 entry-zone `.stack` alloca 或 `locals` 组；call result 的 caller-result 委托由 `SessionTables` 决定且不建槽 |
+| `PointerFlow` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | `Placement`/`Result.anchor`/事件 | `Storage`（`alloc_stack`/`alloc_frame`/`alloc_anchor`）与 `SessionTables.ret_location`（`ret_slot`） |
+| `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `Storage` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
+| `Storage.Placement` | 非委托 call result 与 resume value 的读者段判据 | `stack`/`frame`（resume 另有 `direct`） | 共享 entry-zone `.stack` alloca、`call_result`/`resume_value` 槽 |
 
-三条判据都读 `SuspensionGraph`，但**都不互推**：局部进帧不叫 spill，值级 spill 不是一种 placement 取值，
-`container` 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`conventions.md` §8.1 的"locals / slot /
-promotion / spill / placement"五行就是这张表。
+三条判据都读 `SuspensionGraph`，但互不换算；`FrameSlotSource` 六来源
+（`alloc`/`call_result`/`resume_value`/`block_param`/`ret_slot`/`register_value`）覆盖 locals 组，
+`PlacementAudit` 逐组对账。
 
-跨挂起保存的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样由 `SpillAnalysis` 记入
-`SpillRecord.defs` 并停放在 `frame.locals` 槽，恢复后按普通 slot load 读回保存值；lowering 不做
-重定位、修补或在后续 drive 上 replay（`z-spec.md` §6.9，用户裁定 2026-12-18）。其余值
-（call result / container / yield resume）的放置由 `Storage.Placement.*` 判成 `.stack`/`.frame`
-（caller-result 委托是 `SessionTables` 的第四个来源，不建槽；loop-switch head 是合成块参数，不占槽；
-`ret_ptr` 位置由 `SessionTables.decideRetLocation` 判成 direct 或 `ret_slot` 帧槽）。
+### 3.4 帧版式与序言：`FrameLayout` ↔ `Storage` ↔ `BodyPrologue`
 
-### 3.4 帧版式：FrameLayout ↔ Storage
+`FrameLayout` 拥有槽列（`types`/`values`/`aligns`/`local_sources`）、组起点与
+`append*Slot` 家族、`assertLayout` 及序言发射原语（`emitFrameAccess`/`emitParamFieldPtr`/
+`emitResultPointer`/`emitEntryDispatch`/`assertPrologueSlotsWritten`/`findPrologueStoreTarget` 等）。`Storage` 按
+固定顺序调用布局 helper 并填写槽表；`BodyPrologue` 在发射前重写操作数、铺 store/load 与 debug 记录。
+`Storage.allocEmission` 决定 `.alloc` 的 AIR 定义放在 prologue entry 区（有 establishment anchor）
+还是原 body 成员位置，`Emitter` 与 `BodyPrologue` 共用这一判定。
 
-| 问题 | 谁回答 |
-|---|---|
-| 帧有哪些槽、组秩、对齐、尾随 padding | `FrameLayout`（数据结构 + `assertLayout` + 序言发射原语） |
-| 哪个值占哪个槽 | `Storage`（有序布局相位 + 五张栈表） |
-| 每个槽为什么存在 | `FrameSlotSource`（六成员：`alloc` / `call_result` / `resume_value` / `block_param` / `ret_slot` / `register_value`；组内字段数 = 六者之和） |
+### 3.5 失败通道：`FailureChannel`
 
-`FrameLayout` 有 22 个 `pub`（大半是 `append*Slot` 家族与序言发射原语），是本 pass 最大的导出面；
-`Storage` 只有 4 个 `pub`，但 `init` 把一串有序的布局相位串成一条路径（203 行 / 124 code / 11 标签行）。
-`pub-visibility` 门是按"别的文件叫过这个名字吗"判的，所以 `FrameLayout` 的高导出面是**真的跨文件使用**，
-不是余量。
-
-### 3.5 失败通道：FailureChannel 是唯一出口
-
-- `Failure` 顶层只有两类：`shape`（用户能改）与 `internal`（编译器自己的产出没过检查）。
-  `internal.check` / `internal.decode` 是**归咎对象**，不是运输方式（`failure-handling.md` 裁定 2026-11-15）。
-- `FailureSink.first` 是唯一的 `?Failure` 槽，`fail` 只在槽空时写（sticky，最早胜出），
-  `absorb` 是 body 边界唯一的消费者。
-- 拒绝走 `error.ZLoweringFail`，所以 `errdefer` 在每条拒绝路径上都生效。**这是选择 error 而不是
-  值返回的全部理由**（`.failure` 值返回与 `FailureOr(T)` 已退役）。
-- `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转给它。
-  `unreachable` 本 pass **禁用**（release 下是 UB）。
-
-阅读时按这张表核对每个新分支：普通谓词→`false`；嵌套 step 无法继续→`fail`；自检失败→`check*`
-（回滚）；内部不变量→`alwaysAssert`/`abortCompilation`。**同一事实只能有一个通道**。
+- `Failure` 分 `shape`（用户可改）与 `internal`（编译器自检/解码失败）；`internal.check`/`internal.decode`
+  是归咎对象，不是运输方式。
+- `FailureSink.first` 是唯一 sticky `?Failure` 槽；`fail` 只在槽空时写，`absorb` 在边界传播；
+  `error.ZLoweringFail` 是拒绝运输通道，`errdefer`/snapshot 回滚覆盖每条失败路径。
+- `abortCompilation` 是唯一 always-on `noreturn` 出口；`alwaysAssert`/`requirePresent` 失败转给它。
+  本 pass 禁止 `unreachable`/`.?`（门 `unwrap`）。
+- `Diagnostics` 只负责成文（shape 与 internal 两族措辞不混用）；`AirChecks` 只在提交前自检。
 
 ---
 
-## 4. 数据所有权与生命周期（理解的第一判据）
+## 4. 数据所有权与生命周期
 
-### 4.1 AIR 表与借用
+### 4.1 AIR 表与借用纪律
 
-`lowering` 既读又增 `sema.air_instructions` / `sema.air_extra`，Zig 没有借用检查。纪律（`conventions.md`
-§7.1）：**先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`**；体一律经 `BodyRef`
-（偏移句柄）或 `BodyCursor`（循环形）持有。门 `borrows` 与 `view-liveness` 分别管"切片是否活过它的存储"
-与"视图是否在 append 之后被读"。
+`AirView.BodyRef`/`BodyCursor` 用 `(offset,len)` 句柄，每次 `get()`/`next()` 从 live 表重算基址；
+`AirView.of(sema)` 每次返回新视图；`InstView` 从 live 表按 index 解码。禁止把 `get()` 结果绑定成
+局部切片后继续 append；禁止跨 `resolveValue`/`ensureFuncBodyUpToDate` 等 Sema 重入持有切片或视图
+（`CallSite.decode` 是典型：先存偏移，重入后再取表）。`air_extra` 在 lowering 期间只追加（唯一收缩是
+`AirSnapshot.restore`）。
 
-阅读时的四个具体形状：
-1. 循环体内 `const view = AirView.of(sema)`，循环体里又 append → 视图读的是已释放内存
-   （`--debug` 下可能仍然"对"，`-OReleaseFast` 才炸）。
-2. `BodyRef` 跨 append 是合法的（每次 `get()` 重算基址），把它的 `get()` 结果绑定到变量再 append 不合法。
-3. `air_extra` 的 `appendBodyWords` 会把 header 与成员**一次预留**，因为第二次增长会移动调用方刚拿到的切片。
-4. **跨调用不借**：`resolveValue`／`ensureFuncBodyUpToDate` 会重入 Sema（经它到达另一个体自己的
-   `analyzeFnBodyInner`）。切片/view 不得跨过这类调用——被调体今天各自拥有 AIR 表，但那条前提在
-   `PerThread` 里，而借用门对跨文件调用假定 pure。`CallSite.decode`／`TaskSpawn.SpawnSite.decode`
-   是仅有的两个实例：偏移先存成值，重入之后重新取表再读。
+### 4.2 事务边界（`Session`）
 
-### 4.2 谁能活过 body 边界
+`AirSnapshot` 拷贝 `air_instructions` 的 tag/data 两列与整个 `air_extra`；`AirSnapshot.restore`
+恢复前缀、收缩 extra。`Session` 同时持有 `plan`（`BodyTree`/`LabelTables`/`BlockParams`/
+`EmissionOrder`/`SpillRecord`/`SuspensionGraph`/`LoweredTry.Table`/`missed_refs`）、
+`tables`（`SessionTables`）、`param_fact`、`storage`、`flat_body`（`FlatBody`）。
+`zfn_frame_types`/`zfn_param_facts` 的发布由 `Session.publish` 在同一 mutex 下配容量写入；
+失败回滚由 `dropPublication` 删除键。`AirSnapshot` 不恢复这两张 Zcu 表，也不动 ABI 表。
 
-`Session` 是事务根，持有 `plan`（`body_tree/label_tables/block_params/emission_order/spill_record/graph/lowered_try_of/missed_refs`）、
-`tables`（`SessionTables`）、`param_fact`、`storage`（`Storage`）与 `flat_body`（`FlatBody`）。
-`FlatBody` 持有发射材料（`emitted_body`/`writer`/`base_refs`/`child_ty`/`frame_access`/`result_ptr`）
-和两张 splice 表 `loads_before`/`store_by_def`；`SpliceTables` 的类型归叶模块，实例归本半段。
-回滚、发布清理与 AIR 快照都由 `Session` 统一持有。
+### 4.3 发射态与 splice
 
-`zfn_frame_types` 与 `zfn_param_facts` 是 Session 跨函数存活的发布表，**按实例键**（不是模板键）。回滚时 `dropPublication` 负责删它们的键，
-理由是"失败意味着什么都没登记"。阅读一个新增的 map 时先问：它随什么失效？谁在回滚时删它？
-
-### 4.3 snapshot 的边界
-
-`AirSnapshot.capture` 拷完整的 `instructions` tag/data 两列与整个 `air_extra`（包括 `main_block` 头和已被原位回填的载荷）。
-它不碰 `zfn_frame_types`／`zfn_param_facts`（由 `dropPublication` 删）、不碰 `zcu.failed_analysis`。
-所以"restore 之后一切复原"这句话**只对 AIR 表成立**。
+`FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
+`frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_spliced`。
+`SpliceTables.LoadsBefore`（anchor → 指令列表）与 `StoreByDef`（def → store）由 `BodyPrologue`
+写入、`Emitter` 铺下；`Emitter.assertSplicesLaid` 对账总数。`OriginMarks` 把发射位置映射到
+AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yield edge）归 `no_origin`。
 
 ---
 
-## 5. 四处"读起来像缺陷"的契约
+## 5. 四处容易读错的契约
 
-这一节是为了避免把已裁定的契约误读成缺陷。每一条都已在源码注释或活文档里成文，这里只做导航。
-
-### 5.1 `alwaysAssert` 用得多的地方
-
-`FrameLayout` 有 16 处、`PlacementAudit` 有 11 处、`EmissionOrder` 有 3 处（`InstTable`/`UsersIndex`/
-`SpillAnalysis` 各 2–3 处）。它们不是"缺错误处理"：
-这些检查失败意味着**编译器两层对编译器自己造的程序说法不一致**，用户的程序改不掉，所以带不回去
-（`failure-handling.md` 的分桶表第 3 行）。`FrameLayout` 尤其：帧版式常量与 `lib/std/co.zig`
-对齐，偏离即编译器自己的 bug。
-
-### 5.2 `else => .escape` / `else => {}` / `return false`
-
-`PointerFlow.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
-代价是帧字节，不是错码（`maintenance.md` §1.1）。同名形状的 `TagSets.non_register` 那条
-`else` 才是 fail-open 面，由 `check-tag-placement.py` 与 `check-role-coverage.py` 双向对账。
-`return false` 多数是普通谓词；具体分布以源码为准，不是契约；只有“普通谓词不匹配 → `false`”这条规则是契约。
-
-### 5.3 读取点晚于定义点的隐藏操作数
-
-`UsersIndex` 只回答"这条指令读不读某个定义"，并把读记在**指令自己的发射位置**上。现行 lowering
-把跨挂起的 call-result/container/yield 读回放在 `SlotLoads` 的 reader 锚点；跨挂起保存的
-thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 存进 frame 槽后由 slot load 读回，
-lowering 不做重定位、修补或 reader 侧 replay。不再有“在续点后重新解码 place”的 store 目的地准入。
-
-### 5.4 顺序敏感的"缓存空表"形状
-
-直接读一张还没填的表**不会失败**：它读到空表、答 `null`（方向安全），于是丢掉的只是那条优化，
-而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`SessionTables.collectCallResults` 的委托表要等发射序与
-users 索引建立后才填，`Storage.placeCallResults` 又只在它之后读；判据与相位检查因此放在表的 owner 与布局入口，
-不要留给外部调用点猜顺序。
+1. **`alwaysAssert`/`abortCompilation` 用得多**：这些检查失败意味着编译器自身表不一致
+   （用户程序改不掉），所以走 panic 而不是返回错误。`PointerFlow`/`FrameLayout`/`PlacementAudit`/
+   `EmittedBody` 里的断言都是这种自检。
+2. **`else => .escape` / `else => {}` / `return false`**：`PointerFlow.useRole` 的 fallback 是
+   fail-closed（读不懂的 use 让局部进帧，代价是帧字节不是错码）；`TagSets.non_register` 的补集
+   与 `SpillAnalysis` 的类型表有编译期审计；普通谓词不匹配返回 `false`。
+3. **读取点晚于定义点的隐藏操作数**：`UsersIndex` 只回答"哪条指令的 operands 读某个定义"，并把
+   读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走 `Operands.walk`
+   而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
+4. **顺序敏感的"空表"**：`collectCallResults` 要等 `EmissionOrder.users`；`collectCallTails` 在
+   `Storage.init` 内、等 `call_result_delegated`/`ret_location` 定稿后运行；`FrameSignature.capture`
+   必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 后。空表通常答 `null`
+   而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
 
 ---
 
-## 6. 门与钉子的分配（改动时对应的门）
+## 6. 门与钉子的分配
 
-`work/gates.sh` 默认全量 47 门；下表只列**直接读 lowering 源码形状**的那些，以及它们各自漂移面：
+`work/gates.sh` 默认全量 65 门；本文只列直接读 lowering 源码形状或产物的关键门：
 
 | 漂移面 | 门 | 判定口径 |
 |---|---|---|
-| 容器枚举三处（`TagSets.body_container` / `InstView.childBodies` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
-| 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | schema 的 form 表与上游 liveness／固定记录逐 tag 对表 |
-| AIR 载荷表（`InstSchema.rows`）漂移 | `air-data` | 上游 doc ＋ walker arm ＋ 窄成员行的 writer site 三方 |
-| 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
-| emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
-| 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
-| 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
-| call-result 来源与共享槽计数漂移 | `placement-reach` 精确计数组（含 `zcall-result-stack-shared` 共享 alloca 字节/对齐、`threadlocal` 保存值放置） |
-| alloc 存储闭包 | `alloc-placement-reach` | 正反例 ＋ `address_escape` 断言 |
-| `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
-| 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
-| 源码注释指向 `discussions/` | `source-doc-refs` | 源码注释必须自足 |
-| `unreachable`／`.?` 这两种 release 下的 UB 拼法 | `unwrap` | 整份 pass 源码，注释/字面量抹空，`test` 声明按索引 span 豁免且两半都要在 |
-| 门面与内部目录边界 | `import-boundaries` | 外部只 import `z_lowering.zig` |
-| `pub` 余量 | `pub-visibility` | 每个 `pub` 都必须被别的文件叫过 |
-| 单测注册与作用域 | `test-registration` / `test-scope` | 文件根作用域 ＋ 门面 `test` 块登记 |
-| 合并源集 span 单位 | `source-set-rebase` | `lowering_sources` 每个 span 必须是绝对偏移 |
+| 容器枚举四副本 | `body-containers` | `TagSets.body_container` / `InstView.childBodies` / `Emitter.emitBody` / `EmissionOrder.recordBody` 同集合 |
+| 操作数走查与上游 liveness 不一致 | `walk` | `InstSchema` form 表与上游 `Air/Liveness` 逐 tag 对表 |
+| AIR 载荷表漂移 | `air-data` | `InstSchema.rows` 与上游文档/写入点/走查三方 |
+| tag 角色表遗漏 | `role-coverage` | `TagSets` 与 `PointerFlow` 角色表双向对账 |
+| emitter 不认识的 tag | `tag-placement`/`terminator-arms` | 每个 tag 有臂或在拒降名单 |
+| 控制流边漏接 | `suspension-graph-arms` | 图臂集合 = (container − lowered try) + branch + terminator + 挂起点 |
+| 帧槽 load 落点 | `param-load`/`block-param-load`/`register-value-load`/`resume-value-load`/`call-result-load`/`alloc-load` | pre-opt IR 与计数事件、锚点形状 |
+| 放置计数/共享槽/字节 | `placement-reach`/`alloc-placement-reach` | 各值族 partition 与 `FrameLayout.local_sources` 对账 |
+| zcall 尾取消/帧传递/pc 存储 | `zcall-tail-cancel`/`zcall-frame-transfer`/`zcall-pc-store`/`zcall-inline` | 各站点 IR 形状与 guard/协议 |
+| 形参与 stack tuple | `param-crossing`/`param-stack`/`zfn-abi-attrs` | 参数分档、tuple 布局与 ABI 属性 |
+| 发射序/分支提示 | `dispatch-shape`/`branch-hints` | z_switch_br 形态与 hints |
+| 发布档与剥离 | `release-lowering`/`mode-scope` | `-fstrip`/`-OReleaseFast` 的自检与用例范围 |
+| 事件/字段 schema | `log-schema` | 事件闭集、字段 snake_case、日志 schema 与文档同步 |
+| 失败原点 | `failure-origins` | 日志与返回值同源 |
+| `unreachable`/`.?` | `unwrap` | pass 源码注释外无两者 |
+| 模块边界与导出面 | `import-boundaries`/`pub-visibility` | 外部只 import 门面；每个 `pub` 有跨文件使用 |
+| 单测注册与作用域 | `test-registration`/`test-scope` | 门面 `test` 块登记 import；test 必须在文件根作用域 |
+| 合并源集 span | `source-set-rebase` | lowering_sources 的 span 全部为绝对偏移 |
+| fence/语法/形状 | `format`/`ast`/`source-layout`/`unused-decls`/`literal-types`/`borrows`/`view-liveness` | 由 `gates.sh --preflight` 并行反馈 |
 
-**形状自检**的最小门集：`./work/gates.sh --only unused-decls,source-layout,pub-visibility,unwrap`；主题问题按上表对应的一行取门。`--quick` 只是迭代档，核心 lowering 改动收口必须跑全量。
+快速迭代最小门集：`./work/gates.sh --only unused-decls,source-layout,pub-visibility,unwrap`；
+主题改动按表取对应门；核心 lowering 改动收口仍需全量门。
 
 ### 6.1 单测的定位
 
-50 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 5、`PointerFlow` 4、
-`FailureChannel` 4、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
-"哪些指令算写者"），不代替语料：AIR 遍历/发射/运行期语义仍归 `run-tests`/`run-reject` 管
-（`conventions.md` §2.1）。所以看到"这个新分支没有单测"时，先问它是不是一条运行期语义。
+inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/剪枝、`InstView` 的解码窗口、
+`Operands` 的可见性与走查、`EmittedBody` 的支配/块扫描、`FrameLayout` 的组序、`FailureChannel`
+的失败词表、`InstSchema` 的覆盖、`InstTable`/`OriginMarks`/`SpliceTables` 的数据结构等）。
+运行期语义、AIR 遍历/发射与放置的最终证据仍归 `run-tests`/`run-reject`/`run-unit` 与各门。
 
 ---
 
-## 7. 逐文件卡片（阅读单位）
+## 7. 逐文件卡片
 
-每张卡片的字段固定：**职责 / 上游 / 下游 / 它自己不做的事 / 改它会牵动 / 读它的第一处**。
-"它自己不做的事"是这张卡片的主要价值：pass 的 34 个文件里，一半的误读来自把邻居的问题带进来。
+每张卡片固定：**职责 / 不做 / 牵动 / 第一处**。文件按层分组；同层相邻文件的共同点写在组首。
 
-### 基础层（叶子）
+### 7.1 基础层（叶子）
 
-#### `FailureChannel.zig`（534 行，7 pub，4 test）
-- **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
-  `requirePresent`）、日志 scope（`log`）、六个 `Failure` 命名空间内的声明（`.decodeAir`/`.decodeAirFmt`/
-  `.decodeCallee`/`.operandWalk`/`.decodeDrive`/`.emittedBody`，调用点按 decl literal 书写）。
-  `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件；
-  `logViolation` 归 `AirChecks.zig`。
-- **上游**：`Air.zig`、`Zcu.zig`。
-- **下游**：全 pass（29 个文件）。
-- **不做**：诊断成文（`Diagnostics`）、回滚（`AirChecks`）、分类决策。
-- **牵动**：`failure-origins`、`log-schema`、`failure-handling.md` 的诊断保留清单。
-- **第一处**：`Failure` 的 doc——它写明"两类、内部分 check/decode"这一整套；再看 `FailureSink.first`。
+**`FailureChannel.zig`**
+- 职责：`Failure`（shape/internal）、`FailureSink`（sticky first）、`abortCompilation`/`alwaysAssert`/
+  `requirePresent`、`log` scope、六个 `Failure` 解码声明（`.decodeAir`/`.decodeAirFmt`/`.decodeCallee`/
+  `.operandWalk`/`.decodeDrive`/`.emittedBody`）。
+- 不做：诊断成文（`Diagnostics`）、AIR 回滚（`Session`）、分类决策。
+- 牵动：`failure-origins`、`log-schema`、`failure-handling.md`。
+- 第一处：`Failure` 的 doc 与 `FailureSink.first`。
 
-#### `AirView.zig`（14 pub，0 test）
-- **职责**：唯一 AIR 只读入口（`of`/`tagOf`）、偏移句柄 `BodyRef`/`BodyCursor`、
-  `InstView.childBodies`、`fieldPtrOf`。原地写与 body 追加归 `AirWriter`。
-- **上游**：`FailureChannel`。
-- **下游**：24 个文件。
-- **不做**：判据。它只回答"这条指令长什么样"。
-- **牵动**：`body-containers`（`InstView.childBodies` 是四个枚举之一；`AirWriter.setPayload` 的 switch 是"本 pass 会重写
-  哪些容器"的名单）、`borrows`/`view-liveness`（跨 append 纪律）、`air-data`（`Data` 列的成员选择）。
-- **第一处**：`of` 与 `BodyRef` 的两段 doc——"每次重取"这条纪律的实体。
+**`AirView.zig`**
+- 职责：唯一 raw AIR 只读入口（`of`/`tagOf`）、`windowFits`/`headerOf`/`assertExtraWindowFits`、
+  `BodyRef`/`BodyCursor`（偏移句柄与循环游标）、`borrowBody`/`mainBodyRef`。
+- 不做：判据；只回答指令/体长什么样。
+- 牵动：借用门 `borrows`/`view-liveness`、`body-containers`、`air-data`。
+- 第一处：`of` 与 `BodyRef` 两段 doc。
 
-#### `TypeFacts.zig`（96 行，5 pub）
-- **职责**：Sema 类型问答与类型派生 ref：`singleValueRef`（一值类型）、`paramNeedsSlot`、
-  `enumFieldRef`、`naturalPtrType`、`resolveInferredErrorSetUnion`。
-- **不做**：读 AIR（那是 `AirView`）。
-- **第一处**：`singleValueRef` 的 doc——它把"零位"与"一值"两条路的差别写清了。
+**`InstSchema.zig`**
+- 职责：`DataForm`（与 `Air.Inst.Data` 成员同名同数）、`PayloadForm`、`rows` 表、`dataForm`/`payloadForm`；
+  comptime 审计覆盖所有 tag/Data 成员。
+- 不做：解码（`InstView`）、走查（`Operands`）。
+- 牵动：`air-data`、`check-air-data-lockstep.py`。
+- 第一处：`rows` 与 comptime 审计块。
 
-#### `TagSets.zig`（181 行，6 pub）
-- **职责**：五个 tag 集合（`body_container`、`non_register`、`emits_nothing`、`reads_nothing`、`kept_void`）
-  ＋ 编译期审计（`assertSubset`/`assertDisjoint`）。`count = 221` 让上游新增 tag 时 build 失败。
-- **不做**：判据本身。集合是**问题的名字**，回答在 emitter/prologue 里。
-- **牵动**：`tag-placement`、`role-coverage`、`body-containers`。
-- **第一处**：`isRegisterValue` 的 doc——"用减法而不是枚举"的理由。
+**`TagSets.zig`**
+- 职责：`body_container`、`block_param_container`、`body_host`、`suspend_point`、`non_register`、
+  `debug_record`、`emits_nothing`、`emitted_debug_record`、`reads_nothing`、`kept_void` 与镜像集合；
+  谓词 `isBodyContainer`/`isBlockParamContainer`/`isSwitchTag`/`isStructuralRefTag`/`isSourceControl`/
+  `isFlatTerminator`/`isRegisterValue`/`isSuspendPoint`/`isDebugRecord`/`laysNoRuntimeInstruction`/
+  `readsNothing`；`count=223` 编译期钉住上游 tag 数。
+- 不做：判据本身；集合是问题的名字，回答在各 consumer。
+- 牵动：`tag-placement`、`role-coverage`、`body-containers`、`suspension-graph-arms`。
+- 第一处：`comptime` 审计块与 `isRegisterValue` 的补集 doc。
 
-#### `InstTable.zig` / `UsersIndex.zig` / `SpillRecord.zig` / `SpliceTables.zig`
-- **职责**：三个纯数据结构 ＋ 一对共享表。共同点是"**偏移/编号的稠密存储**"，都用 `no_value`/空列表
-  编码"没有"。按指令索引稠密化的那两张（`InstTable`/`UsersIndex`）把越界写成显式且不对称的约定：
-  查询答缺席，写入走 `alwaysAssert`，绝不静默改写答案。`SpliceTables` 的键稀疏（只有被 prologue
-  切过的指令），所以用 hash map 而非稠密表；两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set`
-  拒绝同一 def 的第二个 store）、查询与释放归类型所有，覆盖由 `Emitter.assertSplicesLaid` 在 walk
-  结束时对账。
-- **不做**：判定。它们只存。
-- **第一处**：`InstTable` 的模块 doc（为什么不用 hash map）、`UsersIndex` 的模块 doc
-  （为什么它属于 `EmissionOrder` 而不属于自己）与 `SpliceTables` 的模块 doc（为什么这一对反而用 hash map）。
+**`TypeFacts.zig`**
+- 职责：Sema 类型问答与派生 ref：`singleValueRef`、`paramNeedsSlot`、`enumFieldRef`、
+  `naturalPtrType`/`naturalConstPtrType`、`resolveInferredErrorSetUnion`。
+- 不做：读 AIR。
+- 第一处：`singleValueRef` 的零宽/一值 doc 与 `resolveInferredErrorSetUnion`。
 
-### 读取层
+**`InstTable.zig`**
+- 职责：稠密 `Air.Inst.Index` 索引表；`no_value` 表示缺失；`get` 越界答缺席，`set`/`setOnce` 越界/重复
+  走 always-on 断言；`reset`/`len`/`contains`。
+- 不做：拥有表；由 `EmissionOrder`/`BodyTree`/`EmittedBody` 建表。
 
-#### `Operands.zig`（1060 行，7 pub，4 test；行数为 2026-11-23 水线）
-- **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitDataHalf` / `visitExtraHalf` /
-  `visitFixedRefs` / `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、
-  `scanMissedRefs`、`findRefPayloadOffset`。还包括发射后的定义可见性判据
-  （`DefinitionVisibility`）。
-- **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
-  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。单目标窗口探针是
-  `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`LoweredTry.lower` 的重指用它）。两个实例由工厂
-  `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`ReadOnlyWalker` /
-  `WritableWalker`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
-  并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
-  所以绕过这两个 supplier 的写不在类型检查之内。
-- **走查单元**：tag 目录已退役——`visit` 只读一次 tag 做 `InstSchema.dataForm`/`payloadForm` 两次
-  查询，Data 半边（`visitDataHalf`）与 extra 半边（`visitExtraHalf`）各按 form 一臂，新增 tag 是
-  schema 行而不是 walker 编辑。固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/
-  `Air.ZSpawn`…）由 `visitFixedRefs` 按"记录的前置 `Ref` 字段"走，窗口与计数都取自声明
-  （`leadingRefCount`）；`Air.UnionInit` 的 `Ref` 不在前置位，单独写臂。尾随表（call 实参、spawn
-  init 实参、aggregate、assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
-- **上游**：`AirView`/`InstTable`/`TagSets`。
-- **不做**：决定一个 use 意味着什么（那是 `PointerFlow`）。
-- **牵动**：`walk`（schema 的 form 表与上游 liveness 逐 tag 对表）、`air-data`、`role-coverage`。
-- **第一处**：`visit` 只剩两次 form 查询；要知道某个 tag 走哪半，读 `InstSchema.rows`，这里不会出现 tag。
+**`UsersIndex.zig`**
+- 职责：def→users 反向边（每个 `(def,user)` 一条边，`add`/`cursor`/`reset`/`contains`）。
+- 不做：它由 `EmissionOrder.buildUsersIndex` 填充；查询只答"谁读"，不答"读在哪个执行点"。
 
-#### `BodyTree.zig`（609 行，11 pub，2 test）
-- **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）与 `yield_sites`；
-  `max_body_nesting = 1024`；审计（`Audit`）与形状降级（`Reason`）。cleanup 在正常 walk 中作为
-  `z_call` 的 child 登记，没有 post-walk 站点表。
-- **不做**：发射顺序（`EmissionOrder`）、标签分配（`LabelTables`）。
-- **牵动**：`body-containers`（`walkBody` 的 body host 臂：8 种容器加 `z_call` cleanup slot）、`test-scope`。
-- **第一处**：`walkBody` 的臂，每个臂借子体后调 `addBody`。
+**`SpillRecord.zig`**
+- 职责：`defs`/`register_defs`/`block_param_defs`、`register_count`/`bytes`、
+  `block_param_count`/`bytes`、`ty_of`、`slot_of`；`resetPreservingSlots` 保留槽号、清派生字段。
+- 不做：分析（`SpillAnalysis`）、槽分配（`Storage`）。
 
-### 记录层
+**`SpliceTables.zig`**
+- 职责：`LoadsBefore`（anchor → 有序 load 列表，`add`/`get`/`totalLoads`/`anchorOf`）与
+  `StoreByDef`（def → store，`set` 拒绝重复、`get`/`totalStores`）。
+- 不做：决定谁需要 splice；只有 `BodyPrologue` 写、`Emitter` 读。
 
-#### `LabelTables.zig`（166 行，2 pub，1 test）
-- **职责**：纯数据计划：每个体一个入口标签（`body_label_of`，体 0 = 标签 0）、每个容器一个
-  join 标签（`join_label_of`）、每个挂起点一个续点标签（`continuation_label_of`）与稠密序号
-  （`suspend_ordinal_of`）、`pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属
-  （`lowered_try_of`），以及 `build` 自己扫描的操作数审计记录（`missed_refs`）。重建时替身表留在
-  session 内由 `build` 接管，不重新发现替身。字段名一律带 `_of`（`_of` 前是被查出的
-  值），所以"同结构里两种拼法"不再是读者要猜的事。
-- **缺口不写进计划**：`build` 读不回某个体的成员时直接 `abortCompilation`（`BodyTree.tabledBodyRef`
-  是同一判据的具名入口），因为体表由本 pass 自己登记，"登记了却读不回"没有任何用户可改的形状能
-  造成，也不该变成计划里的一个字符串槽。
-- **不做**：控制流走查、发射序和放置判据。唯一的审计扫描只产出 `missed_refs`，不回答任何
-  放置问题。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
-- **第一处**：模块 doc 与 `build` 的 doc。
+**`OriginMarks.zig`**
+- 职责：`no_origin`、`Mark`（pos+inst）、`Table`/`resolve`：把 emitter 的 mark 序列解析成每个
+  emitted 位置的 origin 指令；mark 必须上升且在 body 内。
+- 不做：判据；只供 `assertGraphEdges`/边检查归属。
 
-#### `EmissionOrder.zig`（483 行，5 pub）
-- **职责**：`order`（发射序）、`first_of`/`next_in_body`（成员链跨子体）、`body_of_node`/
-  `stand_in_body_of`、`suspend_points`、`branches_of`、`users`（唯一实例），以及 `buildUsersIndex`
-  的两道拒绝（`ok = false` 与 `missed_refs`）；`SpawnFirstCalls` 也由这份发射序解码，避免 spawn
-  载荷结构在放置层与装配层各有一份解码。
-- **不做**：判定哪个值跨挂起（`SpillAnalysis`）、哪条边存在（`SuspensionGraph`）。
-- **牵动**：`body-containers`、`walk`、`live-across-suspend-reach`。
-- **第一处**：`recordBody` 的 `switch`——它必须与 `Emitter.emitBody` 下降同一组 tag。
+**`ZFnAbi.zig`**
+- 职责：`z_hidden_param_count`/`ZHiddenParam` 从 `AstGen` 重导出、`ParamInsts`、
+  `hiddenParamType`、`DriveStatusIndex`、`publishedDriveStatusType`、`BaseRefs.derive`、
+  `nullParamsRef`。
+- 不做：task 字段读取（`TaskAbi`）。
+- 第一处：`hiddenParamType` 与 `BaseRefs.derive`。
 
-#### `SuspensionGraph.zig`（1412 行，10 pub，12 test）
-- **职责**：发射序 CFG（`offsets`/`succ`/`pred`）、挂起位集（`can_reach_suspend`/`cut_rows`）、
-  `classifyCrossing`/`classifySuspendCrossing`（四态窄化）/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
-  `inCycle`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
-- **不做**：值级判定。它回答关系，不回答放置。
-- **牵动**：`suspension-graph-arms`（12 个臂）、`SuspendCrossingFixture` 四条边界的单测、
-  `live-across-suspend-reach`。
-- **第一处**：模块 doc（segment 的定义 ＋ 两个 half 各自的反例形状）与 `build` 的 arm 目录。
+### 7.2 读取层
 
-#### `SpillAnalysis.zig`
-- **职责**：从发射序与图推出 spill 集合；零宽定义经 `decode.air("spill-zero-width")` 拒绝。
-- **不做**：分配槽（`Storage`）。`SpillRecord` 只记录，分析在这里。
+**`InstView.zig`**
+- 职责：typed AIR 解码：`dataAs`/`payloadAs`（`DataForm`/`PayloadForm` 驱动）、typed windows
+  (`Window.get`/`windowAt`)、`childBodies`（含 `z_call` cleanup slot）软解码、`switchPayloadFits`/
+  `switchFold`、`containerIsNoreturn`、`isEmittedRead`、`fieldPtrOf`、`forEachExtraOperandRef`、
+  `dataMemberBytes`/`PayloadLocation`。
+- 不做：写 AIR（`InstWriter`）、决定操作数走查（`Operands`）。
+- 牵动：`air-data`、`walk`、`body-containers`。
+- 第一处：模块 doc 与 `payloadAs`/`childBodies`。
 
-### 布局层
+**`AirWriter.zig`**
+- 职责：AIR append 与原地写工厂：`appendInst`、`appendStructFieldPtr`/`appendPtrAdd`/
+  `appendSliceElemPtr`、`appendStore(_safe)`、`appendCall`、`appendBitcast`、`appendLoad`、
+  `appendAlloc`、`appendRet`/`appendUnreach`、`appendBr`/`appendCmpEq`/`appendBoolOr`/`appendSub`/
+  `appendBitOr`/`appendAdd`/`appendSetUnionTag`/`appendWrapOptional`/`appendIntcast`/
+  `appendOptionalPayload`、`appendZLabel(id, ty)`、`appendZBr(id, arg)`、`appendZCondBr`、
+  `appendSwitchBr`/`appendZSwitchBr`、`setTag`/`setData`/`setPayload`/`setExtraWord`、
+  `setBlockBody`/`setInlineBlockBody`/`setZCallCleanup`/`setMainBody`。
+- 不做：顺序与决策；它只保证一次 append 的载荷写全。`SwitchCasePlan`/`ZSwitchCasePlan` 保证 switch
+  载荷字节布局。
+- 牵动：`air-data`、`dispatch-shape`、`body-containers`、`borrows`。
+- 第一处：`appendZLabel`/`appendZBr` 与 `appendSwitchPayload`/`appendZSwitchPayload`。
 
-#### `CallSite.zig`（222 行，5 pub）
-- **职责**：一个 `.z_call` 的解码结果（`CallArg` 配对、`frame_ty`、`callee_result_ty`）、
-  `appendUserParamStores`（子帧形参区与 `StackParams` tuple 的唯一写者）、`relinkArg`（把重指后的操作数同步进站点拷贝）。
-- **不做**：结果投递策略（`SessionTables`/`Storage`）、帧的分配（`Storage.ChildSlot`）。
-- **第一处**：`CallArg` 的 doc——"用 callee 声明的类型而不是实参自己的类型"这条，是站点与 callee
-  问同一个问题的全部理由；然后 `appendUserParamStores` 的 doc（`written` 游标与声明位置的区别）。
-- **易误判**：`relinkArg` 只重指**单个**站点。别把它改成扫全部站点：另一个站点的读可能在
-  terminator 之后或另一条臂上，写进去就是给它一个不支配它的操作数。
+**`InstWriter.zig`**
+- 职责：typed 原地写回：`setTag`/`setData`/`setZLabelId`/`setBody`/`setCondBr`/`setSwitchBr`/
+  `setPayload`/`setZCallCleanup` 等；先解码旧载荷、保留未改部分、经 `AirWriter` 预留/追加。
+- 不做：判断是否该改写（调用方决定）。
 
-#### `Plan.zig`（262 行，6 pub）
-- **职责**：规划层容器：持有 `body_tree/label_tables/block_params/emission_order/spill_record/graph/lowered_try_of/missed_refs`；
-  `build`（含 `checkPlan` 的八组对账）、`buildEmissionTables`、`rebuild`（spawn 重建：保留
-  `lowered_try_of`、spill 槽号与 `block_params` label，重新派生其余表）。
-- **不做**：帧、发射。
-- **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。
+**`Operands.zig`**
+- 职责：`OperandWalker(read_only/writable)`、`VisitContext`（find/replace/check/collect）、
+  `VisitResult`/`DefinitionVisibility`、`walk`（含 `z_call` 内层 call 的实参表）、
+  `visitOwnPayload`、`scanMissedRefs`、`findRefPayloadOffset`/`findPayloadRefIn`。
+- 不做：决定一个 use 的角色（`PointerFlow`）；走查按 `InstSchema` 的 form 而非 tag 分派。
+- 牵动：`walk`、`air-data`、`role-coverage`、`borrows`。
+- 第一处：`visit`/`visitExtraHalf` 与 `DefinitionVisibility.contains`。
 
-#### `SessionTables.zig`
-- **职责**：站点与结果策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
-  （仅 immediate `.ret`/`.ret_safe` + 解析后 UserRet 精确相同 + caller 有运行期结果位置 →
-  `call_result_delegated`；其余 runtime-bit 站点进入 `call_result_requests`，包括无 reader 站点）、
-  `collectCallTails`（cancel guard 是否冗余：`CallTailShape` + `callContinuationIsPureReturn` +
-  cleanup body 无运行期指令；零宽 shape 只读到不产生 store 的返回，`.ret_load` 仅当 caller
-  `ret_location == .none`）、`collectStorage`、`decideRetLocation` /
-  `retLocationDecision`（`ret_ptr` 条件性 `ret_slot` 槽或 direct）。
-- **两个时机**：`collectCallResults` 在 emission analysis 之后（要 users 索引与 callee fact），
-  `collectCallTails` 在 `Storage.init` 内缓存最终策略后调用；它们在同一个 session 上先后运行。
-- **不做**：发射 load/store（`BodyPrologue`/`Emitter`）。
-- **牵动**：`tests/zcall-store-delivery-*`、`zcall-result-early-write`、`zcall-result-stack-shared`、`placement-reach` 与 `zcall-tail-cancel` 门。
-- **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
+**`BodyTree.zig`**
+- 职责：`bodies`（`BodyInfo{owner,kind,key}`）、`body_of`、`yield_sites`；`scanBodies`/`walkBody`、
+  `childBodyId`/`parentBody`/`bodyKind`/`ownerOf`、`bodyRefById`/`tabledBodyRef`、
+  `switchArmOf`/`collectTaggedMembers`、`max_body_nesting=1024`、`complete`/`reason`/`audit`。
+- 不做：发射顺序（`EmissionOrder`）、标签分配（`LabelTables`）。
+- 牵动：`body-containers`、`test-scope`、`suspension-graph-arms`。
+- 第一处：`walkBody` 的容器臂与 `resetForScan` 的审计字段清理。
 
-#### `Storage.zig`
-- **职责**：帧版式 ＋ 三张栈表（`alloc_stack`/`call_result_stack`/`resume_value_direct`；zcall stack params 另有一个
-  共享 storage alloca）＋ 共享 call-result stack alloca 的元数据（`call_result_stack_alloc/bytes/align`）
-  ＋ `ret_slot`（本函数 `ret_ptr` 的 frame 结果槽）与 `ret_slot_ptr`（prologue 填写的字段指针）
-  ＋ `alloc_anchor` 与 `allocAnchor`/`allocEmission` 的建立锚点／entry-zone 发射判定
-  ＋ `FrameSignature`（重建对的证明）。
-- **不做**：判决理由（`PointerFlow`/`SpillAnalysis`/`Storage.Placement` 产出，这里只把判决变成槽）。
-- **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → zcall stack storage →
-  局部提升 (`promoteAllocs`) → `placeRetSlot` → `collectCancelTails` → call-result 放置 → yield 放置 →
-  spill 槽 → child 槽；`ret_location` 决策本身
-  在 `SessionTables.decideRetLocation`，不在 `init` 内。
-  **调用顺序本身是契约**：`collectCallTails` 读已落定的委托表；`placeRetSlot` 把前置分析决定的
-  `ret_slot` 槽放进 locals；call-result 放置只按读者跨挂起选择 `.stack`/`.frame`。`FrameSignature.assertMatches`
-  的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引，并重算 `ret_ptr`
-  结果位置决定与发布时一致。
+### 7.3 记录层
 
-#### `FrameLayout.zig`（599 行，22 pub，5 test）
-- **职责**：帧的数据结构（`types/values/aligns/local_sources`、组起点、秩）、`assertLayout`、
-  序言发射原语（`emitFrameAccess`/`emitParamFieldPtr`/`appendParamLoad`/`emitResultPointer`/
-  `emitEntryDispatch`）、`assertPrologueSlotsWritten`。
-- **不做**：决定哪个值占哪个槽（`Storage`）。
-- **第一处**：`appendLocalSlot` 的签名（它带 `FrameSlotSource`，那是"为什么在这个组里"的唯一记录）。
+**`LabelTables.zig`**
+- 职责：`body_label_of`、`join_label_of`、`continuation_label_of`、`loop_body_of`、`label_count`、
+  `suspend_points`、`suspend_ordinal_of`、`pc_ty`；`doneLabel`/`yieldLabel`/`missLabel`/
+  `localLabelStart`；`build` 扫描 body 分配标签与 pc 宽度（`pcSlotType` 在 256/65536 边界加宽）。
+- 不做：控制流走查、发射序、放置判据。顺序不是发射序，标签是名字。
 
-#### `PointerFlow.zig` 与 `Storage.promoteAllocs`
-- **职责**：`PointerFlow` 拥有共享指针派生闭包（`State`/`UseRole`/`Flow`/`FlowInput`/`Placement`/
-  `PromotionReason`/`RootKind`），同时服务 `.alloc` 与合并的 `.ret_ptr` 根；`.alloc` 根的建立锚点
-  由 `allocEstablishmentAnchor` 判定并随 `Result.anchor` 返回（最早非 silent use 是支配其余 use 的
-  直接初始化 store 时用该 store，否则保持 `.alloc`）。`Storage.promoteAllocs` 消费 `.alloc` 根，
-  把 anchor 记入 `alloc_anchor`，并把 `alloc-state-join`/`alloc-escape`/`alloc-promotion` 集中记录在
-  同一阶段，随后保留或分配 frame 槽。`Storage.allocAnchor` 是最终体复验与 `FrameSignature` 共用的锚点
-  查询；`Storage.allocEmission` 统一决定 `.alloc` 定义落在 prologue entry zone 还是原 body 成员位置，
-  hoisted alloc 的定义也支配全部 debug record。
-- **注意导出面**：`.alloc` 根日志与槽落位集中在 `Storage.promoteAllocs`；`PointerFlow` 只导出
-  `Placement`、`PromotionReason` 与需跨文件调用的入口，闭包内部词汇保持文件私有。
-#### `PlacementAudit.zig`（570 行，2 pub）
-- **职责**：放置的账：`report` 跑七个值族的事件（`alloc`／`call-result`／`ret-location`／
-  `resume-value`／`block-param`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
-  两半对账是它自己的断言——每个事件的 placements 划分它所覆盖的值，帧那一半必须与
-  `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
-  两条（组分解与组间空隙），是诊断而不是判据。`reportFrameBytes` 留在布局相位；`report` 跟在 spawn
-  重建之后，因为寄存器值的分母取重建后的 spill。
-- **不做**：判决（放置由 `PointerFlow`／`Storage.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
-  它只把已定的结论变成可读的计数，断言是它自己的证据链（两半不一致就不出数）。
-- **牵动**：`log-schema`（`<kind>-placement:` 七条与两条帧事件）、`placement-reach` 与
-  `frame-bytes.py`（读这些计数）、`FrameLayout.local_sources` 的六个来源。
-- **第一处**：模块 doc 与 `report` 的两条 `alwaysAssert`（"两半一致时计数才是证据"就是它们）；
-  再看 `alloc` 与 `locals-placement` 的形：一个是取值族，一个是帧组，不是同一把尺子。
+**`LoweredTry.zig`**
+- 职责：`StandIn{flag_inst,payload_inst}`、`Table`（try→stand-in）、`LowerInput`、`lower`：
+  追加 flag/payload 替身、重指消费者（含 `z_call` 实参副本 relink）。
+- 不做：把清理写回体里（替身不是成员）；`Plan` 保留表跨 rebuild。
 
-### 发射层
+**`EmissionOrder.zig`**
+- 职责：`order`、`suspend_points`、`pos_of`、`users`、`branches_of`、`first_of`/`next_in_body`、
+  `body_of_node`、`stand_in_body_of`、`entered_bodies`；`build`/`prepare`/`recordBody`/
+  `recordStandInBodies`/`buildUsersIndex`、`collectSpawnFirstCalls`、`bodyOfInst`、
+  `anchorDominatesReader`、`cycleContainer`。
+- 不做：判定谁跨挂起（`SpillAnalysis`）；但 users/pos 是全部放置查询的基础。
+- 牵动：`body-containers`、`walk`、`borrows`、`live-across-suspend-reach`。
+- 第一处：`recordBody` 的 switch 臂与 `buildUsersIndex` 的两道拒绝。
 
-#### `BodyPrologue.zig`（967 行，6 pub）
-- **职责**：六个 `place*`/`rewrite*` 相位：`rewriteStorage`（形参 / 提升局部 / ret_ptr 的使用重指）、
-  `emitSpills`（spill 槽指针 ＋ store 记录）、`serveValueContainerReads`、`serveCallResultReads`、
-  `serveResumeValueReads`、`serveZeroWidthReads`。
-- **不做**：判决。它执行 `Storage` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
-- **牵动**：`param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
-  放置之后，`maintenance.md` §1.2.8）。
-- **第一处**：`rewriteStorage` 的 doc（它列出三态放置：reader 旁 / 容器 preheader / 序言；cleanup body 的 reader 走普通 body 规则，没有自己的锤点）。
+**`SuspensionGraph.zig`**
+- 职责：CFG 邻接/逆邻接、`can_reach_suspend`/`resume_reachable`/`suspend_bit`/`resume_of`/
+  `is_yield`/`is_continuation`；`classifyCrossing`/`classifySuspendCrossing`/`classifyReadToRead`、
+  `crossesSuspend`/`isSameSegment`/`anchorReachesInSegment`/`resumeSaveReachesReader`、
+  `inCycle`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一 back-edge 事件记录点）、`build`
+  （含 lowered-try 替身边、z_call cancel edge、switch fold/else、容器/分支/回边）。
+- 不做：值级判定（`SpillAnalysis`/`Storage.Placement`）；只回答关系。
+- 牵动：`suspension-graph-arms`、`live-across-suspend-reach`、四态单测。
+- 第一处：模块 doc 与 `build` 的边臂。
 
-#### `Emitter.zig`（1148 行，4 pub）
-- **职责**：体走查（`emitBody`）＋ 每个 tag 的专属臂：`emitChildCall`（zcall 站点的完整相位）、
-  `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`。
-  出口尾由 `emitExitTail` 统一追加：done/yield 出口对先于每个站点的 yielded 边，边的 flush 已收回私有。
-  `deinit` 释放本文件创建的两张表，`cleanupBodiesSpliced` 是给装配层的计数读数。
-- **不做**：决定放置（问表）。
-- **牵动**：`tag-placement`、`terminator-arms`、`body-containers`（`emitBody` 是四个枚举之一）、
-  `dispatch-shape`、`zcall-{frame-transfer,pc-store,tail-cancel}`。
-- **第一处**：`emitBody` 的成员循环——它是"发射序 = 记录序"的实体；然后 `emitChildCall`。
+**`SpillAnalysis.zig`**
+- 职责：`frame_slot_type_ids`/`refused_type_ids` 的双向审计；`analyze` 遍历 emission order 的
+  块参数与寄存器值候选，跳过零宽/无运行期位，按 graph crossing 决定 `SpillRecord.defs`/`ty_of`
+  与计数；拒绝 `spill-type`/`spill-zero-width`。
+- 不做：槽号分配（`Storage.placeSpilledValues`）、放置重定位/重发。
+- 牵动：`register-value-placement`/`block-param-placement` 计数、`placement-reach`。
 
-#### `AirWriter.zig`（458 行，29 pub，3 test）
-- **职责**：AIR append 原语工厂：`appendInst` 及一族具名 append（`appendStore`/`appendCall`/
-  `appendSwitchBr`/`appendZCondBr`/...）、`setMainBody`。
-- **不做**：决策与顺序。它只保证"一次 append 的载荷写全"。
-- **第一处**：`appendSwitchBr` 与 `SwitchCasePlan`——switch 载荷是全 pass 手写字节最多的地方
-  （三个单测就在钉它）。
+**`BlockParams.zig`**
+- 职责：`Entry{owner,label,kind}`（`container`/`loop_switch`/`call_merge`）、`entries`/
+  `label_of_owner`/`kind_of_label`/`label_by_id`/`first_free_label`/`started`；
+  `materialize`（按 body 扫描追加 `z_label(T)`、重指源容器值读者、刷新 id、计算 `firstFreeLabel`）、
+  `fallthroughArg`（void/零宽/运行期位不同答案）、`labelOf`/`ownerAt`/`labelAt`/`kindAt`/`isLabel`/
+  `isJoinLabel`。
+- 不做：发射 label（`Emitter` 在 child body 后或 owner run 内铺下）；不分配帧槽（由 `SpillAnalysis`
+  决定跨挂起后 `Storage` 给槽）。
+- 牵动：`block-param-placement`/`block-param-load`、`body-containers`、`FrameSignature` 的新 label 准入。
+- 第一处：`materialize` 与 `refreshLabelIds`。
 
-### 装配层
+**`PointerFlow.zig`**
+- 职责：`State`（address/carrier/cell 四态）、`UseRole`（access/borrow/observe/carrier_field/
+  silent/derive/escape）、`Flow`（worklist/merge/classify/solve/decide）、`RootKind`（`.alloc`/
+  `.ret_ptr`）、`FlowInput`/`Result`/`Placement`/`PromotionReason`；`allocEstablishmentAnchor`
+  （最早非 silent use 是直接初始化 store 且支配其余 use 时以 store 为锚点，否则 alloc 自身）、
+  `analyze`。
+- 不做：分配帧槽（`Storage`）；日志事件由 consumer 按 `Result.events` 记录。
+- 牵动：`alloc-placement-reach`、`placement-reach`、`ret-location`、`alloc-load`。
+- 第一处：`Flow.init` 与 `useRole`/`classify`；`.alloc` 根的 `flow.anchor` 同时服务 `Storage.allocAnchor`。
 
-#### `EmittedBody.zig`（979 行，3 pub，5 test）
-- **职责**：提交前的三道自检：`check`（成员重复、`z_label` id 重复、未建模 operand、
-  支配、槽对齐、出口对）、`assertAllocPlacements`（放置判据在最终体上的重放）、
-  `assertHiddenRegionsStayTyped`（ABI 三区间不被跨区访问）。内部还带一套 dominator 区间
-  （`dominatorIntervals`/`dfsPostorder`/`buildPredecessors`/`computeImmediateDominators`）与四个单测。
-- **不做**：它是**验证者**，不改 AIR。发现的违规以 `Failure.Internal.Check` 返回（`check`）
-  或 `abortCompilation`（无 `Failure` 成员可装的那两条 assert）。
-- **牵动**：`failure-origins`（每条 verdict 有自己的族 token）、`air-data`、`live-across-suspend-reach`。
-- **第一处**：`check` 的参数表——它把"要证明什么"列成了参数（frame ptr、result ptr、两个出口 label、
-  `missed_refs`），读这张表就知道这个验证器覆盖什么、**不覆盖什么**（LLVM IR 的 SSA/支配细项归 LLVM verifier）。
-- **易误判**：`assertAllocPlacements` 拆成 `assertStackUsesOf`/`assertLaidDownStackUse`/
-  `assertAppendedStackUse` 三层，读起来像"又算了一遍放置"；它只重放判据（发射序的 `pos_of` 与
-  `crossesSuspend`），不改 AIR，也不是缺陷。
+**`SessionTables.zig`**
+- 职责：策略与站点表：`task_ty`、`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/
+  `call_result_requests`/`call_result_frame`、`cancel_guard_elided`、`zero_width_calls`/`zero_width_yields`、
+  `resume_value_requests`/`resume_value_frame`/`resume_value_save_readers`、`alloc_insts`/`alloc_frame`/
+  `alloc_forwarded_loads`、`ret_ptr_insts`/`ret_location`、`param_frame_field_ptr`/
+  `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/`relinkBlockParams`/
+  `decideRetLocation`/`retLocationDecision`/`collectCallResults`/`collectCallTails`/`collectStorage`。
+- 不做：发射 load/store（`BodyPrologue`/`Emitter`）；只拥有政策表与决策输入。
+- 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
+- 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
 
-#### `Pass.zig`（212 行，1 pub）
-- **职责**：入口：数 z 指令、两条 alwaysAssert（`z_yield`/`z_task` 只能在 zfn 内）、
-  zcall×yield 混用的 `abortCompilation`、分派 zfn 与普通函数两条路、`AirChecks.assertBodyShape`、
-  终局报告三分支。
-- **不做**：任何具体改写。
-- **第一处**：`lowerFnBody` 的长注释——它把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
-  写成了契约。
+**`Plan.zig`**
+- 职责：规划层 owner：`body_tree`/`label_tables`/`block_params`/`emission_order`/`spill_record`/
+  `graph`/`lowered_try_of`/`missed_refs`；`build`（`checkPlan` 审计）、`buildEmissionTables`、
+  `rebuild`（spawn 展开后保留 `lowered_try_of`/块参数/槽号，重派生其余表）、`reset`/`resetLabelTables`。
+- 不做：帧版式与发射；`checkPlan` 只检查标签/续点/分支/回边结构。
+- 第一处：`checkPlan` 的逐组对账与 `rebuild` doc。
 
-#### `Session.zig`
-- **职责**：`lowerZFnBody`（snapshot 事务边界）与 `runPipeline`（九相位的顺序声明）＋
-  `initStorage/publish/expand/auditPlacement/prologue/emit/verify` 七个发射方法＋
-  `LoweredTry.lower`＋`splitBodyParamInsts`/`ParamFact.assertArgSequence`/`lowerZTaskInst`；
-  `FlatBody` 只保存发射态，阶段方法在 `Session`。
-- **不做**：具体的版面与发射（都在被调方）。
-- **第一处**：`runPipeline` 的相位注释表——它是本文件的全部内容。
+### 7.4 布局层
 
-#### `TaskDrive.zig`（580 行，1 pub，1 test）
-- **职责**：`@resume`/`@cancel` 的展开（普通函数与 zfn 共用）：`decodeDriveInput`、`emitDriveGuard`
-  （按 build mode 决定 safety）、`emitSequence`、`emitDriveCalleeOperands`。
-- **不做**：zcall（那是 `Emitter.emitChildCall`）。
-- **第一处**：`emitDriveGuard` 的 doc——门卫合成与否只看函数级 optimizeMode。
+**`FrameLayout.zig`**
+- 职责：槽列（`types`/`values`/`aligns`/`local_sources`）、`Group{locals,child}`、
+  `FrameSlotSource` 六来源、`AppendRank` 组秩、`appendPcSlot`/`appendParamSlot`/`appendLocalSlot`/
+  `appendChildSlot`、`requireSlotAlign`/`assertLayout`/`tupleType`/`window`/`childSlot`；
+  序言发射原语：`emitFrameAccess`/`emitParamFieldPtr`/`emitResultPointer`/`emitEntryDispatch`/
+  `assertPrologueSlotsWritten`/`assertStackParamFieldsWritten`/`findPrologueStoreTarget`。
+- 不做：决定哪个值占哪个槽（`Storage`）。
+- 牵动：`frame-bytes`/`placement-reach`/`param-load`/`param-stack`/`borrows`。
+- 第一处：`appendLocalSlot` 的 `FrameSlotSource` 与 `assertLayout`。
 
-#### `TaskSpawn.zig`（868 行，3 pub）
-- **职责**：`@spawn` 展开：`SpawnSite.decode`（30 条 guard 拒绝）、`expandSpawnOne`（head/ctx/frame/
-  result/首驱/splice）、`emitSpawnResultOperand`、`assertSpawnHeadFieldsWritten`；`Expansion` 同时交出
-  展开站点数与被原位改写的 z 指令索引，后者交给 `FrameSignature` 的 operand 扫描。
-- **不做**：帧版式（问 `Storage` 已发布的类型）。
-- **牵动**：`run-tests.sh spawn`、`perf-baseline.md` §2.13、`FrameSignature` 的重建证明。
-- **第一处**：`expandSpawnOne` 的相位注释——它是 spawn 的全部顺序。
+**`CallSite.zig`**
+- 职责：`CallSite{callee_ref,user_args,frame_ty,param_fact,callee_result_ty}`、
+  `CallArg{ref,param_ty,passing_mode}`；`decode`（解 callee/参数计数/发布帧与 param fact/配对实参）、
+  `appendUserParamStores`（`.frame`/`.stack` 两区的唯一写者）、`relinkArg`/`relinkValue`。
+- 不做：结果投递策略（`SessionTables`/`Storage`）、帧槽分配（`Storage.ChildSlot`）。
+- 第一处：`CallArg` doc 与 `appendUserParamStores` 的 `written` 游标。
 
-#### `TaskAbi.zig` / `ZFnAbi.zig`（拆分前单模块于 2026-11-23 水线为 657 行、16 pub）
-- **职责**：`TaskAbi` 拥有 task head ABI：`Head`（解析结果）与 `Head.resolve`（解析字段后按**字段名**解析、证明 state 变体序并封闭字段/变体集合）、
-  `Layout` 常量、`StateIndex`、`SizeSite`／`abiSizeOrFail`、`emitStateAccess`/`emitResumingPayloadPtr`、
-  `emitCancelPtr`/`emitCancelAccess`（`Task.canceling` 的指针与 load 的唯一派生处，spawn/drive/zcall guard/终态四处共用）、
-  `emitTerminalSequence`（读 Sema 与 `z_ctx_ty` 一同发布的已验证 `on_finish` nav/指针类型）、`publishedType`。
-  `ZFnAbi` 拥有 zfn ABI：`z_hidden_param_count`／`ZHiddenParam`、`ParamInsts`、`hiddenParamType`、
-  `DriveStatusIndex`／`publishedDriveStatusType`、`BaseRefs`、`nullParamsRef`。
-- **不做**：spawn 与 drive 的相位；不再自己查 `on_finish` 声明；task head 与 zfn ABI 互不越界（`TaskAbi` 只向 `ZFnAbi` 取隐藏参数签名校验）。
-- **第一处**：`TaskAbi.Head.resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
+**`ParamFact.zig`**
+- 职责：`passing_modes`/`entries`（`arg_inst`/`passing_mode`/`stack_field`/`frame_slot`）/
+  `stack_params_ty`；`init`（按 `paramNeedsSlot` + `argCrossesSuspend` 分 `.frame`/`.stack`/
+  `.none`，建 `StackParams` tuple 类型）、`assertArgSequence`、`publishLocked`、`stackParamsType`。
+- 不做：写参数存储（`BodyPrologue`/`CallSite`）；只发布事实。
+- 牵动：`param-crossing`、`param-stack`、`param-load`、`zfn-abi-attrs`。
 
-#### `InstLoc.zig`（717 行，9 pub，3 test）
-- **职责**：任意 AIR 指令的定位与写回：`locateBody`/`bodyContaining`/`writeBodyAt`/`spliceAtLoc`、
-  `locateNextExpansion`（drive/spawn 两类，返回 `LocatedExpansion` = 指令 ＋ 位置）、`replaceZWithNoOp`、
-  以及 cleanup/switch/cond arm 的专用写回。
-- **不做**：判据。它回答"在哪、怎么原位改写"，不回答"该不该改写某条指令"。
-- **牵动**：`body-containers`（`locateNextExpansionRec`/`locateInstRec` 必须到达同一组 body-hosting tag，
-  并且都委托 `singleBodyWindow`）。
-- **第一处**：模块 doc 的 `(TagSets.body_container − {try*}) ∪ {z_call}` 那条集合算术，以及 `InstLoc` 字段里的
-  `key: BodyKey`——第二标识与 `BodyTree.BodyInfo` 同编码，所以定位器与体树不会把同一个 arm 编成两个号。
-- **易误判**：两个 walker 的遍历契约相同（都是"进入一个体、比较它的成员"，宿主字段沿递归下传），
-  `locateBody` 因此不需要先单独扫一遍 main body；`findNextExpansion` 的旧名与它"只返回指令、位置靠
-  `locateBody` 再走一遍"的旧形状都已退役——那是每一个站点付两遍 DFS 的来源。
+**`Storage.zig`**
+- 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
+  `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
+  `resume_value_direct`、`ret_slot`/`ret_slot_ptr`；`Storage.init` 有序相位
+  （`appendPreambleSlots` → `placeZcallStackParams` → `promoteAllocs` → `placeRetSlot` →
+  `collectCancelTails` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
+  `appendChildSlot`）；`allocAnchor`/`allocEmission`。
+- 不做：判决理由（`PointerFlow`/`SpillAnalysis`/`Storage.Placement` 产出）；它把判决变成槽位与 entry-zone 材料。
+- 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
+- 第一处：文件头的顺序表与 `init` 调用序。
 
-#### `AirChecks.zig`（3 pub，2 test）
-- **职责**：`checkLoweredAir`（引用完整性 ＋ 零未降 z 指令）、
-  `assertBodyShape`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS），以及
-  `logViolation`（写 `air-check:` 行并把 `LoweredAirViolation` 原样返回）。
-- **不做**：`EmittedBody` 的语义检查（那是发射后自检）。
-- **第一处**：`assertBodyShape` 的 doc——写"为什么每模式都跑"。回滚由 `Session` 的 `AirSnapshot` 拥有。
+**`SlotLoads.zig`**
+- 职责：slot load 引擎：`groupReaders`/`groupByBody`/`preheaderFor`/`mergeForwardGroups`/
+  `mergeBranchGroups`/`mergeDeliveryGroups`/`installGroupedLoads`/`installContinuationSnapshot`/
+  `installStackParamLoads`/`serveReads`/`collectEmittedReaders`/`isEmittedRead`；`LoadAnchorKind` token
+  闭集（`def_reader`/`continuation`/`body_first`/`cycle_container`/`entry`/`branch`/`delivery`）。
+- 不做：决定某个源是否需要槽；只消费 `SlotWrite`/`SlotReadSpec` 并把读者重定向到 load。
+- 牵动：`param-load`/`block-param-load`/`register-value-load`/`resume-value-load`/`call-result-load`。
+- 第一处：文件头入口组合表与 `groupReaders`/`preheaderFor`。
 
-#### `Diagnostics.zig`（245 行，3 pub，2 test）
-- **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）。
-  `internal.check.operand_walk` 的 ICE note 点名走查覆盖不到 tag：每个 tag 都有 schema form，所以它
-  只能由走查自己的自检产生。
-- **不做**：分类（`Failure` 已在别处成形）。
-- **第一处**：`reportFailure` 的 doc——"recorded failure 胜于 unlowered 指令"。
+**`FrameSignature.zig`**
+- 职责：`capture`（air_len、pc_ty、suspend_points、spill_defs、ret_location）与
+  `assertMatches`（比较重建后的 pc_ty/suspend_points/spill_defs/ret_location；扫描新增指令只允许
+  `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
+  `rewritten_insts` 与新增指令的 off-frame operand crossing）。
+- 前提：重算 ret-location 复用捕获前的 `SessionTables.ret_ptr_insts`，因为 spawn 展开不产生 `.ret_ptr`；
+  新增该能力时必须先刷新根列表。
+- 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。
 
----
+**`PlacementAudit.zig`**
+- 职责：`report` 与六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
+  `registerValue`）＋ `locals-placement` 帧组视图；`reportFrameBytes`/`frame-bytes`/
+  `frame-padding`；`frameSources` 读 `FrameLayout.local_sources`；每事件与帧源两半对账。
+- 不做：判决（`PointerFlow`/`Storage.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
+- 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 
-## 8. 横切问题（按主题读，而不是按文件）
+### 7.5 发射层
 
-这一节回答"同一类缺陷会出现在哪些文件"。它们都是**跨文件对表**才能发现的形状：
+**`BodyPrologue.zig`**
+- 职责：序言阶段：`rewriteStorage`（参数 frame/stack 读、`forwardAllocLoads`、提升局部重指、
+  `ret_ptr` 重指/scratch）、`emitSpills`（spill 槽指针/store/load 分组）、`serveCallResultReads`、
+  `serveResumeValueReads`（含 `serveGroupedResumeValueReads`/`serveDirectResumeValueReads`）、
+  `serveZeroWidthReads`、`emitDebugInfo`；`redirectUses`/`auditUses`、`slotLoads`。
+- 不做：放置判决；执行已定判决并记录 splice。
+- 牵动：`param-load`/`alloc-load`/`register-value-load`/`resume-value-load`/`call-result-load`/
+  `zfn-debug-info`/`borrows`。
+- 第一处：文件头阶段表、`rewriteStorage` 与 `emitSpills`。
 
-1. **tag 集合的四个副本**：`TagSets.body_container` / `InstView.childBodies` / `Emitter.emitBody` /
-   `EmissionOrder.recordBody`。漏一处，后果按 `check-body-container-lockstep.py` 的 doc 分四档，
-   最安静的一档是把 container 当叶子透传给后端。
-2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `PointerFlow.useRole`
-   （一次 use 的角色）/ `PointerFlow.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
-   缺 arm 是 abort 而不是 escape。
-3. **`payload` 形状的两个副本**：`InstSchema.rows` 与 walker 的 arm（窗口宽度由前者推导）。
-   读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
-4. **失败通道的四件事**：`Failure` 的类、`fail` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
-   改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
-5. **日志词汇**：54 处 `log.debug`（当前无 `log.err`），**38 个事件名**（`check-log-schema.py` 的 `EVENTS` 与
-   `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 83 个键）。放置家族是八个
-   （`alloc-placement`/`call-result-placement`/`ret-location-placement`/`locals-placement`/
-   `register-value-placement`/`block-param-placement`/`resume-value-placement`），
-   每个都是 `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
-6. **`unreachable`／`.?`**：两者同一个承诺、同一个 release 行为（UB）。值位置写 `requirePresent`，
-   其余写 `abortCompilation`/`alwaysAssert`；门 `unwrap` 扫整份 pass 源码并钉住两条。
-7. **上限值**：`max_body_nesting = 1024`、`z_hidden_param_count = 3`、`TagSets.count = 221`、
-   `alloc_size: u32`/`alloc_align: u16`。前三个是编译期断言（上游加了 tag 就红），后两个是
-   `shape.spawn` 的两档拒绝（`frame_too_large`/`alignment_too_large`）——它们不是“实现限制”，
-   是 ABI 字段宽度。
+**`Emitter.zig`**
+- 职责：平坦体递归发射：`finish`/`emitBody`/`emitBodyExit`、`emitChild`/`emitMaterializedLabel`、
+  `emitChildCall`、`emitCancelGuard`、`emitSwitch`/`collectSwitchPlan`/`emitSwitchDispatch`、
+  `emitTryArm`、`emitYield`/`emitYieldResumeSave`、`emitBr`/`emitRet`/`emitRepeat`、`emitExitTail`/
+  `flushYieldEdges`；`mark`/`markFraming`、`assertLabelCanEnter`/`assertColdLabelTarget`、
+  `assertSplicesLaid`、`cleanupBodiesSpliced`。
+- 不做：决定放置（问表）；每个 member 必须显式终结，容器 child 的 fallthrough 必须显式分支。
+- 牵动：`tag-placement`/`terminator-arms`/`body-containers`/`dispatch-shape`/`zcall-*`/`branch-hints`。
+- 第一处：`emitBody` 成员循环与 `emitChildCall`。
 
----
+**`FlatBody.zig`**
+- 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
+  `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_spliced`；`init`/`deinit`。
+- 不做：阶段顺序与决策；由 `Session` 在序言/发射前填充。
 
-## 9. 建议阅读路径
+### 7.6 装配与验证层
 
-1. **先读这张卡片**（§7）确认职责边界，再看 §3 相应行确认它不该回答什么。
-2. **按“线”读**：这个文件在 §2 的哪个相位被调用？它之前/之后各是什么？顺序错会怎样（§2 表的第四列）。
-3. **按"通道"读错误路径**：每个 `fail`/`abortCompilation`/`alwaysAssert` 都问一句"用户能改吗、
-   能带回去吗"（§3.5）。把误读写成结论，结论本身就成了缺陷。
-4. **按"对表"读 tag 相关的 switch**：它属于 §8 的哪一组副本？同组还有哪些枚举？
-5. **按"借用"读循环与长函数**：循环体内是否 append？视图是否跨语句？`BodyRef.get()` 的结果是否被
-   绑进了变量？（§4.1）
-6. **按"读者"读注释**：本仓的注释密度是要求而不是冗余（`lowerFnBody` 的 own 行里 code 只占 77 行，
-   长度来自 rationale）。**读一条长注释时不要先想删，先问它承载的那条规则还成立吗。**
-7. **核对形状门集**：`--only unused-decls,source-layout,pub-visibility,unwrap`；主题问题按 §6 表取对应门。
+**`EmittedBody.zig`**
+- 职责：提交前验证：`check`（exit pair、flat block shape、flat branch args、members 唯一、label id
+  唯一、可见性/支配、slot align）、`assertZFnFlatControl`、`assertAllocPlacements`
+  （`assertStackUsesOf`/`assertLaidDownStackUse`/`assertAppendedStackUse`）、
+  `assertHiddenRegionsStayTyped`、`assertGraphEdges`（OriginMarks + blocks + CFG 双向对拍，含 try
+  替身/容器/挂起续点/不可达块规则）；内部 dominator intervals/DFS。
+- 不做：修改 AIR；失败经 `FailureSink` 或 `abortCompilation` 返回。
+- 牵动：`failure-origins`/`air-data`/`live-across-suspend-reach`/`placement-reach`。
+- 第一处：`check` 的调用表与 `assertGraphEdges` 的 EdgeCheck。
 
-### 9.1 每个文件的先读位置与常见误读
+**`InstLoc.zig`**
+- 职责：任意 AIR 指令定位与原位写回：`locateBody`/`bodyContaining`/`writeBodyAt`/`spliceAtLoc`、
+  `locateNextExpansion`（`.drive`/`.spawn`；`LocatedExpansion`）、`replaceZWithNoOp`、
+  cleanup/switch/cond arm 写回；可定位体集合 = `TagSets.body_host - {try*}`。
+- 不做：判定该不该改写；只回答在哪及怎么写回。
 
-下表的"先看"是**第一个该打开的地方**，不是文件的开头。
+**`TaskDrive.zig`**
+- 职责：`@resume`/`@cancel` 展开（普通函数与 zfn 共用）：`decodeDriveInput`、`emitSequence`/
+  `emitDriveGuard`/`emitDriveResumeStore`/`emitDriveCalleeOperands`/`emitDriveCall`、
+  `TaskAbi.emitTerminalSequence`、`expand`/`expandResumeOne`/`expandCancelOne`。
+- 不做：zcall 调用点（`Emitter.emitChildCall`）、spawn。
+- 第一处：`decodeDriveInput` 与 `emitSequence` 的步骤 doc。
 
-| 文件 | 先看 | 最容易误判 |
-|---|---|---|
-| `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertBodyShape` 能看见悬垂索引 |
-| `Session.zig` | 九相位表 ＋ 七方法 ＋ `AirSnapshot` 事务边界 ＋ `FlatBody` 发射态 | 以为 `LoweredTry.lower` 应该在布局之后 |
-| `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
-| `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
-| `TaskAbi.zig` | `TaskAbi.Head.resolve`（按字段名、不信声明位置）＋终态钩子的已验证 tuple | 以为它可以读 `@Task()` 的字段索引，或自己再查一次 `on_finish` |
-| `ZFnAbi.zig` | `hiddenParamType` 与 `DriveStatus` 端点派生 | 以为隐藏参数类型在各站点各自拼装 |
-| `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
-| `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
-| `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `Storage.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `collectCancelTails` 是多余包装 |
-| `PointerFlow.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
-| `Plan.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
-| `SessionTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
-| `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
-| `SuspensionGraph.zig` | 模块 doc ＋ `build` 的 12 臂目录 | 以为 `forward` 与 `back_edge` 可以合并 |
-| `SpillAnalysis.zig` | `analyze` 的候选过滤 | 以为它会分配槽 |
-| `LabelTables.zig` | 模块 doc（标签 / ordinal+pc；provenance 与 audit 在 `Plan`） | 以为 `missed_refs` 是外部临时量，或扫描顺序需要等于发射顺序 |
-| `LoweredTry.zig` | `StandIn`／`Table`／`lower` | 以为替身是体成员 |
-| `FrameSignature.zig` | `capture` 与 `assertMatches` 的四个 off-frame 集合 | 以为证明属于帧布局 |
-| `SlotLoads.zig` | `groupReaders` 的分组规则 ＋ `insertSlotLoads`／`installGroupedLoads` 的锚点与发射 | 以为 `serve*Reads` 自己铺 load |
-| `OriginMarks.zig` | `resolve` 把 emitter 写的 mark 变成按发射位置的归属表 | 以为 `assertGraphEdges` 能凭发射序猜出 AIR 指令 |
-| `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
-| `Operands.zig` | `visit` 只做两次 form 查询；form 臂在 `visitDataHalf`/`visitExtraHalf`，窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
-| `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
-| `AirChecks.zig` | `assertBodyShape` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `Session`） |
-| `Diagnostics.zig` | `reportFailure` 的两族措辞 ＋ `operand_walk` 的 ICE note | 给新 tag 随手加一句措辞（tag 目录已退役，没有可加的措辞） |
-| `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 `Failure` 声明 | 把 `spawnRefusal` 拆成按 payload（它不在本文件）；把 `AirChecks.logViolation` 搬回来 |
-| `AirView.zig` | `of` 与 `BodyRef` | 以为 `BodyRef.get()` 可以绑定后跨 append |
-| `AirWriter.zig` | `appendSwitchBr` ＋ `setBlockBody`／`setMainBody` 与三个 switch 单测 | 以为 `AirView` 也能原地写 AIR |
-| `TypeFacts.zig` | `singleValueRef` 的"零位 vs 一值" | 把两者当一个谓词 |
-| `TagSets.zig` | `comptime` 审计块 ＋ `isRegisterValue` | 用枚举而不是减法加集合 |
-| `InstTable.zig` | 模块 doc（为何不用 hash map）＋ `set`/`setOnce` 的写侧不变量 | 以为 `set` 与 `get` 的越界约定相同（写是 always-on 断言，读答缺席） |
-| `UsersIndex.zig` | 模块 doc（为何属于 `EmissionOrder`） | 在索引建好后继续 add |
-| `SpillRecord.zig` | `resetPreservingSlots` | 在重建时重编 spill 槽号 |
-| `SpliceTables.zig` | 模块 doc（两张表一个契约）＋ `assertSplicesLaid`（登记数 = 铺下数） | 以为它们只是两个 map |
-| `PlacementAudit.zig` | 事件与 `FrameLayout.local_sources` 的两半对账 | 以为计数是日志而非证据 |
+**`TaskSpawn.zig`**
+- 职责：`@spawn` 展开：`Expansion{count,rewritten_insts,stack_allocs}`、`SpawnSite.decode`、
+  `expand`（逐站点循环、失败集、`assertBodyShape`）、`expandSpawnOne`、`emitSpawnHead`/`Ctx`/
+  `Frame`/`Params`/`ResultOperand`、`isExpansionInst`、`assertSpawnHeadFieldsWritten`。
+- 不做：帧版式（读 `zfn_frame_types` 已发布类型）；spawn 自身的 alloca 由 caller 登记。
+- 牵动：`spawn-*`、`zfn-abi-attrs`、`FrameSignature`。
+- 第一处：`expandSpawnOne` 的相位注释与 `isExpansionInst`。
 
-### 9.2 已裁定的设计边界与常见误读
+**`TaskAbi.zig`**
+- 职责：task head ABI：`Layout` 常量、`Head.resolve`（按字段名解析、state 变体校验）、
+  `StateIndex`、`SizeSite`/`abiSizeOrFail`、`emitStateAccess`/`emitResumingPayloadPtr`/
+  `emitCancelPtr`/`emitCancelAccess`、`emitTerminalSequence`、`publishedType`。
+- 不做：spawn/drive 相位；不自己查 `on_finish` 声明（读 `zfn` 发布事实）。
+- 第一处：`Head.resolve` doc。
 
-- 「`alwaysAssert` 应该改成返回错误」——见 §5.1。
-- 「`else => .escape` 是漏写」——见 §5.2。
-- 「`Storage.init` 太长，应该拆」——它已是相位脚本（`appendPreambleSlots`/
-  `placeZcallStackParams`/`promoteAllocs`/`placeRetSlot`/
-  `collectCancelTails`/`placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
-  四组决策彼此独立，不合并。
-- 「`Operands.visit` / `PointerFlow.useRole` / `Flow.classify` / `SuspensionGraph.build` /
-  `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskAbi.Head.resolve` / `expandSpawnOne` /
-  `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」「`locateNextExpansionRec` /
-  `locateInstRec` / `splitBodyParamInsts` 嵌得太深」——已退役：判词、读数与重开判据在
-  `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”条目。
-- 「这里没有单测」——先确认它不是运行期语义（§6.1）。
-- 「SessionTables 与 Storage 的顺序相反才是对的」——现行顺序是 `SessionTables.collectCallResults` 后 `Storage.placeCallResults`；不再存在跨 `SessionTables`/旧 `Delivery` 的文件环。
-- 「`TagSets.count = 221` 是手工维护的清单」——它是上游 tag 数的编译期钉，上游合并时故意红。
-- 「`Placement.valueContainerStaysInSegment` 的 D×R 次 `liveAcrossSuspend`（每个 anchor 换一次
-  scratch 重建）是立方级热点」——实测不是（2026-11-26，本机 Debug，临时插桩：`Storage.init`
-  入口计时 + 两类 scratch 重建计数，读完即删）。一个 body 的整个 `Storage.init` 是 5–53 µs，其中
-  挂起查询最多 63 次、每次重建约 0.3 µs（`manyarg-64-cross` 63 次重建合计 20.6 µs），同一用例的整份
-  编译约 4 s。按维度拆键与无剪枝表复用已落地：前者让定义查询之后的分组读回查询少重建一次
-  `reach`，后者让没有续点能到达的定义与所有读锚点共用一张只建一次的表（`ensureScratch`/
-  `resumeRows`）；剪枝会改变行的锚点仍按定义重建。
-- 「`Emitter.emitSwitch` 里 switch 载荷手写字节太危险」——`SwitchCasePlan` 与三个单测就是为此；
-  改它要跑 `dispatch-shape` 与 `body-containers`。
+**`Session.zig`**
+- 职责：`AirSnapshot`、`Session` 字段、`lowerZFnBody`/`failAndRollback`/`rollback`/
+  `dropPublication`、`runPipeline`（阶段表）、`initStorage`/`publish`/`expand`/`auditPlacement`/
+  `prologue`/`emit`/`verify`。
+- 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
+- 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
+
+**`AirChecks.zig`**
+- 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）、
+  `assertBodyShape`（每 build mode 都跑）、`assertOrdinaryBodyClean`、`logViolation`。
+- 不做：发射体语义检查（`EmittedBody`）、回滚（`Session`）。
+- 第一处：`checkLoweredAir` 与 `assertBodyShape` 的 doc。
+
+**`Diagnostics.zig`**
+- 职责：`reportFailure`（shape/internal 两族措辞不混）、`reportShapeFailure`/
+  `reportInternalFailure`/`reportDecodeNote`、`scanUnlowered`（`UnloweredScan{count,subject_tag}`）。
+- 不做：分类；`first_failure` 优先于 unlowered tag。
+
+**`Pass.zig`**
+- 职责：pass 入口：计数、混合 z_yield/z_call 检查、zfn/普通分派、普通函数 drive/spawn 展开、
+  `AirChecks.assertBodyShape`、`exitVerdict`/最终报告。
+- 不做：任何具体改写；`lowerFnBody` 的注释是把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
+  写成契约的位置。
 
 ---
 
-## 10. 一句话总结
+## 8. 横切问题与常见误读
 
-`src/z_lowering` 的 34 个文件读起来像 34 个模块，实际是**一条九个相位的流水线 ＋ 六组跨文件对表**：
-流水线的顺序只在 `Session.runPipeline` 声明一次，对表的成员由 `TagSets`、`Air/Liveness.zig`
-与 `Air.zig` 派生、由门守着。理解这套 pass 的关键不在"这个函数写得好不好"，在**这个文件是不是仍然只回答
-它该回答的那个问题**——而回答这个问题的判据全在 §3 与 §7 的"它自己不做的事"一栏里。
+1. **tag 集合的副本**：`TagSets.body_container` / `InstView.childBodies` / `Emitter.emitBody` /
+   `EmissionOrder.recordBody` 必须同集合；`TagSets.suspend_point` 必须等于 `EmissionOrder`/`LabelTables`/
+   `SuspensionGraph` 的挂起点集合；`TagSets.non_register` / `PointerFlow.useRole` / `Flow.classify`
+   的 null 臂集合由 `role-coverage` 对账。
+2. **`InstSchema` 与走查**：`DataForm` 的成员表必须与 `Air.Inst.Data` 同序同数（编译期审计）；
+   `PayloadForm` 驱动 `Operands.visitExtraHalf` 与 `InstView` 的 typed 窗口；新增 tag 先填 schema 行，
+   再补 walker/视图的 form 臂（若有）。
+3. **失败通道**：shape（程序可改）与 internal（编译器失败）两族措辞绝不共用；`first_failure` sticky；
+   `error.ZLoweringFail` 是拒绝运输，`abortCompilation` 是 always-on 出口。
+4. **日志词汇**：事件名 kebab-case、字段 snake_case；`placement` 六事件（`alloc-placement`/
+   `call-result-placement`/`ret-location-placement`/`resume-value-placement`/`block-param-placement`/
+   `register-value-placement`）＋ `locals-placement`；load 事件（`param-load`/`alloc-load`/
+   `register-value-load`/`block-param-load`/`resume-value-load`/`call-result-load`）与锚点闭集
+   `anchor_kind`。改事件名要同步 `check-log-schema.py`、`failure-handling.md` 与探针。
+5. **上限值**：`max_body_nesting = 1024`、`TagSets.count = 223`、`z_hidden_param_count` 来自
+   `std.zig.AstGen` 的 `ZHiddenParam` 长度；`alloc_size: u32`/`alloc_align: u16` 是 spawn refusal 的
+   shape 档，不是实现限制。
+6. **块参数与不可达块**：
+   - `z_label(T)` 定义块参数值；`z_br(label, arg)` 必须带与目标 `T` 精确相等的实参；`z_cond_br`/
+     `z_switch_br` 只指向投影为 void 的 label。
+   - `Emitter` 对每个 flat block 强制显式终结符；`assertFlatBlockShape` 拒绝相邻 label、label 前
+     非终结符与终结符后仍有指令。
+   - 不可达块仍会被发射（如全部 case 被折叠的 switch 臂、elided cancel guard 对应的 runtime-free
+     cleanup 体）；`assertGraphEdges.checkDerived` 对入口不可达块豁免推导边，这是 over-approximation
+     的既定口径，不是漏查。
+7. **`SpillAnalysis` 与 `Storage` 的分工**：Spill 是 plan 层的派生集合与分母，槽号归 `Storage`；
+   `Plan.rebuild` 只重派生集合、保留槽号，由 `FrameSignature` 证明一致。不要在 `Storage` 里重新分析，
+   也不要让 `SpillAnalysis` 分配槽。
 
-> 用法：每次阅读取一个文件，先读本文 §7 对应卡片与 §9.1 的先读位置，再打开源码。
-> 发现本文与源码不一致时，**以源码和活文档为准**，并同批修正本文（§8.7 的"讨论档跟着当前树走"）。
+### 建议阅读路径
+
+1. 先读 §0/§2 确认相位，再按 §7 的卡片打开目标文件。
+2. 沿"线"读：这个文件在哪个相位被调用？之前/之后是什么？顺序错会怎样？
+3. 沿"通道"读：每个 `fail`/`abortCompilation`/`alwaysAssert` 问"用户能改吗、能带回去吗"。
+4. 沿"对表"读 tag 相关 switch：它属于 §8.1 的哪组副本？
+5. 沿"借用"读循环与长函数：循环里是否 append？`BodyRef.get()` 是否被绑定成局部？
+6. 初读常见位置：
+   - `Pass.zig`：终局 `exitVerdict` 三分支；
+   - `Session.zig`：`runPipeline` 阶段表与 `AirSnapshot`；
+   - `EmissionOrder.zig`：`recordBody` 的 switch 与 `buildUsersIndex`；
+   - `SuspensionGraph.zig`：模块 doc、四态分类、`build` 的边臂；
+   - `Storage.zig`：`init` 的 helper 调用序；
+   - `BodyPrologue.zig`：阶段表与 `rewriteStorage`/`emitSpills`；
+   - `Emitter.zig`：`emitBody` 成员循环与 `emitChildCall`；
+   - `EmittedBody.zig`：`check`、`assertGraphEdges`；
+   - `BlockParams.zig`：`materialize`/`refreshLabelIds`/`fallthroughArg`。
+
+### 已裁定的设计与边界
+
+- **`alwaysAssert` 不是缺错误处理**：它检查编译器内部事实；`FrameLayout`/`PlacementAudit`/
+  `PointerFlow` 的常量与表由构建期/运行期自检钉住。
+- **`else => .escape` 是 fail-closed**：读不懂的地址 use 进帧，代价是帧字节而不是静默错值。
+- **单测只钉纯逻辑与边界形状**：运行期语义与发射面由语料与公开门负责；不要为"分支没有单测"
+  强加不存在的运行期单测。
+- **`Storage.init` 的长函数是相位脚本**：helper 调用序就是契约，`appendPreambleSlots`/
+  `placeZcallStackParams`/`promoteAllocs`/`placeRetSlot`/`collectCancelTails`/`placeCallResults`/
+  `placeResumeValues`/`placeSpilledValues`/`appendChildSlot` 保持拆分。
+- **构造与分类用穷尽 switch 或单点表**：`TagSets`/`InstSchema`/`FrameSlotSource`/`Placement` 的
+  成员变化应在编译期或自检中显式决策，不写静默 else 兜底。
+
+---
+
+## 9. 一句话总结
+
+`src/z_lowering` 的 44 个内部文件读起来像 44 个模块，实际是**一条按固定顺序驱动的流水线 ＋ 几组跨文件对表**：
+流水线顺序只在 `Session.runPipeline` 声明一次；对表成员由 `TagSets`、`InstSchema`、`Air/Liveness.zig`
+与 `Air.zig` 派生，由自检与门守着。理解这套 pass 的关键不在"某个函数写得长不长"，在**每个文件是否仍然
+只回答它该回答的问题**——判据是 §3 与 §7 的"不做"一栏与各组门。
+
+> 用法：每次阅读取一个文件，先读本文 §7 对应卡片与 §8 的跨切面，再打开源码。
+> 发现本文与源码不一致时，以源码和活文档为准，并在同一改动里修正本文（`conventions.md` §8.7）。
