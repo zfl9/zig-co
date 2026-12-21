@@ -245,6 +245,12 @@ const Builder = struct {
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: Storage = .{},
 
+    /// Release every resource the builder holds after a refused phase. `storage` is the only
+    /// heap-bearing field today; a field added later with owned storage registers its release here.
+    fn deinit(self: *Builder) void {
+        self.storage.deinit(self.sema.gpa);
+    }
+
     /// Analyze the function's merged `.ret_ptr` ret-location root through `PointerFlow` and record
     /// `.none`, `.direct`, or `.frame`. The analysis runs before `placeRetSlot` and before
     /// `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema AIR: every access, observation,
@@ -651,7 +657,7 @@ pub fn init(
         .writer = input.writer,
         .emitted_body = input.emitted_body,
     };
-    errdefer builder.storage.deinit(sema.gpa);
+    errdefer builder.deinit();
     try builder.placeRetLocation();
     try builder.appendPreambleSlots();
     try builder.placeZcallStackParams();
