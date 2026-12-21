@@ -229,14 +229,17 @@ const StorageInput = struct {
 /// The transient builder view the private storage placement phases share during one `Storage.init`
 /// call. It exists so `init` stays a short phase script whose call order is the contract, while
 /// each helper states the precondition it consumes; the frozen `Storage` is the product and this
-/// builder never escapes `init`. The list inputs are slices here: `init` reads them but never
-/// owns or grows them.
+/// builder never escapes `init`. Every input and output sink lives on the builder, so each phase
+/// method is argument-free and the call list in `init` is the whole contract. The list inputs are
+/// slices here: `init` reads them but never owns or grows them.
 const Builder = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     plan: *Plan,
     tables: *SessionTables,
+    param_fact: *const ParamFact,
     result_ty: Type,
+    child: ChildSlot,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: *Storage,
@@ -258,8 +261,9 @@ const Builder = struct {
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
     /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
     /// neither takes a `frame.params` slot.
-    fn appendPreambleSlots(self: *Builder, entries: []const ParamFact.Entry) Zcu.SemaError!void {
+    fn appendPreambleSlots(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
+        const entries = self.param_fact.entries;
         // `LabelTables.pc_ty` is a `Type`; Storage's append family takes interned types, because a
         // frame slot is storage and never a query.
         try self.storage.frame_layout.appendPcSlot(gpa, self.plan.label_tables.pc_ty.toIntern());
@@ -507,9 +511,10 @@ const Builder = struct {
     }
 
     /// Reserve the single shared child-frame slot, sized by the call-site summary.
-    fn appendChildSlot(self: *Builder, child: ChildSlot) Zcu.SemaError!void {
+    fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
+        const child = self.child;
         if (child.ty) |child_slot_ty| {
             const slot = try self.storage.frame_layout.appendChildSlot(gpa, child_slot_ty.toIntern());
             self.storage.frame_layout.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
@@ -642,13 +647,15 @@ pub fn init(
         .sema = sema,
         .plan = input.plan,
         .tables = input.tables,
+        .param_fact = input.param_fact,
         .result_ty = input.result_ty,
+        .child = input.child,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
         .storage = &storage,
     };
     try builder.placeRetLocation();
-    try builder.appendPreambleSlots(input.param_fact.entries);
+    try builder.appendPreambleSlots();
     try builder.placeZcallStackParams();
     try builder.promoteAllocs();
     try builder.placeRetSlot();
@@ -656,7 +663,7 @@ pub fn init(
     try builder.placeCallResults();
     try builder.placeResumeValues();
     try builder.placeSpilledValues();
-    try builder.appendChildSlot(input.child);
+    try builder.appendChildSlot();
     try builder.finishFrameType();
     return storage;
 }

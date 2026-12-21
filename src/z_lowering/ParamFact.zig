@@ -41,7 +41,7 @@ owns_passing_modes: bool = true,
 /// is the non-`none` mode (`frame` or `stack`); `stack_field` is the field index inside
 /// `StackParams` for a `stack` parameter and `frame_slot` is the slot index inside `frame.params`
 /// for a `frame` parameter. The other field is null.
-pub const Entry = struct {
+const Entry = struct {
     arg_inst: Air.Inst.Index,
     passing_mode: ZFnParamFact.PassingMode,
     stack_field: ?u32 = null,
