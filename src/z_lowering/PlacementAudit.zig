@@ -431,15 +431,14 @@ const Placements = struct {
     /// One walk of the frame's locals group: actual slots by `FrameSlotSource` (one counter per
     /// source, filled from `FrameLayout.local_sources` and the locals-group field types) plus the
     /// widest slot's byte size. `report` compares each placement event's `frame` counter against
-    /// `forSource`; the slots are Storage's own record, so agreement proves both sides saw the same
+    /// `bySource`; the slots are Storage's own record, so agreement proves both sides saw the same
     /// slots instead of trusting the decision tables twice.
     const FrameSlotCounts = struct {
         by_source: [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter,
         max_slot_bytes: u64 = 0,
 
-        fn init(pt: Zcu.PerThread, storage: *const Storage) Zcu.SemaError!FrameSlotCounts {
+        fn init(pt: Zcu.PerThread, frame_layout: *const FrameLayout) Zcu.SemaError!FrameSlotCounts {
             var slot_counts: FrameSlotCounts = .{ .by_source = @splat(.{}) };
-            const frame_layout = &storage.frame_layout;
             const locals = frame_layout.window(.locals);
             alwaysAssert(
                 frame_layout.local_sources.items.len == @as(usize, locals.len()),
@@ -456,7 +455,7 @@ const Placements = struct {
             return slot_counts;
         }
 
-        fn forSource(self: *const FrameSlotCounts, slot_source: FrameSlotSource) Counter {
+        fn bySource(self: *const FrameSlotCounts, slot_source: FrameSlotSource) Counter {
             return self.by_source[@intFromEnum(slot_source)];
         }
 
@@ -495,7 +494,7 @@ const Placements = struct {
         spill_record: *const SpillRecord,
         func_index: InternPool.Index,
     ) Zcu.SemaError!void {
-        const frame_slots = try FrameSlotCounts.init(pt, storage);
+        const frame_slots = try FrameSlotCounts.init(pt, &storage.frame_layout);
 
         const events = [_]struct {
             name: []const u8,
@@ -513,7 +512,7 @@ const Placements = struct {
         var locals: PlacementCounts = .{};
         for (events) |event| {
             const placed_frame = event.counts.frame;
-            const frame_fields = frame_slots.forSource(event.source);
+            const frame_fields = frame_slots.bySource(event.source);
             alwaysAssert(
                 placed_frame.count == frame_fields.count and placed_frame.bytes == frame_fields.bytes,
                 "placement event frame count disagrees with the layout source: event={s} placed={d}/{d} fields={d}/{d}",
