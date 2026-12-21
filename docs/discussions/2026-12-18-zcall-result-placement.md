@@ -75,8 +75,8 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 - 大小取各站点结果类型的最大 `abiSize`，对齐取最大 `abiAlignment`（`[max_size]u8` 原生 alloca
   带该对齐）；每个站点在入口区生成按自己结果类型的 natural pointer bitcast，callee 与 load
   都使用该 typed 指针；
-- 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `stack_alloca_count`/`stack_alloca_bytes`/
-  `stack_alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.Placements.PlacementCounts.callResult` 校验
+- 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `alloca_count`/`alloca_bytes`/
+  `alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.Placements.PlacementCounts.callResult` 校验
   两者一致；
 - 不需要额外的重叠/liveness 证明：`.stack` 的判据是 `zInstResultStaysInSegment`，所有 reader
   都在产生结果的同一 segment；其他 `zcall` 本身是挂起点，若 reader 落在下一次挂起之后它就会
@@ -155,11 +155,11 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **大聚合 `call-result-placement` 与 IR**（`tests/zcall-result-large-aggregate.zig`）：
   - direct_root：`total=1 direct=1 stack=0 frame=0 direct_bytes=64`，共享 alloca 计数 0；
     pre-opt IR 0 alloca、0 memcpy；ReleaseFast opt 33 条指令、0 alloca、0 memop。
-  - store_root：`stack=1 stack_bytes=64 stack_alloca_count=1 stack_alloca_bytes=64
-    stack_alloca_align=8`；pre-opt IR 3 alloca、4×64B memcpy；ReleaseFast opt 40 条指令、
+  - store_root：`stack=1 stack_bytes=64 alloca_count=1 alloca_bytes=64
+    alloca_align=8`；pre-opt IR 3 alloca、4×64B memcpy；ReleaseFast opt 40 条指令、
     0 alloca、2 个 memop（64B memset + 64B memmove）。
-  - container_root：`stack=2 stack_bytes=128 stack_alloca_count=1 stack_alloca_bytes=64
-    stack_alloca_align=8`；pre-opt IR 5 alloca、6×64B memcpy；ReleaseFast opt 54 条指令、
+  - container_root：`stack=2 stack_bytes=128 alloca_count=1 alloca_bytes=64
+    alloca_align=8`；pre-opt IR 5 alloca、6×64B memcpy；ReleaseFast opt 54 条指令、
     0 alloca、0 memop（LLVM 将复制拆成标量字段写）。
   - loop-switch 形状 `switch-continue-call-result-operand`：`stack=1 stack_bytes=1`（共享
     1B align-1 alloca）；pre-opt 模块有共享结果槽与 loop-switch 操作数槽两个 i8 alloca；
@@ -174,7 +174,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   `run-cross-targets.sh`、全量 `shape-matrix.py metrics`/`run-shape.sh`/sweep。
 
 相关钉子：`work/gates/check-placement-reach.py` 的精确计数与新增
-`stack_alloca_*` 校验；`check-call-result-load.py` 的十五个 load pin 与 no-reader pin；
+`alloca_*` 校验；`check-call-result-load.py` 的十五个 load pin 与 no-reader pin；
 `check-zcall-tail-cancel.py` 的六组纯返回/负向尾形；`check-log-schema.py` 的新字段闭集。
 
 ## 4. 值得回看的点

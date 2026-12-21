@@ -458,7 +458,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
   且 caller 有运行期结果位置时委托；其余站点请求 `Storage.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
-  `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `stack_alloca_*`。
+  `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `alloca_*`。
 - `Storage.promoteAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `Storage.Placement.valueContainerStaysInSegment` / `Storage.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

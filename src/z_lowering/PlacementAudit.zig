@@ -136,7 +136,7 @@ const Placements = struct {
         /// Call-result placement: `direct` is caller-result delegation (the callee writes the caller's
         /// hidden result location), `stack` is a typed pointer into the single shared entry-zone alloca,
         /// and `frame` is a locals slot. The per-site `stack_bytes`/`frame_bytes` count delivered result
-        /// bytes; the trailing `stack_alloca_*` fields count the one physical shared stack slot so union
+        /// bytes; the trailing `alloca_*` fields count the one physical shared stack slot so union
         /// reuse is observable and distinguishable from the per-site byte sum.
         fn callResult(
             pt: Zcu.PerThread,
@@ -183,11 +183,11 @@ const Placements = struct {
                 "call-result placed bytes do not match requested bytes: requested={d} placed={d}",
                 .{ requested_bytes, call.direct.bytes + call.stack.bytes + call.frame.bytes },
             );
-            const stack_alloca_count: usize = if (storage.call_result_stack_alloc == null) 0 else 1;
+            const alloca_count: usize = if (storage.call_result_stack_alloc == null) 0 else 1;
             alwaysAssert(
-                stack_alloca_count == @intFromBool(call.stack.count != 0),
+                alloca_count == @intFromBool(call.stack.count != 0),
                 "call-result stack alloca presence disagrees with stack sites: allocas={d} stack_sites={d}",
-                .{ stack_alloca_count, call.stack.count },
+                .{ alloca_count, call.stack.count },
             );
             alwaysAssert(
                 storage.call_result_stack_bytes == stack_max_bytes and
@@ -202,7 +202,7 @@ const Placements = struct {
             );
             if (total > 0) {
                 log.debug(
-                    "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} stack_alloca_count={d} stack_alloca_bytes={d} stack_alloca_align={d}",
+                    "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} alloca_count={d} alloca_bytes={d} alloca_align={d}",
                     .{
                         @intFromEnum(func_index),
                         total,
@@ -212,7 +212,7 @@ const Placements = struct {
                         call.direct.bytes,
                         call.stack.bytes,
                         call.frame.bytes,
-                        stack_alloca_count,
+                        alloca_count,
                         storage.call_result_stack_bytes,
                         storage.call_result_stack_align.toByteUnits() orelse 0,
                     },

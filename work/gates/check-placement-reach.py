@@ -14,8 +14,8 @@ A block parameter - a materialized container join, a synthetic loop-switch head,
 stack-parameter merge - takes `direct` (no slot) or `frame` (a spill slot) with no stack
 placement; a yield resume value takes `direct` (the driver-written payload) or `frame` (the
 resume save slot). The per-site
-`*_bytes` fields sum delivered result types; `call-result-placement` additionally reports `stack_alloca_count`,
-`stack_alloca_bytes` and `stack_alloca_align` for the one shared `.stack` alloca so union reuse is
+`*_bytes` fields sum delivered result types; `call-result-placement` additionally reports `alloca_count`,
+`alloca_bytes` and `alloca_align` for the one shared `.stack` alloca so union reuse is
 distinguishable from the per-site byte sum.
 
 The exact pins cover the cases whose placement counts changed with the caller-result convergence
@@ -108,9 +108,9 @@ CALL_RESULT_FIELDS = (
     "direct_bytes",
     "stack_bytes",
     "frame_bytes",
-    "stack_alloca_count",
-    "stack_alloca_bytes",
-    "stack_alloca_align",
+    "alloca_count",
+    "alloca_bytes",
+    "alloca_align",
 )
 CONTAINER_PLACEMENTS = ("direct", "frame")
 BLOCK_PARAM_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
@@ -118,7 +118,7 @@ RESUME_VALUE_PLACEMENTS = ("direct", "frame")
 CALL_RESULT_LINE = re.compile(
     r"call-result-placement: func=\d+ total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
     r" direct_bytes=(\d+) stack_bytes=(\d+) frame_bytes=(\d+)"
-    r" stack_alloca_count=(\d+) stack_alloca_bytes=(\d+) stack_alloca_align=(\d+)"
+    r" alloca_count=(\d+) alloca_bytes=(\d+) alloca_align=(\d+)"
 )
 RET_LOCATION_LINE = re.compile(
     r"ret-location-placement: func=\d+ total=\d+ direct=(\d+) frame=(\d+)"
@@ -199,33 +199,33 @@ EXACT_SHAPES = (
      {"direct": 0, "stack": 1, "frame": 0}),
     ("zcall-result-early-write", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 1, "stack": 1, "frame": 0, "direct_bytes": 8, "stack_bytes": 8,
-      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 8,
-      "stack_alloca_align": 4}),
+      "frame_bytes": 0, "alloca_count": 1, "alloca_bytes": 8,
+      "alloca_align": 4}),
     ("zcall-result-early-write-internal", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 1, "stack": 0, "frame": 0, "direct_bytes": 8, "stack_bytes": 0,
-      "frame_bytes": 0, "stack_alloca_count": 0, "stack_alloca_bytes": 0,
-      "stack_alloca_align": 0}),
+      "frame_bytes": 0, "alloca_count": 0, "alloca_bytes": 0,
+      "alloca_align": 0}),
     ("zcall-result-early-write-internal-compositor", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 1, "stack": 1, "frame": 0, "direct_bytes": 8, "stack_bytes": 4,
-      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
-      "stack_alloca_align": 4}),
+      "frame_bytes": 0, "alloca_count": 1, "alloca_bytes": 4,
+      "alloca_align": 4}),
     ("zcall-result-stack-shared", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
-     {"direct": 0, "stack": 2, "frame": 0, "stack_bytes": 10, "stack_alloca_count": 1,
-      "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
+     {"direct": 0, "stack": 2, "frame": 0, "stack_bytes": 10, "alloca_count": 1,
+      "alloca_bytes": 8, "alloca_align": 8}),
     ("zcall-result-no-reader", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
-     {"direct": 0, "stack": 1, "frame": 0, "stack_bytes": 8, "stack_alloca_count": 1,
-      "stack_alloca_bytes": 8, "stack_alloca_align": 8}),
+     {"direct": 0, "stack": 1, "frame": 0, "stack_bytes": 8, "alloca_count": 1,
+      "alloca_bytes": 8, "alloca_align": 8}),
     # The first nested argument's result crosses the second argument's suspension (frame); the
     # second argument and the outer result are read in the same segment (stack, one shared alloca).
     ("zcall-nested-args-order", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 0, "stack": 2, "frame": 1, "direct_bytes": 0, "stack_bytes": 8,
-      "frame_bytes": 4, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
-      "stack_alloca_align": 4}),
+      "frame_bytes": 4, "alloca_count": 1, "alloca_bytes": 4,
+      "alloca_align": 4}),
     # Innermost-first chain: each result is read before the next zcall, so all three are stack.
     ("zcall-nested-chain-stack", CALL_RESULT_LINE, CALL_RESULT_FIELDS,
      {"direct": 0, "stack": 3, "frame": 0, "direct_bytes": 0, "stack_bytes": 12,
-      "frame_bytes": 0, "stack_alloca_count": 1, "stack_alloca_bytes": 4,
-      "stack_alloca_align": 4}),
+      "frame_bytes": 0, "alloca_count": 1, "alloca_bytes": 4,
+      "alloca_align": 4}),
 )
 RET_LOCATION_FIELDS = ("direct", "frame", "direct_bytes", "frame_bytes")
 RET_LOCATION_SHAPES = (
@@ -383,7 +383,7 @@ def alloca_faults(pins, case: str) -> list[str]:
         )
         if count != (1 if stack > 0 else 0):
             faults.append(
-                f"{case}: stack sites={stack} but stack_alloca_count={count}"
+                f"{case}: stack sites={stack} but alloca_count={count}"
             )
         if stack > 0:
             if bytes_ == 0 or align == 0:
