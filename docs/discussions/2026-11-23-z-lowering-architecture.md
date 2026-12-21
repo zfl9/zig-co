@@ -184,7 +184,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 | `Storage.Placement` | 非委托 call result 与 resume value 的读者段判据 | `stack`/`frame`（resume 另有 `direct`） | 共享 entry-zone `.stack` alloca、`call_result`/`resume_value` 槽 |
 
 三条判据都读 `SuspensionGraph`，但互不换算；`FrameSlotSource` 六来源
-（`alloc`/`call_result`/`resume_value`/`block_param`/`ret_slot`/`register_value`）覆盖 locals 组，
+（`alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot`）覆盖 locals 组，
 `PlacementAudit` 逐组对账。
 
 ### 3.4 帧版式与序言：`FrameLayout` ↔ `Storage` ↔ `BodyPrologue`

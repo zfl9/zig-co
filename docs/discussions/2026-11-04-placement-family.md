@@ -30,8 +30,8 @@
   没有 `stack`）：一个寄存器值要么被读者直接读产生它的那条指令（`direct`，不额外分配存储），要么
   跨挂起时停车在帧槽（`frame`）。后者的槽**就在** `FrameLayout` 的 `locals` 组里，与提升进来的
   `alloc` 同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
-- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— `alloc`、`call_result`、`ret_slot`、
-  `resume_value`、`block_param`、`register_value` 六类来源的 `frame` 成员；loop-switch 的 head 是
+- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— `alloc`、`call_result`、
+  `resume_value`、`block_param`、`register_value`、`ret_slot` 六类来源的 `frame` 成员；loop-switch 的 head 是
   `BlockParams` 物化的合成块参数，计入 `block-param` 的 `direct`，不产槽也不进该组。因此 `locals-placement.frame` **就是**帧组大小，
   没有第二个字段去说同一件事。
 
@@ -370,7 +370,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 `FrameSlotSource`），计数事件从这张表而不是各自再数一遍，所以组内不可能藏一个没有名字的槽。
 
 这张词汇表**只有真正会产帧槽的判决**：`alloc` / `call_result` / `resume_value` /
-`block_param` / `ret_slot` / `register_value`。loop-switch head 也在 `BlockParams` 表中，但没有
+`block_param` / `register_value` / `ret_slot`。loop-switch head 也在 `BlockParams` 表中，但没有
 源读者，按定义恒为 `direct`，永不进帧；给它留一个 `FrameSlotSource` 成员只会让“组内字段数 = 各来源
 之和”多一个恒为 0 的项，而那正是 `off_frame` 的错误形状。同理，`direct` 与 `stack` 也不是来源：
 它们不产帧字段。

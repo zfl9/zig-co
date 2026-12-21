@@ -163,7 +163,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 **边界与现状：**
 
 - `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
-- `FrameSlotSource` 有 `alloc`/`call_result`/`resume_value`/`block_param`/`ret_slot`/`register_value` 六个来源；call-result 只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
+- `FrameSlotSource` 有 `alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot` 六个来源；call-result 只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
 - `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
 - `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
 

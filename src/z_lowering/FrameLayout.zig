@@ -117,15 +117,15 @@ pub const FrameSlotSource = enum {
     /// A materialized block parameter (`z_label(T)`) whose definition and a read are separated by
     /// a suspension, so it parks in its slot at the label and is read back through grouped loads.
     block_param,
-    /// The `.ret_ptr`/`ret_load` mechanism's frame slot: the placeholder's derived accesses cross
-    /// a suspension or the pointer escapes, so all `ret_ptr` uses point at this frame slot and the
-    /// terminal `ret_load` copies it to the caller-supplied hidden result location.
-    ret_slot,
     /// A register value whose definition and a read are separated by a suspension, so it parks in
     /// its slot where it is defined and is read back through it. The reads share a load per body
     /// segment, and a loop whose repetitions share one drive entry and one container is served from
     /// that container's preheader; the rest keep one load per read (see `BodyPrologue.emitSpills`).
     register_value,
+    /// The `.ret_ptr`/`ret_load` mechanism's frame slot: the placeholder's derived accesses cross
+    /// a suspension or the pointer escapes, so all `ret_ptr` uses point at this frame slot and the
+    /// terminal `ret_load` copies it to the caller-supplied hidden result location.
+    ret_slot,
 };
 
 pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
