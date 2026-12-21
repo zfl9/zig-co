@@ -67,8 +67,8 @@ const Placements = struct {
     /// reporter has to remember: the aggregate reads the three slots and the partition assertion
     /// covers them uniformly, instead of each family re-deriving its own sum.
     ///
-    /// `covered` is the family's independent source-table count. The three destination counters
-    /// partition it, and `report` sums `covered` for the aggregate partition check.
+    /// `total` is the family's independent source-table count. The three destination counters
+    /// partition it, and `report` sums `total` for the aggregate partition check.
     ///
     /// `direct` is the consumer's own location -- no storage of the pass's, so the reader loads the
     /// instruction that produced the value or reads the delivery the producer already wrote. For a
@@ -81,13 +81,13 @@ const Placements = struct {
     /// The six value-family constructors (`alloc`, `callResult`, `retLocation`, `resumeValue`, `blockParam`,
     /// `registerValue`) each read one decision source and return the family's placement counts.
     const PlacementCounts = struct {
-        covered: usize = 0,
+        total: usize = 0,
         direct: Counter = .{},
         stack: Counter = .{},
         frame: Counter = .{},
 
         fn add(self: *PlacementCounts, other: PlacementCounts) void {
-            self.covered += other.covered;
+            self.total += other.total;
             self.direct.add(other.direct);
             self.stack.add(other.stack);
             self.frame.add(other.frame);
@@ -103,8 +103,8 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const covered: usize = tables.alloc_insts.items.len;
-            var counts: PlacementCounts = .{ .covered = covered };
+            const total: usize = tables.alloc_insts.items.len;
+            var counts: PlacementCounts = .{ .total = total };
             for (tables.alloc_insts.items) |inst| {
                 const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
                 if (storage.alloc_stack.contains(inst)) {
@@ -116,14 +116,14 @@ const Placements = struct {
                 }
             }
             alwaysAssert(
-                counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "alloc stack/frame counts do not sum to covered: covered={d} stack={d} frame={d}",
-                .{ covered, counts.stack.count, counts.frame.count },
+                counts.total == counts.direct.count + counts.stack.count + counts.frame.count,
+                "alloc stack/frame counts do not sum to total: total={d} stack={d} frame={d}",
+                .{ total, counts.stack.count, counts.frame.count },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug("alloc-placement: func={d} total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
                     @intFromEnum(func_index),
-                    covered,
+                    total,
                     counts.stack.count,
                     counts.frame.count,
                     counts.stack.bytes,
@@ -144,8 +144,8 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const covered: usize = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
-            var call: PlacementCounts = .{ .covered = covered };
+            const total: usize = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
+            var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
             var delegated_it = tables.call_result_delegated.keyIterator();
             while (delegated_it.next()) |z_inst| {
@@ -174,9 +174,9 @@ const Placements = struct {
                 }
             }
             alwaysAssert(
-                call.covered == call.direct.count + call.stack.count + call.frame.count,
-                "call-result placement counts do not sum to covered: covered={d} direct={d} stack={d} frame={d}",
-                .{ covered, call.direct.count, call.stack.count, call.frame.count },
+                call.total == call.direct.count + call.stack.count + call.frame.count,
+                "call-result placement counts do not sum to total: total={d} direct={d} stack={d} frame={d}",
+                .{ total, call.direct.count, call.stack.count, call.frame.count },
             );
             alwaysAssert(
                 requested_bytes == call.direct.bytes + call.stack.bytes + call.frame.bytes,
@@ -200,12 +200,12 @@ const Placements = struct {
                     stack_max_align.toByteUnits() orelse 0,
                 },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug(
                     "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} stack_alloca_count={d} stack_alloca_bytes={d} stack_alloca_align={d}",
                     .{
                         @intFromEnum(func_index),
-                        covered,
+                        total,
                         call.direct.count,
                         call.stack.count,
                         call.frame.count,
@@ -232,7 +232,7 @@ const Placements = struct {
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
             var counts: PlacementCounts = .{};
-            const covered: usize = switch (storage.ret_location) {
+            const total: usize = switch (storage.ret_location) {
                 .none => 0,
                 .direct => |ty| blk: {
                     counts.direct = .{ .count = 1, .bytes = try ty.abiSizeSema(pt) };
@@ -243,16 +243,16 @@ const Placements = struct {
                     break :blk 1;
                 },
             };
-            counts.covered = covered;
+            counts.total = total;
             alwaysAssert(
-                counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "ret-location direct/frame counts do not sum to covered: covered={d} direct={d} frame={d}",
-                .{ covered, counts.direct.count, counts.frame.count },
+                counts.total == counts.direct.count + counts.stack.count + counts.frame.count,
+                "ret-location direct/frame counts do not sum to total: total={d} direct={d} frame={d}",
+                .{ total, counts.direct.count, counts.frame.count },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug("ret-location-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
                     @intFromEnum(func_index),
-                    covered,
+                    total,
                     counts.direct.count,
                     counts.frame.count,
                     counts.direct.bytes,
@@ -272,8 +272,8 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const covered: usize = tables.resume_value_requests.items.len;
-            var counts: PlacementCounts = .{ .covered = covered };
+            const total: usize = tables.resume_value_requests.items.len;
+            var counts: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
             for (tables.resume_value_requests.items) |inst| {
                 const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
@@ -287,19 +287,19 @@ const Placements = struct {
                 }
             }
             alwaysAssert(
-                counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "resume-value direct/frame counts do not sum to covered: covered={d} direct={d} frame={d}",
-                .{ covered, counts.direct.count, counts.frame.count },
+                counts.total == counts.direct.count + counts.stack.count + counts.frame.count,
+                "resume-value direct/frame counts do not sum to total: total={d} direct={d} frame={d}",
+                .{ total, counts.direct.count, counts.frame.count },
             );
             alwaysAssert(
                 requested_bytes == counts.direct.bytes + counts.frame.bytes,
                 "resume-value placed bytes do not match requested bytes: requested={d} placed={d}",
                 .{ requested_bytes, counts.direct.bytes + counts.frame.bytes },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug("resume-value-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
                     @intFromEnum(func_index),
-                    covered,
+                    total,
                     counts.direct.count,
                     counts.frame.count,
                     counts.direct.bytes,
@@ -321,8 +321,8 @@ const Placements = struct {
             spill_record: *const SpillRecord,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const covered: usize = spill_record.block_param_count;
-            var counts: PlacementCounts = .{ .covered = covered };
+            const total: usize = spill_record.block_param_count;
+            var counts: PlacementCounts = .{ .total = total };
             counts.frame.count = spill_record.block_param_defs.items.len;
             var frame_bytes: u64 = 0;
             for (spill_record.block_param_defs.items) |def| {
@@ -336,20 +336,20 @@ const Placements = struct {
                 .{ counts.frame.bytes, spill_record.block_param_bytes },
             );
             counts.direct = .{
-                .count = covered - counts.frame.count,
+                .count = total - counts.frame.count,
                 .bytes = spill_record.block_param_bytes - counts.frame.bytes,
             };
             alwaysAssert(
-                counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "block-param direct/frame counts do not sum to covered: covered={d} direct={d} frame={d}",
-                .{ covered, counts.direct.count, counts.frame.count },
+                counts.total == counts.direct.count + counts.stack.count + counts.frame.count,
+                "block-param direct/frame counts do not sum to total: total={d} direct={d} frame={d}",
+                .{ total, counts.direct.count, counts.frame.count },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug(
                     "block-param-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}",
                     .{
                         @intFromEnum(func_index),
-                        covered,
+                        total,
                         counts.direct.count,
                         counts.frame.count,
                         counts.direct.bytes,
@@ -380,8 +380,8 @@ const Placements = struct {
             spill_record: *const SpillRecord,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const covered: usize = spill_record.register_count;
-            var counts: PlacementCounts = .{ .covered = covered };
+            const total: usize = spill_record.register_count;
+            var counts: PlacementCounts = .{ .total = total };
             counts.frame.count = spill_record.register_defs.items.len;
             alwaysAssert(
                 spill_record.slot_of.count() == spill_record.register_defs.items.len + spill_record.block_param_defs.items.len,
@@ -403,20 +403,20 @@ const Placements = struct {
                 .{ counts.frame.bytes, spill_record.register_bytes },
             );
             counts.direct = .{
-                .count = covered - counts.frame.count,
+                .count = total - counts.frame.count,
                 .bytes = spill_record.register_bytes - counts.frame.bytes,
             };
             alwaysAssert(
-                counts.covered == counts.direct.count + counts.stack.count + counts.frame.count,
-                "register-value direct/frame counts do not sum to covered: covered={d} direct={d} frame={d}",
-                .{ covered, counts.direct.count, counts.frame.count },
+                counts.total == counts.direct.count + counts.stack.count + counts.frame.count,
+                "register-value direct/frame counts do not sum to total: total={d} direct={d} frame={d}",
+                .{ total, counts.direct.count, counts.frame.count },
             );
-            if (covered > 0) {
+            if (total > 0) {
                 log.debug(
                     "register-value-placement: func={d} total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}",
                     .{
                         @intFromEnum(func_index),
-                        covered,
+                        total,
                         counts.direct.count,
                         counts.frame.count,
                         counts.direct.bytes,
@@ -469,8 +469,8 @@ const Placements = struct {
     /// Placement audit (diagnostic only): where each value lives on its way to its consumer, what
     /// each destination carries in bytes of the delivered type, and the invariants those counters
     /// have to satisfy. Each value family reports one log line:
-    /// the covered value count, the destination names (`direct` / `stack` / `frame`) as counts, and
-    /// `*_bytes` as the sizes of the delivered types in that destination. A family whose covered
+    /// the total value count, the destination names (`direct` / `stack` / `frame`) as counts, and
+    /// `*_bytes` as the sizes of the delivered types in that destination. A family whose total
     /// count is zero prints nothing: an absent line reads as zero, so a body's counts are its lines
     /// and the aggregate tools divide by the bodies that emitted the line. Every count is a
     /// property of the decisions rather than of the order the placements were decided in, which is
@@ -522,9 +522,9 @@ const Placements = struct {
         }
 
         alwaysAssert(
-            locals_placement.covered == locals_placement.direct.count + locals_placement.stack.count + locals_placement.frame.count,
-            "locals-placement destination counts do not sum to covered: covered={d} direct={d} stack={d} frame={d}",
-            .{ locals_placement.covered, locals_placement.direct.count, locals_placement.stack.count, locals_placement.frame.count },
+            locals_placement.total == locals_placement.direct.count + locals_placement.stack.count + locals_placement.frame.count,
+            "locals-placement destination counts do not sum to total: total={d} direct={d} stack={d} frame={d}",
+            .{ locals_placement.total, locals_placement.direct.count, locals_placement.stack.count, locals_placement.frame.count },
         );
 
         const frame_fields = frame_slot_counts.allSources();
@@ -534,12 +534,12 @@ const Placements = struct {
             .{ locals_placement.frame.count, locals_placement.frame.bytes, frame_fields.count, frame_fields.bytes },
         );
 
-        if (locals_placement.covered > 0) {
+        if (locals_placement.total > 0) {
             log.debug(
                 "locals-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
                 .{
                     @intFromEnum(func_index),
-                    locals_placement.covered,
+                    locals_placement.total,
                     locals_placement.direct.count,
                     locals_placement.stack.count,
                     locals_placement.frame.count,
