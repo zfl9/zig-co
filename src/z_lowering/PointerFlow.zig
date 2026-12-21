@@ -739,8 +739,12 @@ const Flow = struct {
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (!refIs(bin.rhs, tracked)) return .silent;
                 const dest = bin.lhs.toIndexAllowNone() orelse return .escape;
-                if (self.root_kind == .alloc and dest == self.primaryRoot()) return .escape;
-                if (AirView.tagOf(self.sema, dest) != .alloc) return .escape;
+                // The root's own storage is not a derived cell: an `.alloc` root is already tracked
+                // as an address, so publishing an address into it is a self-reference the cell
+                // lattice cannot represent, while a `.ret_ptr` root is not an `.alloc` cell at all.
+                // Both fail closed as a direct escape instead of relying on a later state-join
+                // conflict.
+                if (AirView.tagOf(self.sema, dest) != .alloc or dest == self.primaryRoot()) return .escape;
                 const content = cellContent(tracked_state) orelse return .escape;
                 return .{ .derive = .{ .state = content, .target = dest } };
             },
