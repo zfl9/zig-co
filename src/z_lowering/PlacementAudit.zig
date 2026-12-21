@@ -17,6 +17,7 @@ const FrameLayout = @import("./FrameLayout.zig");
 const SessionTables = @import("./SessionTables.zig");
 const Storage = @import("./Storage.zig");
 const SpillRecord = @import("./SpillRecord.zig");
+const FrameSlotSource = FrameLayout.FrameSlotSource;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -48,8 +49,6 @@ pub fn reportFrameBytes(
 /// that placed the values; the layout side is scanned once from `FrameLayout.local_sources` and
 /// compared against each event's `frame` counter by source.
 const Placements = struct {
-    const FrameSlotSource = FrameLayout.FrameSlotSource;
-
     /// One destination's count over the values an event covers: how many took it, and the byte
     /// size of the types they carry. Bytes are the delivered type's size, not the frame's, so a
     /// destination that keeps a value out of the frame still reports the traffic it keeps out.
