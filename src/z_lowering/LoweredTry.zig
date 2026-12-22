@@ -29,27 +29,21 @@ const StandIn = struct {
 
 pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 
-/// The inputs of one try-lowering pass. The table is passed directly instead of through the plan
-/// owner, so this producer does not depend upward on `Plan` or `SessionTables`.
-const LowerInput = struct {
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    body_tree: *const BodyTree,
-    failure_sink: *FailureChannel.FailureSink,
-    lowered_try_of: *Table,
-};
-
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error path that always returns; the backend would lay that
 /// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
 /// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
-/// lays the path down with the rest of the body.
-pub fn lower(input: LowerInput) FailureChannel.Error!void {
-    const pt = input.pt;
-    const sema = input.sema;
-    const body_tree = input.body_tree;
+/// lays the path down with the rest of the body. The table is passed directly instead of through
+/// the plan owner, so this producer does not depend upward on `Plan` or `SessionTables`.
+pub fn lower(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    body_tree: *const BodyTree,
+    failure_sink: *FailureChannel.FailureSink,
+    lowered_try_of: *Table,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
@@ -58,7 +52,7 @@ pub fn lower(input: LowerInput) FailureChannel.Error!void {
     defer tries.deinit(gpa);
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return input.failure_sink.fail(.decodeAir("try-lower"));
+            return failure_sink.fail(.decodeAir("try-lower"));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (AirView.tagOf(sema, inst)) {
@@ -92,7 +86,7 @@ pub fn lower(input: LowerInput) FailureChannel.Error!void {
             .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
             .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
         });
-        try input.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
+        try lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
     }
     // The stand-ins are not body members, so every instruction has to be asked whether it names a
     // try. One read-only pass collects each instruction's operands; the writable walk then runs only
@@ -108,16 +102,16 @@ pub fn lower(input: LowerInput) FailureChannel.Error!void {
         collected.clearRetainingCapacity();
         const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!collected_outcome.ok) {
-            return input.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+            return failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
         }
         for (collected.items) |operand| {
             if (operand == user) continue; // a self-reference is not a use the rewrite could drop
-            const lowered = input.lowered_try_of.get(operand) orelse continue;
+            const lowered = lowered_try_of.get(operand) orelse continue;
             const outcome = try Operands.walk(&rewriter, user, .{
                 .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
             });
             if (!outcome.ok) {
-                return input.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+                return failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
             }
             // The collect walk just reported this operand, so the replace walk has to find it: the
             // two walks share one arm list, and an answer that differed would send the rewrite to a
@@ -131,8 +125,8 @@ pub fn lower(input: LowerInput) FailureChannel.Error!void {
         // re-scan the same payload once per try, and the scan skips the targets the walk did report:
         // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
-        const hit = (try Operands.findPayloadRefIn(sema, user, input.lowered_try_of, collected.items)) orelse continue;
-        return input.failure_sink.fail(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+        const hit = (try Operands.findPayloadRefIn(sema, user, lowered_try_of, collected.items)) orelse continue;
+        return failure_sink.fail(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
             @tagName(AirView.tagOf(sema, user)), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
         }));
     }

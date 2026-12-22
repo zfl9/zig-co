@@ -421,7 +421,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 不做：控制流走查、发射序、放置判据。顺序不是发射序，标签是名字。
 
 **`LoweredTry.zig`**
-- 职责：`StandIn{flag_inst,payload_inst}`、`Table`（try→stand-in）、`LowerInput`、`lower`：
+- 职责：`StandIn{flag_inst,payload_inst}`、`Table`（try→stand-in）、`lower`：
   追加 flag/payload 替身、重指消费者。
 - 不做：把清理写回体里（替身不是成员）；`Plan` 保留表跨 rebuild。
 

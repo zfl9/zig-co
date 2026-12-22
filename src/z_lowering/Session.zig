@@ -268,13 +268,13 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth ----
-    try LoweredTry.lower(.{
-        .pt = pt,
-        .sema = sema,
-        .body_tree = &self.plan.body_tree,
-        .failure_sink = sink,
-        .lowered_try_of = &self.plan.lowered_try_of,
-    });
+    try LoweredTry.lower(
+        pt,
+        sema,
+        &self.plan.body_tree,
+        sink,
+        &self.plan.lowered_try_of,
+    );
     try self.plan.block_params.materialize(
         sema,
         &self.plan.body_tree,
