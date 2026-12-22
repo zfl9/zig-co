@@ -59,7 +59,7 @@ pub const Group = enum {
 
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 /// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
-/// field of the frame tables in `SessionTables`); narrowing here would make
+/// field of the frame tables in `Storage`); narrowing here would make
 /// each of those agree with this file by cast instead of by type.
 pub const pc: usize = 0;
 

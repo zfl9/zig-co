@@ -1,4 +1,4 @@
-//! Session tables in the lowering pass.
+//! Call sites and call-site policies in the lowering pass.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -18,27 +18,20 @@ const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 
-/// Tables the storage placement and the emitter read back while a zfn body is lowered: decoded call sites,
-/// the values that need a delivery slot, and the function-level storage the prologue rewires.
+/// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
+/// sites, zero-width calls, caller-result delegation, caller-side result requests, and elided cancel
+/// guards. `build` decodes the sites in the scope gate; `Storage.init` runs `collectCallResults` and
+/// then `collectCallTails`; the emitter and placement audit read the final policy.
 ///
-/// They fill in steps: `build` collects sites and storage from the planned bodies; `Storage.init`
-/// first decides the ret-location placement and runs `collectCallResults` (asks the emission
-/// order's users index who reads each result and records the caller-result delegation), then turns
-/// the remaining requests into slots and cancel tails. The tables are allocated before the frame
-/// because the frame sizes what they ask for, and they outlive the frame because the emitter reads
-/// them again when it places the reads.
+/// The object survives a plan rebuild because its call sites do. The phase finality is:
 ///
-/// Phase finality, in the order the pass runs:
-///
-/// | phase | owner | tables it makes final | still open afterwards |
+/// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `SessionTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
-/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
-/// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `Storage.ret_slot_ptr` | emission |
-/// | emission | `Emitter` | read-only | none |
+/// | `build` | `CallSites.build` | `call_site_of`, `task_ty`, `stack_param_merge_sites`, `zero_width_calls` | result and cancel policy |
+/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice (in `Storage`) |
+/// | `collectCallTails` | `Storage.init` (`Storage.Builder.build`) | `cancel_guard_elided` | none of the call-site policies |
 ///
-/// The invariants that make the phase split checkable:
+/// The checkable invariants:
 ///   * `zero_width_calls` and `call_result_requests` are disjoint: a result with no runtime
 ///     bits takes the value path and never asks for a slot.
 ///   * `call_result_delegated` and `call_result_requests` are disjoint: a delegated result
@@ -46,17 +39,12 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_requests` is a request log, not a final placement: each entry ends in
 ///     `Storage.call_result_stack` or `Storage.call_result_frame`.
-///   * `Storage.alloc_frame` plus `Storage.alloc_stack` partitions `alloc_insts`;
-///     `Storage.resume_value_frame` plus `Storage.resume_value_direct` partitions `resume_value_requests`.
-///     Block parameters traverse the spill record in `Plan` rather than a container-slot table here.
-const SessionTables = @This();
+const CallSites = @This();
 
-// --- Shared function context ---
 /// Real Task layout of this zfn, read by any lowered body that addresses the task head: call-site
 /// invocation and cancel guards, framed or payload-backed yield resume values, and the hidden-region
 /// verifier. Bodies with none of those never read it; the collectors that need it refuse a miss.
 task_ty: ?Type = null,
-// --- Call sites and per-site policies ---
 /// Decoded call site per `z_call` instruction; the emitter reads parameter metadata, frame type,
 /// result type and delivery policy from it, while the live inner `.call` owns the operand refs
 /// (`CallSite.loadLiveOperands`).
@@ -80,60 +68,12 @@ call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
 /// translates a set flag to `.canceled`. See `collectCallTails`.
 cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-// --- Zero-width suspension results ---
+// --- Zero-width call results ---
 /// Call sites whose result has no runtime bits; the callee receives a typed null result pointer
 /// and every reader names the type's one value.
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// Yield sites whose resume value has no runtime bits; no payload load, save slot, or state
-/// access is emitted and every reader names the type's one value.
-zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-// --- Resume values ---
-/// Yield sites whose resume value has runtime bits and therefore needs either the direct payload
-/// read or a frame slot.
-resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-// --- Local storage promotion ---
-/// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
-/// list is collected from the body member tables before the frame is laid out. Two kinds of
-/// `.alloc` are never here, both because they belong to no body.
-///
-/// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after
-/// `collectStorage` runs, and two of those appends are recorded under `Storage`'s per-path
-/// stack maps, keyed by the instruction that asked for them: a call-result slot under
-/// `call_result_stack`. Loop-switch heads and stack-params merges use synthetic block parameters
-/// and own no slot. The `ret_ptr` scratch the
-/// prologue issues when the result has no runtime bits is recorded in no map at all: its only
-/// reference is the redirect that sends the `ret_ptr`'s uses at the scratch
-/// (`BodyPrologue.rewriteStorage`).
-///
-/// The second is Sema's placeholder for a generic call's runtime argument
-/// (`instantiateGenericCall`): when a parameter is neither comptime nor inlined, Sema appends a
-/// `.alloc` carrying the argument's type so that later parameters can refer to it, and that
-/// instruction sits in no block at all. A body's members are a slice borrowed from its owner's
-/// `air_extra` range, so neither kind is reached by the tables walked here. `Storage.promoteAllocs`
-/// through `PointerFlow.Flow.init` asserts as much: an instruction outside the emission order aborts
-/// rather than being framed.
-///
-/// The argument is a runtime one. A comptime-only argument (a `type`, say) takes the other
-/// branch: `param_is_comptime` covers it and it goes into the generic instantiation map directly,
-/// so no placeholder is appended and this case does not arise.
-///
-/// The `alloc_*` spelling in `TaskSpawn` is a different subject and is not this family: there it
-/// names the task's own heap allocation (`alloc_ref`, `alloc_align`, `alloc_size`), which the ABI
-/// spells that way. A spawn with a non-empty stack tuple appends a per-site `.alloc` for that
-/// tuple, but it is registered in `Storage.spawn_stack_allocs` rather than this list, so the
-/// source-alloc promotion and placement audit still partition exactly the source allocs.
-///
-/// The promotion decision partitions exactly this list: `Storage.alloc_stack` keeps the ones that stay on
-/// the stack, `Storage.alloc_frame` the ones promoted into the frame. A `contains` answering false here
-/// therefore means "this decision does not cover it" rather than "it stayed on the stack".
-alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-// --- Return result location ---
-/// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
-/// return-result mechanism; `Storage.init` analyzes them through `decideRetLocation` before
-/// `rewriteStorage` redirects their uses.
-ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 
-pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
+pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
     while (site_it.next()) |site| {
         site.deinit(gpa);
@@ -144,17 +84,13 @@ pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     self.call_result_requests.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
     self.zero_width_calls.deinit(gpa);
-    self.zero_width_yields.deinit(gpa);
-    self.resume_value_requests.deinit(gpa);
-    self.alloc_insts.deinit(gpa);
-    self.ret_ptr_insts.deinit(gpa);
 }
 
 /// Mark the call sites whose result has no runtime bits. They stay suspend points, but nothing
 /// lays their value down: the emitter hands the child no result pointer and every reader names
 /// the type's one value. The question is about the decoded site only, so it stays separate from
 /// the body-member scan that collects containers.
-fn collectZeroWidthCalls(self: *SessionTables, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
+fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
         // The iterator walks this table's own keys, so a miss is iteration and storage disagreeing.
@@ -164,12 +100,12 @@ fn collectZeroWidthCalls(self: *SessionTables, pt: Zcu.PerThread, sema: *const S
     }
 }
 
-/// What the body holds: every call site (decoded once, because the decode can fail), the
-/// stack-parameter merge sites that need a synthetic block parameter, and the task layout their
-/// cancel guards read. The delivery policy itself is settled separately, once the emission order's
-/// users index exists (`collectCallResults`).
+/// Decode every `z_call` body member, record the stack-parameter merge sites that need a synthetic
+/// block parameter, and read the task layout the cancel guards need. Sites with no runtime bits
+/// take the value path here; the sites with runtime bits are settled later by `collectCallResults`
+/// once the emission order's users index exists.
 fn collectSites(
-    self: *SessionTables,
+    self: *CallSites,
     pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
@@ -222,8 +158,6 @@ fn collectSites(
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
         return sink.fail(.decodeAir("task-ty"));
     }
-    // The sites with runtime bits are settled later, when the emission order can answer who
-    // reads them (`collectCallResults`); the ones without bits take the value path here.
     try self.collectZeroWidthCalls(pt, sema);
 }
 
@@ -233,7 +167,7 @@ fn collectSites(
 /// caller-side slot -- an entry-zone stack slot when every read stays in the segment that produces
 /// it, a frame slot when a read crosses a suspension. The question is about laid-down reads, so it
 /// runs inside `Storage.init` after `buildEmissionTables` and reads its users index; the result
-/// tables are empty until this point. `Storage.Builder.build` calls it before `collectCancelTails`
+/// tables are empty until this point. `Storage.Builder.build` calls it before `collectCallTails`
 /// and `placeCallResults`.
 ///
 /// The execution-point requirement is what keeps the callee's terminal write and the skipped caller
@@ -250,7 +184,7 @@ fn collectSites(
 /// pointer written only at the terminal return, so call-site placement no longer asks whether the
 /// callee writes early.
 pub fn collectCallResults(
-    self: *SessionTables,
+    self: *CallSites,
     plan: *Plan,
     result_ty: Type,
 ) Zcu.SemaError!void {
@@ -326,7 +260,7 @@ fn readerFollowsCallInBody(
 
 /// The continuation shape that makes a call site's cancel guard redundant.
 const CallTailShape = union(enum) {
-    /// A `ret`/`ret_safe` names the call site directly and the caller-result delegation lets the
+    /// A `ret`/`.ret_safe` names the call site directly and the caller-result delegation lets the
     /// callee write the caller's hidden result location. The continuation runs no caller code and
     /// reads no caller-side result.
     delegated_direct_return,
@@ -340,9 +274,9 @@ const CallTailShape = union(enum) {
 /// or null when the site is not one of the admitted pure-return shapes. The zero-width case owns
 /// no result pointer to deliver, so it is named by its own table; a runtime-bit site has a pure
 /// tail only when `call_result_delegated` admitted the caller-result delegation.
-fn callTailShape(tables: *const SessionTables, site: Air.Inst.Index) ?CallTailShape {
-    if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
-    if (tables.call_result_delegated.contains(site)) return .delegated_direct_return;
+fn callTailShape(sites: *const CallSites, site: Air.Inst.Index) ?CallTailShape {
+    if (sites.zero_width_calls.contains(site)) return .zero_width_direct_return;
+    if (sites.call_result_delegated.contains(site)) return .delegated_direct_return;
     return null;
 }
 
@@ -429,7 +363,7 @@ fn cleanupBodyHasRuntimeEffect(
 /// through into a join also keep it. The drive tail remains the one place that turns a `.done`
 /// return with `canceling` set into `.canceled`, so the skipped check changes no terminal state.
 pub fn collectCallTails(
-    self: *SessionTables,
+    self: *CallSites,
     sema: *const Sema,
     body_tree: *const BodyTree,
     caller_ret_location_is_none: bool,
@@ -447,87 +381,40 @@ pub fn collectCallTails(
     }
 }
 
-/// What the prologue has to rewire: locals and the return pointer are function-level storage,
-/// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
-/// yield whose resume value has runtime bits is a value like any other, and its body needs the
-/// same task layout the cancel guard reads.
-fn collectStorage(
-    self: *SessionTables,
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    body_tree: *const BodyTree,
-    sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!void {
-    const zcu = pt.zcu;
-    const gpa = sema.gpa;
-    for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
-        var member_cursor = members.cursor();
-        while (member_cursor.next()) |inst| {
-            switch (AirView.tagOf(sema, inst)) {
-                .alloc => try self.alloc_insts.append(gpa, inst),
-                .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
-                .z_yield => {
-                    if (InstView.dataAs(sema, inst, .ty_op).ty.toType().hasRuntimeBits(zcu)) {
-                        try self.resume_value_requests.append(gpa, inst);
-                    } else {
-                        try self.zero_width_yields.put(gpa, inst, {});
-                    }
-                },
-                else => {},
-            }
-        }
-    }
-    // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
-    // same real Task layout the cancel guard reads; without the registry entry there is no field
-    // to read.
-    if (self.resume_value_requests.items.len != 0 and self.task_ty == null) {
-        return sink.fail(.decodeAir("yield-task-ty"));
-    }
-}
-
-/// Build the pre-layout tables. The collection passes are separate because they answer different
-/// questions; sharing the table keeps the call site from having to carry every collection that
-/// they fill. A refusing collector records in the plan's sink and returns
-/// `error.ZLoweringFail`, so the `errdefer` below releases the partial tables on that path as
-/// well as on an allocation error.
-///
-/// The cancel-guard decision is not one of these: `Storage.init` runs `collectCallResults` after
-/// the emission order exists and `collectCallTails` after the call-result policy has settled. The
-/// policy itself asks who reads each result, and that answer is the emission order's users index
-/// (`collectCallResults`).
-pub fn build(plan: *Plan) FailureChannel.Error!SessionTables {
+/// Build the call-site table by decoding every `z_call` body member. A refusing collector records
+/// in the plan's sink and returns `error.ZLoweringFail`, so the `errdefer` below releases the
+/// partial sites on that path as well as on an allocation error.
+pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     const pt = plan.pt;
     const sema = plan.sema;
     const body_tree = &plan.body_tree;
     const gpa = sema.gpa;
-    var tables: SessionTables = .{};
-    errdefer tables.deinit(gpa);
-    try tables.collectSites(pt, sema, body_tree, plan.failure_sink);
-    try tables.collectStorage(pt, sema, body_tree, plan.failure_sink);
-    return tables;
+    var sites: CallSites = .{};
+    errdefer sites.deinit(gpa);
+    try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
+    return sites;
 }
 
 test "call tail shape follows the delegation and zero-width markers" {
     const gpa = std.testing.allocator;
-    var tables: SessionTables = .{};
-    defer tables.deinit(gpa);
+    var sites: CallSites = .{};
+    defer sites.deinit(gpa);
     const site: Air.Inst.Index = @enumFromInt(7);
 
-    try std.testing.expect(callTailShape(&tables, site) == null);
+    try std.testing.expect(callTailShape(&sites, site) == null);
 
-    try tables.call_result_delegated.put(gpa, site, {});
-    const direct = callTailShape(&tables, site).?;
+    try sites.call_result_delegated.put(gpa, site, {});
+    const direct = callTailShape(&sites, site).?;
     try std.testing.expectEqual(CallTailShape.delegated_direct_return, std.meta.activeTag(direct));
 
     const zero_width_site: Air.Inst.Index = @enumFromInt(13);
-    try tables.zero_width_calls.put(gpa, zero_width_site, {});
-    const zero_width = callTailShape(&tables, zero_width_site).?;
+    try sites.zero_width_calls.put(gpa, zero_width_site, {});
+    const zero_width = callTailShape(&sites, zero_width_site).?;
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 
     // A runtime-bit site that was not delegated owns a slot and is not a pure tail, even when
     // its only source reader is a `.ret`; the guard stays.
     const requested_site: Air.Inst.Index = @enumFromInt(9);
-    try tables.call_result_requests.append(gpa, requested_site);
-    try std.testing.expect(callTailShape(&tables, requested_site) == null);
+    try sites.call_result_requests.append(gpa, requested_site);
+    try std.testing.expect(callTailShape(&sites, requested_site) == null);
 }

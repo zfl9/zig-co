@@ -10,6 +10,7 @@ const AirWriter = @import("./AirWriter.zig");
 const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
+const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatBody = @import("./FlatBody.zig");
 const LabelTables = @import("./LabelTables.zig");
@@ -18,12 +19,12 @@ const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
-const SessionTables = @import("./SessionTables.zig");
 const Storage = @import("./Storage.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
@@ -78,9 +79,10 @@ block_params: *const BlockParams,
 base_refs: ZFnAbi.BaseRefs,
 /// Frame and pc pointers laid down by the prologue.
 frame_access: FrameAccess,
-/// The tables built before the frame: the call-site map, the values that deliver through a slot,
-/// and the function-level storage the prologue rewired. The emitter reads them.
-tables: *SessionTables,
+/// Decoded call sites and call-site policies the emitter reads.
+call_sites: *const CallSites,
+/// Body-derived placement requests and zero-width yield classification.
+value_requests: *const ValueRequests,
 /// The finished storage placement: which slots exist, and the two placements that keep a delivered
 /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
 storage: *const Storage,
@@ -333,10 +335,10 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 /// pointer directly; the callee writes it at its terminal return and the caller lays down no slot,
 /// load or store.
 fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-    const site = self.tables.call_site_of.get(z_inst) orelse
+    const site = self.call_sites.call_site_of.get(z_inst) orelse
         abortCompilation("call delivery pointer without a call-site record", .{});
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
-    if (self.tables.call_result_delegated.contains(z_inst)) {
+    if (self.call_sites.call_result_delegated.contains(z_inst)) {
         return requirePresent(
             self.result_ptr,
             "delegated call result without a caller result location: inst={d}",
@@ -373,7 +375,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
 /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
 /// skips on that path are the agreed cost of not checking.
 ///
-/// A site whose done path is a pure return does not need the guard: `SessionTables.cancel_guard_elided`
+/// A site whose done path is a pure return does not need the guard: `CallSites.cancel_guard_elided`
 /// admits only a site whose cleanup child (if any) has no runtime instruction and whose continuation
 /// runs no caller code and reads no result (see `collectCallTails`). Both arms then reach the shared
 /// done exit, and the drive tail still translates a set flag to `.canceled`, so skipping the load
@@ -477,7 +479,7 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 /// finished in this drive never reads the caller's pc, so the done path runs on to the caller's
 /// next member. The continuation comes from the plan instead, because only a wake-up enters it.
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChannel.Error!void {
-    const site = self.tables.call_site_of.getPtr(z_inst) orelse
+    const site = self.call_sites.call_site_of.getPtr(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-site"));
     // Read the live inner call before any append below: `user_args` is the owned snapshot of the
     // site's current argument refs, and the callee bitcast consumes the returned live ref.
@@ -485,7 +487,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // `collectSites` already refused a call site without a task type; this is the emitter's
     // re-read of the same plan entry, so it reports the same failed read instead of panicking
     // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
-    const task_ty = self.tables.task_ty orelse
+    const task_ty = self.call_sites.task_ty orelse
         return self.failure_sink.fail(.decodeAir("task-ty"));
     const continuation_label = self.label_tables.continuation_label_of.get(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-cont"));
@@ -630,7 +632,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // The call either suspended the task or fell through with the callee done. The done path
     // enters the continuation; a pure-return site skips its cancel guard, since both arms then
     // reach the shared done exit (see `collectCallTails`).
-    const elide_guard = self.tables.cancel_guard_elided.contains(z_inst);
+    const elide_guard = self.call_sites.cancel_guard_elided.contains(z_inst);
     const guard_label = if (elide_guard) join else blk: {
         const label = self.next_label;
         self.next_label += 1;
@@ -704,7 +706,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChann
         // A call result has no register to compare against: it would need a
         // delivery location of its own first. Everything else arrives as a real
         // value, a read the operand rewrite placed included.
-        if (self.tables.call_site_of.contains(operand_inst)) {
+        if (self.call_sites.call_site_of.contains(operand_inst)) {
             return self.failure_sink.fail(.decodeAir("body-walk-switch-operand"));
         }
     }
@@ -1139,7 +1141,7 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureCh
     const cond = source.operand;
     if (cond.toIndexAllowNone()) |cond_inst| {
         // A cross-suspend value would need a load this walk cannot place.
-        if (self.tables.call_site_of.contains(cond_inst)) {
+        if (self.call_sites.call_site_of.contains(cond_inst)) {
             return self.failure_sink.fail(.decodeAir("body-walk-cond-call-site"));
         }
     }
@@ -1270,7 +1272,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
     const has_slot = self.storage.resume_value_direct.contains(inst) or self.storage.resume_value_frame.contains(inst);
-    if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
+    if (!has_slot and !self.value_requests.zero_width_yields.contains(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
     const suspend_ordinal = self.label_tables.suspend_ordinal_of.get(inst) orelse
@@ -1289,7 +1291,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     if (self.storage.resume_value_frame.get(inst)) |slot| {
         // `collectStorage` refused a framed yield without a task type, so this re-read
         // reports the same failure instead of a second, differently named one.
-        const task_ty = self.tables.task_ty orelse
+        const task_ty = self.call_sites.task_ty orelse
             return self.failure_sink.fail(.decodeAir("yield-task-ty"));
         try self.emitResumeValueSave(task_ty, inst, slot);
     }
@@ -1372,7 +1374,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const needs_store = blk: {
         if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
         const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
-        break :blk !self.tables.call_result_delegated.contains(operand_inst);
+        break :blk !self.call_sites.call_result_delegated.contains(operand_inst);
     };
     if (needs_store) {
         const result_ptr = self.result_ptr orelse
@@ -1403,7 +1405,7 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;
             // reject it instead of carrying a result ref the backend cannot lower as a value.
-            if (self.tables.call_site_of.contains(operand_inst)) {
+            if (self.call_sites.call_site_of.contains(operand_inst)) {
                 return self.failure_sink.fail(.decodeAir("body-walk-dispatch-operand"));
             }
         }

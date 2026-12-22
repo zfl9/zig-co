@@ -4,8 +4,8 @@
 //! local or the function's merged `ret_ptr` placeholder, projections and carriers
 //! propagate through `State`, and every use is classified once by `UseRole`. The flow merges states,
 //! records the rules that fired and hands callers a placement plus the ordered events for their own
-//! logging. `Storage.promoteAllocs` consumes the `.alloc` root and `SessionTables` consumes the
-//! `.ret_ptr` root; the projection, observation, carrier and escape vocabulary lives here once.
+//! logging. `Storage.promoteAllocs` consumes the `.alloc` root and `Storage.decideRetLocation`
+//! consumes the `.ret_ptr` root; the projection, observation, carrier and escape vocabulary lives here once.
 
 const std = @import("std");
 const Air = @import("../Air.zig");

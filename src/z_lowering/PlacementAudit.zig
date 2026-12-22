@@ -12,11 +12,12 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
+const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const SessionTables = @import("./SessionTables.zig");
 const Storage = @import("./Storage.zig");
 const SpillRecord = @import("./SpillRecord.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -28,12 +29,13 @@ const log = FailureChannel.log;
 pub fn reportPlacements(
     pt: Zcu.PerThread,
     sema: *const Sema,
-    tables: *const SessionTables,
+    call_sites: *const CallSites,
+    value_requests: *const ValueRequests,
     storage: *const Storage,
     spill_record: *const SpillRecord,
     func_index: InternPool.Index,
 ) Zcu.SemaError!void {
-    try Placements.report(pt, sema, tables, storage, spill_record, func_index);
+    try Placements.report(pt, sema, call_sites, value_requests, storage, spill_record, func_index);
 }
 
 /// Report how much of the frame each group owns and how many bytes between groups no slot owns.
@@ -99,13 +101,13 @@ const Placements = struct {
         fn alloc(
             pt: Zcu.PerThread,
             sema: *const Sema,
-            tables: *const SessionTables,
+            value_requests: *const ValueRequests,
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = tables.alloc_insts.items.len;
+            const total: usize = value_requests.alloc_insts.items.len;
             var counts: PlacementCounts = .{ .total = total };
-            for (tables.alloc_insts.items) |inst| {
+            for (value_requests.alloc_insts.items) |inst| {
                 const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
                 if (storage.alloc_stack.contains(inst)) {
                     counts.stack.count += 1;
@@ -140,18 +142,18 @@ const Placements = struct {
         /// reuse is observable and distinguishable from the per-site byte sum.
         fn callResult(
             pt: Zcu.PerThread,
-            tables: *const SessionTables,
+            call_sites: *const CallSites,
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = tables.call_result_delegated.count() + tables.call_result_requests.items.len;
+            const total: usize = call_sites.call_result_delegated.count() + call_sites.call_result_requests.items.len;
             var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
-            var delegated_it = tables.call_result_delegated.keyIterator();
+            var delegated_it = call_sites.call_result_delegated.keyIterator();
             while (delegated_it.next()) |z_inst| {
                 // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
                 // reading disagreeing; the size is the site's own delivered type.
-                const site: CallSite = requirePresent(tables.call_site_of.get(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
+                const site: CallSite = requirePresent(call_sites.call_site_of.get(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 call.direct.count += 1;
@@ -159,8 +161,8 @@ const Placements = struct {
             }
             var stack_max_bytes: u64 = 0;
             var stack_max_align: InternPool.Alignment = .none;
-            for (tables.call_result_requests.items) |z_inst| {
-                const site: CallSite = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+            for (call_sites.call_result_requests.items) |z_inst| {
+                const site: CallSite = requirePresent(call_sites.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 if (storage.call_result_stack.contains(z_inst)) {
@@ -268,14 +270,14 @@ const Placements = struct {
         fn resumeValue(
             pt: Zcu.PerThread,
             sema: *const Sema,
-            tables: *const SessionTables,
+            value_requests: *const ValueRequests,
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = tables.resume_value_requests.items.len;
+            const total: usize = value_requests.resume_value_requests.items.len;
             var counts: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
-            for (tables.resume_value_requests.items) |inst| {
+            for (value_requests.resume_value_requests.items) |inst| {
                 const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
                 requested_bytes += value_bytes;
                 if (storage.resume_value_direct.contains(inst)) {
@@ -489,7 +491,8 @@ const Placements = struct {
     fn report(
         pt: Zcu.PerThread,
         sema: *const Sema,
-        tables: *const SessionTables,
+        call_sites: *const CallSites,
+        value_requests: *const ValueRequests,
         storage: *const Storage,
         spill_record: *const SpillRecord,
         func_index: InternPool.Index,
@@ -501,10 +504,10 @@ const Placements = struct {
             source: FrameSlotSource,
             placement: PlacementCounts,
         }{
-            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, tables, storage, func_index) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, tables, storage, func_index) },
+            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, value_requests, storage, func_index) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, call_sites, storage, func_index) },
             .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, storage, func_index) },
-            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, tables, storage, func_index) },
+            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, value_requests, storage, func_index) },
             .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, spill_record, func_index) },
             .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, spill_record, func_index) },
         };

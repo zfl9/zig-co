@@ -12,13 +12,13 @@ const InstWriter = @import("./InstWriter.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
+const CallSites = @import("./CallSites.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatBody = @import("./FlatBody.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
-const SessionTables = @import("./SessionTables.zig");
 const Storage = @import("./Storage.zig");
 const SlotLoads = @import("./SlotLoads.zig");
 const SpliceTables = @import("./SpliceTables.zig");
@@ -27,6 +27,7 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
@@ -91,8 +92,10 @@ writer: *AirWriter,
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 /// Emission state owning the prologue-to-emitter maps this worker fills.
 flat_body: *FlatBody,
-/// Plan tables being finalized with parameter pointers, save readers, and storage decisions.
-tables: *SessionTables,
+/// Decoded call sites and call-site policies the prologue reads while rewriting the body.
+call_sites: *const CallSites,
+/// Body-derived placement requests and zero-width yield classification.
+value_requests: *const ValueRequests,
 /// Finished storage placement deciding frame slots, stack placement, and resume-value placement.
 storage: *Storage,
 /// Cross-suspend spill record whose definitions the prologue parks and reloads.
@@ -330,7 +333,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
     // alloc's uses. The pass's own slot loads are placed below and never take this path.
     try self.forwardAllocLoads(inst_count, entry_root);
-    for (self.tables.alloc_insts.items) |alloc_inst| {
+    for (self.value_requests.alloc_insts.items) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at. `allocEmission` decides whether its AIR definition is laid down here
         // in the entry zone or at its body member position; only a frame local falls through to
@@ -378,18 +381,18 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
                 self.storage.ret_slot_ptr = slot_ptr;
-                for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+                for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
             },
             else => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
         }
     } else if (self.result_ptr) |result_ptr| {
-        for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+        for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
             try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, .ret_ptr_rewrite);
         }
     } else {
-        for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+        for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
             const scratch = try self.writer.appendAlloc(InstView.dataAs(self.sema, ret_ptr_inst, .ty));
             try self.emitted_body.append(self.gpa, scratch);
             try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
@@ -429,7 +432,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
     defer loads.deinit(gpa);
     var stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer stores.deinit(gpa);
-    for (self.tables.alloc_insts.items) |alloc_inst| {
+    for (self.value_requests.alloc_insts.items) |alloc_inst| {
         loads.clearRetainingCapacity();
         stores.clearRetainingCapacity();
         if (!try self.collectDirectAllocUses(alloc_inst, &loads, &stores)) continue;
@@ -879,13 +882,13 @@ fn refuseSpillRewrite(func_index: InternPool.Index, reader: Air.Inst.Index, err:
 pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
     // refused for a missing one; the lookup still happens once per body, not once per definition.
-    if (self.tables.call_result_requests.items.len == 0) return;
+    if (self.call_sites.call_result_requests.items.len == 0) return;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
-    for (self.tables.call_result_requests.items) |z_inst| {
+    for (self.call_sites.call_result_requests.items) |z_inst| {
         const site: CallSite = requirePresent(
-            self.tables.call_site_of.get(z_inst),
+            self.call_sites.call_site_of.get(z_inst),
             "a call-result request without a call-site record: inst={d}",
             .{@intFromEnum(z_inst)},
         );
@@ -957,7 +960,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
     var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
-    for (self.tables.resume_value_requests.items) |inst| {
+    for (self.value_requests.resume_value_requests.items) |inst| {
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
         try engine.collectEmittedReaders(inst, &readers);
@@ -1151,8 +1154,8 @@ fn serveDirectResumeValueReads(
 pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
-        &self.tables.zero_width_calls,
-        &self.tables.zero_width_yields,
+        &self.call_sites.zero_width_calls,
+        &self.value_requests.zero_width_yields,
     };
     for (sets) |set| {
         var site_it = set.keyIterator();
@@ -1169,7 +1172,7 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// no task/state access material at all.
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
     const task_ty: Type = requirePresent(
-        self.tables.task_ty,
+        self.call_sites.task_ty,
         "a yield payload read without a task type",
         .{},
     );

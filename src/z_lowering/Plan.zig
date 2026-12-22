@@ -154,7 +154,7 @@ pub fn rebuild(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) Fai
 /// a spawn expansion changed the body: the lowering tries themselves are not re-run, because their
 /// stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and audit
 /// record are reset first, so a second call replaces them instead of leaking them.
-/// `stack_param_merge_sites` are the stack-tuple `z_call` sites from `SessionTables`, passed
+/// `stack_param_merge_sites` are the stack-tuple `z_call` sites from `CallSites`, passed
 /// unchanged so rebuild materialization sees the same synthetic block-parameter sites.
 pub fn build(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
     plan.resetLabelTables();

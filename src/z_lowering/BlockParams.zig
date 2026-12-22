@@ -132,7 +132,7 @@ pub fn fallthroughArg(
 /// and stack-parameter merge site that does not have one yet, re-point container value readers at
 /// their labels, refresh every materialized label id from the label tables, and rebuild `label_by_id`.
 /// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
-/// comes from `SessionTables.stack_param_merge_sites` (body-member order) and is passed unchanged on a
+/// comes from `CallSites.stack_param_merge_sites` (body-member order) and is passed unchanged on a
 /// rebuild.
 pub fn materialize(
     self: *BlockParams,

@@ -10,6 +10,7 @@ const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
+const CallSites = @import("./CallSites.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -17,10 +18,10 @@ const PointerFlow = @import("./PointerFlow.zig");
 const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
 const Plan = @import("./Plan.zig");
-const SessionTables = @import("./SessionTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -86,14 +87,14 @@ frame_layout: FrameLayout = .{},
 frame_ty: Type = undefined,
 // --- Local stack placement ---
 /// Source `.alloc` locals that keep their native-stack storage; the complement of
-/// `alloc_frame` inside `SessionTables.alloc_insts`.
+/// `alloc_frame` inside `ValueRequests.alloc_insts`.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Stack locals whose segment question starts at the initializing store that establishes their
 /// live range instead of at the allocation itself. Only entries whose anchor differs from the
 /// allocation are recorded; every other local keeps the allocation as its anchor.
 alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
-/// `alloc_stack` was never a promotion subject; see `SessionTables.alloc_insts` for the boundary.
+/// `alloc_stack` was never a promotion subject; see `ValueRequests.alloc_insts` for the boundary.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Call-result stack placement ---
 /// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
@@ -227,7 +228,8 @@ pub const ChildSlot = struct {
 /// context every function in the file takes, not this storage placement's data.
 const StorageInput = struct {
     plan: *Plan,
-    tables: *SessionTables,
+    call_sites: *CallSites,
+    value_requests: *const ValueRequests,
     /// The body's parameter facts.
     param_fact: *const ParamFact,
     /// The resolved user return type the ret-location decision analyzes.
@@ -249,7 +251,8 @@ const Builder = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     plan: *Plan,
-    tables: *SessionTables,
+    call_sites: *CallSites,
+    value_requests: *const ValueRequests,
     param_fact: *const ParamFact,
     result_ty: Type,
     child: ChildSlot,
@@ -290,7 +293,7 @@ const Builder = struct {
     fn placeRetLocation(self: *Builder) Zcu.SemaError!void {
         self.storage.ret_location = try decideRetLocation(
             self.plan,
-            self.tables.ret_ptr_insts.items,
+            self.value_requests.ret_ptr_insts.items,
             self.result_ty,
         );
     }
@@ -300,7 +303,7 @@ const Builder = struct {
     /// order's users index and the resolved result type, writes policy tables only, and must run
     /// before `collectCancelTails` and `placeCallResults`.
     fn collectCallResults(self: *Builder) Zcu.SemaError!void {
-        try self.tables.collectCallResults(self.plan, self.result_ty);
+        try self.call_sites.collectCallResults(self.plan, self.result_ty);
     }
 
     /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
@@ -340,7 +343,7 @@ const Builder = struct {
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
         var found = false;
-        var site_it = self.tables.call_site_of.valueIterator();
+        var site_it = self.call_sites.call_site_of.valueIterator();
         while (site_it.next()) |site| {
             if (!site.param_fact.hasStackParams()) continue;
             const tuple_ty = site.param_fact.stackParamsType();
@@ -379,7 +382,7 @@ const Builder = struct {
         var spawn_first_calls = try self.plan.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
         var walker: ReadOnlyWalker = .{ .sema = self.sema };
-        for (self.tables.alloc_insts.items) |inst| {
+        for (self.value_requests.alloc_insts.items) |inst| {
             const roots = [_]Air.Inst.Index{inst};
             var result = try PointerFlow.analyze(.{
                 .sema = self.sema,
@@ -458,7 +461,7 @@ const Builder = struct {
     /// continuation, so it needs only the caller ret-location decision and runs before any slot
     /// placement.
     fn collectCancelTails(self: *Builder) Zcu.SemaError!void {
-        try self.tables.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
+        try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
@@ -471,8 +474,8 @@ const Builder = struct {
         defer stack_sites.deinit(gpa);
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
-        for (self.tables.call_result_requests.items) |z_inst| {
-            const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        for (self.call_sites.call_result_requests.items) |z_inst| {
+            const site: CallSite = requirePresent(self.call_sites.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             switch (Placement.callResult(self.plan, z_inst)) {
                 .direct => abortCompilation("a call result reported a direct placement", .{}),
                 .stack => {
@@ -505,7 +508,7 @@ const Builder = struct {
         self.storage.call_result_stack_bytes = max_size;
         self.storage.call_result_stack_align = storage_align;
         for (stack_sites.items) |z_inst| {
-            const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+            const site: CallSite = requirePresent(self.call_sites.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern());
             const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
             try self.emitted_body.append(gpa, site_ptr);
@@ -523,7 +526,7 @@ const Builder = struct {
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot
         // in the frame that the resume value save fills, because only a save outlives the payload.
-        for (self.tables.resume_value_requests.items) |inst| {
+        for (self.value_requests.resume_value_requests.items) |inst| {
             const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
             switch (Placement.resumeValue(self.plan, inst)) {
                 .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
@@ -589,7 +592,7 @@ const Builder = struct {
     ///
     /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
     /// what the producer already wrote. It is used only by resume values here; call-result delegation
-    /// is decided in `SessionTables` and those sites never enter the slot placement. The constructors
+    /// is decided in `CallSites` and those sites never enter the slot placement. The constructors
     /// below answer one path's question and write no table: they read the tables their question needs
     /// and return the answer, which `Builder` records where that path's tables live, because a
     /// call result and a resume value each keep their own stack alloca, their own frame slot map and
@@ -679,7 +682,7 @@ const Builder = struct {
 
 /// Construct the transient `Builder` for one function, run its placement phases, and return the
 /// finished `Storage`. `Builder.build` is the phase script and its call order is the contract; the
-/// phase checks that can fail silently live in the owning analysis (`SessionTables`) rather than in
+/// phase checks that can fail silently live in the owning analysis (`CallSites`) rather than in
 /// a comment here.
 pub fn init(
     pt: Zcu.PerThread,
@@ -690,7 +693,8 @@ pub fn init(
         .pt = pt,
         .sema = sema,
         .plan = input.plan,
-        .tables = input.tables,
+        .call_sites = input.call_sites,
+        .value_requests = input.value_requests,
         .param_fact = input.param_fact,
         .result_ty = input.result_ty,
         .child = input.child,

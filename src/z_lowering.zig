@@ -21,6 +21,7 @@ test {
     _ = @import("z_lowering/BodyPrologue.zig");
     _ = @import("z_lowering/BodyTree.zig");
     _ = @import("z_lowering/CallSite.zig");
+    _ = @import("z_lowering/CallSites.zig");
     _ = @import("z_lowering/EmissionOrder.zig");
     _ = @import("z_lowering/EmittedBody.zig");
     _ = @import("z_lowering/Emitter.zig");
@@ -36,7 +37,6 @@ test {
     _ = @import("z_lowering/PointerFlow.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
     _ = @import("z_lowering/Plan.zig");
-    _ = @import("z_lowering/SessionTables.zig");
     _ = @import("z_lowering/Storage.zig");
     _ = @import("z_lowering/SlotLoads.zig");
     _ = @import("z_lowering/SpliceTables.zig");
@@ -58,6 +58,7 @@ test {
     _ = @import("z_lowering/Pass.zig");
     _ = @import("z_lowering/TaskDrive.zig");
     _ = @import("z_lowering/TaskSpawn.zig");
+    _ = @import("z_lowering/ValueRequests.zig");
     _ = @import("z_lowering/TypeFacts.zig");
     _ = @import("z_lowering/UsersIndex.zig");
 }

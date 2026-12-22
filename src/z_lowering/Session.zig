@@ -12,6 +12,7 @@ const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
+const CallSites = @import("./CallSites.zig");
 const EmittedBody = @import("./EmittedBody.zig");
 const Emitter = @import("./Emitter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -20,13 +21,13 @@ const FrameLayout = @import("./FrameLayout.zig");
 const ParamFact = @import("./ParamFact.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const Plan = @import("./Plan.zig");
-const SessionTables = @import("./SessionTables.zig");
 const FlatBody = @import("./FlatBody.zig");
 const Storage = @import("./Storage.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const FrameSignature = @import("./FrameSignature.zig");
 const ResultPointer = FrameLayout.ResultPointer;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -112,8 +113,10 @@ result_ty: Type = undefined,
 /// Planning-layer state: body tree, label tables, block parameters, emission order, spill record,
 /// graph, try provenance, and the operand-walk audit.
 plan: Plan,
-/// Cross-phase policy and reference tables; survives a plan rebuild.
-tables: SessionTables = .{},
+/// Decoded call sites and call-site policies; survives a plan rebuild.
+call_sites: CallSites = .{},
+/// Body-derived placement requests and zero-width yield classification; collected once before layout.
+value_requests: ValueRequests = .{},
 /// Parameter passing facts and the published StackParams tuple.
 param_fact: ParamFact = .{},
 /// Frame layout and storage placement result; frozen after publish.
@@ -150,7 +153,8 @@ fn deinit(self: *Session) void {
     self.flat_body.deinit(self.gpa);
     self.storage.deinit(self.gpa);
     self.param_fact.deinit(self.gpa);
-    self.tables.deinit(self.gpa);
+    self.value_requests.deinit(self.gpa);
+    self.call_sites.deinit(self.gpa);
     self.plan.deinit();
     self.param_insts.deinit(self.gpa);
     if (self.main_body.len != 0) self.gpa.free(self.main_body);
@@ -275,7 +279,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.captureMainBody();
     try self.initParamInsts();
     try self.lowerZTaskInst();
-    self.tables = try SessionTables.build(&self.plan);
+    self.call_sites = try CallSites.build(&self.plan);
+    self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.task_ty);
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth ----
@@ -284,7 +289,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         sema,
         &self.plan.body_tree,
         &self.plan.label_tables,
-        self.tables.stack_param_merge_sites.items,
+        self.call_sites.stack_param_merge_sites.items,
         sink,
     );
 
@@ -314,7 +319,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try PlacementAudit.reportPlacements(
         self.pt,
         self.sema,
-        &self.tables,
+        &self.call_sites,
+        &self.value_requests,
         &self.storage,
         &self.plan.spill_record,
         self.func_index,
@@ -424,11 +430,12 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.tables.call_site_of);
+    const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.call_sites.call_site_of);
     self.flat_body.child_ty = child.ty;
     self.storage = try Storage.init(self.pt, self.sema, .{
         .plan = &self.plan,
-        .tables = &self.tables,
+        .call_sites = &self.call_sites,
+        .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
         .result_ty = self.result_ty,
         .child = child,
@@ -485,10 +492,10 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         try self.storage.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
     }
     if (expansion.count != 0) {
-        try self.plan.rebuild(self.tables.stack_param_merge_sites.items);
+        try self.plan.rebuild(self.call_sites.stack_param_merge_sites.items);
         try signature.assertMatches(.{
             .plan = &self.plan,
-            .tables = &self.tables,
+            .ret_ptr_insts = self.value_requests.ret_ptr_insts.items,
             .storage = &self.storage,
             .rewritten_insts = expansion.rewritten_insts.items,
         });
@@ -541,7 +548,8 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
         .flat_body = &self.flat_body,
-        .tables = &self.tables,
+        .call_sites = &self.call_sites,
+        .value_requests = &self.value_requests,
         .storage = &self.storage,
         .spill_record = &self.plan.spill_record,
         .body_tree = &self.plan.body_tree,
@@ -636,7 +644,8 @@ fn emit(self: *Session) FailureChannel.Error!void {
         .done_label = self.plan.label_tables.doneLabel(),
         .yield_label = self.plan.label_tables.yieldLabel(),
         .next_label = self.plan.block_params.firstFreeLabel(),
-        .tables = &self.tables,
+        .call_sites = &self.call_sites,
+        .value_requests = &self.value_requests,
         .storage = &self.storage,
         .flat_body = &self.flat_body,
         .emitted_body = &self.flat_body.emitted_body,
@@ -686,7 +695,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.tables.task_ty, frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.call_sites.task_ty, frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing

@@ -15,7 +15,6 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
 const Plan = @import("./Plan.zig");
-const SessionTables = @import("./SessionTables.zig");
 const Storage = @import("./Storage.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
@@ -61,7 +60,9 @@ ret_location: Storage.RetLocation,
 /// a question about a body no caller sized from.
 const MatchInput = struct {
     plan: *Plan,
-    tables: *const SessionTables,
+    /// The `.ret_ptr` placeholders collected before layout; spawn expansion emits no `.ret_ptr`
+    /// instruction, so the pre-capture list stays complete for recomputing the decision.
+    ret_ptr_insts: []const Air.Inst.Index,
     storage: *const Storage,
     rewritten_insts: []const Air.Inst.Index,
 };
@@ -146,10 +147,10 @@ pub fn deinit(self: *FrameSignature, gpa: std.mem.Allocator) void {
 /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
 /// fails while a check runs is still an allocation that failed.
 ///
-/// The ret-location recomputation reuses `SessionTables.ret_ptr_insts` collected before the
-/// capture: spawn expansion emits no `.ret_ptr` instruction, so the pre-expansion root list is
-/// still complete. An expansion that could emit one would have to refresh that list before this
-/// proof compares the decision.
+/// The ret-location recomputation reuses the `ret_ptr_insts` list collected before the capture:
+/// spawn expansion emits no `.ret_ptr` instruction, so the pre-expansion root list is still
+/// complete. An expansion that could emit one would have to refresh that list before this proof
+/// compares the decision.
 pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaError!void {
     const plan = input.plan;
     const label_tables = &plan.label_tables;
@@ -169,7 +170,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     }
     const rebuilt_ret_location = try Storage.decideRetLocation(
         plan,
-        input.tables.ret_ptr_insts.items,
+        input.ret_ptr_insts,
         input.storage.ret_location.valueType(),
     );
     if (!rebuilt_ret_location.sameDecision(self.ret_location)) {

@@ -36,7 +36,7 @@ pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
 /// lays the path down with the rest of the body. The table is passed directly instead of through
-/// the plan owner, so this producer does not depend upward on `Plan` or `SessionTables`.
+/// the plan owner, so this producer does not depend upward on `Plan` or `CallSites`.
 pub fn lower(
     pt: Zcu.PerThread,
     sema: *Sema,
