@@ -1,0 +1,130 @@
+# Session 状态所有权与阶段编排收口
+
+> 日期 2026-12-22。性质：架构讨论与实施记录，只作参考、不作判据；语义权威是 `z-spec.md`，
+> 维护面契约是 `maintenance.md` §1，失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。
+> 源码结构以当前树为准，本文随实施进度同步。
+
+## 1. 起点与问题
+
+`Session` 已经是 per-zfn lowering 的事务根，同时承担两件正交职责：
+
+1. **所有权根**：持有整个 lowering 会话的状态和对象；
+2. **组合根／编排脚本**：把阶段顺序写成读者可顺序读完的主体逻辑，阶段内部细节点进 owner 看。
+
+当前结构的主要问题是 `SessionTables` 把五个生命周期的表混在一个 20 字段对象里：
+
+- scope gate 解码的 `call_site_of`、`stack_param_merge_sites`、`zero_width_calls`；
+- body 扫描出来的 `alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；
+- layout 期间才定稿的 call-result/取消策略；
+- layout 写入的最终放置槽 `alloc_frame`、`call_result_frame`、`resume_value_frame`；
+- prologue 期间写入的指针与 debug 表（其中三个字段只有 `BodyPrologue` 自己读写）。
+
+结果是：
+
+- 一个值“放在哪”要同时读 `SessionTables` 和 `Storage`；
+- prologue-only 映射被延长到整个 Session 生命周期，并进入统一 deinit；
+- 7 个下游文件 import 同一个 20 字段类型，各自只消费其中几项；
+- 相位 finality 只能靠一张覆盖 scope gate/layout/prologue 的大表描述。
+
+`Plan` 也容易被当作下一个消除目标，但它是下层模块（`Storage`、`FrameSignature` 等；整个 pass 内
+只有 `Pass` 直接 import `Session`）共享规划上下文的依赖边界，并把 rebuild 生命周期集中在一处；
+本轮保留 `Plan`，不把内部规划对象平铺到 `Session`，以免把 `Session` 变成被下层反向依赖的
+god object；`Plan` 的 `Derived`/`Carried` 细分留待后续。
+
+## 2. 采用的规则
+
+### 2.1 状态所有权
+
+- `Session` 是第 1 层：事务根，持有 snapshot、发布状态、scope facts 和第 2 层域对象。
+- `session.xxx` 是第 2 层域对象/容器：按生命周期、写入/定稿阶段、消费者分组；
+  每个字段组只按一个主要生命周期归属，不在容器里再嵌一个拥有独立生命周期/消费者的容器。
+- 叶对象内部仍可封装 `ArrayList`/`HashMap`/值记录/内部索引（如 `FrameLayout`、`UsersIndex`、
+  splice 表）；这些是表示细节，不算又一层 ownership 容器。
+- call-scoped worker/view（`Storage.Builder`、`BodyPrologue`、`Emitter`、`SlotLoads`）不拥有
+  Session 状态，不计入 ownership 深度。
+
+### 2.2 脚本编排
+
+- `Session.lowerZFnBody` 只保留事务外壳：`Session.init`/`deinit`、唯一的 `failAndRollback` catch、
+  提交前 `AirChecks`。
+- `Session.runPipeline` 是阶段级脚本：drive expansion 起头，之后每阶段一个明确调用；
+  阶段内部子脚本（如 `Storage.Builder.build`）只在本 owner 文件内展开。
+- 单跳转/单赋值 wrapper 不保留；顺序说明只在脚本入口写一处，阶段 helper 注释只写自己的前置条件与
+  理由，不重复全局相位表。
+- 借用 worker 不算脚本层。
+
+### 2.3 本轮约束
+
+只做架构/逻辑整理：**不改变 lowering pass 的语义、相位顺序、拒绝 tag、日志事件与计数、构建结果**。
+每个字段移动都保持原写入点、读取方和收尾清理；每步跑 `gates.sh --preflight` 与相关单测，
+最终跑 build + 单元 + 全量正例/拒绝 + 全量门。
+
+## 3. 目标对象图
+
+```text
+Session
+├─ snapshot / published / scope facts（main_body、param_insts、result_ty）
+├─ plan: Plan                     （保留：规划层容器）
+├─ call_sites: CallSites          （新：z_call 解码、stack merge、结果/取消/零宽策略）
+├─ value_requests: ValueRequests  （新：alloc/ret_ptr/resume/零宽 yield 请求，替代 tables 收集表）
+├─ param_fact: ParamFact
+├─ storage: Storage               （最终放置槽也归它）
+└─ flat_body: FlatBody            （prologue 产出、emitter 消费的发射材料）
+```
+
+字段迁移映射：
+
+| 原 `SessionTables` 字段/类型 | 新归属 | 理由 |
+|---|---|---|
+| `task_ty`、`call_site_of`、`stack_param_merge_sites`、`zero_width_calls`、`call_result_delegated`、`call_result_requests`、`cancel_guard_elided` | `CallSites` | 全部由 `.z_call` 站点解码/派生，同属 call-site 域；`CallSites` 拥有 `build`、`collectCallResults`、`collectCallTails` |
+| `alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields` | `ValueRequests` | 从 body tree 一次收集的放置输入/零宽 yield 分类；不随 `Plan.rebuild` 重收 |
+| `alloc_frame`、`call_result_frame`、`resume_value_frame` | `Storage` | layout 的最终放置结果；与 `alloc_stack`、`call_result_stack`、`resume_value_direct` 同属“值放在哪”的唯一答案 |
+| `alloc_forwarded_loads`、`debug_dropped`、`resume_value_save_readers` | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
+| `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，生命周期与 `BodyPrologue` 一致 |
+| `SessionTables.StackParamLoadSite` | `SlotLoads.StackParamLoadSite` | 构造方是 `SlotLoads.installStackParamLoads`，`BodyPrologue` 复用同一类型 |
+| `FrameSignature.MatchInput.tables` | `ret_ptr_insts: []const Air.Inst.Index` | 该参数唯一用途是读 `ret_ptr_insts`；传切片避免无谓绑定整个对象 |
+
+`SessionTables.zig` 在迁移完成后删除；`Session` 字段名按实际命名落地。
+
+## 4. 实施顺序与取舍
+
+实施按低风险到高风险推进，每步保持可独立编译/验证：
+
+1. prologue-only 映射回到 `BodyPrologue`，`StackParamLoadSite` 归 `SlotLoads`；
+2. prologue→emitter 的映射迁入 `FlatBody`；
+3. layout 最终放置槽迁入 `Storage`；
+4. 站点域拆出 `CallSites`（含 `build`/`collectCallResults`/`collectCallTails`）；
+5. body 请求域拆出 `ValueRequests`，删除 `SessionTables.zig` 和旧引用；
+6. 同步活文档（`maintenance.md`、`glossary.md`、`conventions.md`、架构讨论、相关讨论档）与门/测试注释。
+
+主要取舍：
+
+- **不复用 `SessionTables` 改名**：名字只是表象，问题是 20 个字段跨多个生命周期；按消费者/生命周期
+  拆成 `CallSites`、`ValueRequests`、`Storage`、`FlatBody`、`BodyPrologue` 后每个对象只有一个
+  主要写读契约。
+- **不把 `ValueRequests` 放进 `Plan`**：`Plan` 每次 spawn rebuild 会重派生一批表；`ValueRequests`
+  是一次收集的事实，spawn expansion 新增的 `.alloc`（stack tuple）不能混入源 alloc 分母；
+  独立对象让“只收集一次”的生命周期显式可见。
+- **`CallSites` 保留 call-result 策略**：`call_result_delegated`/`call_result_requests`/
+  `cancel_guard_elided` 都只从 `.z_call` 站点与 `EmissionOrder.users` 派生，且 Emitter/PlacementAudit
+  需要与 `call_site_of` 一起读；分开会重新制造跨对象查询。
+- **`FrameSignature` 只收切片**：它不消费整个值请求域，`ret_ptr_insts` 切片与原输入语义等价且依赖更窄。
+- **`BodyPrologue` 临时字段**：三个 map 不再跨出 prologue；`BodyPrologue.deinit` 负责释放，
+  `Session.prologue` 在局部 worker 上 `defer` 清理。
+- **不改行为**：字段/方法的移动保持调用顺序、错误 tag、断言文本、事件字段和 deinit 顺序；
+  任何需要改变语义的想法都不在本轮落地，只记入待议。
+
+## 5. 验证记录
+
+（按实施进度补充：preflight、编译/单测/全量矩阵/门结果。）
+
+## 6. 需要用户过目的点
+
+- `CallSites` / `ValueRequests` 的命名与边界是否合意（尤其 `ValueRequests` 是否覆盖零宽 yield 的语义）。
+- `Plan` 暂保留为第二个 ownership 容器；后续是否值得继续拆 `Derived`/`Carried`，或把 `Plan` 的
+  叶对象平铺到 `Session` 并用临时 `PlanView` 传给下层。
+- `Storage` 仍有 `ret_slot_ptr`（prologue 回写）与 `spawn_stack_allocs`（expand 写入）两处
+  “冻结后写入”；本轮先保持行为与 API 不变，后续可评估是否把 prologue 指针材料移入 `FlatBody`，
+  并明确 expand 后的状态归属。
+- `BodyPrologue`/`Emitter` 仍通过多个指针字段借用 Plan/FlatBody 子表；后续若继续收口，可评估
+  把更多窄借用合并为明确的 worker 输入对象，但不应引入新的通用 bag。
