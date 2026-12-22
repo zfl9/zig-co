@@ -250,7 +250,6 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const gpa = self.gpa;
-    const zcu = pt.zcu;
     const sink = self.failure_sink;
     const entry_air_len = sema.air_instructions.len;
     const entry_extra_len = sema.air_extra.items.len;
@@ -260,15 +259,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.plan.build(&.{});
 
     // ---- Scope gate (no appends) ----
-    const user_ret = zcu.zUserRetTypeOf(self.func_index);
-    var result_ty = Type.fromInterned(user_ret orelse
-        return sink.fail(.decodeAir("no-ret-ty")));
-    if (try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty)) |resolved| {
-        result_ty = resolved;
-    } else {
-        return sink.fail(.decodeAir("plan-ies-unresolved"));
-    }
-    self.result_ty = result_ty;
+    try self.resolveResultType();
     const main_ref = AirView.mainBodyRef(sema).get();
     if (main_ref.len == 0) return sink.fail(.decodeAir("empty-main"));
     self.main_body = try gpa.dupe(Air.Inst.Index, main_ref);
@@ -328,6 +319,21 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.prologue();
     try self.emit();
     try self.verify();
+}
+
+/// Record the zfn's resolved result type: read the declared user return type and settle any
+/// inferred error set on it. The scope gate calls this before any table is built, so a missing
+/// return type or an open inferred error set refuses before the pass appends anything, and layout
+/// sizes the result pointer from the settled type.
+fn resolveResultType(self: *Session) FailureChannel.Error!void {
+    const pt = self.pt;
+    const zcu = pt.zcu;
+    const sink = self.failure_sink;
+    const user_ret = zcu.zUserRetTypeOf(self.func_index) orelse
+        return sink.fail(.decodeAir("no-ret-ty"));
+    const declared = Type.fromInterned(user_ret);
+    self.result_ty = (try TypeFacts.resolveInferredErrorSetUnion(pt, declared)) orelse
+        return sink.fail(.decodeAir("plan-ies-unresolved"));
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
