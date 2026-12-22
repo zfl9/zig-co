@@ -369,15 +369,15 @@ fn initParamInsts(self: *Session) FailureChannel.Error!void {
         seen += 1;
         if (seen <= user_param_count) {
             try self.param_insts.user_param_insts.append(gpa, inst);
-            continue;
-        }
-        const hidden_index = seen - user_param_count - 1;
-        const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
-        switch (role) {
-            .task => self.param_insts.task = inst,
-            .frame => self.param_insts.frame = inst,
-            .result => self.param_insts.result = inst,
-            .params => self.param_insts.params = inst,
+        } else {
+            const hidden_index = seen - user_param_count - 1;
+            const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
+            switch (role) {
+                .task => self.param_insts.task = inst,
+                .frame => self.param_insts.frame = inst,
+                .result => self.param_insts.result = inst,
+                .params => self.param_insts.params = inst,
+            }
         }
     }
     try ParamFact.assertArgSequence(self.pt, sema, self.func_index, self.param_insts.user_param_insts.items);
