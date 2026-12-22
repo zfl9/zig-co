@@ -380,7 +380,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                     slot,
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
-                self.storage.ret_slot_ptr = slot_ptr;
+                self.flat_body.ret_slot_ptr = slot_ptr;
                 for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }

@@ -32,6 +32,9 @@ child_ty: ?Type = null,
 frame_access: FrameLayout.FrameAccess = undefined,
 /// Caller result pointer material for this body; null when the result has no runtime bits.
 result_ptr: ?ResultPointer = null,
+/// Prologue-built field pointer for a framed `ret_slot`; the emitter loads through it at terminal
+/// `ret_load`. Null until the prologue builds it.
+ret_slot_ptr: ?Air.Inst.Index = null,
 /// Load splice table filled by the prologue and consumed by the emitter.
 loads_before: LoadsBefore = .{},
 /// Store splice table filled by the prologue and consumed by the emitter.

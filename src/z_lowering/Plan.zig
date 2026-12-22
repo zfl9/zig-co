@@ -1,7 +1,6 @@
 //! Plan state and emission analysis in the lowering pass.
 
 const std = @import("std");
-const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -143,9 +142,9 @@ fn reset(plan: *Plan) void {
 /// while preserving slot numbers. Each step resets the table it re-derives, so the plan can be
 /// rebuilt again without a caller moving identity across the boundary. Callers only bring the
 /// frame-signature proof that the result still fits the published layout.
-pub fn rebuild(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
+pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
     plan.reset();
-    try plan.build(stack_param_merge_sites);
+    try plan.build();
     try plan.buildEmissionTables();
 }
 
@@ -154,9 +153,7 @@ pub fn rebuild(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) Fai
 /// a spawn expansion changed the body: the lowering tries themselves are not re-run, because their
 /// stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and audit
 /// record are reset first, so a second call replaces them instead of leaking them.
-/// `stack_param_merge_sites` are the stack-tuple `z_call` sites from `CallSites`, passed
-/// unchanged so rebuild materialization sees the same synthetic block-parameter sites.
-pub fn build(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) FailureChannel.Error!void {
+pub fn build(plan: *Plan) FailureChannel.Error!void {
     plan.resetLabelTables();
     const sema = plan.sema;
     const gpa = plan.allocator();
@@ -193,7 +190,7 @@ pub fn build(plan: *Plan, stack_param_merge_sites: []const Air.Inst.Index) Failu
             sema,
             body_tree,
             label_tables,
-            stack_param_merge_sites,
+            null,
             plan.failure_sink,
         );
     }

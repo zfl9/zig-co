@@ -133,16 +133,12 @@ resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `placeRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
 /// that type and reserves its slot in `ret_slot` (whose prologue-built pointer lives in
-/// `ret_slot_ptr`), and `.none` carries nothing.
+/// `FlatBody.ret_slot_ptr`), and `.none` carries nothing.
 ret_location: RetLocation = .none,
 /// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_location` is `.frame`;
 /// null when all `ret_ptr` uses redirect straight to the hidden result location (or the result has
 /// no runtime bits).
 ret_slot: ?u32 = null,
-/// Field pointer `BodyPrologue.rewriteStorage` builds for `ret_slot`; the emitter loads through
-/// it at terminal `ret_load`. Null until the prologue builds it; kept beside the slot instead of
-/// inside `RetLocation` so the storage placement decision stays immutable.
-ret_slot_ptr: ?Air.Inst.Index = null,
 
 /// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
 ///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
@@ -150,7 +146,7 @@ ret_slot_ptr: ?Air.Inst.Index = null,
 ///     carrying the resolved return value type used for byte accounting;
 ///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through `ret_slot`
 ///     and copies it to the hidden location at terminal `.ret_load`; `rewriteStorage` builds the
-///     slot pointer into `ret_slot_ptr` and the emitter loads through it in `emitRet`.
+///     slot pointer into `FlatBody.ret_slot_ptr` and the emitter loads through it in `emitRet`.
 pub const RetLocation = union(enum) {
     none,
     direct: Type,

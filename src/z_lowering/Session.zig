@@ -272,7 +272,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(self.func_index), entry_air_len });
 
     // ---- Plan layer (read-only) ----
-    try self.plan.build(&.{});
+    try self.plan.build();
 
     // ---- Scope gate (no appends) ----
     try self.resolveResultType();
@@ -492,7 +492,7 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         try self.storage.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
     }
     if (expansion.count != 0) {
-        try self.plan.rebuild(self.call_sites.stack_param_merge_sites.items);
+        try self.plan.rebuild();
         try signature.assertMatches(.{
             .plan = &self.plan,
             .ret_ptr_insts = self.value_requests.ret_ptr_insts.items,

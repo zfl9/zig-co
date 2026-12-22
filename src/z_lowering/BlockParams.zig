@@ -131,15 +131,16 @@ pub fn fallthroughArg(
 /// Materialize a `z_label(T)` for every eligible source container, runtime-bit loop-switch head
 /// and stack-parameter merge site that does not have one yet, re-point container value readers at
 /// their labels, refresh every materialized label id from the label tables, and rebuild `label_by_id`.
-/// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple; it
-/// comes from `CallSites.stack_param_merge_sites` (body-member order) and is passed unchanged on a
-/// rebuild.
+/// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple;
+/// it comes from `CallSites.stack_param_merge_sites` (body-member order) on the initial
+/// materialization. A rebuild passes `null`: every `.call_merge` owner already has an entry and
+/// spawn expansion creates no new `z_call` sites.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
     body_tree: *const BodyTree,
     label_tables: *const LabelTables,
-    stack_param_merge_sites: []const Air.Inst.Index,
+    stack_param_merge_sites: ?[]const Air.Inst.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = sema.gpa;
@@ -175,14 +176,16 @@ pub fn materialize(
     // site's lowering.
     const merge_ty = try ZFnAbi.hiddenParamType(sema.pt, .params);
     const merge_ty_ref = Air.internedToRef(merge_ty.toIntern());
-    for (stack_param_merge_sites) |site| {
-        if (AirView.tagOf(sema, site) != .z_call) abortCompilation(
-            "a stack-parameter merge site is not a z_call: inst={d}",
-            .{@intFromEnum(site)},
-        );
-        if (self.label_of_owner.contains(site)) continue;
-        const label_inst = try writer.appendZLabel(0, merge_ty_ref);
-        try self.addEntry(gpa, .{ .owner = site, .label = label_inst, .kind = .call_merge });
+    if (stack_param_merge_sites) |merge_sites| {
+        for (merge_sites) |site| {
+            if (AirView.tagOf(sema, site) != .z_call) abortCompilation(
+                "a stack-parameter merge site is not a z_call: inst={d}",
+                .{@intFromEnum(site)},
+            );
+            if (self.label_of_owner.contains(site)) continue;
+            const label_inst = try writer.appendZLabel(0, merge_ty_ref);
+            try self.addEntry(gpa, .{ .owner = site, .label = label_inst, .kind = .call_merge });
+        }
     }
     for (added.items) |entry| {
         try replaceRefs(sema, live_count, entry.owner, entry.label, sink);
