@@ -371,7 +371,7 @@ fn initParamInsts(self: *Session) FailureChannel.Error!void {
             try self.param_insts.user_param_insts.append(gpa, inst);
         } else {
             const hidden_index = seen - user_param_count - 1;
-            const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
+            const role = std.enums.values(ZFnAbi.ZHiddenParam)[hidden_index];
             switch (role) {
                 .task => self.param_insts.task = inst,
                 .frame => self.param_insts.frame = inst,
