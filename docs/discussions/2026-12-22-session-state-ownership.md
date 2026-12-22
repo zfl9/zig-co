@@ -116,12 +116,28 @@ Session
   `Storage` 只保留布局决策 `ret_location`/`ret_slot`，减少“冻结后回写”。
 - **rebuild 不再转发 stack-merge 切片**：spawn 展开不产生新的 `z_call`，`BlockParams` 保留已有 `.call_merge`
   条目；`Plan.build/rebuild` 只重建自身派生表，不再承担两个 ownership 容器之间的切片转运。
+- **未采纳的替代方案**：
+  - 把 `Plan` 整块平铺到 `Session`：会把规划上下文散成多层参数或让下层模块反向 import `Session`；
+  保留 `Plan` 作为第二层容器，`Derived`/`Carried` 细分留待后续。
+  - 把 `ValueRequests` 放进 `Plan`：`Plan` 每次 spawn rebuild 会重派生表，而请求列表只在首轮收集；
+  独立对象把这层生命周期差异显式化。
+  - 把 call-result/取消策略拆出 `CallSites` 到 `Storage`/`Emitter`：它们与 `call_site_of` 一起被读取，
+  按 call-site 域归组避免重新制造跨对象查询。
 - **不改行为**：字段/方法的移动保持调用顺序、错误 tag、断言文本、事件字段和 deinit 顺序；
   任何需要改变语义的想法都不在本轮落地，只记入待议。
 
 ## 5. 验证记录
 
-（按实施进度补充：preflight、编译/单测/全量矩阵/门结果。）
+本轮实施后的最终验证（2026-12-22）：
+
+- `./work/build.sh`：**BUILD OK**，stage3 `0.15.2+co.ae27e29646ed073fce290dfa988ef2d08e7696fddc7fb7e3134982ff14737977`；
+- `./work/run-unit.sh`：**161/161 PASS**（其中 `z_lowering` 模块单测 111/111）；
+- `./work/run-tests.sh`：**880/880 PASS**；
+- `./work/run-reject.sh`：**150/150 REJECT**；
+- `./work/gates.sh`：**pass=65 red=0 skip=0**；
+- `./work/gates/sweep.sh --only airdata_data`：**pass=1 fail=0**（同步了 gate fixture 的源码路径）。
+
+各中间提交均先过 `gates.sh --preflight`；拆分 `SessionTables` 的提交另跑 `run-unit.sh z_lowering`（111/111）。
 
 ## 6. 需要用户过目的点
 
