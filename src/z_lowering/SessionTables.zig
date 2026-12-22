@@ -45,10 +45,10 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///     writes the caller's hidden result location and owns no caller-side slot; every other
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_requests` is a request log, not a final placement: each entry ends in
-///     `Storage.call_result_stack` or `SessionTables.call_result_frame`.
-///   * `alloc_frame` plus `alloc_stack` partitions `alloc_insts`; `resume_value_frame` plus
-///     `resume_value_direct` partitions `resume_value_requests`. Block parameters traverse the spill
-///     record in `Plan` rather than a container-slot table here.
+///     `Storage.call_result_stack` or `Storage.call_result_frame`.
+///   * `Storage.alloc_frame` plus `Storage.alloc_stack` partitions `alloc_insts`;
+///     `Storage.resume_value_frame` plus `Storage.resume_value_direct` partitions `resume_value_requests`.
+///     Block parameters traverse the spill record in `Plan` rather than a container-slot table here.
 const SessionTables = @This();
 
 // --- Shared function context ---
@@ -72,12 +72,9 @@ stack_param_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Runtime-bit call sites that still own a caller-side result slot (`.stack` in Storage or
-/// `call_result_frame` here). No-reader sites are included so the callee always receives a valid
+/// `Storage.call_result_frame`). No-reader sites are included so the callee always receives a valid
 /// result pointer.
 call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
-/// every reader reads it back through the shared load engine.
-call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Call sites whose done path is a pure return and whose cleanup has no runtime effect. The
 /// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
 /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
@@ -94,10 +91,6 @@ zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Yield sites whose resume value has runtime bits and therefore needs either the direct payload
 /// read or a frame slot.
 resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
-/// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
-/// is what outlives it.
-resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Local storage promotion ---
 /// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
@@ -130,13 +123,10 @@ resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// tuple, but it is registered in `Storage.spawn_stack_allocs` rather than this list, so the
 /// source-alloc promotion and placement audit still partition exactly the source allocs.
 ///
-/// The promotion decision partitions exactly this list: `alloc_stack` keeps the ones that stay on
-/// the stack, `alloc_frame` the ones promoted into the frame. A `contains` answering false here
+/// The promotion decision partitions exactly this list: `Storage.alloc_stack` keeps the ones that stay on
+/// the stack, `Storage.alloc_frame` the ones promoted into the frame. A `contains` answering false here
 /// therefore means "this decision does not cover it" rather than "it stayed on the stack".
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
-/// `alloc_stack` was never a promotion subject; see `alloc_insts` for the boundary.
-alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Return result location ---
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
 /// return-result mechanism; `Storage.init` analyzes them through `decideRetLocation` before
@@ -152,14 +142,11 @@ pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     self.stack_param_merge_sites.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
     self.call_result_requests.deinit(gpa);
-    self.call_result_frame.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
     self.zero_width_calls.deinit(gpa);
     self.zero_width_yields.deinit(gpa);
     self.resume_value_requests.deinit(gpa);
-    self.resume_value_frame.deinit(gpa);
     self.alloc_insts.deinit(gpa);
-    self.alloc_frame.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
 }
 

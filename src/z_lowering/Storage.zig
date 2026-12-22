@@ -86,12 +86,15 @@ frame_layout: FrameLayout = .{},
 frame_ty: Type = undefined,
 // --- Local stack placement ---
 /// Source `.alloc` locals that keep their native-stack storage; the complement of
-/// `SessionTables.alloc_frame` inside `SessionTables.alloc_insts`.
+/// `alloc_frame` inside `SessionTables.alloc_insts`.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Stack locals whose segment question starts at the initializing store that establishes their
 /// live range instead of at the allocation itself. Only entries whose anchor differs from the
 /// allocation are recorded; every other local keeps the allocation as its anchor.
 alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
+/// `alloc_stack` was never a promotion subject; see `SessionTables.alloc_insts` for the boundary.
+alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Call-result stack placement ---
 /// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
 /// `.stack` call-result site shares `call_result_stack_alloc`; this map keeps the type-correct
@@ -105,6 +108,9 @@ call_result_stack_alloc: ?Air.Inst.Index = null,
 call_result_stack_bytes: u64 = 0,
 /// Strictest alignment among the `.stack` call-result result types; `.none` when absent.
 call_result_stack_align: InternPool.Alignment = .none,
+/// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
+/// every reader reads it back through the shared load engine.
+call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Stack-parameter storage ---
 /// The per-drive zcall argument-passing slots; see `ZCallStackParams`.
 zcall_stack_params: ?ZCallStackParams = null,
@@ -118,6 +124,10 @@ spawn_stack_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// before dispatching, and every read of such a value happens in the segment that resumes past
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
+/// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
+/// is what outlives it.
+resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Return result location ---
 /// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `placeRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
@@ -421,7 +431,7 @@ const Builder = struct {
                     // would honor it. The frame is that storage now, so the declaration travels with the
                     // slot.
                     frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
-                    try self.tables.alloc_frame.put(gpa, inst, slot);
+                    try self.storage.alloc_frame.put(gpa, inst, slot);
                 },
             }
         }
@@ -473,7 +483,7 @@ const Builder = struct {
                 },
                 .frame => |source| {
                     const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
-                    try self.tables.call_result_frame.put(gpa, z_inst, slot);
+                    try self.storage.call_result_frame.put(gpa, z_inst, slot);
                 },
             }
         }
@@ -519,7 +529,7 @@ const Builder = struct {
                 .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
                 .frame => |source| {
                     const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), source);
-                    try self.tables.resume_value_frame.put(gpa, inst, slot);
+                    try self.storage.resume_value_frame.put(gpa, inst, slot);
                 },
                 .stack => abortCompilation("a resume value reported a stack placement", .{}),
             }
@@ -730,9 +740,12 @@ pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
     self.frame_layout.deinit(gpa);
     self.alloc_stack.deinit(gpa);
     self.alloc_anchor.deinit(gpa);
+    self.alloc_frame.deinit(gpa);
     self.call_result_stack.deinit(gpa);
+    self.call_result_frame.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
     self.resume_value_direct.deinit(gpa);
+    self.resume_value_frame.deinit(gpa);
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store

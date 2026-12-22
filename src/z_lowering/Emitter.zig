@@ -344,7 +344,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
         ).ref;
     }
     if (self.storage.call_result_stack.get(z_inst)) |slot_ptr| return slot_ptr.toRef();
-    if (self.tables.call_result_frame.get(z_inst)) |slot| {
+    if (self.storage.call_result_frame.get(z_inst)) |slot| {
         const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
@@ -1269,7 +1269,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
-    const has_slot = self.storage.resume_value_direct.contains(inst) or self.tables.resume_value_frame.contains(inst);
+    const has_slot = self.storage.resume_value_direct.contains(inst) or self.storage.resume_value_frame.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
@@ -1286,7 +1286,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitLabel(continuation_label);
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
-    if (self.tables.resume_value_frame.get(inst)) |slot| {
+    if (self.storage.resume_value_frame.get(inst)) |slot| {
         // `collectStorage` refused a framed yield without a task type, so this re-read
         // reports the same failure instead of a second, differently named one.
         const task_ty = self.tables.task_ty orelse

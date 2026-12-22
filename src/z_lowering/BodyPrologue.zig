@@ -350,7 +350,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             )).toIntern()),
             self.frame_ptr_inst.toRef(),
             requirePresent(
-                self.tables.alloc_frame.get(alloc_inst),
+                self.storage.alloc_frame.get(alloc_inst),
                 "a promoted local without a frame slot: alloc_inst={d}",
                 .{@intFromEnum(alloc_inst)},
             ),
@@ -897,7 +897,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.tables.call_result_frame.get(z_inst),
+                    self.storage.call_result_frame.get(z_inst),
                     "a framed call result without a slot: inst={d}",
                     .{@intFromEnum(z_inst)},
                 ),
@@ -988,7 +988,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.tables.resume_value_frame.get(inst),
+                    self.storage.resume_value_frame.get(inst),
                     "a framed yield value without a slot: inst={d}",
                     .{@intFromEnum(inst)},
                 ),
