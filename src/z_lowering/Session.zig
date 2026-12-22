@@ -33,8 +33,9 @@ const abortCompilation = FailureChannel.abortCompilation;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
-/// The AIR snapshot is owned by the transaction in `lowerZFnBody`, the only place that rolls back.
-/// Restore returns the body to what Sema handed over, so a failed attempt leaves its z instructions
+/// The AIR snapshot is captured by `Session.init` and restored by `rollback`, the only place that
+/// rolls back the body; `Session.deinit` releases the copy on both success and failure. Restore
+/// returns the body to what Sema handed over, so a failed attempt leaves its z instructions
 /// in place, where the pass names them and fails the compilation. It is the institutional backstop
 /// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
 /// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
@@ -89,7 +90,8 @@ func_index: InternPool.Index,
 gpa: std.mem.Allocator,
 failure_sink: *FailureChannel.FailureSink,
 // --- Transaction state ---
-/// AIR tables captured before the first mutation; restore returns the body to Sema's shape.
+/// AIR tables captured by `Session.init` before the first mutation; restore returns the body to
+/// Sema's shape, and `deinit` releases the copy.
 snapshot: AirSnapshot = .{},
 /// Whether this transaction has published its frame type and parameter facts to the Zcu tables.
 published: bool = false,
@@ -119,26 +121,32 @@ storage: Storage = .{},
 /// Flat output state built by the prologue and emitter.
 flat_body: FlatBody,
 
-/// Construct a session by value: its context and domain children own only their own storage, so
-/// no child holds a pointer into the session or another child's fields.
+/// Construct a session by value and capture the AIR snapshot before any mutation can happen: the
+/// snapshot is the transaction's rollback copy, so a session is never live without it. The
+/// context and domain children own only their own storage; no child holds a pointer into the
+/// session or another child's fields.
 fn init(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
     sink: *FailureChannel.FailureSink,
-) Session {
+) Zcu.SemaError!Session {
+    const snapshot = try AirSnapshot.capture(sema);
     return .{
         .pt = pt,
         .sema = sema,
         .func_index = func_index,
         .gpa = pt.zcu.gpa,
         .failure_sink = sink,
+        .snapshot = snapshot,
         .plan = Plan.init(pt, sema, func_index, sink),
         .flat_body = FlatBody.init(sema),
     };
 }
 
+/// Release the snapshot copy and every child the session owns.
 fn deinit(self: *Session) void {
+    self.snapshot.release(self.sema);
     self.flat_body.deinit(self.gpa);
     self.storage.deinit(self.gpa);
     self.param_fact.deinit(self.gpa);
@@ -165,17 +173,10 @@ pub fn lowerZFnBody(
     sink: *FailureChannel.FailureSink,
     counts: ExpansionCounts,
 ) FailureChannel.Error!void {
-    var session = Session.init(pt, func_index, sema, sink);
+    var session = try Session.init(pt, func_index, sema, sink);
     defer session.deinit();
 
-    session.snapshot = try AirSnapshot.capture(session.sema);
-    defer session.snapshot.release(session.sema);
-
-    if (counts.drive_count > 0) {
-        TaskDrive.expand(session.pt, session.sema, session.failure_sink) catch |err| return session.failAndRollback(err);
-    }
-
-    session.runPipeline(counts.spawn_count) catch |err| return session.failAndRollback(err);
+    session.runPipeline(counts) catch |err| return session.failAndRollback(err);
 
     if (try AirChecks.checkLoweredAir(session.sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
@@ -214,16 +215,20 @@ fn dropPublication(self: *const Session) void {
     if (zcu.zfn_param_facts.fetchSwapRemove(self.func_index)) |entry| entry.value.deinit(zcu.gpa);
 }
 
-/// Run the planning, layout, publication, expansion, emission, and verification stages in the
-/// order that works; each stage names what breaks when it moves, because the order is this
-/// function's content rather than its presentation:
+/// Run the drive-expansion, planning, layout, publication, expansion, emission, and verification
+/// stages in the order that works; each stage names what breaks when it moves, because the order is
+/// this function's content rather than its presentation:
 ///
-///   . plan state     -- the body tree, label tables and audit describe the body before this function
-///                      appends anything, so they run first; the body list is copied out for the same
-///                      reason, since a later append moves the storage a live slice points into.
-///   . scope gate     -- refusals here cost nothing: this function has not appended anything yet, so
-///                      a refusal leaves the instruction stream exactly as the caller's snapshot will
-///                      restore it.
+///   . drive expansion -- the drive rewrites run first, under the snapshot `Session.init` captured,
+///                      and before the body tree or site tables describe the body; a refusal rolls
+///                      the expanded prefix back with the rest of the transaction.
+///   . plan state     -- the body tree, label tables and audit describe the body after drive
+///                      expansion and before any lowering stage appends anything, so they run
+///                      first; the body list is copied out for the same reason, since a later
+///                      append moves the storage a live slice points into.
+///   . scope gate     -- refusals here cost nothing: the only earlier mutation is drive expansion,
+///                      and the transaction's snapshot restores it too, so a refusal leaves the
+///                      instruction stream exactly as Sema handed it over.
 ///   . first growth   -- the try stand-ins appear here and never earlier; block-parameter
 ///                      materialization follows the try lowering, and both must exist before the
 ///                      emission order walks the body.
@@ -248,10 +253,16 @@ fn dropPublication(self: *const Session) void {
 ///                      to the done label that opens the tail.
 ///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
+fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const sink = self.failure_sink;
+
+    // ---- Drive expansion ----
+    if (counts.drive_count > 0) {
+        try TaskDrive.expand(pt, sema, sink);
+    }
+
     const entry_air_len = sema.air_instructions.len;
     const entry_extra_len = sema.air_extra.items.len;
     log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(self.func_index), entry_air_len });
@@ -297,7 +308,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.publish();
 
     // ---- Expansion ----
-    try self.expand(spawn_count);
+    try self.expand(counts.spawn_count);
 
     // ---- Placement audit ----
     try PlacementAudit.reportPlacements(

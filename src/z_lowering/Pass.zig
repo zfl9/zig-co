@@ -143,10 +143,10 @@ pub fn lowerFnBody(
     // cannot be expanded stays in the AIR, and its recorded failure reaches the exit check even if
     // a later rewrite removes the instruction.
     //
-    // A zfn body expands its drives inside `Session.lowerZFnBody`, under the snapshot that
-    // owns the whole body: a drive refusal restores the rewrite, and the frame, plan and emission
-    // that follow are covered by the same snapshot, so no half-expanded body leaks. Its spawn sites
-    // stay inside the zfn lowering, between layout and emission: a site sizes the spawned task's
+    // A zfn body expands its drives inside `Session.runPipeline`, under the snapshot that
+    // `Session.init` captures for the whole body: a drive refusal restores the rewrite, and the
+    // frame, plan and emission that follow are covered by the same snapshot, so no half-expanded
+    // body leaks. Its spawn sites stay inside the zfn lowering, between layout and emission: a site sizes the spawned task's
     // allocation from the target frame and types its prologue from it, so it can only run once
     // every frame it reads is published -- its own (a worker spawning its own type) and its
     // partner's (a mutual pair, where each member publishes before expanding). The Pass therefore
@@ -163,10 +163,10 @@ pub fn lowerFnBody(
     // the declaration that is actually misshapen. The emitter carries a body with no call site (a
     // spawn-only zfn is one), so the shape is admitted rather than refused.
     if (is_zfn) {
-        // The wrapper owns the body's snapshot: it opens before drive expansion and closes after
-        // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
-        // and drops the publication. The Pass only records whether this zfn body was laid down;
-        // it never rolls a zfn back here.
+        // The session owns the body's snapshot: `Session.init` opens it before runPipeline's drive
+        // expansion and `Session.deinit` releases it after the lowered-air check, so a refusal
+        // restores the drive rewrite and everything after it, and drops the publication. The Pass
+        // only records whether this zfn body was laid down; it never rolls a zfn back here.
         const expansion_counts: Session.ExpansionCounts = .{
             .drive_count = record.z_resume_count + record.z_cancel_count,
             .spawn_count = record.z_spawn_count,

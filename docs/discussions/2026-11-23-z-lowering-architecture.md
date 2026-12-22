@@ -111,8 +111,9 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 
 | 相位 | 调用 | 为什么必须在这一步 | 移动它会怎样 |
 |---|---|---|---|
+| 0. drive expansion | `TaskDrive.expand`（`@resume`/`@cancel`） | 驱动重写先于体树与站点解码；在 `Session.init` 捕获的 snapshot 下运行 | 体树/站点表看到未展开的 z_resume/z_cancel |
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build`、`assertNoAirGrowth` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
+| 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |

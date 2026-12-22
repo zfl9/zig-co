@@ -60,9 +60,10 @@ AIR 数组；分析及 lowering 完成后以 `Air` 值的形式移交所有权�
 
 ## 3. 原地扩展模型与最终发布
 
-`src/z_lowering/Session.zig` 的 `lowerZFnBody` 在入口捕获 `AirSnapshot`（复制
+`src/z_lowering/Session.zig` 的 `Session.init` 在 `lowerZFnBody` 入口捕获 `AirSnapshot`（复制
 `air_instructions` 的 tag/data 列与整个 `air_extra`）。任一阶段失败时通过 `restore` 恢复原前缀
-并收缩数组长度，同时撤销已发布的 frame/parameter 事实；成功时释放快照。整个变换遵循以下规则：
+并收缩数组长度，同时撤销已发布的 frame/parameter 事实；`Session.deinit` 在会话结束时释放快照。
+整个变换遵循以下规则：
 
 1. **既有指令的 index 不变。** 不移动、不压缩、不重编号既有指令；`AirWriter` 将新指令追加到
    `air_instructions` 尾部，将新 payload 或 body 成员列表追加到 `air_extra` 尾部，获得新的 index。

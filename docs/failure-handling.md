@@ -173,8 +173,8 @@ walk 与自己刚读的体对不上”，没有任何程序能触发，报文说
 
 ### 回滚边界
 
-zfn 的体由 `lowerZFnBody` 在 drive 展开之前取 snapshot：drive／spawn／lower／verify 任一拒绝都 restore AIR、
-drop publication，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
+zfn 的体由 `Session.init` 在 `lowerZFnBody` 入口、drive 展开之前取 snapshot（`Session.deinit` 释放）：
+drive／spawn／lower／verify 任一拒绝都 restore AIR、drop publication，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
 z instruction；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
 普通函数留下的未降指令就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
