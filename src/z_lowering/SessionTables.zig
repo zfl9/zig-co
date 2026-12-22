@@ -35,7 +35,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | `build` | `SessionTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
 /// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
 /// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
+/// | prologue phases | `BodyPrologue` | `Storage.ret_slot_ptr` | emission |
 /// | emission | `Emitter` | read-only | none |
 ///
 /// The invariants that make the phase split checkable:
@@ -98,11 +98,6 @@ resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
 /// is what outlives it.
 resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// Readers of a framed resume value that the save's own payload load serves directly. The save
-/// runs at the yield's continuation, so a reader laid down after it without another suspension
-/// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
-/// payload load when it lays the save. Every other reader stays in the slot-load groups.
-resume_value_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 // --- Local storage promotion ---
 /// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
@@ -142,20 +137,11 @@ alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
 /// `alloc_stack` was never a promotion subject; see `alloc_insts` for the boundary.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// User loads the prologue forwarded to the first load of the same `alloc`: the emitter skips each
-/// one, because every former reader already names that surviving load. The prologue adds an entry
-/// only after the all-uses rewrite has replaced every reference, so a dropped load can never remain
-/// an operand.
-alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Return result location ---
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
 /// return-result mechanism; `Storage.init` analyzes them through `decideRetLocation` before
 /// `rewriteStorage` redirects their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-// --- Prologue-built parameter, spill, and debug homes ---
-/// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
-/// reason the record is absent, not a second placement decision.
-debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
 pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
@@ -172,14 +158,9 @@ pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     self.zero_width_yields.deinit(gpa);
     self.resume_value_requests.deinit(gpa);
     self.resume_value_frame.deinit(gpa);
-    var save_readers_it = self.resume_value_save_readers.valueIterator();
-    while (save_readers_it.next()) |readers| readers.deinit(gpa);
-    self.resume_value_save_readers.deinit(gpa);
     self.alloc_insts.deinit(gpa);
     self.alloc_frame.deinit(gpa);
-    self.alloc_forwarded_loads.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
-    self.debug_dropped.deinit(gpa);
 }
 
 /// Mark the call sites whose result has no runtime bits. They stay suspend points, but nothing

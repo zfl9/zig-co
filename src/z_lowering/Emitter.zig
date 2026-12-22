@@ -11,6 +11,7 @@ const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const FlatBody = @import("./FlatBody.zig");
 const LabelTables = @import("./LabelTables.zig");
 const LoweredTry = @import("./LoweredTry.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -83,6 +84,8 @@ tables: *SessionTables,
 /// The finished storage placement: which slots exist, and the two placements that keep a delivered
 /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
 storage: *const Storage,
+/// Emission state owning the prologue-to-emitter maps this walk reads.
+flat_body: *const FlatBody,
 /// Store that parks a cross-suspend definition into its slot, laid down right after the
 /// definition itself.
 store_by_def: *const StoreByDef,
@@ -445,7 +448,7 @@ fn redirectSaveReaders(
     inst: Air.Inst.Index,
     payload_load: Air.Inst.Index,
 ) FailureChannel.Error!void {
-    const readers = self.tables.resume_value_save_readers.get(inst) orelse return;
+    const readers = self.flat_body.resume_value_save_readers.get(inst) orelse return;
     var walker: Operands.WritableWalker = .{ .sema = self.sema };
     for (readers.items) |reader| {
         const outcome = try Operands.walk(&walker, reader, .{
@@ -916,7 +919,7 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             // record down here would claim an argument number in the enclosing scope. The
             // membership that makes this arm safe is asserted with the tag sets.
             .dbg_var_val, .dbg_var_ptr, .dbg_param_ptr => {
-                if (!self.tables.debug_dropped.contains(inst)) try self.emitted_body.append(self.gpa, inst);
+                if (!self.flat_body.debug_dropped.contains(inst)) try self.emitted_body.append(self.gpa, inst);
             },
             .dbg_arg_inline => {},
             .dbg_stmt, .dbg_empty_stmt => try self.emitted_body.append(self.gpa, inst),
@@ -935,7 +938,7 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             // dead load in the pre-optimization IR. Every load that is still laid down takes the
             // shared definition arm, which also parks a cross-suspend definition's spill store.
             .load => {
-                if (self.tables.alloc_forwarded_loads.contains(inst)) {
+                if (self.flat_body.alloc_forwarded_loads.contains(inst)) {
                     // A spilled load is excluded from forwarding: its `store_by_def` store names the
                     // load result and the emitter would have no definition to park.
                     alwaysAssert(self.store_by_def.get(inst) == null, "a forwarded load carries a spill store: inst={d}", .{

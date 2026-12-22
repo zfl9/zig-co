@@ -14,6 +14,7 @@ const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const FlatBody = @import("./FlatBody.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
@@ -88,6 +89,8 @@ failure_sink: *FailureChannel.FailureSink,
 writer: *AirWriter,
 /// Emitted body under construction; the prologue appends shared material here.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+/// Emission state owning the prologue-to-emitter maps this worker fills.
+flat_body: *FlatBody,
 /// Plan tables being finalized with parameter pointers, save readers, and storage decisions.
 tables: *SessionTables,
 /// Finished storage placement deciding frame slots, stack placement, and resume-value placement.
@@ -416,7 +419,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 /// iteration.
 ///
 /// The surviving load is the first load after the store. Every later load is redirected to it and
-/// recorded in `SessionTables.alloc_forwarded_loads`, which is what makes the emitter drop the old
+/// recorded in `FlatBody.alloc_forwarded_loads`, which is what makes the emitter drop the old
 /// instruction instead of leaving a dead load in the pre-optimization IR. The preheader form moves
 /// the surviving load instead: `LoadsBefore` lays it down in front of the container and the same
 /// table skips it where it stood.
@@ -474,7 +477,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
             });
             for (loads.items[1..]) |load| {
                 try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-                try self.tables.alloc_forwarded_loads.put(gpa, load, {});
+                try self.flat_body.alloc_forwarded_loads.put(gpa, load, {});
             }
         }
     }
@@ -522,10 +525,10 @@ fn hoistAllocLoad(
         reader_count,
         @as(u32, 1),
     });
-    try self.tables.alloc_forwarded_loads.put(gpa, source, {});
+    try self.flat_body.alloc_forwarded_loads.put(gpa, source, {});
     for (loads[1..]) |load| {
         try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-        try self.tables.alloc_forwarded_loads.put(gpa, load, {});
+        try self.flat_body.alloc_forwarded_loads.put(gpa, load, {});
     }
 }
 
@@ -1033,7 +1036,7 @@ fn serveGroupedResumeValueReads(
         }
     }
     if (save_readers.items.len != 0) {
-        const entry = try self.tables.resume_value_save_readers.getOrPut(self.gpa, inst);
+        const entry = try self.flat_body.resume_value_save_readers.getOrPut(self.gpa, inst);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
     }
@@ -1453,7 +1456,7 @@ fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.E
 }
 
 fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8) FailureChannel.Error!void {
-    try self.tables.debug_dropped.put(self.gpa, inst, {});
+    try self.flat_body.debug_dropped.put(self.gpa, inst, {});
     log.debug("debug-drop: func={d} inst={d} name={s} reason={s}", .{
         @intFromEnum(self.func_index), @intFromEnum(inst), self.debugRecordName(inst), reason,
     });
@@ -1470,7 +1473,7 @@ fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
 /// lose a frame-slot local right after the first `@yield`. The record remains the same AIR
 /// instruction; the emitter skips it where it stood and the prologue copy keeps its position.
 fn hoistDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {
-    try self.tables.debug_dropped.put(self.gpa, inst, {});
+    try self.flat_body.debug_dropped.put(self.gpa, inst, {});
     try self.emitted_body.append(self.gpa, inst);
 }
 
@@ -1499,7 +1502,7 @@ fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     if (tag == .arg) return self.isHiddenParam(inst);
     if (tag == .alloc) return self.storage.alloc_stack.contains(inst);
     if (!self.emission_order.pos_of.contains(inst)) return false;
-    if (tag == .load) return !self.tables.alloc_forwarded_loads.contains(inst);
+    if (tag == .load) return !self.flat_body.alloc_forwarded_loads.contains(inst);
     return TagSets.isRegisterValue(tag);
 }
 

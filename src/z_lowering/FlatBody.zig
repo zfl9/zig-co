@@ -36,6 +36,17 @@ result_ptr: ?ResultPointer = null,
 loads_before: LoadsBefore = .{},
 /// Store splice table filled by the prologue and consumed by the emitter.
 store_by_def: StoreByDef = .{},
+/// Loads the prologue forwarded to an earlier load of the same `alloc`; the emitter skips each
+/// dropped load because every former reader already names the surviving load.
+alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Debug records the prologue decided not to lay down; the emitter skips them, so the set is
+/// the reason the record is absent rather than a second placement decision.
+debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Readers of a framed resume value that the save's own payload load serves directly. The save
+/// runs at the yield's continuation, so a reader laid down after it without another suspension
+/// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
+/// payload load when it lays the save. Every other reader stays in the slot-load groups.
+resume_value_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 /// Cancel cleanup bodies laid down by the emitter; `verify` compares the count with the body tree's total.
 cleanup_bodies_emitted: u32 = 0,
 
@@ -44,6 +55,11 @@ pub fn init(sema: *Sema) FlatBody {
 }
 
 pub fn deinit(self: *FlatBody, gpa: std.mem.Allocator) void {
+    var save_readers_it = self.resume_value_save_readers.valueIterator();
+    while (save_readers_it.next()) |readers| readers.deinit(gpa);
+    self.resume_value_save_readers.deinit(gpa);
+    self.debug_dropped.deinit(gpa);
+    self.alloc_forwarded_loads.deinit(gpa);
     self.store_by_def.deinit(gpa);
     self.loads_before.deinit(gpa);
     self.emitted_body.deinit(gpa);
