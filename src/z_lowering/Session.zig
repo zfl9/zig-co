@@ -263,12 +263,7 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.tables = try SessionTables.build(&self.plan);
-    if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
-        abortCompilation(
-            "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
-            .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
-        );
-    }
+    self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth ----
     try LoweredTry.lower(.{
@@ -348,6 +343,18 @@ fn captureMainBody(self: *Session) FailureChannel.Error!void {
 fn initParamInsts(self: *Session) FailureChannel.Error!void {
     self.param_insts = try self.splitBodyParamInsts();
     try ParamFact.assertArgSequence(self.pt, self.sema, self.func_index, self.param_insts.user_param_insts.items);
+}
+
+/// Prove the plan layer and scope gate left both AIR tables at their entry lengths before the
+/// first growth. This is the read-only boundary: slices held before the first growth stay valid
+/// only while it holds, so any append aborts with the observed table lengths.
+fn assertNoAirGrowth(self: *const Session, entry_air_len: usize, entry_extra_len: usize) void {
+    const sema = self.sema;
+    if (sema.air_instructions.len == entry_air_len and sema.air_extra.items.len == entry_extra_len) return;
+    abortCompilation(
+        "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
+        .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
+    );
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
