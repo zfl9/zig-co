@@ -236,8 +236,10 @@ fn dropPublication(self: *const Session) void {
 ///                      a worker spawn its own type.
 ///   . expand         -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout.
-///                      The placement audit follows that rebuild: its register-value denominator
-///                      comes from the rebuilt `plan.spill_record`, not the layout-time one.
+///   . placement audit -- reports placement counts after the final plan rebuild. Frame maps are
+///                      fixed by `layout` and proved unchanged by `FrameSignature`; the spill record
+///                      is re-derived by `expand`, so its register-value denominator describes the
+///                      body the emitter sees.
 ///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
 ///                      argument definitions and the frame access come first for that reason.
@@ -304,7 +306,14 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try self.expand(spawn_count);
 
     // ---- Placement audit ----
-    try self.auditPlacement();
+    try PlacementAudit.reportPlacements(
+        self.pt,
+        self.sema,
+        &self.tables,
+        &self.storage,
+        &self.plan.spill_record,
+        self.func_index,
+    );
 
     // ---- Prologue, emission, and verification ----
     try self.prologue();
@@ -496,13 +505,6 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
             .rewritten_insts = expansion.rewritten_insts.items,
         });
     }
-}
-
-/// Report the placement counts after the final plan rebuild. The frame maps are fixed by
-/// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
-/// and its register-value denominator is the one the emitted body actually has.
-fn auditPlacement(self: *Session) FailureChannel.Error!void {
-    try PlacementAudit.reportPlacements(self.pt, self.sema, &self.tables, &self.storage, &self.plan.spill_record, self.func_index);
 }
 
 /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and

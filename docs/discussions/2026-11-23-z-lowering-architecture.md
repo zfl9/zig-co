@@ -628,7 +628,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Session.zig`**
 - 职责：`AirSnapshot`、`Session` 字段、`lowerZFnBody`/`failAndRollback`/`rollback`/
   `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
-  `assertNoAirGrowth`/`initStorage`/`publish`/`expand`/`auditPlacement`/`prologue`/`emit`/`verify`。
+  `assertNoAirGrowth`/`initStorage`/`publish`/`expand`/`prologue`/`emit`/`verify`。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
 - 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
 
