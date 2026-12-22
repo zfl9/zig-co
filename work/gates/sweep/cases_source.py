@@ -419,9 +419,9 @@ AIR_DATA_REPLACES = {
                        "    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);\n"
                        "    const raw_switch = AirView.of(self.sema).unwrapSwitch(inst);\n    _ = raw_switch;",
                        "reads switch cases with unwrapSwitch"),
-    "airdata_data": ("z_lowering/SessionTables.zig",
-                     "const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();",
-                     "const container_ty = sema.air_instructions.items(.data)[@intFromEnum(inst)].ty_pl.ty.toType().toIntern();",
+    "airdata_data": ("z_lowering/CallSites.zig",
+                     "                const operand = InstView.dataAs(sema, user, .un_op);",
+                     "                const operand = sema.air_instructions.items(.data)[@intFromEnum(user)].un_op;",
                      "takes air_instructions' data column"),
     "airdata_writer": ("z_lowering/BodyPrologue.zig",
                        "    InstWriter.setTag(self.sema, inst, .dbg_var_ptr);",

@@ -6,12 +6,12 @@
 
 ## 1. 起点与问题
 
-`Session` 已经是 per-zfn lowering 的事务根，同时承担两件正交职责：
+本轮开始时，`Session` 已经是 per-zfn lowering 的事务根，同时承担两件正交职责：
 
 1. **所有权根**：持有整个 lowering 会话的状态和对象；
 2. **组合根／编排脚本**：把阶段顺序写成读者可顺序读完的主体逻辑，阶段内部细节点进 owner 看。
 
-当前结构的主要问题是 `SessionTables` 把五个生命周期的表混在一个 20 字段对象里：
+起点结构的主要问题是已退役的 `SessionTables` 把五个生命周期的表混在一个 20 字段对象里：
 
 - scope gate 解码的 `call_site_of`、`stack_param_merge_sites`、`zero_width_calls`；
 - body 扫描出来的 `alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；
@@ -19,7 +19,7 @@
 - layout 写入的最终放置槽 `alloc_frame`、`call_result_frame`、`resume_value_frame`；
 - prologue 期间写入的指针与 debug 表（其中三个字段只有 `BodyPrologue` 自己读写）。
 
-结果是：
+起始时的结果是：
 
 - 一个值“放在哪”要同时读 `SessionTables` 和 `Storage`；
 - prologue-only 映射被延长到整个 Session 生命周期，并进入统一 deinit；
@@ -59,16 +59,16 @@ god object；`Plan` 的 `Derived`/`Carried` 细分留待后续。
 每个字段移动都保持原写入点、读取方和收尾清理；每步跑 `gates.sh --preflight` 与相关单测，
 最终跑 build + 单元 + 全量正例/拒绝 + 全量门。
 
-## 3. 目标对象图
+## 3. 目标对象图（已落地）
 
 ```text
 Session
 ├─ snapshot / published / scope facts（main_body、param_insts、result_ty）
 ├─ plan: Plan                     （保留：规划层容器）
-├─ call_sites: CallSites          （新：z_call 解码、stack merge、结果/取消/零宽策略）
-├─ value_requests: ValueRequests  （新：alloc/ret_ptr/resume/零宽 yield 请求，替代 tables 收集表）
+├─ call_sites: CallSites          （z_call 解码、stack merge、结果/取消/零宽策略）
+├─ value_requests: ValueRequests  （alloc/ret_ptr/resume/零宽 yield 请求，一次收集）
 ├─ param_fact: ParamFact
-├─ storage: Storage               （最终放置槽也归它）
+├─ storage: Storage               （最终放置槽与帧版式）
 └─ flat_body: FlatBody            （prologue 产出、emitter 消费的发射材料）
 ```
 
@@ -83,19 +83,20 @@ Session
 | `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，生命周期与 `BodyPrologue` 一致 |
 | `SessionTables.StackParamLoadSite` | `SlotLoads.StackParamLoadSite` | 构造方是 `SlotLoads.installStackParamLoads`，`BodyPrologue` 复用同一类型 |
 | `FrameSignature.MatchInput.tables` | `ret_ptr_insts: []const Air.Inst.Index` | 该参数唯一用途是读 `ret_ptr_insts`；传切片避免无谓绑定整个对象 |
-
-`SessionTables.zig` 在迁移完成后删除；`Session` 字段名按实际命名落地。
+| `Storage.ret_slot_ptr` | `FlatBody.ret_slot_ptr` | prologue 生成、emitter 读取的发射材料，不再回写布局产物 `Storage` |
+| `SessionTables.zig` | 已删除 | 字段按上述生命周期与消费者归属完成拆分 |
 
 ## 4. 实施顺序与取舍
 
-实施按低风险到高风险推进，每步保持可独立编译/验证：
+实施按低风险到高风险推进，每步保持可独立编译/验证（均已完成）：
 
 1. prologue-only 映射回到 `BodyPrologue`，`StackParamLoadSite` 归 `SlotLoads`；
 2. prologue→emitter 的映射迁入 `FlatBody`；
 3. layout 最终放置槽迁入 `Storage`；
 4. 站点域拆出 `CallSites`（含 `build`/`collectCallResults`/`collectCallTails`）；
 5. body 请求域拆出 `ValueRequests`，删除 `SessionTables.zig` 和旧引用；
-6. 同步活文档（`maintenance.md`、`glossary.md`、`conventions.md`、架构讨论、相关讨论档）与门/测试注释。
+6. `FlatBody` 接管 `ret_slot_ptr`，`BlockParams.materialize` 在 rebuild 不再要求 stack-merge 切片；
+7. 同步活文档（`maintenance.md`、`glossary.md`、`conventions.md`、架构讨论、相关讨论档）与门/测试注释。
 
 主要取舍：
 
@@ -111,6 +112,10 @@ Session
 - **`FrameSignature` 只收切片**：它不消费整个值请求域，`ret_ptr_insts` 切片与原输入语义等价且依赖更窄。
 - **`BodyPrologue` 临时字段**：三个 map 不再跨出 prologue；`BodyPrologue.deinit` 负责释放，
   `Session.prologue` 在局部 worker 上 `defer` 清理。
+- **`ret_slot_ptr` 归 `FlatBody`**：它是 prologue 生成、emitter 读取的指针材料，与 `frame_access`/`result_ptr` 同生命周期；
+  `Storage` 只保留布局决策 `ret_location`/`ret_slot`，减少“冻结后回写”。
+- **rebuild 不再转发 stack-merge 切片**：spawn 展开不产生新的 `z_call`，`BlockParams` 保留已有 `.call_merge`
+  条目；`Plan.build/rebuild` 只重建自身派生表，不再承担两个 ownership 容器之间的切片转运。
 - **不改行为**：字段/方法的移动保持调用顺序、错误 tag、断言文本、事件字段和 deinit 顺序；
   任何需要改变语义的想法都不在本轮落地，只记入待议。
 
@@ -123,8 +128,8 @@ Session
 - `CallSites` / `ValueRequests` 的命名与边界是否合意（尤其 `ValueRequests` 是否覆盖零宽 yield 的语义）。
 - `Plan` 暂保留为第二个 ownership 容器；后续是否值得继续拆 `Derived`/`Carried`，或把 `Plan` 的
   叶对象平铺到 `Session` 并用临时 `PlanView` 传给下层。
-- `Storage` 仍有 `ret_slot_ptr`（prologue 回写）与 `spawn_stack_allocs`（expand 写入）两处
-  “冻结后写入”；本轮先保持行为与 API 不变，后续可评估是否把 prologue 指针材料移入 `FlatBody`，
-  并明确 expand 后的状态归属。
+- `Storage` 仍有 `spawn_stack_allocs` 在 expand 阶段追加（布局已定稿后的扩容记录）；本轮保持该位置，
+  后续可评估是否把它作为扩张产物单独定位。
+  `ret_slot_ptr` 已迁入 `FlatBody`，不再属于此待议项。
 - `BodyPrologue`/`Emitter` 仍通过多个指针字段借用 Plan/FlatBody 子表；后续若继续收口，可评估
   把更多窄借用合并为明确的 worker 输入对象，但不应引入新的通用 bag。

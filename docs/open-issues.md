@@ -117,7 +117,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
   有 cleanup、`br` 不是终止成员，都不能省 guard。
 
 **取舍：** 收益是每个嵌套尾站点少一次 `canceling` load 与一条条件分支，不减少帧、参数或调用层数；
-实现要在 `SessionTables` 里加一条跨 body 的受限递归与一个 `CallTailShape` 变体，复杂度高于一条
+实现要在 `CallSites` 里加一条跨 body 的受限递归与一个 `CallTailShape` 变体，复杂度高于一条
 `br` 分支。重开判据：真实语料出现“内联 compositor 的尾站点”且 IR/尺寸读数值得，或以后把
 `CallTailShape` 扩成跨 body 的尾证书；否则保持保守，guard 不影响正确性。
 
@@ -294,7 +294,7 @@ pass 内正例。
 ## 2. 当前水线（唯一基准）
 
 指纹 `08cf9825eddb2efd2ee7c04ace2b4367912353d2d386cda9e4e78a06d6bae469`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-21）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`Storage`/`SessionTables`/`FlatBody` 组织 lowering 状态与阶段，`Storage.init` 以 `.alloc` 建立锚点判定栈局部；返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`ret_slot_ptr` 表达；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
+本水线（2026-12-21）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`Storage`/`FlatBody` 组织 lowering 状态与阶段，`Storage.init` 以 `.alloc` 建立锚点判定栈局部；返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`FlatBody.ret_slot_ptr` 表达；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.08cf9825...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **879/879 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **160/160 PASS**。

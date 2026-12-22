@@ -1087,18 +1087,19 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 | 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.reportPlacements`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
-| `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `Storage.ret_slot`，prologue 填写的字段指针为 `Storage.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
+| `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `Storage.ret_slot`，prologue 填写的字段指针为 `FlatBody.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
 | 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。两者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
 | 帧槽的读取者（操作数读该槽的指令） | `reader`（`groupReaders`、`isEmittedRead`；日志计数 `readers`） | 用 `load` 指读取者；代码里把 reader 另叫 `consumer` 一套 |
 | 帧槽的读回指令 | `load`（`LoadAnchor`、`LoadAnchorKind`、`LoadSummary`、`insertSlotLoads`、`*-load` 事件；一条 load 可服务多个 reader） | 用 `read` 指 load 指令；把 `readers` 叫 `loads`，或把 `readers` 叫 `uses`（那是操作数出现次数，不是 reader 数）；把 `.direct`／zero-width 的读也叫 load（它们没有 load） |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
 | def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifyCrossing` 的 `.crossing` 四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
-| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记与 `plan/tables/param_fact/storage/flat_body`） | `BodyPipeline`、`Context` |
+| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记、`plan/call_sites/value_requests/param_fact/storage/flat_body` 与 scope facts） | `BodyPipeline`、`Context` |
 | 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
 | 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
 | 存储放置结果 | `Storage`（`session.storage`；`frame_layout: FrameLayout`） | `SlotLayout`；把该对象叫 `layout` |
-| 跨阶段策略表 | `SessionTables`（`session.tables`） | `PlanTables`、裸 `Tables` |
-| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access） | `EmissionState`、`BodyEmission` |
+| 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、task 类型、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
+| body 派生放置请求 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集） | `PlacementTables`、裸 `Requests` |
+| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
 | 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |

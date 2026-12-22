@@ -1,7 +1,7 @@
 # `src/z_lowering` 架构与阅读指南
 
-> 记录日期 2026-12-21；结构读数取自当前树：`src/z_lowering.zig` 门面 63 行，
-> `src/z_lowering/` 44 个内部文件、26,477 行（含 inline test）。
+> 记录日期 2026-12-22；结构读数取自当前树：`src/z_lowering.zig` 门面 64 行，
+> `src/z_lowering/` 45 个内部文件、26,543 行（含 inline test）。
 > 性质：**架构设计记录与代码阅读指南**；只作参考、不作判据。语义权威是 `z-spec.md`，
 > 维护面契约是 `maintenance.md` §1，失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。
 > 本文回答打开一个文件之前该知道的事：它服务流水线的哪一段、上游是谁、下游是谁、
@@ -24,7 +24,8 @@ AIR     │ 普通函数: drive/  │   │ LabelTables       │   │ 帧版�
         │ spawn 原地展开    │   │ EmissionOrder     │   │ spawn 展开/重建    │   │ 两条出口 │   │             │
         └──────────────────┘   │ SuspensionGraph   │   └────────────────────┘   └──────────┘   └─────────────┘
                                │ SpillAnalysis     │
-                               │ SessionTables     │
+                               │ CallSites         │
+                               │ ValueRequests     │
                                └───────────────────┘
 ```
 
@@ -68,13 +69,14 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 布局 | `FrameLayout` | 帧槽列、组窗口、对齐、序言发射原语 |
 | 布局 | `CallSite` | 一个 `.z_call` 的解码结果与子帧参数区写入 |
 | 布局 | `ParamFact` | 每参数传递事实（`none`/`stack`/`frame`）与 `StackParams` 类型 |
-| 布局 | `SessionTables` | 站点表、投递策略、ret-location 决策、取消尾判据、收集阶段 |
-| 布局 | `Storage` | `Storage.init` 有序相位、帧版式与栈表落点 |
+| 布局 | `CallSites` | `z_call` 解码、stack merge 站点、task 类型、call-result/取消/零宽调用策略 |
+| 布局 | `ValueRequests` | body 派生的 alloc/ret_ptr/resume/零宽 yield 请求 |
+| 布局 | `Storage` | `Storage.init` 有序相位、帧版式、最终放置槽与栈表落点 |
 | 布局 | `SlotLoads` | 帧槽 load 的分组、preheader、entry fallback、续点快照与重定向 |
 | 布局 | `FrameSignature` | spawn 展开后的帧重证明 |
 | 发射 | `BodyPrologue` | 参数/alloc/ret_ptr 重写、spill、call-result、resume-value、零宽、debug |
 | 发射 | `Emitter` | 平坦体递归走查（容器、调用点、开关、try、yield、出口） |
-| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表 |
+| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表、prologue→emitter 映射与 `ret_slot_ptr` |
 | 装配 | `EmittedBody` | 提交前自检：成员/支配/槽对齐/出口对/图边/隐藏区间 |
 | 装配 | `PlacementAudit` | 六个值族放置事件与 `locals-placement` 两半对账 |
 | 装配 | `InstLoc` | 任意 AIR 指令定位与原位改写（含 drive/spawn 展开搜索） |
@@ -86,8 +88,7 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 装配 | `Diagnostics` | 失败成文与 unlowered 扫描 |
 | 入口 | `Pass` | 计数、分类、普通函数展开、zfn 分派、终局报告 |
 
-`SessionTables`、`Storage` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：前者拥有策略表，
-后者把判决落成栈表/帧槽；pass 内没有文件环。
+`CallSites`、`ValueRequests`、`Storage` 与 `SpillAnalysis`/`BodyPrologue` 单向分层：call-site/请求 owner 收集输入与策略，布局 owner 把判决落成槽与栈表，发射 owner 铺下材料；pass 内没有文件环。
 
 ### fan-in 读数（2026-12-21，按 `@import("./X.zig")` 的次数）
 
@@ -113,7 +114,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 |---|---|---|---|
 | 0. drive expansion | `TaskDrive.expand`（`@resume`/`@cancel`） | 驱动重写先于体树与站点解码；在 `Session.init` 捕获的 snapshot 下运行 | 体树/站点表看到未展开的 z_resume/z_cancel |
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
+| 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`CallSites.build` → `ValueRequests.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`CallSites.collectSites` 要在 try 替身出现前解出站点，`ValueRequests` 同时一次收集 body 请求 | 拒绝需回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
@@ -224,7 +225,8 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 `AirSnapshot` 拷贝 `air_instructions` 的 tag/data 两列与整个 `air_extra`；`AirSnapshot.restore`
 恢复前缀、收缩 extra。`Session` 同时持有 `plan`（`BodyTree`/`LabelTables`/`BlockParams`/
 `EmissionOrder`/`SpillRecord`/`SuspensionGraph`/`LoweredTry.Table`/`missed_refs`）、
-`tables`（`SessionTables`）、`param_fact`、`storage`、`flat_body`（`FlatBody`）。
+`call_sites`（`CallSites`）、`value_requests`（`ValueRequests`）、`param_fact`、
+`storage`、`flat_body`（`FlatBody`）。
 `zfn_frame_types`/`zfn_param_facts` 的发布由 `Session.publish` 在同一 mutex 下配容量写入；
 失败回滚由 `dropPublication` 删除键。`AirSnapshot` 不恢复这两张 Zcu 表，也不动 ABI 表。
 
@@ -473,17 +475,21 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 牵动：`alloc-placement-reach`、`placement-reach`、`ret-location`、`alloc-load`。
 - 第一处：`Flow.init` 与 `useRole`/`classify`；`.alloc` 根的 `flow.anchor` 同时服务 `Storage.allocAnchor`。
 
-**`SessionTables.zig`**
-- 职责：策略与站点表：`task_ty`、`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/
-  `call_result_requests`/`call_result_frame`、`cancel_guard_elided`、`zero_width_calls`/`zero_width_yields`、
-  `resume_value_requests`/`resume_value_frame`/`resume_value_save_readers`、`alloc_insts`/`alloc_frame`/
-  `alloc_forwarded_loads`、`ret_ptr_insts`、`param_frame_field_ptr`/
-  `param_stack_load_sites`/`spill_slot_ptr`/`debug_dropped`；`build`/
-  `collectCallResults`/`collectCallTails`/`collectStorage`。`ret_ptr_insts` 是收集输入，决策由
-  `Storage.decideRetLocation`/`Storage.Builder.placeRetLocation` 完成。
-- 不做：发射 load/store（`BodyPrologue`/`Emitter`）；不拥有 ret-location 决策或槽位。
+**`CallSites.zig`**
+- 职责：`task_ty`、`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`、
+  `cancel_guard_elided`、`zero_width_calls`；`build`（解码站点、zero_width_calls、task_ty 与 stack merge 站点）、
+  `collectCallResults`、`collectCallTails`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。
+  跨 `Plan.rebuild` 存活。
+- 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
+
+**`ValueRequests.zig`**
+- 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；`build` 一次扫描 body tree
+  （并检查 `yield-task-ty`）。跨 `Plan.rebuild` 保留，spawn 展开新增的 `.alloc` 归 `Storage.spawn_stack_allocs`。
+- 不做：槽位分配（`Storage`）；站点解码（`CallSites`）；只提供放置输入与零宽 yield 分类。
+- 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
+- 第一处：`build` 的 body 扫描与 `alloc_insts` 注释。
 
 **`Plan.zig`**
 - 职责：规划层 owner：`body_tree`/`label_tables`/`block_params`/`emission_order`/`spill_record`/
@@ -509,7 +515,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `UserArg{param_ty,passing_mode}`、`CallArg{ref,param_ty,passing_mode}`；`decode`（解 callee/参数计数/发布帧与 param fact/保存参数元数据）、
   `loadLiveOperands`（发射时从 live inner `.call` 读实参 ref 与 callee ref）、
   `appendUserParamStores`（`.frame`/`.stack` 两区的唯一写者）。
-- 不做：结果投递策略（`SessionTables`/`Storage`）、帧槽分配（`Storage.ChildSlot`）。
+- 不做：结果投递策略（`CallSites`/`Storage`）、帧槽分配（`Storage.ChildSlot`）。
 - 第一处：`UserArg`/`CallArg` doc 与 `appendUserParamStores` 的 `written` 游标。
 
 **`ParamFact.zig`**
@@ -520,15 +526,15 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 牵动：`param-crossing`、`param-stack`、`param-load`、`zfn-abi-attrs`。
 
 **`Storage.zig`**
-- 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`、`call_result_stack`/
-  `call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
-  `resume_value_direct`、`ret_location`/`RetLocation`、`ret_slot`/`ret_slot_ptr`；`Storage.init`
+- 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`/`alloc_frame`、`call_result_stack`/
+  `call_result_frame`/`call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
+  `resume_value_direct`/`resume_value_frame`、`ret_location`/`RetLocation`、`ret_slot`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`placeRetLocation` →
   `collectCallResults` → `collectCancelTails` → `appendPreambleSlots` → `placeZCallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
-  `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；`Storage` 是冻结产物；
+  `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；布局结果冻结，`spawn_stack_allocs` 由 `expand` 追加；
   `decideRetLocation`/`allocAnchor`/`allocEmission`。
-- 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`SessionTables`）；它把判决变成槽位、
+- 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`CallSites`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
 - 第一处：文件头的顺序表与 `Builder.build` 调用序。
@@ -548,7 +554,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
   `rewritten_insts` 与新增指令的 off-frame operand crossing）；纯重算入口是
   `Storage.decideRetLocation`。
-- 前提：重算 ret-location 复用捕获前的 `SessionTables.ret_ptr_insts`，因为 spawn 展开不产生 `.ret_ptr`；
+- 前提：重算 ret-location 复用捕获前的 `ValueRequests.ret_ptr_insts`（`MatchInput.ret_ptr_insts` 切片），因为 spawn 展开不产生 `.ret_ptr`；
   新增该能力时必须先刷新根列表。
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。
 
@@ -627,7 +633,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`Head.resolve` doc。
 
 **`Session.zig`**
-- 职责：`AirSnapshot`、`Session` 字段、`lowerZFnBody`/`failAndRollback`/`rollback`/
+- 职责：`AirSnapshot`、`Session` 字段、`init`/`deinit`、`lowerZFnBody`/`failAndRollback`/`rollback`/
   `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
   `assertNoAirGrowth`/`initStorage`/`publish`/`expand`/`prologue`/`emit`/`verify`。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。

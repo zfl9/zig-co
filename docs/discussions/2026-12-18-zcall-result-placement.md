@@ -47,7 +47,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 > 用户裁定（2026-12-18）：改为 callee result location 条件性进 frame + 终态复制；本节只记录
 > 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `Storage.RetLocation`）。
 
-`ret_ptr` 是 return 结果位置的指针占位。`SessionTables.resultLocationWritesTerminal` 从所有
+`ret_ptr` 是 return 结果位置的指针占位。已退役的 `resultLocationWritesTerminal` 从所有
 `ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload
 指针、struct_field_ptr*、slice/ptr_elem_ptr、field_parent_ptr、ptr_add/sub、slice ptr/len 指针等）
 做 taint，检查每个 `store`/`store_safe`/`set_union_tag`/payload-set 写的左值；只要任一写可以从
@@ -58,7 +58,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
   `Zcu.zfn_result_writes_terminal`；`CallSite.decode` 读为 `callee_result_writes_terminal`，缺失
   默认 `false`（保守走 frame）。
 - 非终态 callee 的调用站点在 `Storage.Builder.Placement.callResult` 强制 `.frame`，并在
-  `SessionTables.collectCallResults` 拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
+  `CallSites.collectCallResults` 拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
   drive 重发、或重发的 caller 隐藏结果位置不会丢提前写入的字节。
 - 契约检查是偏保守的：无法证明的写/未知节点落到 `false`，代价只是帧槽，不会把不安全的写
   误判为可委托。契约没有单独的单测，由 `tests/zcall-result-early-write.zig`、
@@ -180,7 +180,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 ## 4. 值得回看的点
 
 - **终态契约已由用户裁定（2026-12-18）迁移到 root 方案并实施。** 本文件 §1.2 的
-  `SessionTables.resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
+  `resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
   `CallSite.callee_result_writes_terminal` 已删除；现行方案由 `PointerFlow` 共享指针派生闭包
   判定 `ret_ptr` 的跨挂起访问/逃逸，`ret_slot` 槽 + 终态复制统一 spawn/resume/cancel/zcall
   的结果交付。

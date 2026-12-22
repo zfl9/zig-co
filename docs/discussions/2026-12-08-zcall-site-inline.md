@@ -76,8 +76,8 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 |---|---|---|
 | z 指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 内联只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；内联不改变谁的 body 是 zfn |
 | 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类 z 元素是被**替换**掉的站点 ⇒ 内联体的挂起类 z 元素集合就是 callee 的全部挂起类 z 元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
-| 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被内联站点的 guard 本来就在 `SessionTables.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），切断与不切断可观察等价 |
-| cleanup body 是**站点处 scope 链**的快照 | AstGen `cloneZDefers` 的范围写进站点 payload（`len == 0` 写 `(0, 0)`）→ Sema `zCallCleanupBody` → `expandZCall`／`attachZCallCleanup`；`SessionTables.collectCallTails` 对 cleanup body 含运行期指令的站点保留 guard（只含无运行期记录的 cleanup 不 veto） | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
+| 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被内联站点的 guard 本来就在 `CallSites.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），切断与不切断可观察等价 |
+| cleanup body 是**站点处 scope 链**的快照 | AstGen `cloneZDefers` 的范围写进站点 payload（`len == 0` 写 `(0, 0)`）→ Sema `zCallCleanupBody` → `expandZCall`／`attachZCallCleanup`；`CallSites.collectCallTails` 对 cleanup body 含运行期指令的站点保留 guard（只含无运行期记录的 cleanup 不 veto） | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
 | 结果位置是 last-write 值 | `z-spec.md` §5.5「取消路径上的结果位置语义」 | 判据下站点投递形状恒为 `.result`（或 zero-width），两侧写**同一位置同一值**（§5） |
 | `@task()` 是同一个 task | 帧全部嵌在同一块分配里（`z-spec.md` §3.1、§5.1） | 内联后 `z_task` 读 caller 的 task 参数，同一个 task；这是内联成立的关键事实 |
 | 每个 zfn 仍要有自己的 lowered body 与 published frame | `CallSite.decode` 的 `zfn_frame_types` 查找 | 内联是**站点级**决策：callee 自己的 body 照旧被分析、发布，可被 `@spawn` 与别的站点调用 |
@@ -173,7 +173,7 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
 两条 live 判据性质不同，不能合成一条整函数扫描：
 
 - **plain `defer`**：要求站点处 live plain defer 为空，等价于要求“这个站点本来就在 `cancel_guard_elided`
-  里”。`SessionTables.collectCallTails` 的第一道 veto 是“cleanup body 含运行期指令就保留 guard”，而 cleanup child
+  里”。`CallSites.collectCallTails` 的第一道 veto 是“cleanup body 含运行期指令就保留 guard”，而 cleanup child
   存在 ⇔ AstGen 的 `cloneZDefers` 在站点处取到非空范围（`len == 0` 就在 payload 里写 `(0, 0)`）；
   仅含调试/无运行期记录的 cleanup 即使存在也不会改变取消语义。
   于是 §5 的等价性引理可以直接引用 pass 的既有判定，不需要新论证。
@@ -195,12 +195,12 @@ callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec
 
 1. **站点投递形状是 `.result`（或 zero-width）**。先由第 ⑤ 条（类型同一）保证 `ret` 的操作数就是
    站点本身：`Sema.coerceExtra` 在 `dest_ty.eql(inst_ty)` 时原样返回操作数，不插指令。然后
-   `SessionTables.placeCallResults` 按站点的**唯一** 落代码读者定形状：读这条指令的是 `ret` ⇒ `.result`；
+   `CallSites.collectCallResults` 按站点的**唯一** 落代码读者定形状：读这条指令的是 `ret` ⇒ `.result`；
    `all_reader_count == 1` 由判据保证；`targetAcceptsCalleeResult` 比较的是 callee 的 UserRet 与 `ret`
-   的类型，两者在判据下是同一个类型。于是 `SessionTables.callTailShape` 得到 `.delegated_direct_return` /
+   的类型，两者在判据下是同一个类型。于是 `CallSites.callTailShape` 得到 `.delegated_direct_return` /
    `.zero_width_direct_return`。
 2. **continuation 是纯 return**。判据保证站点之后只有那条 `ret`，外加 `arg`/`ret_ptr`/`dbg_*` 这些
-   不落代码的记录 ⇒ `SessionTables.callContinuationIsPureReturn` 接受。
+   不落代码的记录 ⇒ `CallSites.callContinuationIsPureReturn` 接受。
 3. **没有 cleanup child**。判据要求站点处 live plain defer 为空 ⇒ `collectCallTails` 那条“cleanup body
    含运行期指令就保留 guard”的 veto 不触发；errdefer 的 live 为空则保证 continuation 里没有 `is_non_err`
    分支（前提 2）。
@@ -300,7 +300,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 
 **纯尾把这次取消切断变成空的。** 站点是最终 `ret` 的操作数、站点处没有 live plain defer/errdefer 时，
 站点之后只有那条 `ret`/`ret_safe`（zero-width 则没有 store）；当前判据下投递形状是 `.caller_result` 委托
-或 zero-width，`SessionTables.callTailShape` 得到 `.delegated_direct_return`/`.zero_width_direct_return`，
+或 zero-width，`CallSites.callTailShape` 得到 `.delegated_direct_return`/`.zero_width_direct_return`，
 `callContinuationIsPureReturn` 接受。源 store/ret/br 复制结果的站点不再省列，guard 保留；这些 continuation
 都不是 caller-authored 指令，也不读结果；因此这个站点会进
 `cancel_guard_elided`。换句话说，**“纯尾”不是内联的审美条件，而是“站点 guard 的取消切断在语义上
@@ -404,7 +404,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
   它们、内联会让它们执行 ⇒ 不是等价变换。要支持，需要把站点边界**结构化保留**：Sema 在内联区之后发一条
   “无 callee 的站点”指令，pass 在它那里照旧发 `if (canceling) { cleanup; → done }`。代价是一个新 AIR
   tag 与它在 `Air.isZFnOnlyTag`、九处后端/`Liveness`/verifier 列表、`TagSets`（不得进 `suspend_point`）、
-  `SessionTables`、`Emitter`、`AirChecks`、`attachZCallCleanup` 里的分支。这条路线保住任意尾表达式与 live
+  `CallSites`、`Emitter`、`AirChecks`、`attachZCallCleanup` 里的分支。这条路线保住任意尾表达式与 live
   defer，本次不做。
 - **站点处有含运行期指令的 live plain defer**：今天就不在 `cancel_guard_elided` 里（cleanup child），所以不在 §5 引理的
   适用面。它其实**仍然可能是等价的**（内联后内联体照常走到正常退出，同一组 plain defer 以同一顺序跑
@@ -665,7 +665,7 @@ Sema 侧会留下什么取决于 `need_debug_scope`（非 comptime、非 `@TypeO
 lowering pass 对它的处理分两层：
 
 - **规划层**：`BodyTree`/`SuspensionGraph`/`InstLoc` 把 `.dbg_inline_block` 当作
-  `.inline_body` 容器遍历，不是忽略。`SessionTables.collectSites` 走 body tree，所以 callee 是
+  `.inline_body` 容器遍历，不是忽略。`CallSites.collectSites` 走 body tree，所以 callee 是
   compositor 时，其内部 `z_call` 仍然被收集、仍然有自己的 guard；内联掉的站点没有 `z_call`，
   因此不在 `call_site_of`，也不会进 `cancel_guard_elided`。
 - **发射层**：`Emitter.emitChild(.inline_body)` 摊开 child body、再发 join；inline body 的入口

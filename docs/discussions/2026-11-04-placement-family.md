@@ -47,7 +47,7 @@
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
-`alloc-placement.total` 只覆盖 `SessionTables.alloc_insts`：pass 为 stack 放置追加的 entry-zone alloca
+`alloc-placement.total` 只覆盖 `ValueRequests.alloc_insts`：pass 为 stack 放置追加的 entry-zone alloca
 和 Sema 的泛型调用占位 alloca 不属于放置主体。
 
 ## 2. 判据：segment、最小存储与跨挂起
@@ -445,8 +445,8 @@ locals-placement.frame  = alloc.frame + call-result.frame
 
 ## 11. 源码锚点
 
-- `SessionTables.collectSites` 与 `SessionTables.collectStorage`：收集 call site、`alloc` 与 yield resume value；
-  `SessionTables.collectCallResults` 在 `Storage.Builder.build` 里于发射序的 users index 就绪后定下 call result 的交付策略。
+- `CallSites.collectSites` 与 `ValueRequests.build`：收集 call site、`alloc` 与 yield resume value；
+  `CallSites.collectCallResults` 在 `Storage.Builder.build` 里于发射序的 users index 就绪后定下 call result 的交付策略。
   `BlockParams` 预物化块参数 label（源容器 join 与 loop-switch head）；loop-switch head 也登记在
   `BlockParams` 中，由 `block-param-placement` 计数。
 - `Storage.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
@@ -454,7 +454,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameSlotCounts`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
 - `Storage.Builder.Placement.callResult` / `PlacementAudit.Placements.PlacementCounts.callResult`
-  / `SessionTables.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
+  / `CallSites.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点请求 `Storage.Builder.placeCallResults` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；

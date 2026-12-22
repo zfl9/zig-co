@@ -105,7 +105,7 @@
 - `param-load` 事件记录两档参数：stack 参数的 `anchor_kind` 禁止出现 `entry`；门
   `check-param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
-- `ParamFact`/`SessionTables`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
+- `ParamFact`/`CallSites`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
   字段中读取。call-result 部署使用 `call_result_requests` / `call_result_delegated`，
   源 store 目的地不再由准入逻辑重放。`stack` 参数
   拒绝（没有持久 home，且防御性地避免 `.arg` 误落到 `.constant_or_abi_arg`）。地址逃逸 `&a`

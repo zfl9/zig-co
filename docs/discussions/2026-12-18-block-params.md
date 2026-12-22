@@ -217,7 +217,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 ### 4.1 预物化 join 定义（`BlockParams`）
 
 当前管线在 `Session.runPipeline` 中的关键顺序是：
-`Plan.build` → `SessionTables.build` → `LoweredTry.lower` →
+`Plan.build` → `CallSites.build` → `ValueRequests.build` → `LoweredTry.lower` →
 `Plan.buildEmissionTables`（发射序、图、spill 分析）→ `ParamFact` →
 `ParamFact` → `Storage.init`（含 `placeRetLocation` → `collectCallResults` → 固定相位顺序）→ publish/expand（可能 rebuild）→
 prologue → emitter → verify。
@@ -226,7 +226,7 @@ prologue → emitter → verify。
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
 
 1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
-   `SessionTables.collectValueContainers` 同一集合）。对源结果类型不是 `noreturn` 的容器：
+   `value-container` 收集同一集合）。对源结果类型不是 `noreturn` 的容器：
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
      `id = plan.label_tables.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
@@ -236,7 +236,8 @@ prologue → emitter → verify。
      调试记录中的值引用一并重指，但需检查记录位置是否支配 label（见 §4.5）。
    `noreturn` 容器没有 break/结果读者，沿用既有无结果 join 处理，不物化块参数；
    零宽/void 容器仍然保留 `z_label(T)`，不再建立单独的零宽容器列表或做 T 规范化。
-2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`SessionTables.build`
+2. 该阶段是第一次增长的一部分，仍然在 snapshot 事务内；失败可整体回滚。`CallSites.build` 与
+   `ValueRequests.build`
    在它之前运行并保存站点元数据（参数类型/传递档位/帧类型/结果类型）；实参 ref 与 callee ref
    由 `CallSite.loadLiveOperands` 在发射站点时从 live inner `.call` 读取，因此 AIR 改写后不需要
    跨表重指。`Session.runPipeline` 的 first-growth 相位注释/断言描述 `LoweredTry` 与
@@ -322,7 +323,7 @@ prologue → emitter → verify。
 
 Prologue：
 
-- 删除 `SessionTables.value_containers` / `value_container_frame`、`Storage.value_container_stack`
+- 删除旧 `value_containers` / `value_container_frame`、`Storage.value_container_stack`
   / `placeValueContainers`、`Placement.valueContainer` / `valueContainerStaysInSegment`、
   `BodyPrologue.serveValueContainerReads` / `valueContainerSlotPtr` /
   `collectValueContainerWrites`、`SlotLoads` 的 `SlotWrite.deliveries` /
@@ -374,7 +375,7 @@ Emitter：
 
 随基础块参数一起删除/改名的现行对象：
 
-- `SessionTables.value_containers`、`value_container_frame`、相关 clear/collect 文档与字段；
+- 旧 `value_containers`、`value_container_frame`、相关 clear/collect 文档与字段；
 - `Storage.value_container_stack`、`Placement.valueContainer`、
   `valueContainerStaysInSegment`、`placeValueContainers`；
 - `BodyPrologue.serveValueContainerReads`、`valueContainerSlotPtr`、
@@ -551,7 +552,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `src/z_lowering.zig` test 块与 `docs/maintenance.md` §1.0；
 - `EmissionOrder.zig`、`SuspensionGraph.zig`、`SpillAnalysis.zig`、`SpillRecord.zig`、
   `Storage.zig`、`SlotLoads.zig`、`FrameLayout.zig`、`PlacementAudit.zig`、
-  `SessionTables.zig`、`Plan.zig`、`Session.zig`、`BodyPrologue.zig`、
+  `CallSites.zig`、`ValueRequests.zig`、`Plan.zig`、`Session.zig`、`BodyPrologue.zig`、
   `Emitter.zig`、`EmittedBody.zig`、`PointerFlow.zig`、`FrameSignature.zig`；
 - `src/codegen/llvm.zig`（预扫、`has_value`/phi/marker 顺序）；
 - 门/脚本：`check-air-data-lockstep.py`、`check-walk-lockstep.py`、
@@ -1163,7 +1164,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
   `kind_of_label` + 完整 `label_by_id`。
 - **物化与 id 归属**：`materialize` 在 `LoweredTry.lower` 后扫描 body tree 物化源容器 join 与
-  runtime-bit loop-switch head，并按 `SessionTables.stack_param_merge_sites`（`collectSites` 按 body 成员
+  runtime-bit loop-switch head，并按 `CallSites.stack_param_merge_sites`（`collectSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
   `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
   源 join id 取 rebuilt `LabelTables.join_label_of`，合成 head/merge id 从
@@ -1184,8 +1185,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   除存在性与入边外，还要求每个表项的指令 index 就是 body 中该 id 的 `z_label` 指令本身。
 - **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
   分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
-  跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`SessionTables`
-  新增 `stack_param_merge_sites`；`Plan.build/rebuild` 接收该列表并传给 `materialize`。
+  跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`CallSites`
+  记录 `stack_param_merge_sites`；`BlockParams.materialize` 在首次物化接收该列表，rebuild 保留已有 call_merge 条目。
 - **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
   恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
   注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`

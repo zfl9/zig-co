@@ -89,7 +89,7 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 - `Emitter.emitCancelGuard` 的 cancel flag load、`.cold` 分支与 `emitZCall` 的 cleanup 铺下；
   `cleanup_bodies_emitted` / `Session.verify` 的接线审计。
 - `SuspensionGraph` 的 `z_call -> cleanup entry` cancel edge 与 cleanup terminal fall-through。
-- `SessionTables.cancel_guard_elided` / `collectCallTails`：cleanup child 含运行期指令时保留
+- `CallSites.cancel_guard_elided` / `collectCallTails`：cleanup child 含运行期指令时保留
   guard；只含无运行期记录的 cleanup 不 veto，站点仍可省 guard（cleanup 体仍作为不可达终止块铺下）。
 - `BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 策略：只丢 cleanup 副本的 debug 记录，
   不泛化到所有 cloned body，也不影响 load/order。

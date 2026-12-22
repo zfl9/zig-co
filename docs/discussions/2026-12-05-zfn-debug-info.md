@@ -176,7 +176,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 | `src/z_lowering/Emitter.zig` | 保留 `dbg_var_ptr`／`dbg_var_val`／`dbg_param_ptr`；`dbg_arg_inline` 丢；被 `debug_dropped` 挡住的记录跳过 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`：`frame` 参数记录、`const` home 选择、hidden 具名组 `z_task`／`z_frame`／`z_result`、组后缀、`debug-drop`；`emitParamDebugRecords`：`stack` 参数在每个非 absorbed 组的首驱 `dbg_var_val` 值记录（锚点/load 来自 `rewriteStackParamReaders`） |
 | `src/z_lowering/Session.zig` | `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；`mod.strip` 时不调用 |
-| `src/z_lowering/SessionTables.zig` | `param_frame_field_ptr`（只复用已有指针）、`param_stack_load_sites`（每组 anchor/load 对）、`spill_slot_ptr`、`debug_dropped` |
+| `src/z_lowering/BodyPrologue.zig` | `param_frame_field_ptr`（只复用已有指针）、`param_stack_load_sites`（每组 anchor/load 对）、`spill_slot_ptr`（prologue 局部）；`emitDebugInfo` 读这些 home 并写 `debug_dropped`（`FlatBody`） |
 | `src/codegen/llvm.zig` | `airDbgParamPtr` 的源码序 `arg_no`；`airDbgVarVal` 的 zfn `dbg.value` 路径；源码 `DISubroutineType`（跳过 comptime）；按 ABI 位置识别 task 类型；`dbg_param_ptr` 分派 |
 | `work/gates/check-tag-placement.py` | debug 臂与镜像 |
 | `work/gates/check-zfn-debug-info.py` | 三种正例与两种 strip 负例；`frame` formal 的序言 home、`stack` 参数首驱值记录的位置、名字、组后缀、Task 类型 |
