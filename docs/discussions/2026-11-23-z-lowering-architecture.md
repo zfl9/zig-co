@@ -112,7 +112,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 相位 | 调用 | 为什么必须在这一步 | 移动它会怎样 |
 |---|---|---|---|
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 append） | `resolveResultType`、`splitBodyParamInsts`、`ParamFact.assertArgSequence`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
+| 2. scope gate（无 append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`SessionTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现前解出站点 | 拒绝需回滚；站点解码会看见替身 |
 | 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
 | 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
@@ -627,8 +627,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`Session.zig`**
 - 职责：`AirSnapshot`、`Session` 字段、`lowerZFnBody`/`failAndRollback`/`rollback`/
-  `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`initStorage`/`publish`/`expand`/`auditPlacement`/
-  `prologue`/`emit`/`verify`。
+  `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
+  `initStorage`/`publish`/`expand`/`auditPlacement`/`prologue`/`emit`/`verify`。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
 - 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
 

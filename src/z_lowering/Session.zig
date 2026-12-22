@@ -249,7 +249,6 @@ fn dropPublication(self: *const Session) void {
 fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
-    const gpa = self.gpa;
     const sink = self.failure_sink;
     const entry_air_len = sema.air_instructions.len;
     const entry_extra_len = sema.air_extra.items.len;
@@ -260,11 +259,8 @@ fn runPipeline(self: *Session, spawn_count: u32) FailureChannel.Error!void {
 
     // ---- Scope gate (no appends) ----
     try self.resolveResultType();
-    const main_ref = AirView.mainBodyRef(sema).get();
-    if (main_ref.len == 0) return sink.fail(.decodeAir("empty-main"));
-    self.main_body = try gpa.dupe(Air.Inst.Index, main_ref);
-    self.param_insts = try self.splitBodyParamInsts();
-    try ParamFact.assertArgSequence(pt, sema, self.func_index, self.param_insts.user_param_insts.items);
+    try self.captureMainBody();
+    try self.initParamInsts();
     try self.lowerZTaskInst();
     self.tables = try SessionTables.build(&self.plan);
     if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
@@ -334,6 +330,24 @@ fn resolveResultType(self: *Session) FailureChannel.Error!void {
     const declared = Type.fromInterned(user_ret);
     self.result_ty = (try TypeFacts.resolveInferredErrorSetUnion(pt, declared)) orelse
         return sink.fail(.decodeAir("plan-ies-unresolved"));
+}
+
+/// Copy the entry main body's member list before the first AIR append moves the storage behind
+/// `AirView.mainBodyRef`. The stable copy feeds the scope gate and prologue, and an empty entry
+/// body refuses here while nothing has been appended yet.
+fn captureMainBody(self: *Session) FailureChannel.Error!void {
+    const main_ref = AirView.mainBodyRef(self.sema).get();
+    if (main_ref.len == 0) return self.failure_sink.fail(.decodeAir("empty-main"));
+    self.main_body = try self.gpa.dupe(Air.Inst.Index, main_ref);
+}
+
+/// Bind the entry body's `.arg` sequence to the session's parameter roles and prove it matches
+/// the declared ABI parameters before any table is built. `splitBodyParamInsts` classifies the
+/// hidden roles; `ParamFact.assertArgSequence` turns an ordering mismatch into the internal
+/// invariant check instead of a wrong slot later.
+fn initParamInsts(self: *Session) FailureChannel.Error!void {
+    self.param_insts = try self.splitBodyParamInsts();
+    try ParamFact.assertArgSequence(self.pt, self.sema, self.func_index, self.param_insts.user_param_insts.items);
 }
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
