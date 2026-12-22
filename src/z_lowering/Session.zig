@@ -345,32 +345,12 @@ fn captureMainBody(self: *Session) FailureChannel.Error!void {
     self.main_body = try self.gpa.dupe(Air.Inst.Index, main_ref);
 }
 
-/// Bind the entry body's `.arg` sequence to the session's parameter roles and prove it matches
-/// the declared ABI parameters before any table is built. `splitBodyParamInsts` classifies the
-/// hidden roles; `ParamFact.assertArgSequence` turns an ordering mismatch into the internal
-/// invariant check instead of a wrong slot later.
+/// Classify the body's `.arg` instructions into user and hidden roles and prove the sequence
+/// matches the declared ABI parameters before any table is built. A body with fewer than the
+/// hidden parameters cannot be lowered: the ABI always passes them, so the count refusal goes to
+/// the body boundary's sink rather than inventing a shape to support. `ParamFact.assertArgSequence`
+/// turns an ordering mismatch into the internal invariant check instead of a wrong slot later.
 fn initParamInsts(self: *Session) FailureChannel.Error!void {
-    self.param_insts = try self.splitBodyParamInsts();
-    try ParamFact.assertArgSequence(self.pt, self.sema, self.func_index, self.param_insts.user_param_insts.items);
-}
-
-/// Prove the plan layer and scope gate left both AIR tables at their entry lengths before the
-/// first growth. This is the read-only boundary: slices held before the first growth stay valid
-/// only while it holds, so any append aborts with the observed table lengths.
-fn assertNoAirGrowth(self: *const Session, entry_air_len: usize, entry_extra_len: usize) void {
-    const sema = self.sema;
-    if (sema.air_instructions.len == entry_air_len and sema.air_extra.items.len == entry_extra_len) return;
-    abortCompilation(
-        "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
-        .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
-    );
-}
-
-/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than
-/// the hidden parameters cannot be lowered: the ABI always passes them, so the count is a
-/// structural precondition of the zfn calling convention rather than a shape to support.
-/// The count refusal goes to the body boundary's sink; the caller does not add a reason.
-fn splitBodyParamInsts(self: *const Session) FailureChannel.Error!ZFnAbi.ParamInsts {
     const sema = self.sema;
     const main_body = self.main_body;
     const gpa = self.gpa;
@@ -383,33 +363,36 @@ fn splitBodyParamInsts(self: *const Session) FailureChannel.Error!ZFnAbi.ParamIn
         return sink.fail(.decodeAirFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_param_count = arg_count - ZFnAbi.z_hidden_param_count;
-    // The walk below assigns the hidden roles in `ZFnAbi.ZHiddenParam` order; `deinit` releases only the
-    // user list, so registering the release before they are set cannot read the undefined fields.
-    var param_insts: ZFnAbi.ParamInsts = .{
-        .task = undefined,
-        .frame = undefined,
-        .result = undefined,
-        .params = undefined,
-    };
-    errdefer param_insts.deinit(gpa);
     var seen: u32 = 0;
     for (main_body) |inst| {
         if (AirView.tagOf(sema, inst) != .arg) continue;
         seen += 1;
         if (seen <= user_param_count) {
-            try param_insts.user_param_insts.append(gpa, inst);
+            try self.param_insts.user_param_insts.append(gpa, inst);
             continue;
         }
         const hidden_index = seen - user_param_count - 1;
         const role = std.enums.values(ZFnAbi.ZHiddenParam)[@intCast(hidden_index)];
         switch (role) {
-            .task => param_insts.task = inst,
-            .frame => param_insts.frame = inst,
-            .result => param_insts.result = inst,
-            .params => param_insts.params = inst,
+            .task => self.param_insts.task = inst,
+            .frame => self.param_insts.frame = inst,
+            .result => self.param_insts.result = inst,
+            .params => self.param_insts.params = inst,
         }
     }
-    return param_insts;
+    try ParamFact.assertArgSequence(self.pt, sema, self.func_index, self.param_insts.user_param_insts.items);
+}
+
+/// Prove the plan layer and scope gate left both AIR tables at their entry lengths before the
+/// first growth. This is the read-only boundary: slices held before the first growth stay valid
+/// only while it holds, so any append aborts with the observed table lengths.
+fn assertNoAirGrowth(self: *const Session, entry_air_len: usize, entry_extra_len: usize) void {
+    const sema = self.sema;
+    if (sema.air_instructions.len == entry_air_len and sema.air_extra.items.len == entry_extra_len) return;
+    abortCompilation(
+        "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
+        .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
+    );
 }
 
 /// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.

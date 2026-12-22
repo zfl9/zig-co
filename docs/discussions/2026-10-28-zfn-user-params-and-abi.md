@@ -271,7 +271,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`placeZCallStackParams` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
-| 版式 / 序列断言 | `splitBodyParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
+| 版式 / 序列断言 | `initParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskAbi.Head.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs`（按 `ZHiddenParam` 角色：前三区间与总存在的 `StackParams` tuple，无 stack 参数时为空 tuple） |
 

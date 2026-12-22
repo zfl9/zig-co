@@ -168,7 +168,7 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 
 ### 4.2 `ParamInsts`、调用点与 codegen
 
-- `ZFnAbi.ParamInsts` 增加 `params: Air.Inst.Index`；`splitBodyParamInsts` 按四个隐藏 `.arg` 填
+- `ZFnAbi.ParamInsts` 增加 `params: Air.Inst.Index`；`initParamInsts` 按四个隐藏 `.arg` 填
   `task`／`frame`／`result`／`params`。body 的 `.arg` 前缀仍是全部多值用户参数（`stack` 与 `frame`
   都在，`none` 不在）；`ParamFact.assertArgSequence` 继续证明 `.arg` 序列就是声明运行期参数去掉单值
   参数后的序列，并核对 `ParamFact` 的条目与 `.arg` 一一对应。
@@ -412,7 +412,7 @@ merge_label:                         // 非空时；空 tuple 不需要
      这是普查读数与回退点；跑 Debug 全量或受影响关键词，确认零行为变化。
 2. **统一四参 ABI 管道（`params` 恒传 null）**：
    - `z_hidden_param_count` 3→4、AstGen 第四参类型、`co.zig` `Task.entry`、`TaskAbi.Head.resolve`
-     四参校验、`ParamInsts.params`、`splitBodyParamInsts`、Sema arity／undef／spread 检查。
+     四参校验、`ParamInsts.params`、`initParamInsts`、Sema arity／undef／spread 检查。
    - `iterateParamTypes`／`airArg`／`addZfnHiddenParamAttrs`（前三区间按 task/frame/result，`params` 按 `StackParams` tuple；无 stack 参数时发布空 tuple）／
      `TaskSpawn` 首驱／`TaskDrive` resume/cancel／`Emitter.emitChildCall` 全部传第四参 null；
      `lowerDebugType` 与 `airDbgParamPtr` 隐藏边界跟改；更新反射/ABI 门与 `task-entry-read` 等。
