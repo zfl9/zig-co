@@ -35,7 +35,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | `build` | `SessionTables.build` | `call_site_of`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `resume_value_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
 /// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice |
 /// | `Storage.init` | `Storage` | `ret_location`, `alloc_frame`, `ret_slot`, `call_result_stack`, `call_result_frame`, `resume_value_frame`, `cancel_guard_elided` | none of the placement tables |
-/// | prologue phases | `BodyPrologue` | `param_frame_field_ptr`, `spill_slot_ptr`, `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
+/// | prologue phases | `BodyPrologue` | `Storage.ret_slot_ptr`, `alloc_forwarded_loads`, `resume_value_save_readers`, `debug_dropped` | emission |
 /// | emission | `Emitter` | read-only | none |
 ///
 /// The invariants that make the phase split checkable:
@@ -153,27 +153,9 @@ alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// `rewriteStorage` redirects their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 // --- Prologue-built parameter, spill, and debug homes ---
-/// The field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
-/// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
-/// pointer just to name it, so its formal parameter record is skipped.
-param_frame_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Every non-absorbed reader group's first-drive field load for a `stack` parameter, in group
-/// order. The debug pass registers one value record per site so every first-drive path that loads
-/// the field can see the parameter; no anchor here is resume-reachable.
-param_stack_load_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(StackParamLoadSite)) = .empty,
-/// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
-/// whose definition is parked across a suspension names this pointer instead of the value.
-spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
 /// reason the record is absent, not a second placement decision.
 debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-
-/// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
-/// instruction itself.
-pub const StackParamLoadSite = struct {
-    anchor: Air.Inst.Index,
-    load: Air.Inst.Index,
-};
 
 pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
@@ -197,11 +179,6 @@ pub fn deinit(self: *SessionTables, gpa: std.mem.Allocator) void {
     self.alloc_frame.deinit(gpa);
     self.alloc_forwarded_loads.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
-    self.param_frame_field_ptr.deinit(gpa);
-    var stack_sites_it = self.param_stack_load_sites.valueIterator();
-    while (stack_sites_it.next()) |sites| sites.deinit(gpa);
-    self.param_stack_load_sites.deinit(gpa);
-    self.spill_slot_ptr.deinit(gpa);
     self.debug_dropped.deinit(gpa);
 }
 

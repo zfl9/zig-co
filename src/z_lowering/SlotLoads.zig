@@ -45,7 +45,6 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const Operands = @import("./Operands.zig");
-const SessionTables = @import("./SessionTables.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
@@ -59,6 +58,13 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// rules that turn one slot's readers into loads. The source stages build it from the prologue
 /// walker; the engine never imports that walker.
 const SlotLoads = @This();
+
+/// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
+/// instruction itself.
+pub const StackParamLoadSite = struct {
+    anchor: Air.Inst.Index,
+    load: Air.Inst.Index,
+};
 
 // --- Shared lowering context ---
 /// Sema whose AIR the engine reads and whose type facts give appended loads their types.
@@ -1148,7 +1154,7 @@ pub fn installStackParamLoads(
     tuple_ty: Type,
     stack_field: u32,
     groups: *const ReaderGroups,
-    sites: *std.ArrayListUnmanaged(SessionTables.StackParamLoadSite),
+    sites: *std.ArrayListUnmanaged(StackParamLoadSite),
 ) FailureChannel.Error!LoadSummary {
     const pt = self.sema.pt;
     const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));

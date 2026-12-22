@@ -32,6 +32,7 @@ const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
+const StackParamLoadSite = SlotLoads.StackParamLoadSite;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -113,6 +114,28 @@ result_ptr: ?ResultPointer,
 loads_before: *LoadsBefore,
 /// Store splice table where the prologue registers spilled-definition stores for the emitter.
 store_by_def: *StoreByDef,
+// --- Prologue-local homes ---
+/// Field pointer `rewriteParamReaders` built for a frame parameter's slot, keyed by its `.arg`
+/// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
+/// pointer just to name it, so its formal parameter record is skipped.
+param_frame_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Every non-absorbed reader group's first-drive field load for a `stack` parameter, in group
+/// order. The debug pass registers one value record per site so every first-drive path that loads
+/// the field can see the parameter; no anchor here is resume-reachable.
+param_stack_load_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(StackParamLoadSite)) = .empty,
+/// Prologue slot pointer `emitSpills` built for a spilled definition. A debug value record whose
+/// definition is parked across a suspension names this pointer instead of the value.
+spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+
+/// Release the prologue-local maps. The shared plan, session policy tables, and emitter inputs
+/// belong to their owners outside this transient worker.
+pub fn deinit(self: *BodyPrologue) void {
+    self.param_frame_field_ptr.deinit(self.gpa);
+    var sites_it = self.param_stack_load_sites.valueIterator();
+    while (sites_it.next()) |sites| sites.deinit(self.gpa);
+    self.param_stack_load_sites.deinit(self.gpa);
+    self.spill_slot_ptr.deinit(self.gpa);
+}
 
 /// The load engine's view of this walker: the tables it reads and the two lists it fills.
 fn slotLoads(self: *BodyPrologue) SlotLoads {
@@ -191,7 +214,7 @@ fn rewriteParamReaders(
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
-    try self.tables.param_frame_field_ptr.put(self.gpa, arg_inst, field_ptr);
+    try self.param_frame_field_ptr.put(self.gpa, arg_inst, field_ptr);
     const arg_ty = InstView.dataAs(self.sema, arg_inst, .arg).ty.toType();
     const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
@@ -245,7 +268,7 @@ fn rewriteStackParamReaders(
     );
     var groups = try engine.groupReaders(.{ .before_body = {} }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    var sites: std.ArrayListUnmanaged(SessionTables.StackParamLoadSite) = .empty;
+    var sites: std.ArrayListUnmanaged(StackParamLoadSite) = .empty;
     defer sites.deinit(self.gpa);
     const summary = try engine.installStackParamLoads(
         arg_inst,
@@ -266,7 +289,7 @@ fn rewriteStackParamReaders(
         summary.load_count,
         if (summary.kind == .cycle_container) SlotLoads.PreheaderVerdict.admissible.token() else null,
     );
-    try self.tables.param_stack_load_sites.put(self.gpa, arg_inst, sites);
+    try self.param_stack_load_sites.put(self.gpa, arg_inst, sites);
     sites = .empty;
     try self.auditUses(inst_count, arg_inst);
 }
@@ -778,7 +801,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             slot,
         );
         try self.emitted_body.append(self.gpa, slot_ptr);
-        try self.tables.spill_slot_ptr.put(self.gpa, def, slot_ptr);
+        try self.spill_slot_ptr.put(self.gpa, def, slot_ptr);
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         try self.store_by_def.set(self.gpa, def, store);
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -1206,7 +1229,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
         switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a debug record", .{}),
             .frame => {
-                const field_ptr = self.tables.param_frame_field_ptr.get(arg_inst) orelse {
+                const field_ptr = self.param_frame_field_ptr.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
@@ -1217,7 +1240,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
                 try self.emitted_body.append(self.gpa, record);
             },
             .stack => {
-                const sites = self.tables.param_stack_load_sites.get(arg_inst) orelse {
+                const sites = self.param_stack_load_sites.get(arg_inst) orelse {
                     log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
                         @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
                         self.paramSourceName(arg_inst) orelse "<unnamed>",
@@ -1328,8 +1351,8 @@ fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
     for (self.param_fact.entries) |entry| {
         const has_home = switch (entry.passing_mode) {
             .none => false,
-            .frame => self.tables.param_frame_field_ptr.contains(entry.arg_inst),
-            .stack => self.tables.param_stack_load_sites.contains(entry.arg_inst),
+            .frame => self.param_frame_field_ptr.contains(entry.arg_inst),
+            .stack => self.param_stack_load_sites.contains(entry.arg_inst),
         };
         if (!has_home) continue;
         const source_name = self.paramSourceName(entry.arg_inst) orelse continue;
@@ -1386,7 +1409,7 @@ fn homeValueRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Err
         }
         return;
     }
-    if (self.tables.spill_slot_ptr.get(operand)) |slot_ptr| {
+    if (self.spill_slot_ptr.get(operand)) |slot_ptr| {
         try self.retagValueRecord(inst, slot_ptr.toRef());
         try self.hoistDebugRecord(inst);
         return;

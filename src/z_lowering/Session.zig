@@ -554,6 +554,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .store_by_def = &self.flat_body.store_by_def,
         .failure_sink = self.failure_sink,
     };
+    defer body_prologue.deinit();
     try body_prologue.rewriteStorage();
     try body_prologue.emitSpills();
     try body_prologue.serveCallResultReads();
