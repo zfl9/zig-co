@@ -6,6 +6,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -425,8 +426,8 @@ pub fn emitParamFieldPtr(
     arg_inst: Air.Inst.Index,
     field: u32,
 ) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
-    const arg_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern());
+    const arg_ty = AirView.typeOfIndex(writer.sema, arg_inst);
+    const arg_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, arg_ty);
     return writer.appendStructFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
 }
 
@@ -454,7 +455,7 @@ pub fn emitResultPointer(
 ) Zcu.SemaError!ResultPointer {
     const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ty_ref, result_arg_ref);
     const result_ptr_cast = try writer.appendBitcast(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, result_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, result_ty),
         optional_value.toRef(),
     );
     return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };

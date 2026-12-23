@@ -10,7 +10,6 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
-const InstView = @import("./InstView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
@@ -101,14 +100,11 @@ const UseCheck = struct {
         // An instruction the walk records is one the body lays down; the graph answers
         // `unknown` for anything else, which would read as a crossing. The walk is also what
         // says the operand is laid down at all, so a superseded index on either side is skipped.
-        if (!self.emission_order.pos_of.contains(inst)) return;
+        if (!self.emission_order.hasNode(inst)) return;
         for (self.operands.items) |operand| {
-            const outside_frame = self.storage.alloc_stack.contains(operand) or
-                self.storage.call_result_stack.contains(operand) or
-                self.storage.spawn_stack_allocs.contains(operand) or
-                self.storage.resume_value_direct.contains(operand);
+            const outside_frame = self.storage.isOutsideFrame(operand);
             if (!outside_frame) continue;
-            if (!self.emission_order.pos_of.contains(operand)) continue;
+            if (!self.emission_order.hasNode(operand)) continue;
             if (self.graph.crossesSuspend(&self.emission_order.pos_of, self.storage.allocAnchor(operand), inst)) {
                 abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
                     @intFromEnum(operand),
@@ -200,14 +196,14 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         // slot the published frame does not have; the only `.alloc` admitted is the per-site
         // `StackParams` tuple the expansion registered in `spawn_stack_allocs`.
         if (AirView.tagOf(sema, inst) == .alloc) {
-            if (!input.storage.spawn_stack_allocs.contains(inst)) {
+            if (!input.storage.isSpawnStackAlloc(inst)) {
                 abortCompilation("spawn expansion built an unregistered alloc, which the published frame was not sized for", .{});
             }
         } else if (plan.block_params.isLabel(inst)) {
             // The expansion's own void containers get a materialized label during the rebuild.
             // Only a non-runtime type is admissible: a runtime block parameter could need a spill
             // slot the published frame was not sized for.
-            const label_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType();
+            const label_ty = AirView.typeOfIndex(sema, inst);
             if (label_ty.hasRuntimeBits(plan.pt.zcu)) {
                 abortCompilation("spawn expansion materialized a runtime-bit block parameter label: inst={d}", .{@intFromEnum(inst)});
             }

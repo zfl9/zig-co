@@ -215,7 +215,7 @@ const SpawnSite = struct {
         // through `ensureFuncBodyUpToDate`, and the validity of a borrowed operand table must not
         // depend on the callee owning its own tables. Sizes are values; the tables are re-taken at
         // the point they are read.
-        const z_inst_ty = InstView.dataAs(sema, z_inst, .ty_pl).ty.toType();
+        const z_inst_ty = AirView.typeOfIndex(sema, z_inst);
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal("z-inst-not-error-union", null, sink);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         // The decode proves the init-argument window fits; its length is the header's count.
@@ -554,14 +554,14 @@ fn expandSpawnOne(
         const size_arg = site.alloc_call_args + 1;
         const align_arg = site.alloc_call_args + 2;
         const usize_ty = Type.fromInterned(.usize_type);
-        const total_ref = Air.internedToRef((try pt.intValue(
+        const total_ref = try pt.intRef(
             usize_ty,
             site.frame_start + site.frame_size,
-        )).toIntern());
+        );
         AirWriter.setExtraWord(sema, size_arg, @intFromEnum(total_ref));
         // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into
         // the Sema placeholder like the total.
-        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
+        const alloc_align_ref = try pt.intRef(usize_ty, site.alloc_align);
         AirWriter.setExtraWord(sema, align_arg, @intFromEnum(alloc_align_ref));
     }
     // The first drive is the erased entry call, not the carrier Sema left in the block flow: the
@@ -680,10 +680,10 @@ fn emitSpawnHead(
     const u16_ty = Type.fromInterned(.u16_type);
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
-    const u8_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u8_ty)).toIntern());
-    const u16_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern());
-    const u32_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u32_ty)).toIntern());
-    const state_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.state_union_ty)).toIntern());
+    const u8_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, u8_ty);
+    const u16_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, u16_ty);
+    const u32_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, u32_ty);
+    const state_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.state_union_ty);
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
     const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskAbi.StateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
@@ -709,7 +709,7 @@ fn emitSpawnHead(
     // defined in one place.
     const entry_ty = site.task_ty.fieldType(TaskAbi.Layout.entry, zcu);
     const entry_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, entry_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, entry_ty),
         task_inst.toRef(),
         TaskAbi.Layout.entry,
     );
@@ -719,14 +719,14 @@ fn emitSpawnHead(
     );
     const entry_store_inst = try writer.appendStore(entry_ptr_inst.toRef(), entry_val_inst.toRef());
     try out.appendSlice(gpa, &.{ entry_ptr_inst, entry_val_inst, entry_store_inst });
-    const alloc_align_u16_ref = Air.internedToRef((try pt.intValue(
+    const alloc_align_u16_ref = try pt.intRef(
         u16_ty,
         @as(u16, @intCast(site.alloc_align)),
-    )).toIntern());
-    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(
+    );
+    const alloc_size_u32_ref = try pt.intRef(
         u32_ty,
         @as(u32, @intCast(site.frame_start + site.frame_size)),
-    )).toIntern());
+    );
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         u16_ptr_ty_ref,
         task_inst.toRef(),
@@ -772,7 +772,7 @@ fn emitSpawnCtx(
     }
     const ctx_size = try TaskAbi.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
     const ctx_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, ctx_ty),
         task.toRef(),
         TaskAbi.Layout.ctx,
     );
@@ -824,16 +824,16 @@ fn emitSpawnFrame(
     // A pointer used for byte arithmetic must be [*]u8 (.many): ptr_add on *u8 (.one) emits a
     // dual-index GEP as if "pointing at an array" (illegal); on .many it emits a single index.
     // slice_elem_ptr results are still *u8 (upstream shape).
-    const bytes_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{
+    const bytes_ptr_ty_ref = try TypeFacts.ptrTypeRef(pt, .{
         .child = .u8_type,
         .flags = .{ .size = .many },
-    })).toIntern());
-    const anyopaque_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
+    });
+    const anyopaque_ptr_ty_ref = try TypeFacts.ptrTypeRef(pt, .{ .child = .anyopaque_type });
     // The frame start offset: the drive layer derives this same value from the stored alignment, so
     // both agree by computing the same function rather than by sharing a stored offset.
-    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
+    const frame_start_ref = try pt.intRef(usize_ty, site.frame_start);
     const root_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, zcu);
-    const root_pc_zero = Air.internedToRef((try pt.intValue(root_pc_ty, 0)).toIntern());
+    const root_pc_zero = try pt.intRef(root_pc_ty, 0);
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_inst);
     const frame_bytes_inst = try writer.appendPtrAdd(
@@ -845,12 +845,12 @@ fn emitSpawnFrame(
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
     const frame_typed_ptr_inst = try writer.appendBitcast(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.frame_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, site.frame_ty),
         frame_erased_ptr_inst.toRef(),
     );
     try out.append(gpa, frame_typed_ptr_inst);
     const pc_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, root_pc_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, root_pc_ty),
         frame_typed_ptr_inst.toRef(),
         FrameLayout.pc,
     );
@@ -930,10 +930,10 @@ fn emitSpawnResultOperand(
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
     if (!site.callee_result_ty.hasRuntimeBits(pt.zcu)) {
-        return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
+        return try TypeFacts.nullValueRef(pt, opt_anyopaque_ty);
     }
     const result_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, site.callee_result_ty),
         state_ptr_inst.toRef(),
         TaskAbi.StateIndex.done,
     );
@@ -978,7 +978,7 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
         => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.
-        .block => InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern() == .void_type,
+        .block => AirView.typeOfIndex(sema, inst).toIntern() == .void_type,
         else => false,
     };
 }

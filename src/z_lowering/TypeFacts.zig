@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -85,6 +86,16 @@ pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!
     });
 }
 
+/// `naturalPtrType` as the AIR ref an instruction or writer operand takes.
+pub fn naturalPtrRef(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Air.Inst.Ref {
+    return Air.internedToRef((try naturalPtrType(pt, pointee)).toIntern());
+}
+
+/// An explicit pointer type (`pt.ptrType`) as the AIR ref a writer operand takes.
+pub fn ptrTypeRef(pt: Zcu.PerThread, info: InternPool.Key.PtrType) std.mem.Allocator.Error!Air.Inst.Ref {
+    return Air.internedToRef((try pt.ptrType(info)).toIntern());
+}
+
 /// The const counterpart of `naturalPtrType` for storage the pass only reads, such as the hidden
 /// `params` tuple pointer the callee unpacks. The const qualifier is part of the `?*const anyopaque`
 /// ABI type, so a read-only derivation cannot reuse the mutable spelling.
@@ -93,6 +104,16 @@ pub fn naturalConstPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.E
         .child = pointee.toIntern(),
         .flags = .{ .is_const = true },
     });
+}
+
+/// `naturalConstPtrType` as the AIR ref an instruction or writer operand takes.
+pub fn naturalConstPtrRef(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Air.Inst.Ref {
+    return Air.internedToRef((try naturalConstPtrType(pt, pointee)).toIntern());
+}
+
+/// The canonical null value of an optional type as the AIR ref a writer operand takes.
+pub fn nullValueRef(pt: Zcu.PerThread, opt_ty: Type) std.mem.Allocator.Error!Air.Inst.Ref {
+    return Air.internedToRef((try pt.nullValue(opt_ty)).toIntern());
 }
 
 /// Resolve an inferred-error-set type to its concrete error union. Reads only the post-body memo,

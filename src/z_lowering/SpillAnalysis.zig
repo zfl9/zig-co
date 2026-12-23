@@ -115,7 +115,7 @@ pub fn analyze(
     }
     spill_record.block_param_count = block_param_count;
     spill_record.block_param_bytes = block_param_bytes;
-    if (emission_order.suspend_points.items.len == 0) return;
+    if (emission_order.suspendPoints().len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
@@ -125,7 +125,7 @@ pub fn analyze(
     // measured on different sides and the comparison is a reading rather than a restatement.
     var register_count: u32 = 0;
     var register_bytes: u64 = 0;
-    for (emission_order.order.items) |def| {
+    for (emission_order.orderedInsts()) |def| {
         const tag = AirView.tagOf(sema, def);
         const is_block_param = tag == .z_label;
         if (!is_block_param and !TagSets.isRegisterValue(tag)) continue;
@@ -137,7 +137,7 @@ pub fn analyze(
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
-        alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
+        alwaysAssert(emission_order.hasNode(def), "a definition in the order list has no node", .{});
         const def_ty = AirView.typeOfIndex(sema, def);
         // The placement event's denominator covers every runtime-bit candidate, including the ones
         // that stay direct. Carry the answer to the zero-width admission below so both readings use
@@ -151,13 +151,13 @@ pub fn analyze(
             register_bytes += try def_ty.abiSizeSema(pt);
         }
         needs_slot = false;
-        var user_cursor: UsersIndex.Cursor = emission_order.users.cursor(def);
+        var user_cursor: UsersIndex.Cursor = emission_order.usersOf(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
-            alwaysAssert(emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
+            alwaysAssert(emission_order.hasNode(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for is not a read the slot exists for:
             // the flattening erases it, so nothing would consume the load such a slot places.
             // `serveReads` skips the same set when it places loads, and skipping here keeps the slot

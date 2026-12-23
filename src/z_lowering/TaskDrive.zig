@@ -265,7 +265,7 @@ fn emitDriveGuard(
     // is still guarded (`tests/resume-after-done-setrt.zig` pins that limitation).
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.state_union_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
         drive_input.task_ref,
         TaskAbi.Layout.state,
     );
@@ -362,7 +362,7 @@ fn emitDriveResumeStore(
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
     const payload_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, arg_ty),
         state_ptr_inst.toRef(),
         TaskAbi.StateIndex.resuming,
     );
@@ -403,12 +403,12 @@ fn emitDriveCalleeOperands(
     const gpa = zcu.gpa;
     const usize_ty = Type.fromInterned(.usize_type);
     const u16_ty = Type.fromInterned(.u16_type);
-    const bytes_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{
+    const bytes_ptr_ty_ref = try TypeFacts.ptrTypeRef(pt, .{
         .child = .u8_type,
         .flags = .{ .size = .many },
-    })).toIntern());
+    });
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, u16_ty),
         drive_input.task_ref,
         TaskAbi.Layout.alloc_align,
     );
@@ -432,17 +432,17 @@ fn emitDriveCalleeOperands(
     const head_size = try TaskAbi.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
-        Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
+        try pt.intRef(usize_ty, 1),
     );
     try out.append(gpa, align_minus_one_inst);
     const aligned_size_inst = try writer.appendBitOr(
-        Air.internedToRef((try pt.intValue(usize_ty, head_size - 1)).toIntern()),
+        try pt.intRef(usize_ty, head_size - 1),
         align_minus_one_inst.toRef(),
     );
     try out.append(gpa, aligned_size_inst);
     const frame_start_inst = try writer.appendAdd(
         aligned_size_inst.toRef(),
-        Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
+        try pt.intRef(usize_ty, 1),
     );
     try out.append(gpa, frame_start_inst);
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, drive_input.task_ref);
@@ -459,10 +459,10 @@ fn emitDriveCalleeOperands(
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
     const result_ref: Air.Inst.Ref = if (!drive_input.result_ty.hasRuntimeBits(zcu))
-        Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
+        try TypeFacts.nullValueRef(pt, opt_anyopaque_ty)
     else blk: {
         const result_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.result_ty)).toIntern()),
+            try TypeFacts.naturalPtrRef(pt, drive_input.result_ty),
             state_ptr_inst.toRef(),
             TaskAbi.StateIndex.done,
         );
@@ -496,7 +496,7 @@ fn emitDriveCall(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const entry_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.entry_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, drive_input.entry_ty),
         drive_input.task_ref,
         TaskAbi.Layout.entry,
     );
@@ -572,7 +572,7 @@ fn expandCancelOne(
     // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_input.state_union_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
         drive_input.task_ref,
         TaskAbi.Layout.state,
     );

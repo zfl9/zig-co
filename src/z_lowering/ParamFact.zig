@@ -16,6 +16,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstView = @import("./InstView.zig");
@@ -196,7 +197,7 @@ pub fn assertArgSequence(
                 @intFromEnum(func_index), slot_pos,
             });
         }
-        const arg_ty = InstView.dataAs(sema, arg_insts[slot_pos], .arg).ty.toType();
+        const arg_ty = AirView.typeOfIndex(sema, arg_insts[slot_pos]);
         if (arg_ty.toIntern() != param_ty) {
             abortCompilation("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
                 @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
@@ -235,7 +236,7 @@ fn argCrossesSuspend(
     graph: *SuspensionGraph,
     arg_inst: Air.Inst.Index,
 ) bool {
-    var users = emission_order.users.cursor(arg_inst);
+    var users = emission_order.usersOf(arg_inst);
     while (users.next()) |user| {
         if (user == arg_inst) continue;
         if (!InstView.isEmittedRead(sema, arg_inst, user)) continue;

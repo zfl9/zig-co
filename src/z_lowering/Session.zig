@@ -280,7 +280,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.call_sites = try CallSites.build(&self.plan);
-    self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.task_ty);
+    self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.taskType());
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth ----
@@ -289,7 +289,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         sema,
         &self.plan.body_tree,
         &self.plan.label_tables,
-        self.call_sites.stack_param_merge_sites.items,
+        self.call_sites.stackParamMergeSites(),
         sink,
     );
 
@@ -435,7 +435,7 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.call_sites.call_site_of);
+    const child: Storage.ChildSlot = Storage.ChildSlot.init(self.pt, &self.call_sites);
     self.flat_body.child_ty = child.ty;
     self.storage = try Storage.init(self.pt, self.sema, .{
         .plan = &self.plan,
@@ -450,7 +450,7 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
     // Both placement reports slice group windows (`reportFrameBytes` every group,
     // `reportPlacements` the locals group). Check them against the slot list here, so a
     // mis-offset fails before publication or either report derives counts from it.
-    self.storage.frame_layout.assertLayout();
+    self.storage.assertLayout();
 }
 
 /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation
@@ -493,13 +493,13 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     defer expansion.deinit(self.gpa);
     try TaskSpawn.expand(self.pt, self.sema, &expansion, self.failure_sink);
     for (expansion.stack_allocs.items) |alloc_inst| {
-        try self.storage.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
+        try self.storage.addSpawnStackAlloc(self.gpa, alloc_inst);
     }
     if (expansion.count != 0) {
         try self.plan.rebuild();
         try signature.assertMatches(.{
             .plan = &self.plan,
-            .ret_ptr_insts = self.value_requests.ret_ptr_insts.items,
+            .ret_ptr_insts = self.value_requests.retPtrInsts(),
             .storage = &self.storage,
             .rewritten_insts = expansion.rewritten_insts.items,
         });
@@ -515,7 +515,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     const sema = self.sema;
     const gpa = self.gpa;
     const frame_ty = self.storage.frame_ty;
-    const frame_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, frame_ty)).toIntern());
+    const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);
     // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
     // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
     // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
@@ -598,13 +598,13 @@ fn emit(self: *Session) FailureChannel.Error!void {
     // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
     // checkPlan proved every site carries a continuation label, so the lookup cannot miss; a
     // miss here would be the plan and its own audit disagreeing, which is not a program shape.
-    const entry_label = self.plan.label_tables.body_label_of.items[0];
+    const entry_label = self.plan.label_tables.bodyLabel(0);
     var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_labels.deinit(gpa);
     try dispatch_labels.append(gpa, entry_label);
-    for (self.plan.label_tables.suspend_points.items) |suspend_point| {
+    for (self.plan.label_tables.suspendPoints()) |suspend_point| {
         try dispatch_labels.append(gpa, requirePresent(
-            self.plan.label_tables.continuation_label_of.get(suspend_point),
+            self.plan.label_tables.continuationLabel(suspend_point),
             "suspend point without a continuation label: inst={d}",
             .{@intFromEnum(suspend_point)},
         ));
@@ -699,7 +699,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.call_sites.task_ty, frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.call_sites.taskType(), frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing
@@ -715,7 +715,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     );
     try self.flat_body.writer.setMainBody(self.flat_body.emitted_body.items);
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
-        @intFromEnum(self.func_index), self.plan.label_tables.body_label_of.items.len, self.plan.label_tables.suspend_points.items.len,
+        @intFromEnum(self.func_index), self.plan.label_tables.bodyLabelCount(), self.plan.label_tables.suspendPoints().len,
     });
     // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been laid down
     // by the emitter. A cleanup tabled but never laid down would leave the scopes the caller body

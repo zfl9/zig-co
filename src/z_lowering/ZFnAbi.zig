@@ -88,17 +88,17 @@ pub const BaseRefs = struct {
         const opt_const_anyopaque_ty = try hiddenParamType(pt, .params);
         return .{
             .pc_ty = pc_ty,
-            .pc_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, pc_ty)).toIntern()),
+            .pc_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, pc_ty),
             .yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
             .done_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
             .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
-            .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
+            .null_opt_anyopaque_ref = try TypeFacts.nullValueRef(pt, opt_anyopaque_ty),
             .anyopaque_ptr_ty = anyopaque_ptr_ty,
             .opt_anyopaque_ty = opt_anyopaque_ty,
             .const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern()),
             .opt_const_anyopaque_ty_ref = Air.internedToRef(opt_const_anyopaque_ty.toIntern()),
-            .null_opt_const_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern()),
+            .null_opt_const_anyopaque_ref = try TypeFacts.nullValueRef(pt, opt_const_anyopaque_ty),
         };
     }
 };
@@ -108,5 +108,5 @@ pub const BaseRefs = struct {
 /// `params` argument type; the value is an interned constant and needs no instruction.
 pub fn nullParamsRef(pt: Zcu.PerThread) Zcu.SemaError!Air.Inst.Ref {
     const opt_const_anyopaque_ty = try hiddenParamType(pt, .params);
-    return Air.internedToRef((try pt.nullValue(opt_const_anyopaque_ty)).toIntern());
+    return try TypeFacts.nullValueRef(pt, opt_const_anyopaque_ty);
 }

@@ -339,7 +339,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`TypeFacts.zig`**
 - 职责：Sema 类型问答与派生 ref：`singleValueRef`、`paramNeedsSlot`、`enumFieldRef`、
-  `naturalPtrType`/`naturalConstPtrType`、`resolveInferredErrorSetUnion`。
+  `naturalPtrType`/`naturalConstPtrType` 与对应的 ref 形态 `naturalPtrRef`/`naturalConstPtrRef`、
+  `ptrTypeRef`/`nullValueRef`、`resolveInferredErrorSetUnion`。
 - 不做：读 AIR。
 - 第一处：`singleValueRef` 的零宽/一值 doc 与 `resolveInferredErrorSetUnion`。
 
@@ -423,8 +424,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`LabelTables.zig`**
 - 职责：`body_label_of`、`join_label_of`、`continuation_label_of`、`loop_body_of`、`label_count`、
-  `suspend_points`、`suspend_ordinal_of`、`pc_ty`；`doneLabel`/`yieldLabel`/`missLabel`/
-  `localLabelStart`；`build` 扫描 body 分配标签与 pc 宽度（`pcSlotType` 在 256/65536 边界加宽）。
+  `suspend_points`、`suspend_ordinal_of`、`pc_ty`；查询接口 `bodyLabel`/`bodyLabelCount`/
+  `continuationLabel`/`suspendOrdinal`/`joinLabel`/`loopBody`/`suspendPoints`；
+  `doneLabel`/`yieldLabel`/`missLabel`/`localLabelStart`；`build` 扫描 body 分配标签与 pc 宽度
+  （`pcSlotType` 在 256/65536 边界加宽）。
 - 不做：控制流走查、发射序、放置判据。顺序不是发射序，标签是名字。
 
 **`LoweredTry.zig`**
@@ -434,7 +437,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`EmissionOrder.zig`**
 - 职责：`order`、`suspend_points`、`pos_of`、`users`、`branches_of`、`first_of`/`next_in_body`、
-  `body_of_node`、`stand_in_body_of`、`entered_bodies`；`build`/`prepare`/`recordBody`/
+  `body_of_node`、`stand_in_body_of`、`entered_bodies`；查询接口 `nodeOf`/`hasNode`/`hasNodes`/
+  `bodyOfNode`/`usersOf`/`orderedInsts`/`suspendPoints`/`instAt`；`build`/`prepare`/`recordBody`/
   `recordStandInBodies`/`buildUsersIndex`、`collectSpawnFirstCalls`、`bodyOfInst`、
   `anchorDominatesReader`、`cycleContainer`。
 - 不做：判定谁跨挂起（`SpillAnalysis`）；但 users/pos 是全部放置查询的基础。
@@ -481,7 +485,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`CallSites.zig`**
 - 职责：`task_ty`、`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`、
-  `cancel_guard_elided`、`zero_width_calls`；`build`（解码站点、zero_width_calls、task_ty 与 stack merge 站点）、
+  `cancel_guard_elided`、`zero_width_calls`；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/`siteValues`/
+  `taskType`/`stackParamMergeSites`/`callResultRequests`/`callResultDelegatedCount`/
+  `callResultDelegatedKeys`/`zeroWidthCallKeys`/`isCallResultDelegated`/`isCancelGuardElided`；
+  `build`（解码站点、zero_width_calls、task_ty 与 stack merge 站点）、
   `collectCallResults`、`collectCallTails`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。
   跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。
@@ -489,8 +496,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。
 
 **`ValueRequests.zig`**
-- 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；`build` 一次扫描 body tree
-  （并检查 `yield-task-ty`）。跨 `Plan.rebuild` 保留，spawn 展开新增的 `.alloc` 归 `Storage.spawn_stack_allocs`。
+- 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；查询接口
+  `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isZeroWidthYield`/`zeroWidthYieldKeys`；`build`
+  一次扫描 body tree（并检查 `yield-task-ty`）。跨 `Plan.rebuild` 保留，spawn 展开新增的 `.alloc`
+  归 `Storage.spawn_stack_allocs`。
 - 不做：槽位分配（`Storage`）；站点解码（`CallSites`）；只提供放置输入与零宽 yield 分类。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
 - 第一处：`build` 的 body 扫描与 `alloc_insts` 注释。
@@ -532,7 +541,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Storage.zig`**
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`/`alloc_frame`、`call_result_stack`/
   `call_result_frame`/`call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
-  `resume_value_direct`/`resume_value_frame`、`ret_location`/`RetLocation`、`ret_slot`；`Storage.init`
+  `resume_value_direct`/`resume_value_frame`、`ret_location`/`RetLocation`、`ret_slot`；查询接口
+  `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`isCallResultOnStack`/`callResultStackPtr`/
+  `callResultFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
+  `isSpawnStackAlloc`/`addSpawnStackAlloc`/`isOutsideFrame`/`assertLayout`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`placeRetLocation` →
   `collectCallResults` → `collectCancelTails` → `appendPreambleSlots` → `placeZCallStackParams` → `promoteAllocs` →
   `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →

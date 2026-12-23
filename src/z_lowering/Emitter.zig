@@ -192,7 +192,7 @@ fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
 /// it is here: a body id the table does not reach is the plan and the body tree disagreeing, and
 /// `checkPlan` has already refused that shape.
 fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
-    return self.label_tables.body_label_of.items[body_id];
+    return self.label_tables.bodyLabel(body_id);
 }
 
 /// A cold marker is emitted at its target label's entry, so that block must be entered only by the
@@ -335,19 +335,19 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 /// pointer directly; the callee writes it at its terminal return and the caller lays down no slot,
 /// load or store.
 fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-    const site = self.call_sites.call_site_of.get(z_inst) orelse
+    const site = self.call_sites.siteOf(z_inst) orelse
         abortCompilation("call delivery pointer without a call-site record", .{});
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
-    if (self.call_sites.call_result_delegated.contains(z_inst)) {
+    if (self.call_sites.isCallResultDelegated(z_inst)) {
         return requirePresent(
             self.result_ptr,
             "delegated call result without a caller result location: inst={d}",
             .{@intFromEnum(z_inst)},
         ).ref;
     }
-    if (self.storage.call_result_stack.get(z_inst)) |slot_ptr| return slot_ptr.toRef();
-    if (self.storage.call_result_frame.get(z_inst)) |slot| {
-        const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
+    if (self.storage.callResultStackPtr(z_inst)) |slot_ptr| return slot_ptr.toRef();
+    if (self.storage.callResultFrameSlot(z_inst)) |slot| {
+        const ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, site.callee_result_ty);
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
         return slot_ptr.toRef();
@@ -388,7 +388,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
 /// `task_ty` comes from the site's caller, which reports a missing task type once for every
 /// read of that plan entry rather than once per guard.
 fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
-    const task_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, task_ty)).toIntern());
+    const task_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, task_ty);
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
     const cancel = try TaskAbi.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
     try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel.ptr_inst, cancel.load_inst });
@@ -426,9 +426,9 @@ fn emitResumeValueSave(
     inst: Air.Inst.Index,
     slot: u32,
 ) FailureChannel.Error!void {
-    const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
+    const yield_ty = AirView.typeOfIndex(self.sema, inst);
     const access = try TaskAbi.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
-    const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
+    const yield_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, yield_ty);
     const payload_ptr = try TaskAbi.emitResumingPayloadPtr(&self.writer, access.state_ptr_inst, yield_ptr_ty_ref);
     const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
     const slot_ptr = try self.writer.appendStructFieldPtr(
@@ -466,7 +466,7 @@ fn redirectSaveReaders(
 /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
 /// index the entry dispatch switches on.
 fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
-    return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, suspend_ordinal + 1)).toIntern());
+    return try self.pt.intRef(self.base_refs.pc_ty, suspend_ordinal + 1);
 }
 
 /// Cut one zcall site into four pieces: first-drive setup (child frame, pc zero, parameters),
@@ -479,7 +479,7 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 /// finished in this drive never reads the caller's pc, so the done path runs on to the caller's
 /// next member. The continuation comes from the plan instead, because only a wake-up enters it.
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChannel.Error!void {
-    const site = self.call_sites.call_site_of.getPtr(z_inst) orelse
+    const site = self.call_sites.sitePtrOf(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-site"));
     // Read the live inner call before any append below: `user_args` is the owned snapshot of the
     // site's current argument refs, and the callee bitcast consumes the returned live ref.
@@ -487,27 +487,27 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // `collectSites` already refused a call site without a task type; this is the emitter's
     // re-read of the same plan entry, so it reports the same failed read instead of panicking
     // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
-    const task_ty = self.call_sites.task_ty orelse
+    const task_ty = self.call_sites.taskType() orelse
         return self.failure_sink.fail(.decodeAir("task-ty"));
-    const continuation_label = self.label_tables.continuation_label_of.get(z_inst) orelse
+    const continuation_label = self.label_tables.continuationLabel(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-cont"));
     const child_slot_ty = self.child_slot_ty orelse
         return self.failure_sink.fail(.decodeAir("call-child"));
-    const child_mut_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, child_slot_ty)).toIntern());
-    const child_mut_site_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.frame_ty)).toIntern());
+    const child_mut_ty_ref = try TypeFacts.naturalPtrRef(self.pt, child_slot_ty);
+    const child_mut_site_ref = try TypeFacts.naturalPtrRef(self.pt, site.frame_ty);
     const setup_begin = self.emitted_body.items.len;
     const setup_child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
     // The callee's frame, so the pc slot width comes from the callee's own layout.
     const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
     const setup_child_pc_ptr = try self.writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, child_pc_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(self.pt, child_pc_ty),
         setup_child_typed.toRef(),
         FrameLayout.pc,
     );
     const setup_child_pc_store = try self.writer.appendStore(
         setup_child_pc_ptr.toRef(),
-        Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
+        try self.pt.intRef(child_pc_ty, 0),
     );
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
     const tuple_ty = site.param_fact.stackParamsType();
@@ -541,7 +541,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         if (zcall_stack) |stack_slots| {
-            const tuple_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, tuple_ty)).toIntern());
+            const tuple_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, tuple_ty);
             const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_slots.storage_alloc.toRef());
             try self.emitted_body.append(self.gpa, setup_tuple_ptr);
             const stack_field_count = try CallSite.appendUserParamStores(
@@ -613,7 +613,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         params_arg,
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-    const suspend_ordinal = self.label_tables.suspend_ordinal_of.get(z_inst) orelse
+    const suspend_ordinal = self.label_tables.suspendOrdinal(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-suspend-ordinal"));
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
@@ -632,7 +632,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // The call either suspended the task or fell through with the callee done. The done path
     // enters the continuation; a pure-return site skips its cancel guard, since both arms then
     // reach the shared done exit (see `collectCallTails`).
-    const elide_guard = self.call_sites.cancel_guard_elided.contains(z_inst);
+    const elide_guard = self.call_sites.isCancelGuardElided(z_inst);
     const guard_label = if (elide_guard) join else blk: {
         const label = self.next_label;
         self.next_label += 1;
@@ -706,7 +706,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChann
         // A call result has no register to compare against: it would need a
         // delivery location of its own first. Everything else arrives as a real
         // value, a read the operand rewrite placed included.
-        if (self.call_sites.call_site_of.contains(operand_inst)) {
+        if (self.call_sites.hasSite(operand_inst)) {
             return self.failure_sink.fail(.decodeAir("body-walk-switch-operand"));
         }
     }
@@ -855,7 +855,7 @@ fn emitChild(
     const origin = comptime body_kind.bodyContainerToken();
     const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-body"));
-    const join = self.label_tables.join_label_of.get(inst) orelse
+    const join = self.label_tables.joinLabel(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-" ++ origin ++ "-join"));
     const exit: BodyExit = if (body_kind == .loop_body)
         .{ .void_label = self.bodyLabel(child_id) }
@@ -1141,7 +1141,7 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureCh
     const cond = source.operand;
     if (cond.toIndexAllowNone()) |cond_inst| {
         // A cross-suspend value would need a load this walk cannot place.
-        if (self.call_sites.call_site_of.contains(cond_inst)) {
+        if (self.call_sites.hasSite(cond_inst)) {
             return self.failure_sink.fail(.decodeAir("body-walk-cond-call-site"));
         }
     }
@@ -1180,7 +1180,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
         return self.failure_sink.fail(.decodeAir("body-walk-try-lowered"));
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-try-body"));
-    const try_join = self.label_tables.join_label_of.get(inst) orelse
+    const try_join = self.label_tables.joinLabel(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-try-join"));
     const cont = self.next_label;
     self.next_label += 1;
@@ -1267,15 +1267,15 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
 fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const continuation_label = self.label_tables.continuation_label_of.get(inst) orelse
+    const continuation_label = self.label_tables.continuationLabel(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
-    const has_slot = self.storage.resume_value_direct.contains(inst) or self.storage.resume_value_frame.contains(inst);
-    if (!has_slot and !self.value_requests.zero_width_yields.contains(inst)) {
+    const has_slot = self.storage.hasResumeValuePlacement(inst);
+    if (!has_slot and !self.value_requests.isZeroWidthYield(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
-    const suspend_ordinal = self.label_tables.suspend_ordinal_of.get(inst) orelse
+    const suspend_ordinal = self.label_tables.suspendOrdinal(inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-yield-suspend-ordinal"));
     const pc_value = try self.resumePcRef(suspend_ordinal);
     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
@@ -1288,10 +1288,10 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitLabel(continuation_label);
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
-    if (self.storage.resume_value_frame.get(inst)) |slot| {
+    if (self.storage.resumeValueFrameSlot(inst)) |slot| {
         // `collectStorage` refused a framed yield without a task type, so this re-read
         // reports the same failure instead of a second, differently named one.
-        const task_ty = self.call_sites.task_ty orelse
+        const task_ty = self.call_sites.taskType() orelse
             return self.failure_sink.fail(.decodeAir("yield-task-ty"));
         try self.emitResumeValueSave(task_ty, inst, slot);
     }
@@ -1300,7 +1300,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// Close a loop body by branching back to the body it repeats.
 fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const loop_inst = InstView.dataAs(self.sema, inst, .repeat).loop_inst;
-    const loop_body_id = self.label_tables.loop_body_of.get(loop_inst) orelse
+    const loop_body_id = self.label_tables.loopBody(loop_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-repeat"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id), .void_value));
 }
@@ -1315,7 +1315,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         "break targets noreturn container: inst={d} target={d}",
         .{ @intFromEnum(inst), @intFromEnum(target_block) },
     );
-    const target = self.label_tables.join_label_of.get(target_block) orelse
+    const target = self.label_tables.joinLabel(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target, br_data.operand));
 }
@@ -1349,7 +1349,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             const needs_store = blk: {
                 if (!AirView.typeOf(self.sema, operand).hasRuntimeBits(self.pt.zcu)) break :blk false;
                 const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
-                break :blk !self.call_sites.call_result_delegated.contains(operand_inst);
+                break :blk !self.call_sites.isCallResultDelegated(operand_inst);
             };
             if (needs_store) {
                 const result_ptr = self.result_ptr orelse
@@ -1407,7 +1407,7 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;
             // reject it instead of carrying a result ref the backend cannot lower as a value.
-            if (self.call_sites.call_site_of.contains(operand_inst)) {
+            if (self.call_sites.hasSite(operand_inst)) {
                 return self.failure_sink.fail(.decodeAir("body-walk-dispatch-operand"));
             }
         }

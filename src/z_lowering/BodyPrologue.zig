@@ -221,7 +221,7 @@ fn rewriteParamReaders(
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
     try self.param_frame_field_ptr.put(self.gpa, arg_inst, field_ptr);
-    const arg_ty = InstView.dataAs(self.sema, arg_inst, .arg).ty.toType();
+    const arg_ty = AirView.typeOfIndex(self.sema, arg_inst);
     const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
         .ty = arg_ty,
@@ -278,7 +278,7 @@ fn rewriteStackParamReaders(
     defer sites.deinit(self.gpa);
     const summary = try engine.installStackParamLoads(
         arg_inst,
-        InstView.dataAs(self.sema, arg_inst, .arg).ty.toType(),
+        AirView.typeOfIndex(self.sema, arg_inst),
         self.param_insts.params.toRef(),
         tuple_ty,
         stack_field,
@@ -333,7 +333,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
     // alloc's uses. The pass's own slot loads are placed below and never take this path.
     try self.forwardAllocLoads(inst_count, entry_root);
-    for (self.value_requests.alloc_insts.items) |alloc_inst| {
+    for (self.value_requests.allocInsts()) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at. `allocEmission` decides whether its AIR definition is laid down here
         // in the entry zone or at its body member position; only a frame local falls through to
@@ -347,13 +347,13 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             .none => {},
         }
         const slot_ptr = try self.writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(
+            try TypeFacts.naturalPtrRef(
                 self.pt,
                 InstView.dataAs(self.sema, alloc_inst, .ty).childType(self.pt.zcu),
-            )).toIntern()),
+            ),
             self.frame_ptr_inst.toRef(),
             requirePresent(
-                self.storage.alloc_frame.get(alloc_inst),
+                self.storage.allocFrameSlot(alloc_inst),
                 "a promoted local without a frame slot: alloc_inst={d}",
                 .{@intFromEnum(alloc_inst)},
             ),
@@ -375,24 +375,24 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         switch (self.storage.ret_location) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
-                    Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, ty)).toIntern()),
+                    try TypeFacts.naturalPtrRef(self.pt, ty),
                     self.frame_ptr_inst.toRef(),
                     slot,
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
                 self.flat_body.ret_slot_ptr = slot_ptr;
-                for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
+                for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
             },
             .none, .direct => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
         }
     } else if (self.result_ptr) |result_ptr| {
-        for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
+        for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
             try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, .ret_ptr_rewrite);
         }
     } else {
-        for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
+        for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
             const scratch = try self.writer.appendAlloc(InstView.dataAs(self.sema, ret_ptr_inst, .ty));
             try self.emitted_body.append(self.gpa, scratch);
             try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
@@ -432,7 +432,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
     defer loads.deinit(gpa);
     var stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer stores.deinit(gpa);
-    for (self.value_requests.alloc_insts.items) |alloc_inst| {
+    for (self.value_requests.allocInsts()) |alloc_inst| {
         loads.clearRetainingCapacity();
         stores.clearRetainingCapacity();
         if (!try self.collectDirectAllocUses(alloc_inst, &loads, &stores)) continue;
@@ -452,9 +452,9 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
         // interval below both read emission positions.
         std.mem.sort(Air.Inst.Index, loads.items, self.emission_order, struct {
             fn lessThan(order: *const EmissionOrder, a: Air.Inst.Index, b: Air.Inst.Index) bool {
-                const a_node = order.pos_of.get(a) orelse
+                const a_node = order.nodeOf(a) orelse
                     abortCompilation("an alloc load has no emission node: inst={d}", .{@intFromEnum(a)});
-                const b_node = order.pos_of.get(b) orelse
+                const b_node = order.nodeOf(b) orelse
                     abortCompilation("an alloc load has no emission node: inst={d}", .{@intFromEnum(b)});
                 return a_node < b_node;
             }
@@ -545,7 +545,7 @@ fn collectDirectAllocUses(
     loads: *std.ArrayListUnmanaged(Air.Inst.Index),
     stores: *std.ArrayListUnmanaged(Air.Inst.Index),
 ) std.mem.Allocator.Error!bool {
-    var cursor = self.emission_order.users.cursor(alloc_inst);
+    var cursor = self.emission_order.usersOf(alloc_inst);
     while (cursor.next()) |user| {
         if (user == alloc_inst) continue;
         switch (AirView.tagOf(self.sema, user)) {
@@ -617,7 +617,7 @@ fn allocIntervalClean(
 ) bool {
     var node = store_node + 1;
     while (node < last_node) : (node += 1) {
-        const inst = self.emission_order.order.items[node];
+        const inst = self.emission_order.instAt(node);
         switch (AirView.tagOf(self.sema, inst)) {
             .store, .store_safe => {
                 const dest = InstView.dataAs(self.sema, inst, .bin_op).lhs.toIndexAllowNone() orelse continue;
@@ -767,7 +767,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         if (user == old) continue;
         // The users index only carries instructions the emission order recorded; an instruction
         // outside every walked body is never emitted and owes no redirect here.
-        if (!self.emission_order.pos_of.contains(user) or !engine.isEmittedRead(old, user)) continue;
+        if (!self.emission_order.hasNode(user) or !engine.isEmittedRead(old, user)) continue;
         const outcome = try Operands.walk(&walker, user, .{ .find = old });
         if (!outcome.ok) {
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
@@ -809,7 +809,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         const def_ty: Type = requirePresent(self.spill_record.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
         const slot: u32 = requirePresent(self.spill_record.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
+            try TypeFacts.naturalPtrRef(self.pt, def_ty),
             self.frame_ptr_inst.toRef(),
             slot,
         );
@@ -828,7 +828,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         const is_block_param = AirView.tagOf(self.sema, def) == .z_label;
         var live: usize = 0;
         for (readers.items) |user| {
-            alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
+            alwaysAssert(self.emission_order.hasNode(user), "a read the users index reported has no node", .{});
             const crosses = if (is_block_param)
                 self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .block_param, def, user)
             else
@@ -889,25 +889,25 @@ fn refuseSpillRewrite(func_index: InternPool.Index, reader: Air.Inst.Index, err:
 pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
     // refused for a missing one; the lookup still happens once per body, not once per definition.
-    if (self.call_sites.call_result_requests.items.len == 0) return;
+    if (self.call_sites.callResultRequests().len == 0) return;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
-    for (self.call_sites.call_result_requests.items) |z_inst| {
+    for (self.call_sites.callResultRequests()) |z_inst| {
         const site: CallSite = requirePresent(
-            self.call_sites.call_site_of.get(z_inst),
+            self.call_sites.siteOf(z_inst),
             "a call-result request without a call-site record: inst={d}",
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
-        const is_stack = self.storage.call_result_stack.contains(z_inst);
+        const is_stack = self.storage.isCallResultOnStack(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
-            if (self.storage.call_result_stack.get(z_inst)) |site_ptr| break :blk site_ptr;
+            if (self.storage.callResultStackPtr(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
+                try TypeFacts.naturalPtrRef(self.pt, callee_result_ty),
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.storage.call_result_frame.get(z_inst),
+                    self.storage.callResultFrameSlot(z_inst),
                     "a framed call result without a slot: inst={d}",
                     .{@intFromEnum(z_inst)},
                 ),
@@ -967,14 +967,14 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
     var direct_state_ptr: ?Air.Inst.Index = null;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
-    for (self.value_requests.resume_value_requests.items) |inst| {
+    for (self.value_requests.resumeValueRequests()) |inst| {
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
         try engine.collectEmittedReaders(inst, &readers);
         if (readers.items.len == 0) continue;
-        const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
-        const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-        const is_direct = self.storage.resume_value_direct.contains(inst);
+        const yield_ty = AirView.typeOfIndex(self.sema, inst);
+        const yield_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, yield_ty);
+        const is_direct = self.storage.isResumeValueDirect(inst);
         const storage_ptr: Air.Inst.Index = if (is_direct) payload_slot: {
             // Issue the task/state access only once some direct yield has an emitted reader; a body
             // whose yields are all discarded reaches this branch zero times and emits no state
@@ -998,7 +998,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.storage.resume_value_frame.get(inst),
+                    self.storage.resumeValueFrameSlot(inst),
                     "a framed yield value without a slot: inst={d}",
                     .{@intFromEnum(inst)},
                 ),
@@ -1030,14 +1030,14 @@ fn serveGroupedResumeValueReads(
     // `.resuming` payload, so it takes the save's payload load instead of a slot load. The emitter
     // points it there when it lays the save down; a reader already emitted before that point cannot
     // be redirected, so only a reader laid down after the yield is eligible.
-    const yield_node = self.emission_order.pos_of.get(inst) orelse
+    const yield_node = self.emission_order.nodeOf(inst) orelse
         return self.failure_sink.fail(.decodeAirFmt("prologue-yield-node", "inst={d}", .{@intFromEnum(inst)}));
     var save_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer save_readers.deinit(self.gpa);
     var slot_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer slot_readers.deinit(self.gpa);
     for (readers) |reader| {
-        const reader_node = self.emission_order.pos_of.get(reader) orelse
+        const reader_node = self.emission_order.nodeOf(reader) orelse
             return self.failure_sink.fail(.decodeAirFmt("prologue-reader-node", "inst={d}", .{@intFromEnum(reader)}));
         if (reader_node > yield_node and self.graph.resumeSaveReachesReader(&self.emission_order.pos_of, inst, reader)) {
             try save_readers.append(self.gpa, reader);
@@ -1160,16 +1160,15 @@ fn serveDirectResumeValueReads(
 /// the yield still parks.
 pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
-        &self.call_sites.zero_width_calls,
-        &self.value_requests.zero_width_yields,
-    };
-    for (sets) |set| {
-        var site_it = set.keyIterator();
-        while (site_it.next()) |inst| {
-            const ty = AirView.typeOfIndex(self.sema, inst.*);
-            try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
-        }
+    var call_it = self.call_sites.zeroWidthCallKeys();
+    while (call_it.next()) |inst| {
+        const ty = AirView.typeOfIndex(self.sema, inst.*);
+        try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
+    }
+    var yield_it = self.value_requests.zeroWidthYieldKeys();
+    while (yield_it.next()) |inst| {
+        const ty = AirView.typeOfIndex(self.sema, inst.*);
+        try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
     }
 }
 
@@ -1179,7 +1178,7 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// no task/state access material at all.
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
     const task_ty: Type = requirePresent(
-        self.call_sites.task_ty,
+        self.call_sites.taskType(),
         "a yield payload read without a task type",
         .{},
     );
@@ -1205,7 +1204,7 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
 /// becomes a formal parameter.
 pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
     try self.emitParamDebugRecords();
-    for (self.emission_order.order.items) |inst| {
+    for (self.emission_order.orderedInsts()) |inst| {
         switch (AirView.tagOf(self.sema, inst)) {
             .dbg_var_ptr => try self.homeVarRecord(inst),
             .dbg_var_val => try self.homeValueRecord(inst),
@@ -1473,7 +1472,7 @@ fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8
 }
 
 fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
-    if (self.emission_order.pos_of.contains(operand)) return false;
+    if (self.emission_order.hasNode(operand)) return false;
     return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null;
 }
 
@@ -1488,7 +1487,7 @@ fn hoistDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Er
 }
 
 fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.Index) bool {
-    if (self.emission_order.pos_of.contains(operand)) return self.anchorDominates(operand, record);
+    if (self.emission_order.hasNode(operand)) return self.anchorDominates(operand, record);
     // Material this phase's predecessors appended (a frame field pointer, a spill slot pointer)
     // is laid down before the body walk, so it dominates every body member by construction.
     if (std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null) return true;
@@ -1510,8 +1509,8 @@ fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst
 fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     const tag = AirView.tagOf(self.sema, inst);
     if (tag == .arg) return self.isHiddenParam(inst);
-    if (tag == .alloc) return self.storage.alloc_stack.contains(inst);
-    if (!self.emission_order.pos_of.contains(inst)) return false;
+    if (tag == .alloc) return self.storage.isAllocOnStack(inst);
+    if (!self.emission_order.hasNode(inst)) return false;
     if (tag == .load) return !self.flat_body.alloc_forwarded_loads.contains(inst);
     return TagSets.isRegisterValue(tag);
 }

@@ -833,10 +833,10 @@ fn fallThrough(
     node: u32,
 ) ?u32 {
     if (node == EmissionOrder.no_node) return EmissionOrder.no_node;
-    if (node >= emission_order.order.items.len or node >= emission_order.body_of_node.items.len) return null;
-    const inst = emission_order.order.items[node];
+    if (!emission_order.hasNodes(node)) return null;
+    const inst = emission_order.instAt(node);
     if (emission_order.next_in_body.get(inst)) |next| return next;
-    return fallOffBody(sema, body_tree, emission_order, lowered_try_of, emission_order.body_of_node.items[node]);
+    return fallOffBody(sema, body_tree, emission_order, lowered_try_of, emission_order.bodyOfNode(node));
 }
 
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
@@ -878,11 +878,11 @@ fn bodyContainerContinuation(
     lowered_try_of: *const LoweredTry.Table,
     body_container: Air.Inst.Index,
 ) ?u32 {
-    if (emission_order.pos_of.get(body_container)) |node| return fallThrough(sema, body_tree, emission_order, lowered_try_of, node);
+    if (emission_order.nodeOf(body_container)) |node| return fallThrough(sema, body_tree, emission_order, lowered_try_of, node);
     // Not laid down: the only body container the emitter takes out of the flow is a lowered try, whose
     // branch reads the flag stand-in and whose value the payload stand-in carries.
     const lowered = lowered_try_of.get(body_container) orelse return null;
-    const payload_node = emission_order.pos_of.get(lowered.payload_inst) orelse return null;
+    const payload_node = emission_order.nodeOf(lowered.payload_inst) orelse return null;
     return fallThrough(sema, body_tree, emission_order, lowered_try_of, payload_node);
 }
 
@@ -908,9 +908,9 @@ fn bodyContainerEntry(
     }
     const continuation = fallThrough(sema, body_tree, emission_order, lowered_try_of, node) orelse return null;
     if (continuation != EmissionOrder.no_node) {
-        const next_inst = emission_order.order.items[continuation];
+        const next_inst = emission_order.instAt(continuation);
         if (AirView.tagOf(sema, next_inst) == .z_label) {
-            const next_ty = InstView.dataAs(sema, next_inst, .ty_pl).ty.toType();
+            const next_ty = AirView.typeOfIndex(sema, next_inst);
             if (next_ty.hasRuntimeBits(sema.pt.zcu)) return EmissionOrder.no_node;
         }
     }
@@ -1067,8 +1067,8 @@ pub fn build(
     func_index: InternPool.Index,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!SuspensionGraph {
-    const node_count: u32 = @intCast(emission_order.order.items.len);
-    const suspend_count: usize = emission_order.suspend_points.items.len;
+    const node_count: u32 = @intCast(emission_order.orderedInsts().len);
+    const suspend_count: usize = emission_order.suspendPoints().len;
     var graph = try SuspensionGraph.initFields(gpa, func_index, node_count, suspend_count);
     // A refusal below returns `error.ZLoweringFail`, so this release covers those paths as well as
     // the allocation errors.
@@ -1085,9 +1085,9 @@ pub fn build(
         // miss is the body collection and the recording disagreeing, not a shape. Leaving the node or
         // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
-        const flag_node = emission_order.pos_of.get(entry.value_ptr.flag_inst) orelse
+        const flag_node = emission_order.nodeOf(entry.value_ptr.flag_inst) orelse
             return sink.fail(.decodeAirFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        const payload_node = emission_order.pos_of.get(entry.value_ptr.payload_inst) orelse
+        const payload_node = emission_order.nodeOf(entry.value_ptr.payload_inst) orelse
             return sink.fail(.decodeAirFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
             return sink.fail(.decodeAirFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
@@ -1110,7 +1110,7 @@ pub fn build(
     graph.offsets[0] = 0;
     for (0..node_count) |node_usize| {
         const node: u32 = @intCast(node_usize);
-        const inst = emission_order.order.items[node];
+        const inst = emission_order.instAt(node);
         const tag = AirView.tagOf(sema, inst);
         graph.is_yield[node] = tag == .z_yield;
         if (try_stand_ins.get(node)) |stand_in| {
@@ -1238,7 +1238,7 @@ pub fn build(
             // rather than re-evaluating the initial operand's definition. The dispatch's own
             // operand use is checked at the dispatch node, where it executes.
             .switch_dispatch => {
-                const head = emission_order.pos_of.get(InstView.dataAs(sema, inst, .br).block_inst) orelse
+                const head = emission_order.nodeOf(InstView.dataAs(sema, inst, .br).block_inst) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, head);
             },
@@ -1261,11 +1261,11 @@ pub fn build(
     // definition there is already past it once the resume runs, while a read there executes before the
     // suspension and stays in the segment on this side of it (`availabilityPoint` shifts the
     // definition, never the read).
-    for (emission_order.suspend_points.items, 0..) |suspend_point, suspend_bit| {
+    for (emission_order.suspendPoints(), 0..) |suspend_point, suspend_bit| {
         // The walk records a suspend point only after laying that instruction down, so a miss here is
         // the record and the node table disagreeing. Skipping the seed would leave every query about
         // this point answering for a suspension the graph does not know exists.
-        const node = emission_order.pos_of.get(suspend_point) orelse
+        const node = emission_order.nodeOf(suspend_point) orelse
             return sink.fail(.decodeAirFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}));
         // One node, one bit. A second claim would overwrite the first, and the first bit's own-suspension
         // subtraction would then silently stop matching the node it was recorded for.

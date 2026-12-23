@@ -29,7 +29,10 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
   slice_return. A function that borrows a body or a trailing `air_extra` window must not
       return it as `[]const Air.Inst.Index`/`[]const Air.Inst.Ref` (or an optional of
       one): return a `BodyRef`/`Window` handle so callers cannot bind a slice across a
-      growth point. The reviewed handle reads (BodyRef.get/Window.get) are allowlisted.
+      growth point. A getter that hands back an owned pass container's field list is not a
+      body borrow; the rule keys on a borrow constructor, a handle `.get()`, or the AIR
+      tables inside the returned slice's producer. The reviewed handle reads (BodyRef.get/
+      Window.get) are allowlisted.
   wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
       Air.Inst.Index`/`[]const Air.Inst.Ref` alias, or a struct/union with such a field):
       the caller binding `t.field` across its own appends is the same hazard.
@@ -140,6 +143,9 @@ RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.(?:Index|Ref)")
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.(?:Index|Ref)")
 BORROW_SRC = re.compile(
     r"borrowBody\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\("
+)
+BODY_SLICE_BORROW = re.compile(
+    r"borrowBody\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\(|\.get\(\)|air_extra|air_instructions"
 )
 
 
@@ -697,10 +703,12 @@ def main() -> int:
         sig = signature(k)
         ret = return_type(sig)
         if RET_SLICE.search(ret):
-            failures.append(
-                f"slice_return CHECK! line@{s + 1} {name}: body borrow returned as a slice "
-                f"(return a BodyRef handle)"
-            )
+            body_text = "".join(code[s:e])
+            if BODY_SLICE_BORROW.search(body_text):
+                failures.append(
+                    f"slice_return CHECK! line@{s + 1} {name}: body borrow returned as a slice "
+                    f"(return a BodyRef handle)"
+                )
             continue
         body_text = "".join(code[s:e])
         if not BORROW_SRC.search(body_text):

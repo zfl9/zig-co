@@ -207,10 +207,10 @@ pub const ChildSlot = struct {
     alignment: InternPool.Alignment = .none,
 
     /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
-    pub fn init(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
+    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlot {
         const zcu = pt.zcu;
         var child: ChildSlot = .{};
-        var site_it = call_site_of.valueIterator();
+        var site_it = call_sites.siteValues();
         while (site_it.next()) |site| {
             child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
             child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
@@ -289,7 +289,7 @@ const Builder = struct {
     fn placeRetLocation(self: *Builder) Zcu.SemaError!void {
         self.storage.ret_location = try decideRetLocation(
             self.plan,
-            self.value_requests.ret_ptr_insts.items,
+            self.value_requests.retPtrInsts(),
             self.result_ty,
         );
     }
@@ -322,7 +322,7 @@ const Builder = struct {
                 alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
                     declared_slot, frame_slot,
                 });
-                try self.storage.frame_layout.appendParamSlot(gpa, InstView.dataAs(self.sema, entry.arg_inst, .arg).ty.toType().toIntern());
+                try self.storage.frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(self.sema, entry.arg_inst).toIntern());
                 frame_slot += 1;
             },
         };
@@ -339,7 +339,7 @@ const Builder = struct {
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
         var found = false;
-        var site_it = self.call_sites.call_site_of.valueIterator();
+        var site_it = self.call_sites.siteValues();
         while (site_it.next()) |site| {
             if (!site.param_fact.hasStackParams()) continue;
             const tuple_ty = site.param_fact.stackParamsType();
@@ -378,7 +378,7 @@ const Builder = struct {
         var spawn_first_calls = try self.plan.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
         var walker: ReadOnlyWalker = .{ .sema = self.sema };
-        for (self.value_requests.alloc_insts.items) |inst| {
+        for (self.value_requests.allocInsts()) |inst| {
             const roots = [_]Air.Inst.Index{inst};
             var result = try PointerFlow.analyze(.{
                 .sema = self.sema,
@@ -470,8 +470,8 @@ const Builder = struct {
         defer stack_sites.deinit(gpa);
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
-        for (self.call_sites.call_result_requests.items) |z_inst| {
-            const site: CallSite = requirePresent(self.call_sites.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        for (self.call_sites.callResultRequests()) |z_inst| {
+            const site: CallSite = requirePresent(self.call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
             switch (Placement.callResult(self.plan, z_inst)) {
                 .direct => abortCompilation("a call result reported a direct placement", .{}),
                 .stack => {
@@ -504,8 +504,8 @@ const Builder = struct {
         self.storage.call_result_stack_bytes = max_size;
         self.storage.call_result_stack_align = storage_align;
         for (stack_sites.items) |z_inst| {
-            const site: CallSite = requirePresent(self.call_sites.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern());
+            const site: CallSite = requirePresent(self.call_sites.siteOf(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+            const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
             const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
             try self.emitted_body.append(gpa, site_ptr);
             try self.storage.call_result_stack.put(gpa, z_inst, site_ptr);
@@ -522,8 +522,8 @@ const Builder = struct {
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot
         // in the frame that the resume value save fills, because only a save outlives the payload.
-        for (self.value_requests.resume_value_requests.items) |inst| {
-            const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
+        for (self.value_requests.resumeValueRequests()) |inst| {
+            const yield_ty = AirView.typeOfIndex(self.sema, inst);
             switch (Placement.resumeValue(self.plan, inst)) {
                 .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
                 .frame => |source| {
@@ -651,12 +651,12 @@ const Builder = struct {
             // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
             // `false` would put the value in a frame slot the correct answer may not need, and would leave the
             // inconsistency that produced it silently in place.
-            if (!emission_order.pos_of.contains(z_inst)) {
+            if (!emission_order.hasNode(z_inst)) {
                 abortCompilation("a z instruction carrying a placement request is outside the emission order: inst={d}", .{
                     @intFromEnum(z_inst),
                 });
             }
-            var users = emission_order.users.cursor(z_inst);
+            var users = emission_order.usersOf(z_inst);
             while (users.next()) |user| {
                 if (user == z_inst) continue;
                 // A record the emitter lays no instruction down for performs no runtime read, even when
@@ -754,6 +754,75 @@ pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
 /// allocation is the anchor.
 pub fn allocAnchor(self: *const Storage, alloc: Air.Inst.Index) Air.Inst.Index {
     return self.alloc_anchor.get(alloc) orelse alloc;
+}
+
+/// Whether a source `.alloc` keeps stack storage rather than a frame slot.
+pub fn isAllocOnStack(self: *const Storage, inst: Air.Inst.Index) bool {
+    return self.alloc_stack.contains(inst);
+}
+
+/// Number of source allocs that keep stack storage.
+pub fn allocStackCount(self: *const Storage) usize {
+    return self.alloc_stack.count();
+}
+
+/// Frame slot a promoted source `.alloc` was given, if it was promoted.
+pub fn allocFrameSlot(self: *const Storage, inst: Air.Inst.Index) ?u32 {
+    return self.alloc_frame.get(inst);
+}
+
+/// Whether a call-result site's result went to the shared entry-zone stack slot.
+pub fn isCallResultOnStack(self: *const Storage, z_inst: Air.Inst.Index) bool {
+    return self.call_result_stack.contains(z_inst);
+}
+
+/// Pointer of one site's typed result into the shared entry-zone stack slot.
+pub fn callResultStackPtr(self: *const Storage, z_inst: Air.Inst.Index) ?Air.Inst.Index {
+    return self.call_result_stack.get(z_inst);
+}
+
+/// Frame slot a call result landed in when a reader crosses a suspension.
+pub fn callResultFrameSlot(self: *const Storage, z_inst: Air.Inst.Index) ?u32 {
+    return self.call_result_frame.get(z_inst);
+}
+
+/// Whether a yield resume value reads the driver's payload directly.
+pub fn isResumeValueDirect(self: *const Storage, inst: Air.Inst.Index) bool {
+    return self.resume_value_direct.contains(inst);
+}
+
+/// Frame slot a yield resume value landed in when a later suspension needs it saved.
+pub fn resumeValueFrameSlot(self: *const Storage, inst: Air.Inst.Index) ?u32 {
+    return self.resume_value_frame.get(inst);
+}
+
+/// Whether a yield resume value has either placement (direct payload read or frame slot).
+pub fn hasResumeValuePlacement(self: *const Storage, inst: Air.Inst.Index) bool {
+    return self.resume_value_direct.contains(inst) or self.resume_value_frame.contains(inst);
+}
+
+/// Whether a spawn-added per-site `StackParams` alloc is registered.
+pub fn isSpawnStackAlloc(self: *const Storage, inst: Air.Inst.Index) bool {
+    return self.spawn_stack_allocs.contains(inst);
+}
+
+/// Register a spawn-added per-site `StackParams` alloc.
+pub fn addSpawnStackAlloc(self: *Storage, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.spawn_stack_allocs.put(gpa, inst, {});
+}
+
+/// Whether a value stays outside the frame (stack alloca, shared call-result slot, or direct
+/// payload) and therefore needs no frame slot.
+pub fn isOutsideFrame(self: *const Storage, inst: Air.Inst.Index) bool {
+    return self.alloc_stack.contains(inst) or
+        self.call_result_stack.contains(inst) or
+        self.spawn_stack_allocs.contains(inst) or
+        self.resume_value_direct.contains(inst);
+}
+
+/// Assert the frame layout's slot groups are internally consistent.
+pub fn assertLayout(self: *const Storage) void {
+    self.frame_layout.assertLayout();
 }
 
 /// Where the AIR `.alloc` definition is laid down. Frame locals own no `.alloc` instruction.

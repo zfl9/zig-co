@@ -10,6 +10,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
 const CallSites = @import("./CallSites.zig");
@@ -107,11 +108,11 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = value_requests.alloc_insts.items.len;
+            const total: usize = value_requests.allocInsts().len;
             var counts: PlacementCounts = .{ .total = total };
-            for (value_requests.alloc_insts.items) |inst| {
+            for (value_requests.allocInsts()) |inst| {
                 const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
-                if (storage.alloc_stack.contains(inst)) {
+                if (storage.isAllocOnStack(inst)) {
                     counts.stack.count += 1;
                     counts.stack.bytes += slot_bytes;
                 } else {
@@ -148,14 +149,14 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = call_sites.call_result_delegated.count() + call_sites.call_result_requests.items.len;
+            const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
-            var delegated_it = call_sites.call_result_delegated.keyIterator();
+            var delegated_it = call_sites.callResultDelegatedKeys();
             while (delegated_it.next()) |z_inst| {
                 // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
                 // reading disagreeing; the size is the site's own delivered type.
-                const site: CallSite = requirePresent(call_sites.call_site_of.get(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
+                const site: CallSite = requirePresent(call_sites.siteOf(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 call.direct.count += 1;
@@ -163,11 +164,11 @@ const Placements = struct {
             }
             var stack_max_bytes: u64 = 0;
             var stack_max_align: InternPool.Alignment = .none;
-            for (call_sites.call_result_requests.items) |z_inst| {
-                const site: CallSite = requirePresent(call_sites.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+            for (call_sites.callResultRequests()) |z_inst| {
+                const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
-                if (storage.call_result_stack.contains(z_inst)) {
+                if (storage.isCallResultOnStack(z_inst)) {
                     stack_max_bytes = @max(stack_max_bytes, result_bytes);
                     stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
                     call.stack.count += 1;
@@ -276,13 +277,13 @@ const Placements = struct {
             storage: *const Storage,
             func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
-            const total: usize = value_requests.resume_value_requests.items.len;
+            const total: usize = value_requests.resumeValueRequests().len;
             var counts: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
-            for (value_requests.resume_value_requests.items) |inst| {
-                const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
+            for (value_requests.resumeValueRequests()) |inst| {
+                const value_bytes = try AirView.typeOfIndex(sema, inst).abiSizeSema(pt);
                 requested_bytes += value_bytes;
-                if (storage.resume_value_direct.contains(inst)) {
+                if (storage.isResumeValueDirect(inst)) {
                     counts.direct.count += 1;
                     counts.direct.bytes += value_bytes;
                 } else {

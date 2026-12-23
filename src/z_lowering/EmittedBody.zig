@@ -501,9 +501,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     defer incoming.deinit(self.gpa);
     for (self.body) |inst| {
         if (AirView.tagOf(sema, inst) != .z_label) continue;
-        const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
         const id = InstView.payloadAs(sema, inst, .ty_pl_z_label).id;
-        const label_ty = ty_pl.ty.toType();
+        const label_ty = AirView.typeOfIndex(sema, inst);
         if (label_ty.toIntern() == .noreturn_type) abortCompilation(
             "z_label {d} declares noreturn, which has no block parameter value",
             .{id},
@@ -942,7 +941,7 @@ pub fn assertAllocPlacements(
     graph: *SuspensionGraph,
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    if (storage.alloc_stack.count() == 0) return;
+    if (storage.allocStackCount() == 0) return;
     var walker: ReadOnlyWalker = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
@@ -970,10 +969,10 @@ fn assertStackUsesOf(
         .{AirView.tagNameOf(sema, inst)},
     );
     for (collected.items) |operand| {
-        if (!storage.alloc_stack.contains(operand)) continue;
+        if (!storage.isAllocOnStack(operand)) continue;
         // The two verdicts ask different questions: only an instruction the emitter laid down has
         // a node in the emission order, so only that one can be asked about its segment.
-        if (emission_order.pos_of.contains(inst)) {
+        if (emission_order.hasNode(inst)) {
             assertLaidDownStackUse(sema, storage, emission_order, graph, operand, inst);
         } else {
             assertAppendedStackUse(sema, operand, inst);
@@ -1217,7 +1216,7 @@ pub fn assertGraphEdges(
     // the body (their lowering is a `z_br`, a call sequence), and their derived edges are the ones a
     // single transfer of the flat body implements. A container is not: every position of its child
     // body's label is framing, so control passes through the container inside one transfer too.
-    const node_count: u32 = @intCast(emission_order.order.items.len);
+    const node_count: u32 = @intCast(emission_order.orderedInsts().len);
     var attributed = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
     defer attributed.deinit(gpa);
     const first_pos = try gpa.alloc(u32, node_count);
@@ -1228,7 +1227,7 @@ pub fn assertGraphEdges(
     @memset(last_pos, no_position);
     for (0..body.len) |pos| {
         const origin = origins.at(@intCast(pos));
-        const node = emission_order.pos_of.get(origin) orelse continue;
+        const node = emission_order.nodeOf(origin) orelse continue;
         if (first_pos[node] == no_position) first_pos[node] = @intCast(pos);
         last_pos[node] = @intCast(pos);
         attributed.set(node);
@@ -1439,8 +1438,8 @@ const EdgeCheck = struct {
             try self.witnessed.put(self.gpa, edgeKey(from, to), {});
             return;
         }
-        const from_inst = self.emission_order.order.items[from];
-        const to_inst = self.emission_order.order.items[to];
+        const from_inst = self.emission_order.instAt(from);
+        const to_inst = self.emission_order.instAt(to);
         abortCompilation(
             "the emitted body transfers where the graph derives no edge: from_inst={d} from_tag={s} to_inst={d} to_tag={s}",
             .{
@@ -1459,7 +1458,7 @@ const EdgeCheck = struct {
     /// laid down whether or not the operand's type leaves a comparison to make), and the graph's
     /// path through one is an over-approximation the placement may keep.
     fn checkDerived(self: *EdgeCheck) Zcu.SemaError!void {
-        const node_count: u32 = @intCast(self.emission_order.order.items.len);
+        const node_count: u32 = @intCast(self.emission_order.orderedInsts().len);
         var node: u32 = 0;
         while (node < node_count) : (node += 1) {
             if (!self.attributed.isSet(node)) continue;
@@ -1468,8 +1467,8 @@ const EdgeCheck = struct {
                 if (self.witnessed.contains(edgeKey(node, to))) continue;
                 if (self.resumeNames(node, to)) continue;
                 if (!self.reachable.isSet(self.blocks.block_of_pos[self.first_pos[to]])) continue;
-                const from_inst = self.emission_order.order.items[node];
-                const to_inst = self.emission_order.order.items[to];
+                const from_inst = self.emission_order.instAt(node);
+                const to_inst = self.emission_order.instAt(to);
                 abortCompilation(
                     "the graph derives an edge the emitted body never performs: from_inst={d} from_tag={s} to_inst={d} to_tag={s} to_block={d}",
                     .{

@@ -119,7 +119,7 @@ pub fn fallthroughArg(
         "fallthrough targets a label without a materialized block parameter: label={d}",
         .{label_id},
     );
-    const ty = InstView.dataAs(sema, label_inst, .ty_pl).ty.toType();
+    const ty = AirView.typeOfIndex(sema, label_inst);
     if (ty.toIntern() == .void_type) return .void_value;
     if (ty.hasRuntimeBits(sema.pt.zcu)) return null;
     return (try TypeFacts.singleValueRef(sema, ty)) orelse abortCompilation(
@@ -206,7 +206,7 @@ fn refreshLabelIds(self: *BlockParams, sema: *Sema, label_tables: *const LabelTa
     var next_local = label_tables.localLabelStart();
     for (self.entries.items) |entry| {
         const id: u32 = switch (entry.kind) {
-            .container => label_tables.join_label_of.get(entry.owner) orelse abortCompilation(
+            .container => label_tables.joinLabel(entry.owner) orelse abortCompilation(
                 "a materialized block container has no join label: inst={d}",
                 .{@intFromEnum(entry.owner)},
             ),

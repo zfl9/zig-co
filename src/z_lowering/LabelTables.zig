@@ -96,6 +96,41 @@ pub fn deinit(self: *LabelTables, gpa: std.mem.Allocator) void {
     self.suspend_ordinal_of.deinit(gpa);
 }
 
+/// Entry label of a body id; the table is dense over bodies.
+pub fn bodyLabel(self: *const LabelTables, body_id: u32) u32 {
+    return self.body_label_of.items[body_id];
+}
+
+/// Number of bodies the label scan gave an entry label.
+pub fn bodyLabelCount(self: *const LabelTables) usize {
+    return self.body_label_of.items.len;
+}
+
+/// Continuation label of a suspend point, if it was tabled.
+pub fn continuationLabel(self: *const LabelTables, inst: Air.Inst.Index) ?u32 {
+    return self.continuation_label_of.get(inst);
+}
+
+/// Dense suspend ordinal of a suspend point, if it was tabled.
+pub fn suspendOrdinal(self: *const LabelTables, inst: Air.Inst.Index) ?u32 {
+    return self.suspend_ordinal_of.get(inst);
+}
+
+/// Join label of a container, if it was tabled.
+pub fn joinLabel(self: *const LabelTables, inst: Air.Inst.Index) ?u32 {
+    return self.join_label_of.get(inst);
+}
+
+/// Body id of a `loop`'s body, if it was tabled.
+pub fn loopBody(self: *const LabelTables, loop_inst: Air.Inst.Index) ?u32 {
+    return self.loop_body_of.get(loop_inst);
+}
+
+/// Suspend points in the deterministic scan order labels were assigned in.
+pub fn suspendPoints(self: *const LabelTables) []const Air.Inst.Index {
+    return self.suspend_points.items;
+}
+
 /// Slot type for the program counter of a lowered zfn with `suspend_point_count` suspend points. The
 /// pc holds a dense index -- zero for the entry, one past a suspend ordinal for a resume -- so its
 /// largest value is the suspend point count itself, and a narrow slot both shrinks the frame and

@@ -497,7 +497,7 @@ pub fn insertSlotLoads(
 /// separately by `preheaderFor`, `driveRootsAtOrBefore`, and `anchorReachesInSegment`. The reader
 /// came from `UsersIndex`, so its node exists; a miss is an internal invariant break.
 fn readerInCycle(self: SlotLoads, user: Air.Inst.Index) bool {
-    const node = self.emission_order.pos_of.get(user) orelse
+    const node = self.emission_order.nodeOf(user) orelse
         abortCompilation("a reader is not in the emission order: inst={d}", .{
             @intFromEnum(user),
         });
@@ -859,7 +859,7 @@ fn branchMergeAt(
 /// The instruction a suspend point resumes at, or null when the point is not a suspend point or
 /// control leaves the function behind it.
 fn deliveryPoint(self: SlotLoads, site: Air.Inst.Index) ?Air.Inst.Index {
-    const node = self.emission_order.pos_of.get(site) orelse
+    const node = self.emission_order.nodeOf(site) orelse
         abortCompilation("a suspend point is not in the emission order: inst={d}", .{@intFromEnum(site)});
     const continuation = self.graph.resumeOf(node);
     if (continuation == EmissionOrder.no_node) return null;
@@ -1157,12 +1157,9 @@ pub fn installStackParamLoads(
     sites: *std.ArrayListUnmanaged(StackParamLoadSite),
 ) FailureChannel.Error!LoadSummary {
     const pt = self.sema.pt;
-    const const_anyopaque_ptr_ty = try TypeFacts.naturalConstPtrType(pt, Type.fromInterned(.anyopaque_type));
-    const const_anyopaque_ptr_ty_ref = Air.internedToRef(const_anyopaque_ptr_ty.toIntern());
-    const tuple_const_ptr_ty = try TypeFacts.naturalConstPtrType(pt, tuple_ty);
-    const tuple_const_ptr_ty_ref = Air.internedToRef(tuple_const_ptr_ty.toIntern());
-    const field_const_ptr_ty = try TypeFacts.naturalConstPtrType(pt, def_ty);
-    const field_const_ptr_ty_ref = Air.internedToRef(field_const_ptr_ty.toIntern());
+    const const_anyopaque_ptr_ty_ref = try TypeFacts.naturalConstPtrRef(pt, Type.fromInterned(.anyopaque_type));
+    const tuple_const_ptr_ty_ref = try TypeFacts.naturalConstPtrRef(pt, tuple_ty);
+    const field_const_ptr_ty_ref = try TypeFacts.naturalConstPtrRef(pt, def_ty);
     var walker: WritableWalker = .{ .sema = self.sema };
     const first_index = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
         "a stack parameter load set has no anchor: inst={d}",
@@ -1310,7 +1307,7 @@ pub fn collectEmittedReaders(
     def: Air.Inst.Index,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
 ) std.mem.Allocator.Error!void {
-    var user_cursor = self.emission_order.users.cursor(def);
+    var user_cursor = self.emission_order.usersOf(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
         if (!self.isEmittedRead(def, user)) continue;

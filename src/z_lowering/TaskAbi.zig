@@ -294,12 +294,12 @@ pub fn emitStateAccess(
     task_arg_ref: Air.Inst.Ref,
 ) Zcu.SemaError!StateAccess {
     const task_ptr_inst = try writer.appendBitcast(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, task_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, task_ty),
         task_arg_ref,
     );
     const state_ty = task_ty.fieldType(Layout.state, pt.zcu);
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, state_ty)).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, state_ty),
         task_ptr_inst.toRef(),
         Layout.state,
     );
@@ -330,7 +330,7 @@ pub fn emitCancelPtr(
     task_ref: Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
     return writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, Type.fromInterned(.bool_type))).toIntern()),
+        try TypeFacts.naturalPtrRef(pt, Type.fromInterned(.bool_type)),
         task_ref,
         Layout.canceling,
     );
@@ -441,7 +441,7 @@ fn appendTerminalHook(
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
         const ctx_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
+            try TypeFacts.naturalPtrRef(pt, ctx_ty),
             task_ref,
             Layout.ctx,
         );

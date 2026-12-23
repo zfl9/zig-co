@@ -79,7 +79,7 @@ pub fn decode(
     // The `z_call` header holds no operand reference (an inner `.call` index, a count and the
     // cleanup range), so the decoded payload is read only for the index.
     const inner_call_inst = InstView.payloadAs(sema, z_inst, .ty_pl_z_call).inner_call;
-    const callee_result_ty: Type = InstView.dataAs(sema, z_inst, .ty_pl).ty.toType();
+    const callee_result_ty: Type = AirView.typeOfIndex(sema, z_inst);
     if (AirView.tagOf(sema, inner_call_inst) != .call) {
         return sink.fail(.decodeAir("decode"));
     }
@@ -276,7 +276,7 @@ pub fn appendUserParamStores(
             .stack => written,
         };
         const field_ptr = try writer.appendStructFieldPtr(
-            Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
+            try TypeFacts.naturalPtrRef(pt, arg.param_ty),
             base_ptr_ref,
             field_idx,
         );

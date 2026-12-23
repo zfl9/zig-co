@@ -415,10 +415,10 @@ fn allocEstablishmentAnchor(
 ) Air.Inst.Index {
     var earliest: ?Air.Inst.Index = null;
     var earliest_pos: u32 = EmissionOrder.no_node;
-    var users = emission_order.users.cursor(alloc);
+    var users = emission_order.usersOf(alloc);
     while (users.next()) |user| {
         if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
-        const pos = emission_order.pos_of.get(user) orelse abortCompilation(
+        const pos = emission_order.nodeOf(user) orelse abortCompilation(
             "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
             .{ @intFromEnum(alloc), @intFromEnum(user) },
         );
@@ -433,11 +433,11 @@ fn allocEstablishmentAnchor(
     const bin = InstView.dataAs(sema, store, .bin_op);
     const target = bin.lhs.toIndexAllowNone() orelse return alloc;
     if (target != alloc) return alloc;
-    users = emission_order.users.cursor(alloc);
+    users = emission_order.usersOf(alloc);
     while (users.next()) |user| {
         if (user == store) continue;
         if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
-        const pos = emission_order.pos_of.get(user) orelse abortCompilation(
+        const pos = emission_order.nodeOf(user) orelse abortCompilation(
             "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
             .{ @intFromEnum(alloc), @intFromEnum(user) },
         );
@@ -491,7 +491,7 @@ const Flow = struct {
             flow.anchor = allocEstablishmentAnchor(input.sema, input.body_tree, input.emission_order, input.roots[0]);
         }
         for (input.roots) |root| {
-            if (!input.emission_order.pos_of.contains(root)) {
+            if (!input.emission_order.hasNode(root)) {
                 abortCompilation("pointer flow root is outside the emission order: inst={d}", .{@intFromEnum(root)});
             }
             try flow.states.put(input.sema.gpa, root, .address);
@@ -531,7 +531,7 @@ const Flow = struct {
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the recording disagree, which is an internal invariant break, not a shape
         // whose storage should be promoted.
-        if (!self.emission_order.pos_of.contains(user)) {
+        if (!self.emission_order.hasNode(user)) {
             abortCompilation("pointer flow saw a use outside the emission order: inst={d}", .{
                 @intFromEnum(user),
             });
@@ -883,7 +883,7 @@ const Flow = struct {
         var cursor: usize = 0;
         while (cursor < self.worklist.items.len) : (cursor += 1) {
             const tracked = self.worklist.items[cursor];
-            var users = self.emission_order.users.cursor(tracked);
+            var users = self.emission_order.usersOf(tracked);
             while (users.next()) |user| {
                 // The verdict is exhaustive by construction: one union member per use, so the four
                 // read roles are one arm instead of four flags that could disagree.

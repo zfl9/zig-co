@@ -327,6 +327,41 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, body_tree: *const BodyT
     return true;
 }
 
+/// The recorded emission node of one instruction, or null when the walk did not lay it down.
+pub fn nodeOf(self: *const EmissionOrder, inst: Air.Inst.Index) ?u32 {
+    return self.pos_of.get(inst);
+}
+
+/// Whether the walk recorded a node for one instruction.
+pub fn hasNode(self: *const EmissionOrder, inst: Air.Inst.Index) bool {
+    return self.pos_of.contains(inst);
+}
+
+/// Whether `node` names an emitted instruction in both node-keyed tables.
+pub fn hasNodes(self: *const EmissionOrder, node: u32) bool {
+    return node < self.order.items.len and node < self.body_of_node.items.len;
+}
+
+/// The body id recorded for one emission node.
+pub fn bodyOfNode(self: *const EmissionOrder, node: u32) u32 {
+    return self.body_of_node.items[node];
+}
+
+/// Iterate the laid-down readers of one definition.
+pub fn usersOf(self: *const EmissionOrder, def: Air.Inst.Index) UsersIndex.Cursor {
+    return self.users.cursor(def);
+}
+
+/// Instructions in emission order; node ids index this slice.
+pub fn orderedInsts(self: *const EmissionOrder) []const Air.Inst.Index {
+    return self.order.items;
+}
+
+/// Suspend points in emission order; the index is the suspend bit.
+pub fn suspendPoints(self: *const EmissionOrder) []const Air.Inst.Index {
+    return self.suspend_points.items;
+}
+
 /// The instruction at one emission position. A node id is an index into this order, so a caller that
 /// received one from a table keyed by the same order (the suspension graph's resume table, for
 /// instance) names a laid-down instruction here; a node outside the order is that table and the

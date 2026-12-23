@@ -6,7 +6,6 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
-const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Plan = @import("./Plan.zig");
@@ -75,6 +74,31 @@ pub fn deinit(self: *ValueRequests, gpa: std.mem.Allocator) void {
     self.ret_ptr_insts.deinit(gpa);
 }
 
+/// The `.alloc` instructions the body tree held before the first AIR growth.
+pub fn allocInsts(self: *const ValueRequests) []const Air.Inst.Index {
+    return self.alloc_insts.items;
+}
+
+/// The `.ret_ptr` placeholders the source body carried.
+pub fn retPtrInsts(self: *const ValueRequests) []const Air.Inst.Index {
+    return self.ret_ptr_insts.items;
+}
+
+/// Valued yield sites whose resume value has runtime bits and needs a direct or frame placement.
+pub fn resumeValueRequests(self: *const ValueRequests) []const Air.Inst.Index {
+    return self.resume_value_requests.items;
+}
+
+/// Yield sites whose resume value has no runtime bits.
+pub fn isZeroWidthYield(self: *const ValueRequests, inst: Air.Inst.Index) bool {
+    return self.zero_width_yields.contains(inst);
+}
+
+/// Every zero-width yield site; the map is a set and owns no values.
+pub fn zeroWidthYieldKeys(self: *const ValueRequests) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
+    return self.zero_width_yields.keyIterator();
+}
+
 /// What the prologue has to rewire: locals and the return pointer are function-level storage,
 /// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
 /// yield whose resume value has runtime bits is a value like any other, and its body needs the
@@ -97,7 +121,7 @@ fn collect(
                 .alloc => try self.alloc_insts.append(gpa, inst),
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
-                    if (InstView.dataAs(sema, inst, .ty_op).ty.toType().hasRuntimeBits(zcu)) {
+                    if (AirView.typeOfIndex(sema, inst).hasRuntimeBits(zcu)) {
                         try self.resume_value_requests.append(gpa, inst);
                     } else {
                         try self.zero_width_yields.put(gpa, inst, {});

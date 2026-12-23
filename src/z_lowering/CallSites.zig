@@ -86,6 +86,66 @@ pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     self.zero_width_calls.deinit(gpa);
 }
 
+/// The decoded site for one `z_call` instruction, or null before the collector admitted it.
+pub fn siteOf(self: *const CallSites, z_inst: Air.Inst.Index) ?CallSite {
+    return self.call_site_of.get(z_inst);
+}
+
+/// Mutable access to a decoded site for the emitter's live-operand load.
+pub fn sitePtrOf(self: *const CallSites, z_inst: Air.Inst.Index) ?*CallSite {
+    return self.call_site_of.getPtr(z_inst);
+}
+
+/// Whether the collector admitted a site for this `z_call` instruction.
+pub fn hasSite(self: *const CallSites, z_inst: Air.Inst.Index) bool {
+    return self.call_site_of.contains(z_inst);
+}
+
+/// Every admitted site's record; the map owns the records.
+pub fn siteValues(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite).ValueIterator {
+    return self.call_site_of.valueIterator();
+}
+
+/// The real Task layout every lowered body reads; null for a body with no call-site-driven reads.
+pub fn taskType(self: *const CallSites) ?Type {
+    return self.task_ty;
+}
+
+/// Decoded `z_call` sites whose callee takes a non-empty stack-parameter tuple.
+pub fn stackParamMergeSites(self: *const CallSites) []const Air.Inst.Index {
+    return self.stack_param_merge_sites.items;
+}
+
+/// Runtime-bit sites that still own a caller-side result slot.
+pub fn callResultRequests(self: *const CallSites) []const Air.Inst.Index {
+    return self.call_result_requests.items;
+}
+
+/// Number of sites whose delivery is delegated to the caller's hidden result location.
+pub fn callResultDelegatedCount(self: *const CallSites) usize {
+    return self.call_result_delegated.count();
+}
+
+/// Delegated call sites; the map is a set and owns no values.
+pub fn callResultDelegatedKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
+    return self.call_result_delegated.keyIterator();
+}
+
+/// Call sites whose callee result has no runtime bits.
+pub fn zeroWidthCallKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
+    return self.zero_width_calls.keyIterator();
+}
+
+/// Whether this call site's delivery is delegated to the caller's hidden result location.
+pub fn isCallResultDelegated(self: *const CallSites, z_inst: Air.Inst.Index) bool {
+    return self.call_result_delegated.contains(z_inst);
+}
+
+/// Whether this call site's done path is a pure return, so its cancel guard is elided.
+pub fn isCancelGuardElided(self: *const CallSites, z_inst: Air.Inst.Index) bool {
+    return self.cancel_guard_elided.contains(z_inst);
+}
+
 /// Mark the call sites whose result has no runtime bits. They stay suspend points, but nothing
 /// lays their value down: the emitter hands the child no result pointer and every reader names
 /// the type's one value. The question is about the decoded site only, so it stays separate from
@@ -204,7 +264,7 @@ pub fn collectCallResults(
         var reader_count: u32 = 0;
         var last_reader: ?Air.Inst.Index = null;
         var single_reader_is_ret = false;
-        var user_cursor = emission_order.users.cursor(z_inst.*);
+        var user_cursor = emission_order.usersOf(z_inst.*);
         while (user_cursor.next()) |user| {
             // A record the emitter drops is not a laid-down read (`readsNothing`); every other
             // user the index reports counts once, whatever its operand list repeats.
