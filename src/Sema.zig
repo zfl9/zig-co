@@ -4958,8 +4958,11 @@ fn allocLocal(sema: *Sema, block: *Block, src: LazySrcLoc, ty: Type) CompileErro
     });
     const ptr = try block.addTy(.alloc, ptr_type);
     const ptr_inst = ptr.toIndex().?;
-    try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
-    try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
+    // Reserve both maps before either entry lands, so the two stay in sync on allocation failure.
+    try sema.maybe_comptime_allocs.ensureUnusedCapacity(sema.gpa, 1);
+    try sema.base_allocs.ensureUnusedCapacity(sema.gpa, 1);
+    sema.maybe_comptime_allocs.putAssumeCapacityNoClobber(ptr_inst, .{ .runtime_index = block.runtime_index });
+    sema.base_allocs.putAssumeCapacityNoClobber(ptr_inst, ptr_inst);
     return ptr;
 }
 
@@ -8287,6 +8290,12 @@ fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
         on_finish_nav = hook_nav.toOptional();
         on_finish_ptr_ty = hook_ptr_ty.toIntern();
     }
+    // `error{OutOfMemory}!*@Task()`: explicit set (spawn failure is only the allocation, no
+    // deduction needed). Derive it before publishing the validated tuple so a failed intern leaves
+    // `z_ctx_ty` unset and the contract is re-derived instead of half-published.
+    const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
+    const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
+    const spawn_ret_ty = try pt.errorUnionType(oom_set_ty, task_ptr_ty);
     // Both hooks are now checked against the one context type this compilation has, so publish
     // that type together with the validated on_finish declaration and pointer type: the pass
     // asserts this tuple before emitting a terminal call or the spawn head's ctx store instead of
@@ -8296,11 +8305,6 @@ fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     zcu.z_ctx_ty = ctx_ty.toIntern();
     zcu.z_on_finish_nav = on_finish_nav;
     zcu.z_on_finish_ptr_ty = on_finish_ptr_ty;
-    // `error{OutOfMemory}!*@Task()`: explicit set (spawn failure is only the allocation, no
-    // deduction needed).
-    const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
-    const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
-    const spawn_ret_ty = try pt.errorUnionType(oom_set_ty, task_ptr_ty);
     return .{
         .task_ty = task_ty,
         .task_ptr_ty = task_ptr_ty,
@@ -8626,12 +8630,17 @@ fn recordZCallEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        const entry = zcu.zcall_edges.getOrPut(gpa, caller) catch return;
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        for (entry.value_ptr.items) |known| {
-            if (known == callee) return; // Already discovered; a cycle would have been caught then.
+        if (zcu.zcall_edges.getPtr(caller)) |callees| {
+            for (callees.items) |known| {
+                if (known == callee) return; // Already discovered; a cycle would have been caught then.
+            }
+            callees.append(gpa, callee) catch return;
+        } else {
+            zcu.zcall_edges.ensureUnusedCapacity(gpa, 1) catch return;
+            var callees: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+            callees.append(gpa, callee) catch return;
+            zcu.zcall_edges.putAssumeCapacityNoClobber(caller, callees);
         }
-        entry.value_ptr.append(gpa, callee) catch return;
         cyclic = hasZCallPath(zcu, gpa, callee, caller);
     }
     if (cyclic) return sema.failWithOwnedErrorMsg(block, msg: {
@@ -8781,6 +8790,10 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // the receiver, which analyzeCall prepends from `args_info`'s bound arg and the call site must
     // copy like any other. The cleanup range starts empty and is filled in below from the site's
     // own ZIR payload.
+    // User-level discard checks (UserRet type; same semantics as ordinary calls'
+    // ensure_result_used). Run them before the outer z instruction is published so a rejected
+    // discard leaves no half-attached call site behind.
+    if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
         .resolved, .call_builtin => 0,
@@ -8799,9 +8812,6 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
             .payload = z_inst_payload,
         } },
     });
-    // User-level discard checks (UserRet type; same semantics as ordinary calls'
-    // ensure_result_used).
-    if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
     // z-dialect: the cancel cleanup belongs to this site's payload. Analyze it after the site
     // exists; the members go to `air_extra` and the range onto the payload, never into the block
     // flow.

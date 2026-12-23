@@ -4251,6 +4251,10 @@ fn registerZUserRetType(
     const func_fqn = ip.getNav(func.owner_nav).fqn.toSlice(ip);
     switch (registration) {
         .declaration => {
+            // Both keys are one declaration's answer: reserve both maps before either insert so
+            // an allocation failure cannot publish only the function key or only the nav key.
+            try zcu.zfn_user_ret_types.ensureUnusedCapacity(gpa, 1);
+            try zcu.zfn_user_ret_types_by_nav.ensureUnusedCapacity(gpa, 1);
             try zcu.putZUserRetTypeLocked(gpa, &zcu.zfn_user_ret_types, func_index, ty, "function", func_fqn);
             try zcu.putZUserRetTypeLocked(gpa, &zcu.zfn_user_ret_types_by_nav, func.owner_nav, ty, "declaration nav", func_fqn);
         },
