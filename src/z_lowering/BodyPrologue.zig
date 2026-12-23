@@ -1046,9 +1046,15 @@ fn serveGroupedResumeValueReads(
         }
     }
     if (save_readers.items.len != 0) {
-        const entry = try self.flat_body.resume_value_save_readers.getOrPut(self.gpa, inst);
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
+        if (self.flat_body.resume_value_save_readers.getPtr(inst)) |save_reader_list| {
+            try save_reader_list.appendSlice(self.gpa, save_readers.items);
+        } else {
+            try self.flat_body.resume_value_save_readers.ensureUnusedCapacity(self.gpa, 1);
+            var owned_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            errdefer owned_readers.deinit(self.gpa);
+            try owned_readers.appendSlice(self.gpa, save_readers.items);
+            self.flat_body.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
+        }
     }
     // A framed yield always has a slot reader. `Storage` framed the value because some emitted
     // reader crosses a suspension (`Storage.zInstResultStaysInSegment` asks `classifyCrossing`
@@ -1293,21 +1299,22 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
 fn emitHiddenDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
     // The three names are one group: whichever suffix makes all emitted members unique is used by
     // every member, so `info locals` never shows a half-suffixed triplet.
-    const suffix = try self.hiddenDebugSuffix();
-    try self.appendHiddenDebugRecord("z_task", suffix, self.param_insts.task.toRef());
-    try self.appendHiddenDebugRecord("z_frame", suffix, self.frame_ptr_inst.toRef());
+    const suffix_len = try self.hiddenDebugSuffixLen();
+    try self.appendHiddenDebugRecord("z_task", suffix_len, self.param_insts.task.toRef());
+    try self.appendHiddenDebugRecord("z_frame", suffix_len, self.frame_ptr_inst.toRef());
     if (self.result_ptr) |result_ptr| {
-        try self.appendHiddenDebugRecord("z_result", suffix, result_ptr.ref);
+        try self.appendHiddenDebugRecord("z_result", suffix_len, result_ptr.ref);
     }
 }
 
 fn appendHiddenDebugRecord(
     self: *BodyPrologue,
     base: []const u8,
-    suffix: []const u8,
+    suffix_len: usize,
     operand: Air.Inst.Ref,
 ) FailureChannel.Error!void {
-    const debug_name = try self.hiddenDebugName(base, suffix);
+    const debug_name: []const u8 = if (suffix_len == 0) base else try self.hiddenDebugName(base, suffix_len);
+    defer if (suffix_len != 0) self.gpa.free(debug_name);
     const name_nts = try self.sema.appendAirString(debug_name);
     const record = try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
         .payload = @intFromEnum(name_nts),
@@ -1316,34 +1323,37 @@ fn appendHiddenDebugRecord(
     try self.emitted_body.append(self.gpa, record);
 }
 
-/// Pick the smallest common suffix whose participating names are all absent from the source
+/// Pick the smallest common suffix length whose participating names are all absent from the source
 /// records this pass kept. `z_result` participates only when the function has a runtime result
 /// slot; a user `z_result` in a void zfn therefore cannot force a suffix on the other two names.
-fn hiddenDebugSuffix(self: *BodyPrologue) FailureChannel.Error![]const u8 {
+fn hiddenDebugSuffixLen(self: *BodyPrologue) FailureChannel.Error!usize {
     const bases = [_][]const u8{ "z_task", "z_frame", "z_result" };
     const count: usize = if (self.result_ptr == null) 2 else 3;
-    var suffix: []const u8 = "";
+    var suffix_len: usize = 0;
     while (true) {
         var taken = false;
         for (bases[0..count]) |base| {
-            if (try self.hiddenNameExists(base, suffix)) {
+            if (try self.hiddenNameExists(base, suffix_len)) {
                 taken = true;
                 break;
             }
         }
-        if (!taken) return suffix;
-        suffix = try std.fmt.allocPrint(self.gpa, "{s}_", .{suffix});
+        if (!taken) return suffix_len;
+        suffix_len += 1;
     }
 }
 
-fn hiddenDebugName(self: *BodyPrologue, base: []const u8, suffix: []const u8) FailureChannel.Error![]const u8 {
-    if (suffix.len == 0) return base;
-    return std.fmt.allocPrint(self.gpa, "{s}{s}", .{ base, suffix });
+fn hiddenDebugName(self: *BodyPrologue, base: []const u8, suffix_len: usize) FailureChannel.Error![]u8 {
+    const name = try self.gpa.alloc(u8, base.len + suffix_len);
+    @memcpy(name[0..base.len], base);
+    @memset(name[base.len..], '_');
+    return name;
 }
 
-fn hiddenNameExists(self: *BodyPrologue, base: []const u8, suffix: []const u8) FailureChannel.Error!bool {
-    if (suffix.len == 0) return self.debugNameExists(base);
-    const candidate = try std.fmt.allocPrint(self.gpa, "{s}{s}", .{ base, suffix });
+fn hiddenNameExists(self: *BodyPrologue, base: []const u8, suffix_len: usize) FailureChannel.Error!bool {
+    if (suffix_len == 0) return self.debugNameExists(base);
+    const candidate = try self.hiddenDebugName(base, suffix_len);
+    defer self.gpa.free(candidate);
     return self.debugNameExists(candidate);
 }
 
