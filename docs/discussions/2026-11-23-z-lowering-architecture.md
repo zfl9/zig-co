@@ -114,7 +114,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 |---|---|---|---|
 | 0. drive expansion | `TaskDrive.expand`（`@resume`/`@cancel`） | 驱动重写先于体树与站点解码；在 `Session.init` 捕获的 snapshot 下运行 | 体树/站点表看到未展开的 z_resume/z_cancel |
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
-| 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`CallSites.build` → `ValueRequests.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`CallSites.collectSites` 要在 try 替身出现前解出站点，`ValueRequests` 同时一次收集 body 请求 | 拒绝需回滚；站点解码会看见替身 |
+| 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`CallSites.build` → `proveTaskHead` → `ValueRequests.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`CallSites.collectSites` 要在 try 替身出现前解出站点，`ValueRequests` 同时一次收集 body 请求，`proveTaskHead` 统一证明全局 Task head 布局 | 拒绝需回滚；站点解码会看见替身；Task head 布局失配未被证明 |
 | 3. first growth | `LoweredTry.lower` | try 替身先于块参数物化与发射表；它们必须被后续走查看见 | try 替身缺节点 |
 | 4. emission tables | `Plan.buildEmissionTables`（开头 `BlockParams.materialize` → `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是首次增长的另一半，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
@@ -489,7 +489,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `cancel_guard_elided`、`zero_width_calls`；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/`siteValues`/
   `stackParamMergeSites`/`callResultRequests`/`callResultDelegatedCount`/
   `callResultDelegatedKeys`/`zeroWidthCallKeys`/`isCallResultDelegated`/`isCancelGuardElided`；
-  `build`（解码站点、zero_width_calls 与 stack merge 站点，并用 `TaskAbi.publishedType` 校验 task head）、
+  `build`（解码站点、zero_width_calls 与 stack merge 站点，并对非空调用站点检查 task head 已发布）、
   `collectCallResults`、`collectCallTails`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。
   跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。
@@ -654,7 +654,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Session.zig`**
 - 职责：`AirSnapshot`、`Session` 字段、`init`/`deinit`、`lowerZFnBody`/`failAndRollback`/`rollback`/
   `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
-  `assertNoAirGrowth`/`initStorage`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`。
+  `proveTaskHead`/`assertNoAirGrowth`/`initStorage`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
 - 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
 

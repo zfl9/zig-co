@@ -193,22 +193,9 @@ fn collectSites(
             }
         }
     }
-    // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
-    // layout: without the published head there is no field to read, and an unguarded call site
-    // would run the caller's effectful tail after a cancel request. The task head is a
-    // compilation-wide type owned by `TaskAbi`; validate it here without caching it on the
-    // call-site table.
-    const task_ty = TaskAbi.publishedType(zcu);
-    // The lowered bodies below read the task head directly (cancel flag, state union, frame
-    // offset). A root zfn reaches no spawn site that would have proved the head against the
-    // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
-    // the resolve call is the check, and it panics on a head that drifted.
-    if (task_ty) |published_task_ty| {
-        // A root zfn never passes a spawn site, so this is the body's one head proof.
-        // `resolve` resolves the declaration itself before reading field names and types.
-        _ = try TaskAbi.Head.resolve(pt, published_task_ty);
-    }
-    if (self.call_site_of.count() != 0 and task_ty == null) {
+    // A call site's done path checks the task's cancel flag, so a body with call sites needs the
+    // published Task head; the head layout itself is proved once by the scope gate.
+    if (self.call_site_of.count() != 0 and TaskAbi.publishedType(zcu) == null) {
         return sink.fail(.decodeAir("task-ty"));
     }
     try self.collectZeroWidthCalls(pt, sema);

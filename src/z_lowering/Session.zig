@@ -282,6 +282,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.call_sites = try CallSites.build(&self.plan);
+    try self.proveTaskHead();
     self.value_requests = try ValueRequests.build(&self.plan);
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
@@ -331,6 +332,16 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.prologue();
     try self.emit();
     try self.verify();
+}
+
+/// Prove the compilation-wide Task head layout on every zfn body that has a published head.
+/// Drive and spawn decode prove it on their own paths and consume its fields; a root body with no
+/// drive or spawn site still reaches the emitter, prologue, and hidden-region verifier through the
+/// same `TaskAbi.Layout` constants, so the scope gate runs this one head proof before any lowering
+/// append.
+fn proveTaskHead(self: *const Session) Zcu.SemaError!void {
+    const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse return;
+    _ = try TaskAbi.Head.resolve(self.pt, task_ty);
 }
 
 /// Record the zfn's resolved result type: read the declared user return type and settle any
