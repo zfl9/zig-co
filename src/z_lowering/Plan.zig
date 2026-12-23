@@ -139,11 +139,11 @@ fn reset(plan: *Plan) void {
 
 /// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
 /// clears the shared carriers, `build` re-derives the body tree, labels and audit record while
-/// leaving try provenance untouched, and `prepareEmission` first materializes any block-
-/// parameter label the body now needs, then re-derives order, graph and spill while preserving slot
-/// numbers. Each step resets the table it re-derives, so the plan can be rebuilt again without a
-/// caller moving identity across the boundary. Callers only bring the frame-signature proof that
-/// the result still fits the published layout.
+/// leaving try provenance untouched, and `prepareEmission` first writes AIR to materialize any
+/// block-parameter label the body now needs, then re-derives order, graph and spill while
+/// preserving slot numbers. Each step resets the table it re-derives, so the plan can be rebuilt
+/// again without a caller moving identity across the boundary. Callers only bring the
+/// frame-signature proof that the result still fits the published layout.
 pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
     plan.reset();
     try plan.build();
@@ -155,7 +155,8 @@ pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
 /// after a spawn expansion changed the body: the lowering tries themselves are not re-run, because
 /// their stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and
 /// audit record are reset first, so a second call replaces them instead of leaking them. Block
-/// parameters are materialized at the start of `prepareEmission`, after these tables exist.
+/// parameters are materialized at the start of `prepareEmission` (which writes AIR), after these
+/// tables exist.
 pub fn build(plan: *Plan) FailureChannel.Error!void {
     plan.resetLabelTables();
     const sema = plan.sema;
@@ -186,13 +187,16 @@ pub fn build(plan: *Plan) FailureChannel.Error!void {
     }
 }
 
-/// Materialize any missing block-parameter labels (`stack_param_merge_sites` carries the initial
-/// stack-merge sites; a rebuild passes null), then build the emission order, the control-flow
-/// graph and the spill record in one step. Materialization is AIR growth, so it happens before the
-/// recording: the emission order and graph must see the appended `z_label(T)` nodes and repointed
-/// container readers. `EmissionOrder.build` owns the order's table sizing, body walks and user
-/// index; the plan re-derives the other two on the same recording and resets each table it owns,
-/// so no caller has to clear them first. `SpillAnalysis.analyze` resets the record's derived fields
+/// Prepare the emission order, control-flow graph and spill record in one step.
+///
+/// **This interface writes AIR.** Before recording anything it materializes missing
+/// block-parameter labels (`stack_param_merge_sites` carries the initial stack-merge sites; a
+/// rebuild passes null): it appends `z_label(T)` nodes and repoints container value readers.
+/// Materialization must therefore happen first -- the emission order and graph must see the
+/// appended labels and repointed readers -- and any AIR view, slice or cached length taken before
+/// this call is stale afterward. `EmissionOrder.build` owns the order's table sizing, body walks
+/// and user index; the plan re-derives the other two on the same recording and resets each table
+/// it owns, so no caller has to clear them first. `SpillAnalysis.analyze` resets the record's derived fields
 /// and preserves the slot numbers the published frame reserved. The step must run after lowering
 /// tries appended their stand-ins: the recording only covers body members, all of them Sema-era
 /// indices, and a query for an instruction appended later answers absence.

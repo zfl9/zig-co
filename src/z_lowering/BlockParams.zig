@@ -134,7 +134,7 @@ pub fn fallthroughArg(
 /// it comes from `CallSites.stack_param_merge_sites` (body-member order) on the initial
 /// materialization. A rebuild passes `null`: every `.call_merge` owner already has an entry and
 /// spawn expansion creates no new `z_call` sites. `Plan.prepareEmission` calls this before
-/// recording the emission order, which must see the materialized labels.
+/// recording the emission order, which must see the materialized labels; this call writes AIR.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,

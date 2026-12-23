@@ -226,9 +226,10 @@ fn dropPublication(self: *const Session) void {
 ///                      and the transaction's snapshot restores it too, so a refusal leaves the
 ///                      instruction stream exactly as Sema handed it over.
 ///   . first growth   -- the try stand-ins appear here and never earlier.
-///   . emission tables -- `Plan.prepareEmission` materializes block-parameter labels at its
-///                      start (the second growth) and then derives the emission order, graph and
-///                      spill; both growths must exist before the order walks the body.
+///   . emission tables -- `Plan.prepareEmission` writes AIR: it materializes block-parameter
+///                      labels at its start (the second growth) and then derives the emission
+///                      order, graph and spill; both growths must exist before the order walks
+///                      the body, and AIR views taken earlier are stale afterward.
 ///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
 ///                      lives in, derived from emission position) and takes its spill slots from
 ///                      `plan.spill_record`, so both have to be complete; the slot maps it fills are
@@ -282,8 +283,9 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try LoweredTry.lower(sema, &self.plan.body_tree, &self.plan.lowered_try_of, sink);
 
     // ---- Emission tables: block parameters, order, graph, spill ----
-    // `prepareEmission` starts by materializing block-parameter labels; the stack-merge sites
-    // are supplied on this initial build before it derives the emission tables.
+    // `prepareEmission` writes AIR: it materializes block-parameter labels first (the stack-merge
+    // sites are supplied on this initial build), invalidating earlier AIR views, before deriving
+    // the emission tables.
     try self.plan.prepareEmission(self.call_sites.stackParamMergeSites());
 
     // ---- Parameter facts ----
