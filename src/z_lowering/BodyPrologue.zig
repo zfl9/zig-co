@@ -626,7 +626,7 @@ fn allocIntervalClean(
                 // conservative answer for that disagreement rather than trusting the count.
                 if (dest == alloc_inst) return false;
             },
-            else => if (blocksAllocLoadForward(AirView.tagOf(self.sema, inst))) return false,
+            else => if (self.blocksAllocLoadForward(inst)) return false,
         }
     }
     return true;
@@ -686,19 +686,27 @@ fn allocPreheaderShape(
 
 /// Instructions between the store and the last load that keep the conservative per-load shape.
 /// A `store`/`store_safe` is decided by `allocForwardShape` from its destination; the call family,
-/// inline assembly, the z drive primitives, and the memory writes whose destination is not a
-/// direct alloc cannot be proven disjoint here.
-fn blocksAllocLoadForward(tag: Air.Inst.Tag) bool {
-    return switch (tag) {
-        .call, .call_always_tail, .call_never_tail, .call_never_inline, .assembly => true,
-        .z_call, .z_yield, .z_spawn, .z_resume, .z_cancel => true,
-        .memset, .memset_safe, .memcpy, .memmove => true,
-        .cmpxchg_weak, .cmpxchg_strong => true,
-        .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release, .atomic_store_seq_cst => true,
-        .atomic_rmw, .vector_store_elem, .set_union_tag => true,
-        .optional_payload_ptr_set, .errunion_payload_ptr_set => true,
-        else => false,
-    };
+/// inline assembly, the z drive primitives, the memory writes whose destination is not a direct
+/// alloc, and every other instruction `Air.mustLower` keeps for a side effect cannot be proven
+/// disjoint here.
+///
+/// Structural, no-runtime and terminal tags, the trap-only `*_safe` checks, and `prefetch` are
+/// non-mutating and admitted explicitly. Every other tag defers to upstream's `Air.mustLower`:
+/// a tag that must lower is conservatively a blocker, while a pure or non-volatile read returns
+/// false. A new upstream tag therefore fails closed (blocks forwarding) until it is reviewed
+/// here, instead of inheriting `else => false` silently.
+fn blocksAllocLoadForward(self: *BodyPrologue, inst: Air.Inst.Index) bool {
+    const tag = AirView.tagOf(self.sema, inst);
+    if (TagSets.isSourceControl(tag) or TagSets.laysNoRuntimeInstruction(tag)) return false;
+    switch (tag) {
+        .z_label, .z_br, .z_cond_br, .z_switch_br => return false,
+        .ret, .ret_safe, .ret_load, .unreach, .trap, .breakpoint => return false,
+        .add_safe, .sub_safe, .mul_safe, .intcast_safe, .int_from_float_safe, .int_from_float_optimized_safe => return false,
+        .prefetch => return false,
+        else => {},
+    }
+    const air: Air = .{ .instructions = self.sema.air_instructions.slice(), .extra = self.sema.air_extra };
+    return air.mustLower(inst, &self.pt.zcu.intern_pool);
 }
 
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
