@@ -1322,27 +1322,27 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Deliver a result and leave the body.
 ///
-/// Most results are already where the driver reads them, so the handler only decides which of
-/// the three ways that happened and stores only when it did not. A result with no runtime bits is
-/// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
+/// The outer switch separates the two delivery families: `.ret_load` copies a framed result slot
+/// to the hidden result location, while `.ret`/`.ret_safe` store the value in hand unless it has
+/// no runtime bits or arrived already delivered by a delegated call site. Every family finishes at
+/// the shared done label; a result with no runtime bits stores nothing, `result_ptr` is null, and
 /// every reader names the type's one value.
 ///
-/// The store, when there is one, carries the source return's safety decision: `Sema.analyzeRet`
-/// chose `.ret_safe` for a block that runs under runtime safety, including a scope narrowed by
+/// A `.ret`/`.ret_safe` store carries the source return's safety decision: `Sema.analyzeRet` chose
+/// `.ret_safe` for a block that runs under runtime safety, including a scope narrowed by
 /// `@setRuntimeSafety`, so re-deriving the mode here would lose that scope. A statically
 /// `undefined` operand is then filled with `0xaa` by the backend, which is the same fill
 /// `airRet(..., safety=true)` performs for an ordinary function's result slot. The shared exit
 /// pair cannot carry it: its two `ret`s return the `DriveStatus`, not the user's value.
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const operand = InstView.dataAs(self.sema, inst, .un_op);
     const source_tag = AirView.tagOf(self.sema, inst);
-    // A `ret_load`'s composite result is delivered from the callee's own frame result slot when
-    // the pre-layout analysis framed it: load the slot and copy it to the hidden result location,
-    // because all `ret_ptr` writes stopped at that slot. When the analysis kept direct delivery,
-    // the writes through `ret_ptr` already targeted the caller's hidden result location and the
-    // terminal copy is skipped.
-    if (source_tag == .ret_load) {
-        switch (self.storage.ret_location) {
+    switch (source_tag) {
+        // A `ret_load`'s composite result is delivered from the callee's own frame result slot
+        // when the pre-layout analysis framed it: load the slot and copy it to the hidden result
+        // location, because all `ret_ptr` writes stopped at that slot. When the analysis kept
+        // direct delivery, the writes through `ret_ptr` already targeted the caller's hidden
+        // result location and the terminal copy is skipped.
+        .ret_load => switch (self.storage.ret_location) {
             .frame => |ty| {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
@@ -1359,32 +1359,34 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
                 const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
                 try self.emitted_body.append(self.gpa, store);
             },
-            else => {},
-        }
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value));
-        return;
-    }
-    // A `void` or zero-width result has no bytes: the driver reads none, and a store through the
-    // absent location would be the zero-width write the backend cannot lower. A delegated call
-    // site's callee wrote the caller's hidden result location directly and its `.ret` reads the
-    // site itself, so the store is skipped; a non-delegated call result was redirected to its slot
-    // load and stores like any other value. What is left is a value in hand -- a definition from an
-    // earlier segment, a loaded call result, or a container's own result -- and that has to be
-    // stored.
-    const needs_store = blk: {
-        if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
-        const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
-        break :blk !self.call_sites.call_result_delegated.contains(operand_inst);
-    };
-    if (needs_store) {
-        const result_ptr = self.result_ptr orelse
-            return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
-        const store = switch (source_tag) {
-            .ret => try self.writer.appendStore(result_ptr.ref, operand),
-            .ret_safe => try self.writer.appendStoreSafe(result_ptr.ref, operand),
-            else => abortCompilation("a return that stores carries tag={s}", .{@tagName(source_tag)}),
-        };
-        try self.emitted_body.append(self.gpa, store);
+            .none, .direct => {},
+        },
+        .ret, .ret_safe => {
+            const operand = InstView.dataAs(self.sema, inst, .un_op);
+            // A `void` or zero-width result has no bytes: the driver reads none, and a store
+            // through the absent location would be the zero-width write the backend cannot lower.
+            // A delegated call site's callee wrote the caller's hidden result location directly
+            // and its `.ret` reads the site itself, so the store is skipped; a non-delegated call
+            // result was redirected to its slot load and stores like any other value. What is left
+            // is a value in hand -- a definition from an earlier segment, a loaded call result, or
+            // a container's own result -- and that has to be stored.
+            const needs_store = blk: {
+                if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
+                const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
+                break :blk !self.call_sites.call_result_delegated.contains(operand_inst);
+            };
+            if (needs_store) {
+                const result_ptr = self.result_ptr orelse
+                    return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
+                const store = switch (source_tag) {
+                    .ret => try self.writer.appendStore(result_ptr.ref, operand),
+                    .ret_safe => try self.writer.appendStoreSafe(result_ptr.ref, operand),
+                    else => abortCompilation("a return that stores carries tag={s}", .{@tagName(source_tag)}),
+                };
+                try self.emitted_body.append(self.gpa, store);
+            }
+        },
+        else => abortCompilation("a non-return instruction reached the return arm: tag={s}", .{@tagName(source_tag)}),
     }
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label, .void_value));
 }
