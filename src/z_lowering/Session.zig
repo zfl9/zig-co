@@ -277,13 +277,13 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.plan.build();
 
     // ---- Scope gate (no appends) ----
+    try self.proveTaskHead();
     try self.resolveResultType();
     try self.captureMainBody();
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.call_sites = try CallSites.build(&self.plan);
     self.value_requests = try ValueRequests.build(&self.plan);
-    try self.proveTaskHead();
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth: try stand-ins ----
@@ -334,12 +334,12 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.verify();
 }
 
-/// Prove the compilation-wide Task head layout on every lowered zfn body. The head is an ABI fact
-/// that must already be published before a zfn body can be lowered; a missing publication or a
-/// drifted layout is refused here at the scope gate before any lowering append. Drive and spawn
-/// decode prove it again on their own paths where the resolved fields are consumed; a root body
-/// with no drive or spawn site still reaches the emitter, prologue, and hidden-region verifier
-/// through the same `TaskAbi.Layout` constants this proof pins.
+/// Prove the compilation-wide Task head layout first in the scope gate, before any other scope
+/// fact is prepared. The head is an ABI fact that must already be published before a zfn body can
+/// be lowered; a missing publication or a drifted layout is refused here before any lowering
+/// append. Drive and spawn decode prove it again on their own paths where the resolved fields are
+/// consumed; a root body with no drive or spawn site still reaches the emitter, prologue, and
+/// hidden-region verifier through the same `TaskAbi.Layout` constants this proof pins.
 fn proveTaskHead(self: *const Session) FailureChannel.Error!void {
     const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("task-ty"));
