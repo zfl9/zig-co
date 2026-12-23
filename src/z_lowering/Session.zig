@@ -174,8 +174,8 @@ pub fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
-    sink: *FailureChannel.FailureSink,
     counts: ExpansionCounts,
+    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     var session = try Session.init(pt, func_index, sema, sink);
     defer session.deinit();
@@ -284,7 +284,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth ----
-    try LoweredTry.lower(sema, &self.plan.body_tree, sink, &self.plan.lowered_try_of);
+    try LoweredTry.lower(sema, &self.plan.body_tree, &self.plan.lowered_try_of, sink);
     try self.plan.block_params.materialize(
         sema,
         &self.plan.body_tree,
@@ -491,7 +491,7 @@ fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     defer signature.deinit(self.gpa);
     var expansion: TaskSpawn.Expansion = .{};
     defer expansion.deinit(self.gpa);
-    try TaskSpawn.expand(self.pt, self.sema, self.failure_sink, &expansion);
+    try TaskSpawn.expand(self.pt, self.sema, &expansion, self.failure_sink);
     for (expansion.stack_allocs.items) |alloc_inst| {
         try self.storage.spawn_stack_allocs.put(self.gpa, alloc_inst, {});
     }

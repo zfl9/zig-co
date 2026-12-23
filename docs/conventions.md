@@ -813,6 +813,8 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`Storage.init(..., input: StorageInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
 
+**失败账本参数（`sink` / `failure_sink`）排在最后**：函数接收 `*FailureChannel.FailureSink` 时，把它作为参数列表的最后一个参数，业务输入与输出参数在前（例如 `LoweredTry.lower(sema, body_tree, lowered_try_of, failure_sink)`、`TaskSpawn.expand(pt, sema, out, sink)`）。这样以后插入或重排业务参数不会把账本指针夹在中间，调用点也能一致地把它读作“这次调用从哪里报错”。结构体里持有账本指针的字段与 `FailureSink.fail`/`absorb` 的接收者 `self` 不属于此条。
+
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
 - `AIR` 新 `tag` 就是 `z_lowering.zig` 的输入契约，其余层只做防御透传；控制流展开不离开 lowering pass

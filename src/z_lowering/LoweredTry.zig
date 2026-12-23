@@ -39,8 +39,8 @@ pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 pub fn lower(
     sema: *Sema,
     body_tree: *const BodyTree,
-    failure_sink: *FailureChannel.FailureSink,
     lowered_try_of: *Table,
+    failure_sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = sema.gpa;
     // No appends while a body slice is borrowed, so the tries are collected first.

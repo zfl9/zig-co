@@ -392,9 +392,9 @@ const RecordFailure = struct {
 
 /// Record the same failure class through either walk, keeping the origin that names the walk.
 fn refuseRecord(
-    sink: *FailureChannel.FailureSink,
     comptime origin: []const u8,
     failure: RecordFailure,
+    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error {
     if (failure.inst) |inst| {
         return sink.fail(.decodeAirFmt(origin, "body_id={d} reason={s} inst={d}", .{
@@ -414,7 +414,7 @@ pub fn build(
 ) FailureChannel.Error!void {
     try self.prepare(input.body_tree);
     if (try self.recordBody(input.body_tree, input.lowered_try_of, input.block_params, 0)) |failure| {
-        return refuseRecord(input.failure_sink, "emission-order", failure);
+        return refuseRecord("emission-order", failure, input.failure_sink);
     }
     self.recordStandInBodies(input.body_tree, input.lowered_try_of, input.block_params);
     alwaysAssert(

@@ -58,8 +58,8 @@ pub const Expansion = struct {
 pub fn expand(
     pt: Zcu.PerThread,
     sema: *Sema,
-    sink: *FailureChannel.FailureSink,
     out: ?*Expansion,
+    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -84,7 +84,7 @@ pub fn expand(
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
         // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
-        expandSpawnOne(pt, sema, z_inst, located.inst_loc, sink, out) catch |err| switch (err) {
+        expandSpawnOne(pt, sema, z_inst, located.inst_loc, out, sink) catch |err| switch (err) {
             error.ZLoweringFail => {
                 try failed_expansions.put(gpa, z_inst, {});
                 continue;
@@ -120,9 +120,9 @@ pub fn expand(
 /// means the pass misread what it was handed, which no source change can remove. The sink keeps
 /// the first failure, so a later refusal cannot overwrite the diagnostic.
 inline fn spawnRefusal(
-    sink: *FailureChannel.FailureSink,
     comptime origin: []const u8,
     limit: ?Failure.Shape.SpawnLimit,
+    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error {
     log.debug("spawn-refusal: {s}", .{origin});
     if (limit) |info| return sink.fail(.{ .shape = .{ .spawn = info } });
@@ -216,7 +216,7 @@ const SpawnSite = struct {
         // depend on the callee owning its own tables. Sizes are values; the tables are re-taken at
         // the point they are read.
         const z_inst_ty = InstView.dataAs(sema, z_inst, .ty_pl).ty.toType();
-        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(sink, "z-inst-not-error-union", null);
+        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal("z-inst-not-error-union", null, sink);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         // The decode proves the init-argument window fits; its length is the header's count.
         const spawn = InstView.payloadAs(sema, z_inst, .ty_pl_z_spawn);
@@ -225,16 +225,16 @@ const SpawnSite = struct {
         const ctx_ref = spawn.ctx_value;
         const init_fn_ref = spawn.init_fn;
         const init_args_len: usize = spawn.init_args.len;
-        if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(sink, "init-args-without-init", null);
+        if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal("init-args-without-init", null, sink);
         // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
         // wrapper z instruction; its callee and user arguments are the site's argument table.
         const inner_call_inst = first_call.toIndexAllowNone() orelse
-            return spawnRefusal(sink, "first-call-ref-not-an-index", null);
+            return spawnRefusal("first-call-ref-not-an-index", null, sink);
         // inner .call: callee + user args (trailing hidden slots backfilled later).
-        if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal(sink, "first-call-not-a-call", null);
+        if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal("first-call-not-a-call", null, sink);
         const inner_call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
         const arg_count: usize = inner_call.args.len;
-        if (arg_count < ZFnAbi.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
+        if (arg_count < ZFnAbi.z_hidden_param_count) return spawnRefusal("hidden-args-missing", null, sink);
         const user_arg_len = arg_count - ZFnAbi.z_hidden_param_count;
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
         // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
@@ -242,27 +242,27 @@ const SpawnSite = struct {
         // before the callee is analyzed (`TypeFacts.singleValueRef` states the same premise), so the
         // message names the broken invariant instead of inventing a refusal.
         const callee_value = (sema.resolveValue(inner_call.operand) catch |err| switch (err) {
-            error.AnalysisFail => return spawnRefusal(sink, "callee-unresolved", null),
+            error.AnalysisFail => return spawnRefusal("callee-unresolved", null, sink),
             error.OutOfMemory => return error.OutOfMemory,
             error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
                 "resolveValue reached a comptime frame while decoding a spawn site",
                 .{},
             ),
-        }) orelse return spawnRefusal(sink, "callee-not-a-value", null);
+        }) orelse return spawnRefusal("callee-not-a-value", null, sink);
         // The declared runtime parameter list the arguments fill. The callee is a function instance,
         // whose type holds runtime parameters only, so this length is exactly how many arguments a
         // call to it carries -- the same pairing `decode` makes for `zcall`, and the same list
         // the callee's own body turns into `.arg` instructions.
         const callee_key = ip.indexToKey(callee_value.toIntern());
-        if (callee_key != .func) return spawnRefusal(sink, "callee-not-a-function", null);
+        if (callee_key != .func) return spawnRefusal("callee-not-a-function", null, sink);
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
-            return spawnRefusal(sink, "callee-func-type-unavailable", null)).param_types.len;
-        if (declared_param_count < ZFnAbi.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
-        if (declared_param_count - ZFnAbi.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
+            return spawnRefusal("callee-func-type-unavailable", null, sink)).param_types.len;
+        if (declared_param_count < ZFnAbi.z_hidden_param_count) return spawnRefusal("callee-param-count", null, sink);
+        if (declared_param_count - ZFnAbi.z_hidden_param_count != user_arg_len) return spawnRefusal("user-arg-count", null, sink);
         var registration = try resolveRootRegistration(pt, callee_value.toIntern(), sink);
         errdefer registration.param_fact.deinit(zcu.gpa);
-        if (registration.param_fact.passing_modes.len != user_arg_len) return spawnRefusal(sink, "callee-param-passing-count", null);
+        if (registration.param_fact.passing_modes.len != user_arg_len) return spawnRefusal("callee-param-passing-count", null, sink);
         const frame_ty = registration.frame_ty;
         // The callee analysis above is the last re-entry into Sema; both argument tables are read
         // word by word below, each window re-deriving its base, so no slice outlives the calls in
@@ -273,7 +273,7 @@ const SpawnSite = struct {
         // miss here is an internal read failure, not a user shape.
         const callee_result_ty = blk: {
             const user_ret = zcu.zUserRetTypeOf(callee_value.toIntern()) orelse
-                return spawnRefusal(sink, "callee-user-ret-unresolved", null);
+                return spawnRefusal("callee-user-ret-unresolved", null, sink);
             break :blk Type.fromInterned(user_ret);
         };
         // Measure the task head (Task + state union). `TaskAbi.Head.resolve` owns field resolution
@@ -285,18 +285,18 @@ const SpawnSite = struct {
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
         // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
         // for 16 or more.
-        const head_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(sink, "head-align-unresolved", null);
-        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(sink, "frame-align-unresolved", null);
+        const head_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal("head-align-unresolved", null, sink);
+        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal("frame-align-unresolved", null, sink);
         const alloc_align: u64 = @max(head_align, frame_align);
         // The head stores the alignment in u16 bytes; A is a power of two, so 32768 is the last
         // representable value. Refuse above it here, before the frame offset is derived and before
         // the head store would need an @intCast. A larger alignment is a property of the user's
         // frame, not a malformed part, so it is a shape refusal like a too-large allocation.
         if (alloc_align > TaskAbi.Layout.max_alloc_align) {
-            return spawnRefusal(sink, "alignment-too-large", .{ .alignment_too_large = .{
+            return spawnRefusal("alignment-too-large", .{ .alignment_too_large = .{
                 .alignment = alloc_align,
                 .max_alignment = TaskAbi.Layout.max_alloc_align,
-            } });
+            } }, sink);
         }
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
         // to a multiple of the allocation alignment. The drive layer derives this same value
@@ -308,11 +308,11 @@ const SpawnSite = struct {
         // representation there: fail loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
         if (allocation_size > std.math.maxInt(u32)) {
-            return spawnRefusal(sink, "frame-too-large", .{ .frame_too_large = .{
+            return spawnRefusal("frame-too-large", .{ .frame_too_large = .{
                 .allocation_size = allocation_size,
                 .frame_size = frame_size,
                 .max_size = @as(u64, std.math.maxInt(u32)),
-            } });
+            } }, sink);
         }
         const head = try TaskAbi.Head.resolve(pt, task_ty);
         // The first drive's yielded comparison needs the compilation's DriveStatus enum. Read it
@@ -320,36 +320,36 @@ const SpawnSite = struct {
         // ordinary body never keeps a prologue whose state branch was never built. A second read in
         // the emit half could also name a type another function published in between.
         const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-            return spawnRefusal(sink, "drive-status-type-missing", null);
+            return spawnRefusal("drive-status-type-missing", null, sink);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.
-        const alloc_unwrap_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-ref-not-an-index", null);
-        if (AirView.tagOf(sema, alloc_unwrap_inst) != .unwrap_errunion_payload) return spawnRefusal(sink, "alloc-not-unwrapped", null);
+        const alloc_unwrap_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal("alloc-ref-not-an-index", null, sink);
+        if (AirView.tagOf(sema, alloc_unwrap_inst) != .unwrap_errunion_payload) return spawnRefusal("alloc-not-unwrapped", null, sink);
         const alloc_call_ref = InstView.dataAs(sema, alloc_unwrap_inst, .ty_op).operand;
-        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-call-ref-not-an-index", null);
-        if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(sink, "alloc-call-not-a-call", null);
+        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal("alloc-call-ref-not-an-index", null, sink);
+        if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal("alloc-call-not-a-call", null, sink);
         const alloc_call = InstView.payloadAs(sema, alloc_call_inst, .pl_op_call_args);
-        if (alloc_call.args.len != 3) return spawnRefusal(sink, "alloc-call-arg-count", null);
+        if (alloc_call.args.len != 3) return spawnRefusal("alloc-call-arg-count", null, sink);
         // The expansion fills the size and alignment arguments in place below, so the whole
         // header-plus-args window, not just the count word, has to fit; the decode proved it.
         const alloc_call_args: u32 = alloc_call.args.off;
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
-        if (AirView.typeOf(sema, alloc_ref).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
+        if (AirView.typeOf(sema, alloc_ref).zigTypeTag(zcu) == .error_union) return spawnRefusal("alloc-type-still-error-union", null, sink);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent). The z instruction's own location is the one the search
         // handed the caller, so the three parts are compared against one answer this file derived.
-        const alloc_loc = InstLoc.locateBody(sema, alloc_unwrap_inst) orelse return spawnRefusal(sink, "alloc-not-located", null);
-        const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal(sink, "inner-not-located", null);
+        const alloc_loc = InstLoc.locateBody(sema, alloc_unwrap_inst) orelse return spawnRefusal("alloc-not-located", null, sink);
+        const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal("inner-not-located", null, sink);
         if (!InstLoc.sameBody(alloc_loc, inner_loc) or !InstLoc.sameBody(inner_loc, inst_loc)) {
-            return spawnRefusal(sink, "parts-in-different-bodies", null);
+            return spawnRefusal("parts-in-different-bodies", null, sink);
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
         const z_inst_pos = inst_loc.pos;
         if (!(alloc_pos < first_call_pos and first_call_pos < z_inst_pos)) {
-            return spawnRefusal(sink, "parts-out-of-order", null);
+            return spawnRefusal("parts-out-of-order", null, sink);
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
         // it must follow the last of them. Sema emits an argument where its expression sits, and a
@@ -363,11 +363,11 @@ const SpawnSite = struct {
         for (0..user_arg_len) |arg_idx| {
             const user_arg = InstView.windowAt(Air.Inst.Ref, inner_call.args, @intCast(arg_idx));
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-            const user_arg_loc = InstLoc.locateBody(sema, user_arg_inst) orelse return spawnRefusal(sink, "user-arg-not-located", null);
+            const user_arg_loc = InstLoc.locateBody(sema, user_arg_inst) orelse return spawnRefusal("user-arg-not-located", null, sink);
             if (!InstLoc.sameBody(user_arg_loc, inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
-        if (task_init_pos >= first_call_pos) return spawnRefusal(sink, "init-call-after-callee", null); // the prologue must stay ahead of the call
+        if (task_init_pos >= first_call_pos) return spawnRefusal("init-call-after-callee", null, sink); // the prologue must stay ahead of the call
         // -- copies: the only allocations below, so every refusal above left nothing behind --
         var site: SpawnSite = .{
             .error_union_ty = z_inst_ty,
@@ -400,7 +400,7 @@ const SpawnSite = struct {
         // callee, so it leaves through the failure channel like the earlier one, and the `errdefer`
         // above releases the copies it would otherwise strand.
         const callee_func = zcu.typeToFunc(callee_func_ty) orelse
-            return spawnRefusal(sink, "callee-func-type-unavailable", null);
+            return spawnRefusal("callee-func-type-unavailable", null, sink);
         const declared_params = callee_func.param_types.get(ip);
         for (declared_params[0..user_arg_len], 0..) |param_ty, arg_idx| {
             const user_arg = InstView.windowAt(Air.Inst.Ref, inner_call.args, @intCast(arg_idx));
@@ -454,7 +454,7 @@ fn resolveRootRegistration(pt: Zcu.PerThread, callee: InternPool.Index, sink: *F
     // same unpack; keeping the guard local means a future non-function callee is refused instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
-    if (callee_key != .func) return spawnRefusal(sink, "callee-not-a-function", null);
+    if (callee_key != .func) return spawnRefusal("callee-not-a-function", null, sink);
     // The wait returns with the mutex free on every return path, so re-lock before inspecting the
     // result or returning: the `defer` above has to find the mutex held on every exit.
     zcu.comp.mutex.unlock();
@@ -462,13 +462,13 @@ fn resolveRootRegistration(pt: Zcu.PerThread, callee: InternPool.Index, sink: *F
     zcu.comp.mutex.lock();
     ensure_result catch |err| switch (err) {
         // A callee that failed already left its diagnostic; that is a refusal of this read.
-        error.AnalysisFail => return spawnRefusal(sink, "callee-body-unavailable", null),
+        error.AnalysisFail => return spawnRefusal("callee-body-unavailable", null, sink),
         error.OutOfMemory => return error.OutOfMemory,
     };
     if (zcu.zfn_frame_types.get(callee)) |frame_ty| {
         return copyRegistration(zcu, callee, Type.fromInterned(frame_ty), sink);
     }
-    return spawnRefusal(sink, "root-frame-not-registered", null);
+    return spawnRefusal("root-frame-not-registered", null, sink);
 }
 
 fn copyRegistration(
@@ -478,7 +478,7 @@ fn copyRegistration(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!CalleeRegistration {
     const param_fact = zcu.zfn_param_facts.get(callee) orelse
-        return spawnRefusal(sink, "root-param-passing-not-registered", null);
+        return spawnRefusal("root-param-passing-not-registered", null, sink);
     return .{
         .frame_ty = frame_ty,
         .param_fact = try param_fact.dupe(zcu.gpa),
@@ -503,8 +503,8 @@ fn expandSpawnOne(
     sema: *Sema,
     z_inst: Air.Inst.Index,
     inst_loc: InstLoc,
-    sink: *FailureChannel.FailureSink,
     expansion_out: ?*Expansion,
+    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;

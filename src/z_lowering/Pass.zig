@@ -171,7 +171,7 @@ pub fn lowerFnBody(
             .drive_count = record.z_resume_count + record.z_cancel_count,
             .spawn_count = record.z_spawn_count,
         };
-        if (Session.lowerZFnBody(pt, func_index, sema, &sink, expansion_counts)) |_| {
+        if (Session.lowerZFnBody(pt, func_index, sema, expansion_counts, &sink)) |_| {
             record.is_zfn_lowered = true;
         } else |err| {
             try sink.absorb(err);
@@ -187,7 +187,7 @@ pub fn lowerFnBody(
             // An ordinary body has no plan to rebuild and no published frame to prove, so it passes
             // `null`: the expansion skips the record, while the in-place rewrites and the recorded
             // refusal are the same either way.
-            TaskSpawn.expand(pt, sema, &sink, null) catch |err| try sink.absorb(err);
+            TaskSpawn.expand(pt, sema, null, &sink) catch |err| try sink.absorb(err);
         }
     }
 
