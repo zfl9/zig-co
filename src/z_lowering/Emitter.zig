@@ -1322,11 +1322,11 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Deliver a result and leave the body.
 ///
-/// The outer switch separates the two delivery families: `.ret_load` copies a framed result slot
-/// to the hidden result location, while `.ret`/`.ret_safe` store the value in hand unless it has
-/// no runtime bits or arrived already delivered by a delegated call site. Every family finishes at
-/// the shared done label; a result with no runtime bits stores nothing, `result_ptr` is null, and
-/// every reader names the type's one value.
+/// The outer switch separates the two delivery families: `.ret`/`.ret_safe` store the value in
+/// hand unless it has no runtime bits or arrived already delivered by a delegated call site,
+/// while `.ret_load` copies a framed result slot to the hidden result location. Every family
+/// finishes at the shared done label; a result with no runtime bits stores nothing, `result_ptr`
+/// is null, and every reader names the type's one value.
 ///
 /// A `.ret`/`.ret_safe` store carries the source return's safety decision: `Sema.analyzeRet` chose
 /// `.ret_safe` for a block that runs under runtime safety, including a scope narrowed by
@@ -1337,30 +1337,6 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const source_tag = AirView.tagOf(self.sema, inst);
     switch (source_tag) {
-        // A `ret_load`'s composite result is delivered from the callee's own frame result slot
-        // when the pre-layout analysis framed it: load the slot and copy it to the hidden result
-        // location, because all `ret_ptr` writes stopped at that slot. When the analysis kept
-        // direct delivery, the writes through `ret_ptr` already targeted the caller's hidden
-        // result location and the terminal copy is skipped.
-        .ret_load => switch (self.storage.ret_location) {
-            .frame => |ty| {
-                const result_ptr = self.result_ptr orelse
-                    return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
-                const slot_ptr = requirePresent(
-                    self.flat_body.ret_slot_ptr,
-                    "a framed ret location has no slot pointer",
-                    .{},
-                );
-                const loaded = try self.writer.appendLoad(
-                    Air.internedToRef(ty.toIntern()),
-                    slot_ptr.toRef(),
-                );
-                try self.emitted_body.append(self.gpa, loaded);
-                const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
-                try self.emitted_body.append(self.gpa, store);
-            },
-            .none, .direct => {},
-        },
         .ret, .ret_safe => {
             const operand = InstView.dataAs(self.sema, inst, .un_op);
             // A `void` or zero-width result has no bytes: the driver reads none, and a store
@@ -1385,6 +1361,30 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
                 };
                 try self.emitted_body.append(self.gpa, store);
             }
+        },
+        // A `ret_load`'s composite result is delivered from the callee's own frame result slot
+        // when the pre-layout analysis framed it: load the slot and copy it to the hidden result
+        // location, because all `ret_ptr` writes stopped at that slot. When the analysis kept
+        // direct delivery, the writes through `ret_ptr` already targeted the caller's hidden
+        // result location and the terminal copy is skipped.
+        .ret_load => switch (self.storage.ret_location) {
+            .frame => |ty| {
+                const result_ptr = self.result_ptr orelse
+                    return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
+                const slot_ptr = requirePresent(
+                    self.flat_body.ret_slot_ptr,
+                    "a framed ret location has no slot pointer",
+                    .{},
+                );
+                const loaded = try self.writer.appendLoad(
+                    Air.internedToRef(ty.toIntern()),
+                    slot_ptr.toRef(),
+                );
+                try self.emitted_body.append(self.gpa, loaded);
+                const store = try self.writer.appendStore(result_ptr.ref, loaded.toRef());
+                try self.emitted_body.append(self.gpa, store);
+            },
+            .none, .direct => {},
         },
         else => abortCompilation("a non-return instruction reached the return arm: tag={s}", .{@tagName(source_tag)}),
     }
