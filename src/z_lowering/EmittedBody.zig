@@ -1096,7 +1096,7 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
             },
             else => false,
         };
-        const is_result_ptr = if (self.result_ptr_inst) |idx| inst == idx else false;
+        const is_result_ptr = inst == self.result_ptr_inst;
         if (!from_frame and !is_result_ptr) continue;
         const ty = AirView.typeOfIndex(sema, inst);
         const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
