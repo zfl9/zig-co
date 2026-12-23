@@ -484,9 +484,10 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // Read the live inner call before any append below: `user_args` is the owned snapshot of the
     // site's current argument refs, and the callee bitcast consumes the returned live ref.
     const callee_ref = try site.loadLiveOperands(self.sema, z_inst, self.gpa, &self.user_args);
-    // `CallSites.build` already refused a call site without a task type; this re-read of the
-    // compilation-wide head reports the same failed read instead of panicking on a state the
-    // scope gate called unreadable. One read serves the entry type and the cancel guard.
+    // `Session.proveTaskHead` already proved the compilation-wide Task head in the scope gate;
+    // this re-read reports a missing publication through the same task-ty refusal instead of
+    // panicking on a state the scope gate called unreadable. One read serves the entry type and
+    // the cancel guard.
     const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("task-ty"));
     const continuation_label = self.label_tables.continuationLabel(z_inst) orelse
@@ -1289,8 +1290,9 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
     if (self.storage.resumeValueFrameSlot(inst)) |slot| {
-        // `ValueRequests.build` refused a framed yield without a task type, so this re-read
-        // reports the same failure instead of a second, differently named one.
+        // `Session.proveTaskHead` already proved the compilation-wide Task head in the scope
+        // gate; this re-read reports a missing publication through the yield-task-ty refusal
+        // instead of panicking on a state the scope gate called unreadable.
         const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse
             return self.failure_sink.fail(.decodeAir("yield-task-ty"));
         try self.emitResumeValueSave(task_ty, inst, slot);
