@@ -43,11 +43,11 @@ const log = FailureChannel.log;
 ///
 /// 1. `decideRetLocation`: analyze the function's `.ret_ptr` root through the shared
 ///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
-///    and `collectCancelTails`.
+///    and `collectCallTails`.
 /// 2. `collectCallResults`: choose each runtime-bit call result's delivery policy (caller-result
 ///    delegation or a caller-side slot request) from the emission order's users index; writes
-///    policy tables only and must run before `collectCancelTails` and `placeCallResults`.
-/// 3. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
+///    policy tables only and must run before `collectCallTails` and `placeCallResults`.
+/// 3. `collectCallTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
 /// 4. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
@@ -267,7 +267,7 @@ const Builder = struct {
     fn build(self: *Builder) Zcu.SemaError!void {
         try self.decideRetLocation();
         try self.collectCallResults();
-        try self.collectCancelTails();
+        try self.collectCallTails();
         try self.placeZCallStackParams();
         try self.appendPcSlot();
         try self.appendFrameParamSlots();
@@ -304,7 +304,7 @@ const Builder = struct {
     /// Choose each runtime-bit call result's delivery policy before layout consumes it: delegation
     /// to the caller's hidden result location or a caller-side slot request. It reads the emission
     /// order's users index and the resolved result type, writes policy tables only, and must run
-    /// before `collectCancelTails` and `placeCallResults`.
+    /// before `collectCallTails` and `placeCallResults`.
     fn collectCallResults(self: *Builder) Zcu.SemaError!void {
         try self.call_sites.collectCallResults(self.plan, self.result_ty);
     }
@@ -467,7 +467,7 @@ const Builder = struct {
     /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
     /// continuation, so it needs only the caller ret-location decision and runs before any slot
     /// placement.
-    fn collectCancelTails(self: *Builder) Zcu.SemaError!void {
+    fn collectCallTails(self: *Builder) Zcu.SemaError!void {
         try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 

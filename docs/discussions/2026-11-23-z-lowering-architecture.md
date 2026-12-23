@@ -546,7 +546,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `callResultFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isSpawnStackAlloc`/`addSpawnStackAlloc`/`isOutsideFrame`/`assertLayout`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`decideRetLocation` →
-  `collectCallResults` → `collectCancelTails` → `placeZCallStackParams` → `appendPcSlot` → `appendFrameParamSlots` → `promoteAllocs` →
+  `collectCallResults` → `collectCallTails` → `placeZCallStackParams` → `appendPcSlot` → `appendFrameParamSlots` → `promoteAllocs` →
   `placeRetSlot` → `placeCallResults` → `placeResumeValues` → `placeSpilledValues` →
   `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；布局结果冻结，`spawn_stack_allocs` 由 `expand` 追加；
   `decideRetLocation`/`allocAnchor`/`allocEmission`。
@@ -732,7 +732,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - **单测只钉纯逻辑与边界形状**：运行期语义与发射面由语料与公开门负责；不要为"分支没有单测"
   强加不存在的运行期单测。
 - **`Builder.build` 是相位入口脚本**：helper 调用序就是契约；`Storage.init` 只构造 builder、
-  跑 `Builder.build` 并返回 `storage`。`decideRetLocation`/`collectCallResults`/`collectCancelTails`/
+  跑 `Builder.build` 并返回 `storage`。`decideRetLocation`/`collectCallResults`/`collectCallTails`/
   `placeZCallStackParams`/`appendPcSlot`/`appendFrameParamSlots`/`promoteAllocs`/`placeRetSlot`/
   `placeCallResults`/`placeResumeValues`/`placeSpilledValues`/`appendChildSlot`/`finishFrameType`
   保持拆分。
