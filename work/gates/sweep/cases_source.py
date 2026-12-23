@@ -54,7 +54,7 @@ fn borrow_slice_probe(sema: *Sema) void {
 def borrow_view(ctx: Fixtures):
     root = _lowered_append(ctx, """
 fn borrow_view_probe(sema: *Sema) void {
-    const view = AirView.of(sema);
+    const view = airOf(sema);
     _ = sema.addExtra(Air.Block{ .body_len = 0 });
     _ = view.extraData(Air.Block, 0);
 }
@@ -417,7 +417,7 @@ AIR_DATA_REPLACES = {
     "airdata_switch": ("z_lowering/Emitter.zig",
                        "    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);",
                        "    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);\n"
-                       "    const raw_switch = AirView.of(self.sema).unwrapSwitch(inst);\n    _ = raw_switch;",
+                       "    const raw_switch = AirView.airOf(self.sema).unwrapSwitch(inst);\n    _ = raw_switch;",
                        "reads switch cases with unwrapSwitch"),
     "airdata_data": ("z_lowering/CallSites.zig",
                      "                const operand = InstView.dataAs(sema, user, .un_op);",

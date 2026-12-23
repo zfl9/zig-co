@@ -336,7 +336,7 @@ const SpawnSite = struct {
         const alloc_call_args: u32 = alloc_call.args.off;
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
-        if (AirView.of(sema).typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
+        if (AirView.typeOf(sema, alloc_ref).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent). The z instruction's own location is the one the search
         // handed the caller, so the three parts are compared against one answer this file derived.

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Report AIR views that outlive an append to the AIR arrays.
 
-`AirView.of` returns an Air struct that holds *pointers* into the per-Sema AIR arrays
+`airOf` returns an Air struct that holds *pointers* into the per-Sema AIR arrays
 (instructions/extra/datas/limbs). Those arrays grow -- and a grow moves them -- whenever the pass
 appends an instruction or interns extra payload. A view captured before such an append and read
 after it points at freed memory, which is a use-after-free that only shows up when the allocator
 decides to move the arrays (one such read crashed the compiler under -OReleaseFast while the same
-input compiled fine in Debug).
+input compiled fine in Debug). `airOf` is private to `AirView`; the public wrappers take a fresh
+view inside the call, so a held view can only appear inside that file.
 
 The checker is deliberately conservative about what counts as a capture but precise about the
-verdict: for every `AirView.of(...)` bound to a name it takes the last line inside the enclosing
+verdict: for every `airOf(...)` bound to a name it takes the last line inside the enclosing
 function that reads through that name, and reports the capture only when an append-shaped call sits
 *before* that read. A view whose last read precedes every append is safe even though the function
 appends afterwards, which is the common shape here (a view used to decode arguments and then
@@ -44,7 +45,7 @@ import lowering_sources  # noqa: E402 (sibling helper, located by its own marker
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import SourceAstError  # noqa: E402
 
-CAPTURE = re.compile(r"^\s*(?:const|var)\s+(\w+)\s*=\s*AirView\.of\([^()]*\)\s*;\s*$")
+CAPTURE = re.compile(r"^\s*(?:const|var)\s+(\w+)\s*=\s*(?:AirView\.)?airOf\([^()]*\)\s*;\s*$")
 APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(|\bappendInst\w*\s*\(")
 
 

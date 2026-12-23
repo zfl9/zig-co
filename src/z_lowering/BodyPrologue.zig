@@ -705,8 +705,7 @@ fn blocksAllocLoadForward(self: *BodyPrologue, inst: Air.Inst.Index) bool {
         .prefetch => return false,
         else => {},
     }
-    const air: Air = .{ .instructions = self.sema.air_instructions.slice(), .extra = self.sema.air_extra };
-    return air.mustLower(inst, &self.pt.zcu.intern_pool);
+    return AirView.mustLower(self.sema, inst);
 }
 
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
@@ -748,7 +747,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
             return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
-                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
+                AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
             }));
         }
     }
@@ -775,7 +774,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         }
         if (outcome.found) {
             return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
-                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old),
+                AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old),
             }));
         }
     }
@@ -1168,7 +1167,7 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     for (sets) |set| {
         var site_it = set.keyIterator();
         while (site_it.next()) |inst| {
-            const ty = AirView.of(self.sema).typeOfIndex(inst.*, &self.pt.zcu.intern_pool);
+            const ty = AirView.typeOfIndex(self.sema, inst.*);
             try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
         }
     }
@@ -1396,7 +1395,7 @@ fn homeValueRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Err
     const pl_op = InstView.dataAs(self.sema, inst, .pl_op);
     // A value the frontend already folded is a constant; `dbg.value` can name it without storage,
     // and it is valid on every drive, so the record belongs in the prologue.
-    if ((try AirView.of(self.sema).value(pl_op.operand, self.pt)) != null) {
+    if ((try AirView.valueOf(self.sema, pl_op.operand)) != null) {
         try self.hoistDebugRecord(inst);
         return;
     }
@@ -1524,7 +1523,7 @@ fn isHiddenParam(self: *BodyPrologue, inst: Air.Inst.Index) bool {
 fn debugRecordName(self: *BodyPrologue, inst: Air.Inst.Index) []const u8 {
     const pl_op = InstView.dataAs(self.sema, inst, .pl_op);
     const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
-    return name.toSlice(AirView.of(self.sema));
+    return AirView.stringSlice(self.sema, name);
 }
 
 fn paramSourceName(self: *BodyPrologue, arg_inst: Air.Inst.Index) ?[]const u8 {

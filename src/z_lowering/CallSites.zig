@@ -321,7 +321,7 @@ fn callContinuationIsPureReturn(
                     if (operand_inst == site) return true;
                 }
                 return shape == .zero_width_direct_return and
-                    !AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool).hasRuntimeBits(sema.pt.zcu);
+                    !AirView.typeOf(sema, operand).hasRuntimeBits(sema.pt.zcu);
             },
             .ret_load => return switch (shape) {
                 .delegated_direct_return => false,

@@ -694,7 +694,7 @@ fn buildUsersIndex(
         if (inst_idx < missed_refs.len) {
             if (missed_refs[inst_idx]) |miss| {
                 return sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
-                    @tagName(AirView.tagOf(sema, user)), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
+                    AirView.tagNameOf(sema, user), inst_idx, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                 }));
             }
         }

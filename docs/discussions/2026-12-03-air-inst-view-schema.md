@@ -291,7 +291,7 @@ switch (AirView.tagOf(sema, inst)) {
 
 | 模块 | 知道什么 | 拥有的 API | 允许 import | 什么时候用 |
 |---|---|---|---|---|
-| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | `of`/`tagOf`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`（`assertHeaderFits` 是 `headerOf` 内的私有守卫）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
+| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | 私有视图构造 `airOf`；`tagOf`/`tagNameOf`；live 查询薄包装 `typeOf`/`typeOfIndex`/`valueOf`/`mustLower`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`/`extraData`/`stringSlice`（`assertHeaderFits` 是 `headerOf` 内的私有守卫）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
 | `InstView` | 顶层 Index/Ref u32 词布局 pin；`InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`（含 `z_call` cleanup slot）、`switchFold`；私有 `rawData`（唯一 raw 成员读） | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView` |
 | `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawnOne` 回填 Sema 预留位（门按函数钉住） |
 | `InstWriter` | `InstView` 解码出的旧载荷形状 | `setData`/`setTag`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
@@ -308,8 +308,9 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 
 - `AirWriter` 不 import `InstView`/`InstSchema`；`AirView` 不 import 其余三个。
 - 上层（Emitter/TaskDrive/InstLoc/Session/…）import `InstView`（读）、`AirWriter`（构造）、
-  `InstWriter`（重写）；不直接调 `AirView` 的 payload/Data 面。`AirView.of(...).typeOf/typeOfIndex`
-  与 `tagOf` 属 raw/上游 API 使用，按 §9 的裁定保留。
+  `InstWriter`（重写）；不直接调 `AirView` 的 payload/Data 面，也不绑定 `airOf` 视图或直接构造
+  `Air`：`tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower` 在 `AirView` 的 live
+  薄包装里一次取视图并查询。
 - `InstView` 只读、`InstWriter` 只写旧载荷以外的决定；两者由 `air-data` 的
   `module_dependencies`/`writer_ownership` 从源码事实双向对账。
 
@@ -535,6 +536,9 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 - **用户裁定 2026-12-04**：上层全部走 typed 接口：`InstView.dataAs`/`payloadAs` 是唯一载荷读入口；
   `tagOf` 留在 `AirView`（raw tag 读，无类型风险，是 `dataForm` 的输入）；`typeOf`/`typeOfIndex`
   不搬，它们是上游 `Air` API。`Data` 成员读收进 `InstView.rawData`，raw union 不上 raw 层导出面。
+- **用户裁定 2026-12-23**：`AirView` 提供 `tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower`/
+  `extraData`/`stringSlice` 薄包装，视图构造 `airOf` 保持私有；调用点不绑定视图、不直接构造 `Air`，
+  每个包装在调用内取 live 视图再委托上游 `Air` API。
 - **现行规则**：`InstView` 只读；操作数替换走 `Operands` 的 transient 字段指针；`InstWriter`
   只记录，不决定。漏参考审计默认常开；`switch_br` 的 items/ranges 按 `non_operand_ref` 标注，
   不作为 operand miss。
@@ -550,9 +554,10 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 - `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/
   `visitDataHalf`/`visitExtraHalf`/`visitFixedRefs`、`scanMissedRefs`、
   `findRefPayloadOffset`、`findPayloadRefIn`。
-- `src/z_lowering/AirView.zig`：`of`/`tagOf`/`windowFits`/`assertExtraWindowFits`/
-  `headerWordCount`/`headerOf`（`assertHeaderFits` 私有）/`BodyRef`/`BodyCursor`/`borrowBody`/
-  `mainBodyRef`。`switchPayloadFits`/`switchFold`/`childBodies` 在 `InstView`。
+- `src/z_lowering/AirView.zig`：私有 `airOf`、`tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/
+  `mustLower`/`extraData`/`stringSlice`、`windowFits`/`assertExtraWindowFits`/`headerWordCount`/
+  `headerOf`（`assertHeaderFits` 私有）/`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef`。
+  `switchPayloadFits`/`switchFold`/`childBodies` 在 `InstView`。
 - `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`data`/`dataAs`/`rawData`/`InstView`/
   `Payload`/`payloadAs`/`Window`/`RefWindow`/`IndexWindow`/`Switch`/`SwitchCase`/
   `switchPayloadFits`/`switchFold`/`childBodies`/`dataMemberBytes`/`dataForm`/`windowAt`。

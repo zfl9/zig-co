@@ -17,7 +17,7 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       (their Air holds the extra snapshot). `*AssumeCapacity` appends and
       `addExtraAssumeCapacity` cannot move the store -- the reservation covered
       them -- so they do not count as growth. Read live per use
-      (AirView.tagOf/InstView.dataAs) instead.
+      (AirView wrappers/InstView.dataAs) instead.
   map_mutation. A hash-map iterator or `getPtr` result is not used after the same map is mutated
       (`put`/`getOrPut`/`remove`/... can rehash and move its metadata). A loop condition runs
       again after the body, so the body sits inside the iterator's live window even though its
@@ -331,7 +331,7 @@ def main() -> int:
         (".get()", 1),
         ("air_extra.items", 1),
         ("air_extra.items[", 1),
-        ("AirView.of(", 1),
+        ("airOf(", 1),
         (".valueIterator(", 1),
         (".items;", 1),
         ("addExtra(", 1),
@@ -409,7 +409,7 @@ def main() -> int:
             )
 
     # use_after_growth: no use of a bound table slice or view after a growth that touches its own
-    # table. Bind shapes: whole-table slices, sub-slices taken from them, Air views (AirView.of
+    # table. Bind shapes: whole-table slices, sub-slices taken from them, Air views (airOf
     # snapshots BOTH arrays; every read of the name is a snapshot read), and switch views/case
     # iterators (their Air holds the extra snapshot).
     slicepat = re.compile(
@@ -422,7 +422,7 @@ def main() -> int:
         r"(?:self\.|walker\.sema\.|nested_walker\.sema\.|sema\.)"
         r"air_(instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*\["
     )
-    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*AirView\.of\([^()]*\)\s*;")
+    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*(?:AirView\.)?airOf\([^()]*\)\s*;")
     viewslicepat = re.compile(
         r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*(\w+)\.(instructions|extra\.items)\s*\["
     )

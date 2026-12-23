@@ -8,7 +8,6 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
-const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
@@ -38,15 +37,12 @@ pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
 /// lays the path down with the rest of the body. The table is passed directly instead of through
 /// the plan owner, so this producer does not depend upward on `Plan` or `CallSites`.
 pub fn lower(
-    pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
     failure_sink: *FailureChannel.FailureSink,
     lowered_try_of: *Table,
 ) FailureChannel.Error!void {
-    const zcu = pt.zcu;
     const gpa = sema.gpa;
-    const ip = &zcu.intern_pool;
     // No appends while a body slice is borrowed, so the tries are collected first.
     var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer tries.deinit(gpa);
@@ -69,13 +65,13 @@ pub fn lower(
             else => false,
         };
         // The appends below move the AIR arrays, so the instruction and its type are read
-        // through a view taken for this try. A view captured before the loop would still point
-        // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
+        // fresh from the live tables for this try. A view captured before the loop would still
+        // point at the old arrays once the first pair of stand-ins grew them (use_after_growth).
         const operand: Air.Inst.Ref = if (pointer_operand)
             InstView.payloadAs(sema, inst, .ty_pl_try_ptr).ptr
         else
             InstView.payloadAs(sema, inst, .pl_op_try).operand;
-        const result_ty = AirView.of(sema).typeOfIndex(inst, ip);
+        const result_ty = AirView.typeOfIndex(sema, inst);
         const flag = try writer.appendInst(.{
             // Pointer operands read through is_non_err_ptr (same boolean contract as
             // is_non_err; the plain tag would hand codegen a pointer type it rejects).
@@ -127,7 +123,7 @@ pub fn lower(
         // the body is refused instead of shipping a use of an instruction nothing lays down.
         const hit = (try Operands.findPayloadRefIn(sema, user, lowered_try_of, collected.items)) orelse continue;
         return failure_sink.fail(.decodeAirFmt("try-lower", "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
-            @tagName(AirView.tagOf(sema, user)), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
+            AirView.tagNameOf(sema, user), @intFromEnum(user), @intFromEnum(hit.target), hit.location.sourceToken(), hit.location.offset,
         }));
     }
 }

@@ -591,7 +591,7 @@ const Flow = struct {
         // break is loud instead.
         if (!outcome.ok) {
             abortCompilation("operand walk refused a reader the users index reported: tag={s}", .{
-                @tagName(AirView.tagOf(self.sema, user)),
+                AirView.tagNameOf(self.sema, user),
             });
         }
         var found: ?State = null;

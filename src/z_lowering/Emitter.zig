@@ -714,7 +714,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChann
     // operand's single value selects (`InstView.switchFold`). The suspension graph derives the same
     // single edge, so a folded case list cannot be dispatched on one side and branched on the
     // other.
-    const operand_ty = AirView.of(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
+    const operand_ty = AirView.typeOf(self.sema, switch_operand);
     var folded_case_body: ?u32 = null;
     switch (try InstView.switchFold(self.sema, inst)) {
         .none => {},
@@ -1078,7 +1078,7 @@ fn emitBodyExit(
                 if (TagSets.laysNoRuntimeInstruction(AirView.tagOf(self.sema, inst))) continue;
                 abortCompilation(
                     "fallthrough into runtime-bit block parameter label {d}: body={d} inst={d} tag={s}",
-                    .{ target, body_id, @intFromEnum(inst), @tagName(AirView.tagOf(self.sema, inst)) },
+                    .{ target, body_id, @intFromEnum(inst), AirView.tagNameOf(self.sema, inst) },
                 );
             }
             try self.emitted_body.append(self.gpa, try self.writer.appendUnreach());
@@ -1094,11 +1094,11 @@ fn emitBodyExit(
                 return self.failure_sink.fail(.decodeAir("body-walk"));
             alwaysAssert(members.get().len != 0, "a noreturn container body has no members: body={d}", .{body_id});
             const last = members.get()[members.get().len - 1];
-            const last_ty = AirView.of(self.sema).typeOfIndex(last, &self.pt.zcu.intern_pool);
+            const last_ty = AirView.typeOfIndex(self.sema, last);
             alwaysAssert(last_ty.isNoReturn(self.pt.zcu), "a noreturn container body fell through its last member: body={d} inst={d} tag={s}", .{
                 body_id,
                 @intFromEnum(last),
-                @tagName(AirView.tagOf(self.sema, last)),
+                AirView.tagNameOf(self.sema, last),
             });
             try self.emitted_body.append(self.gpa, try self.writer.appendUnreach());
         },
@@ -1347,7 +1347,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             // is a value in hand -- a definition from an earlier segment, a loaded call result, or
             // a container's own result -- and that has to be stored.
             const needs_store = blk: {
-                if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
+                if (!AirView.typeOf(self.sema, operand).hasRuntimeBits(self.pt.zcu)) break :blk false;
                 const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
                 break :blk !self.call_sites.call_result_delegated.contains(operand_inst);
             };
@@ -1402,7 +1402,7 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
     const br = InstView.dataAs(self.sema, inst, .br);
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-dispatch-head"));
-    const operand_ty = AirView.of(self.sema).typeOf(br.operand, &self.pt.zcu.intern_pool);
+    const operand_ty = AirView.typeOf(self.sema, br.operand);
     if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;

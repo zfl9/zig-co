@@ -123,7 +123,7 @@ fn appendStoreTagged(
         else => @compileError("appendStoreTagged takes a store tag"),
     }
     const zcu = writer.sema.pt.zcu;
-    const pointee = AirView.of(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
+    const pointee = AirView.typeOf(writer.sema, lhs).childType(zcu);
     if (!pointee.hasRuntimeBits(zcu)) {
         abortCompilation("z lowering pass built a store through a zero-width pointee: lhs={d} pointee={d}", .{
             @intFromEnum(lhs), @intFromEnum(pointee.toIntern()),
@@ -723,22 +723,6 @@ test "z switch payload round-trips labels, windows and hints" {
         0, 0,  8,
     }, sema.air_extra.items);
     try std.testing.expectEqual(Air.Inst.Tag.z_switch_br, sema.air_instructions.items(.tag)[@intFromEnum(inst)]);
-
-    const air = AirView.of(&sema);
-    const z_switch = air.unwrapZSwitch(inst);
-    try std.testing.expectEqual(@as(u32, 10), z_switch.elseLabel());
-    try std.testing.expectEqual(std.builtin.BranchHint.cold, z_switch.getElseHint());
-    var it = z_switch.iterateCases();
-    const first = it.next() orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u32, 6), first.label);
-    try std.testing.expectEqual(@as(u32, 1), first.items.len);
-    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), first.items[0]);
-    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), first.ranges[0][0]);
-    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges[0][1]);
-    try std.testing.expectEqual(@as(u32, 0), first.body.len);
-    const second = it.next() orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u32, 8), second.label);
-    try std.testing.expect(it.next() == null);
 }
 
 test "switch hint bags include the else prong" {

@@ -215,7 +215,9 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 ### 4.1 AIR 表与借用纪律
 
 `AirView.BodyRef`/`BodyCursor` 用 `(offset,len)` 句柄，每次 `get()`/`next()` 从 live 表重算基址；
-`AirView.of(sema)` 每次返回新视图；`InstView` 从 live 表按 index 解码。禁止把 `get()` 结果绑定成
+`AirView.airOf(sema)` 是文件内私有的视图构造，外部调用点只能走 `AirView` 的公开 live
+查询（`tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower`/`extraData`/`stringSlice`），
+每次查询在内部临时取视图；`InstView` 从 live 表按 index 解码。禁止把 `get()` 结果绑定成
 局部切片后继续 append；禁止跨 `resolveValue`/`ensureFuncBodyUpToDate` 等 Sema 重入持有切片或视图
 （`CallSite.decode` 是典型：先存偏移，重入后再取表）。`air_extra` 在 lowering 期间只追加（唯一收缩是
 `AirSnapshot.restore`）。
@@ -310,11 +312,13 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`Failure` 的 doc 与 `FailureSink.first`。
 
 **`AirView.zig`**
-- 职责：唯一 raw AIR 只读入口（`of`/`tagOf`）、`windowFits`/`headerOf`/`assertExtraWindowFits`、
-  `BodyRef`/`BodyCursor`（偏移句柄与循环游标）、`borrowBody`/`mainBodyRef`。
+- 职责：唯一 raw AIR 只读入口（私有 `airOf`，公开 `tagOf`/`tagNameOf` 以及从 live 表取类型/值/
+  `mustLower` 的薄包装 `typeOf`/`typeOfIndex`/`valueOf`/`mustLower`）、`windowFits`/`headerOf`/
+  `assertExtraWindowFits`/`extraData`/`stringSlice`、`BodyRef`/`BodyCursor`（偏移句柄与循环游标）、
+  `borrowBody`/`mainBodyRef`。
 - 不做：判据；只回答指令/体长什么样。
 - 牵动：借用门 `borrows`/`view-liveness`、`body-containers`、`air-data`。
-- 第一处：`of` 与 `BodyRef` 两段 doc。
+- 第一处：`airOf` 与 `BodyRef` 两段 doc。
 
 **`InstSchema.zig`**
 - 职责：`DataForm`（与 `Air.Inst.Data` 成员同名同数）、`PayloadForm`、`rows` 表、`dataForm`/`payloadForm`；

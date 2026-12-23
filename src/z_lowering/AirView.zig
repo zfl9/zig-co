@@ -3,18 +3,64 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Value = @import("../Value.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
-/// reallocate, never hold one across appends.
-pub fn of(sema: *const Sema) Air {
+/// Build a read-only view over the live Sema tables for one wrapper call. Kept private so no
+/// caller outside this file can bind a view across an append; the public queries below each
+/// call it for a single read.
+fn airOf(sema: *const Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
 
 /// Live-fetch one instruction tag (single bounds point for the per-inst read).
 pub fn tagOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Tag {
     return sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+}
+
+/// Live-fetch one instruction tag's name for debug messages, from the same bounds point as
+/// `tagOf`.
+pub fn tagNameOf(sema: *const Sema, inst: Air.Inst.Index) []const u8 {
+    return @tagName(tagOf(sema, inst));
+}
+
+/// Read a value ref's type from a transient live view. The view stays inside this call, so the
+/// query is safe across appends like `tagOf`.
+pub fn typeOf(sema: *const Sema, inst: Air.Inst.Ref) Type {
+    return airOf(sema).typeOf(inst, &sema.pt.zcu.intern_pool);
+}
+
+/// Read an instruction index's type from a transient live view.
+pub fn typeOfIndex(sema: *const Sema, inst: Air.Inst.Index) Type {
+    return airOf(sema).typeOfIndex(inst, &sema.pt.zcu.intern_pool);
+}
+
+/// Resolve a value ref's compile-time value (or null when runtime-known) from a transient live
+/// view.
+pub fn valueOf(sema: *const Sema, inst: Air.Inst.Ref) !?Value {
+    return airOf(sema).value(inst, sema.pt);
+}
+
+/// Read a null-terminated string from the live `air_extra` table.
+pub fn stringSlice(sema: *const Sema, name: Air.NullTerminatedString) []const u8 {
+    return name.toSlice(airOf(sema));
+}
+
+/// Decode one extra record header from the live table. The caller has already checked the window
+/// with `windowFits`/`assertExtraWindowFits`; this only re-derives the live view.
+pub fn extraData(
+    sema: *const Sema,
+    comptime T: type,
+    index: usize,
+) @TypeOf(Air.extraData(undefined, T, index)) {
+    return airOf(sema).extraData(T, index);
+}
+
+/// Whether the instruction must always be lowered (`Air.mustLower`) under the live tables.
+pub fn mustLower(sema: *const Sema, inst: Air.Inst.Index) bool {
+    return airOf(sema).mustLower(inst, &sema.pt.zcu.intern_pool);
 }
 
 /// Check a window against a live table length without overflowing the addition.
@@ -44,7 +90,7 @@ fn assertHeaderFits(
     const live = sema.air_extra.items.len;
     if (!windowFits(live, offset, words))
         abortCompilation("payload header outside extra: inst={d} tag={s} off={d} words={d} live={d}", .{
-            @intFromEnum(inst), @tagName(tagOf(sema, inst)), offset, words, live,
+            @intFromEnum(inst), tagNameOf(sema, inst), offset, words, live,
         });
 }
 
@@ -56,7 +102,7 @@ pub fn assertExtraWindowFits(sema: *const Sema, inst: Air.Inst.Index, start: usi
     const live = sema.air_extra.items.len;
     if (!windowFits(live, start, count))
         abortCompilation("payload window outside extra: inst={d} tag={s} start={d} count={d} live={d}", .{
-            @intFromEnum(inst), @tagName(tagOf(sema, inst)), start, count, live,
+            @intFromEnum(inst), tagNameOf(sema, inst), start, count, live,
         });
 }
 
@@ -78,7 +124,7 @@ pub fn headerOf(
     payload: u32,
 ) @TypeOf(Air.extraData(undefined, T, payload)) {
     assertHeaderFits(sema, inst, payload, headerWordCount(T));
-    return of(sema).extraData(T, payload);
+    return extraData(sema, T, payload);
 }
 
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.
@@ -181,7 +227,7 @@ pub fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
 /// An absent or out-of-range header is the same layer disagreement as a container header, so it
 /// aborts here instead of letting `Air.getMainBody` slice from it.
 pub fn mainBodyRef(sema: *const Sema) BodyRef {
-    const air = of(sema);
+    const air = airOf(sema);
     const items = air.extra.items;
     const header_index = @intFromEnum(Air.ExtraIndex.main_block);
     if (header_index >= items.len)

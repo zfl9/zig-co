@@ -95,7 +95,7 @@ const UseCheck = struct {
         // the walk regressed and an operand it skips could hide a crossing.
         if (!outcome.ok) {
             abortCompilation("frame proof checks a {s} instruction the operand walk does not read", .{
-                @tagName(AirView.tagOf(self.sema, inst)),
+                AirView.tagNameOf(self.sema, inst),
             });
         }
         // An instruction the walk records is one the body lays down; the graph answers
@@ -213,7 +213,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
             }
         } else if (!TaskSpawn.isExpansionInst(sema, inst)) {
             abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
-                @tagName(AirView.tagOf(sema, inst)),
+                AirView.tagNameOf(sema, inst),
             });
         }
         try use_check.check(inst);

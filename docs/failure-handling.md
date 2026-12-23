@@ -231,7 +231,8 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
   `abortCompilation("stale body handle")` 绊线在所有构建模式下都会响。
 - 从走查里把体交出去的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`：调用方把那个切片
   绑过自己的 append，正是句柄要防的那个 bug（`bodyRefById` 的形状）。
-- 所在函数可能 append 时，指令表按 `AirView.tagOf`／`InstView.dataAs` 每次现读，不要绑
+- 所在函数可能 append 时，指令表按 `AirView.tagOf`／`tagNameOf`／`typeOf`／`typeOfIndex`／`valueOf`／
+  `mustLower`／`InstView.dataAs` 每次现读，不要绑
   `.items(.tag)`／`.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。

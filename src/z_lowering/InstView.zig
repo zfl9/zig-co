@@ -507,7 +507,7 @@ pub fn dataAs(
     const actual = dataForm(sema, inst);
     if (actual != form) {
         abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
-            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
+            AirView.tagNameOf(sema, inst), @tagName(actual), @tagName(form),
             @intFromEnum(inst),
         });
     }
@@ -550,7 +550,7 @@ pub fn payloadAs(
     const actual = std.meta.activeTag(decoded);
     if (actual != form) {
         abortCompilation("tag {s} decodes payload {s}, expected {s}: inst={d}", .{
-            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
+            AirView.tagNameOf(sema, inst), @tagName(actual), @tagName(form),
             @intFromEnum(inst),
         });
     }
@@ -562,8 +562,7 @@ pub fn payloadAs(
 /// an ICE here rather than a slice past the extra table.
 pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
     const switch_payload = payloadAs(sema, inst, .pl_op_switch);
-    const view = AirView.of(sema);
-    const operand_ty = view.typeOf(switch_payload.operand, &sema.pt.zcu.intern_pool);
+    const operand_ty = AirView.typeOf(sema, switch_payload.operand);
     // A runtime operand with bits is a dispatch like any other; the fold is about the operand type,
     // not about the case list.
     if (operand_ty.hasRuntimeBits(sema.pt.zcu)) return .none;
@@ -602,16 +601,15 @@ fn zSwitchPayloadFits(sema: *const Sema, payload_off: u32) bool {
 }
 
 fn switchPayloadFitsKind(sema: *const Sema, payload_off: u32, kind: SwitchKind) bool {
-    const air = AirView.of(sema);
-    const live = air.extra.items.len;
+    const live = sema.air_extra.items.len;
     const header_words = switch (kind) {
         .body => AirView.headerWordCount(Air.SwitchBr),
         .label => AirView.headerWordCount(Air.ZSwitchBr),
     };
     if (!AirView.windowFits(live, payload_off, header_words)) return false;
     const cases_len: usize = switch (kind) {
-        .body => air.extraData(Air.SwitchBr, payload_off).data.cases_len,
-        .label => air.extraData(Air.ZSwitchBr, payload_off).data.cases_len,
+        .body => AirView.extraData(sema, Air.SwitchBr, payload_off).data.cases_len,
+        .label => AirView.extraData(sema, Air.ZSwitchBr, payload_off).data.cases_len,
     };
     const bag_count: usize = Air.SwitchBr.hintBagCount(@intCast(cases_len));
     var cursor: usize = payload_off + header_words;
@@ -631,7 +629,7 @@ fn switchPayloadFitsKind(sema: *const Sema, payload_off: u32, kind: SwitchKind) 
         if (!AirView.windowFits(live, cursor, case_header_len)) return false;
         const header: Header = switch (kind) {
             .body => blk: {
-                const case_header = air.extraData(Air.SwitchBr.Case, cursor);
+                const case_header = AirView.extraData(sema, Air.SwitchBr.Case, cursor);
                 break :blk .{
                     .end = case_header.end,
                     .items_len = case_header.data.items_len,
@@ -640,7 +638,7 @@ fn switchPayloadFitsKind(sema: *const Sema, payload_off: u32, kind: SwitchKind) 
                 };
             },
             .label => blk: {
-                const case_header = air.extraData(Air.ZSwitchBr.Case, cursor);
+                const case_header = AirView.extraData(sema, Air.ZSwitchBr.Case, cursor);
                 break :blk .{
                     .end = case_header.end,
                     .items_len = case_header.data.items_len,
@@ -665,7 +663,7 @@ fn switchPayloadFitsKind(sema: *const Sema, payload_off: u32, kind: SwitchKind) 
     }
     return switch (kind) {
         .body => blk: {
-            const else_body_len: usize = air.extraData(Air.SwitchBr, payload_off).data.else_body_len;
+            const else_body_len: usize = AirView.extraData(sema, Air.SwitchBr, payload_off).data.else_body_len;
             break :blk AirView.windowFits(live, cursor, else_body_len);
         },
         .label => true,
@@ -1057,7 +1055,7 @@ const Switch = struct {
             .body => blk: {
                 const case_words = AirView.headerWordCount(Air.SwitchBr.Case);
                 AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
-                const case_extra = AirView.of(self.sema).extraData(Air.SwitchBr.Case, cursor);
+                const case_extra = AirView.extraData(self.sema, Air.SwitchBr.Case, cursor);
                 break :blk .{
                     .end = case_extra.end,
                     .items_len = case_extra.data.items_len,
@@ -1069,7 +1067,7 @@ const Switch = struct {
             .label => blk: {
                 const case_words = AirView.headerWordCount(Air.ZSwitchBr.Case);
                 AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
-                const case_extra = AirView.of(self.sema).extraData(Air.ZSwitchBr.Case, cursor);
+                const case_extra = AirView.extraData(self.sema, Air.ZSwitchBr.Case, cursor);
                 break :blk .{
                     .end = case_extra.end,
                     .items_len = case_extra.data.items_len,
@@ -1448,7 +1446,7 @@ fn borrowWindow(
 ) Window(T) {
     if (off > std.math.maxInt(u32) or len > std.math.maxInt(u32))
         abortCompilation("extra window outside u32 range: inst={d} tag={s} off={d} len={d}", .{
-            @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)), off, len,
+            @intFromEnum(inst), AirView.tagNameOf(sema, inst), off, len,
         });
     AirView.assertExtraWindowFits(sema, inst, off, len);
     return .{

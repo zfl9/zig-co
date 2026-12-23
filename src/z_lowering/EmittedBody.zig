@@ -490,8 +490,6 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
     const sema = self.sema;
     const zcu = sema.pt.zcu;
-    const ip = &zcu.intern_pool;
-    const view = AirView.of(sema);
     const void_ty = Type.fromInterned(.void_type);
     const LabelInfo = struct {
         inst: Air.Inst.Index,
@@ -522,7 +520,7 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
                     "z_br target label {d} is absent from the flat body",
                     .{jump.id},
                 );
-                const arg_ty = view.typeOf(jump.operand, ip);
+                const arg_ty = AirView.typeOf(sema, jump.operand);
                 if (!Type.eql(arg_ty, target.ty, zcu)) abortCompilation(
                     "z_br branch argument type does not match z_label(T) {d}",
                     .{jump.id},
@@ -718,7 +716,7 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
     try pos_of.reset(self.gpa, @intCast(self.sema.air_instructions.len));
     for (self.body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return self.failure_sink.fail(.emittedBody(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
+            return self.failure_sink.fail(.emittedBody(.duplicate, "use_tag={s}", .{AirView.tagNameOf(self.sema, inst)}));
         }
         pos_of.set(inst, @intCast(pos), "pos_of");
     }
@@ -768,7 +766,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             if (inst_idx < self.missed_refs.len) {
                 if (self.missed_refs[inst_idx]) |miss| {
                     return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} pos={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
-                        @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
+                        AirView.tagNameOf(self.sema, inst), inst_idx, pos, @intFromEnum(miss.target), miss.location.sourceToken(), miss.location.offset,
                     }));
                 }
             }
@@ -828,18 +826,18 @@ fn explainInvisibleOperand(
                 return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
                     "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d} " ++
                     "inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
-                    @tagName(use_tag),                                                                 pos,                                                                               block,
-                    @intFromEnum(found.inst),                                                          @tagName(AirView.tagOf(self.sema, found.inst)),                                    found.def_pos,
-                    found.def_block,                                                                   @intFromEnum(inst),                                                                self.sema.air_instructions.len,
-                    if (bin.lhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const", if (bin.rhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
+                    @tagName(use_tag),                                                           pos,                                                                         block,
+                    @intFromEnum(found.inst),                                                    AirView.tagNameOf(self.sema, found.inst),                                    found.def_pos,
+                    found.def_block,                                                             @intFromEnum(inst),                                                          self.sema.air_instructions.len,
+                    if (bin.lhs.toIndex()) |idx| AirView.tagNameOf(self.sema, idx) else "const", if (bin.rhs.toIndex()) |idx| AirView.tagNameOf(self.sema, idx) else "const",
                 });
             },
             else => {},
         }
         return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
             "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
-            @tagName(use_tag),        pos,                                            block,
-            @intFromEnum(found.inst), @tagName(AirView.tagOf(self.sema, found.inst)), found.def_pos,
+            @tagName(use_tag),        pos,                                      block,
+            @intFromEnum(found.inst), AirView.tagNameOf(self.sema, found.inst), found.def_pos,
             found.def_block,
         });
     }
@@ -969,7 +967,7 @@ fn assertStackUsesOf(
     const outcome = try Operands.walk(walker, inst, .{ .collect = collected });
     if (!outcome.ok) abortCompilation(
         "the emitted body holds a tag the operand walk cannot read: tag={s}",
-        .{@tagName(AirView.tagOf(sema, inst))},
+        .{AirView.tagNameOf(sema, inst)},
     );
     for (collected.items) |operand| {
         if (!storage.alloc_stack.contains(operand)) continue;
@@ -1051,7 +1049,7 @@ fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.
         },
         else => abortCompilation(
             "a stack local is used by a pass-appended tag: alloc_inst={d} use={d} tag={s}",
-            .{ @intFromEnum(operand), @intFromEnum(user), @tagName(AirView.tagOf(sema, user)) },
+            .{ @intFromEnum(operand), @intFromEnum(user), AirView.tagNameOf(sema, user) },
         ),
     }
 }
@@ -1080,7 +1078,6 @@ fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.
 fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
     const sema = self.sema;
     const zcu = sema.pt.zcu;
-    const view = AirView.of(sema);
     for (self.body) |inst| {
         const from_frame = switch (AirView.tagOf(sema, inst)) {
             .struct_field_ptr => blk: {
@@ -1092,10 +1089,10 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
         };
         const is_result_ptr = if (self.result_ptr_inst) |idx| inst == idx else false;
         if (!from_frame and !is_result_ptr) continue;
-        const ty = view.typeOfIndex(inst, &zcu.intern_pool);
+        const ty = AirView.typeOfIndex(sema, inst);
         const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return self.failure_sink.fail(.emittedBody(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
+            return self.failure_sink.fail(.emittedBody(.slot_align, "use_tag={s}", .{AirView.tagNameOf(sema, inst)}));
         }
     }
 }
@@ -1129,8 +1126,6 @@ pub fn assertHiddenRegionsStayTyped(
     frame_ty: Type,
 ) void {
     const zcu = sema.pt.zcu;
-    const ip = &zcu.intern_pool;
-    const view = AirView.of(sema);
     const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskAbi.Layout.state, zcu) else null;
     for (body) |inst| {
         const tag = AirView.tagOf(sema, inst);
@@ -1138,7 +1133,7 @@ pub fn assertHiddenRegionsStayTyped(
             .store, .store_safe => InstView.dataAs(sema, inst, .bin_op).lhs,
             else => continue,
         };
-        const dest_ty = view.typeOf(dest, ip);
+        const dest_ty = AirView.typeOf(sema, dest);
         if (dest_ty.zigTypeTag(zcu) != .pointer) continue;
         const region = dest_ty.childType(zcu).toIntern();
         const hits_state = if (state_ty) |state| region == state.toIntern() else false;
@@ -1150,8 +1145,8 @@ pub fn assertHiddenRegionsStayTyped(
             abortCompilation("z lowering wrote the task state union as a whole (use_tag={s} inst={d} lhs_tag={s} value_tag={s})", .{
                 @tagName(tag),
                 @intFromEnum(inst),
-                if (InstView.dataAs(sema, inst, .bin_op).lhs.toIndexAllowNone()) |lhs| @tagName(AirView.tagOf(sema, lhs)) else "const",
-                if (InstView.dataAs(sema, inst, .bin_op).rhs.toIndexAllowNone()) |rhs| @tagName(AirView.tagOf(sema, rhs)) else "const",
+                if (InstView.dataAs(sema, inst, .bin_op).lhs.toIndexAllowNone()) |lhs| AirView.tagNameOf(sema, lhs) else "const",
+                if (InstView.dataAs(sema, inst, .bin_op).rhs.toIndexAllowNone()) |rhs| AirView.tagNameOf(sema, rhs) else "const",
             });
         }
         if (hits_task) {
@@ -1449,8 +1444,8 @@ const EdgeCheck = struct {
         abortCompilation(
             "the emitted body transfers where the graph derives no edge: from_inst={d} from_tag={s} to_inst={d} to_tag={s}",
             .{
-                @intFromEnum(from_inst), @tagName(AirView.tagOf(self.sema, from_inst)),
-                @intFromEnum(to_inst),   @tagName(AirView.tagOf(self.sema, to_inst)),
+                @intFromEnum(from_inst), AirView.tagNameOf(self.sema, from_inst),
+                @intFromEnum(to_inst),   AirView.tagNameOf(self.sema, to_inst),
             },
         );
     }
@@ -1478,8 +1473,8 @@ const EdgeCheck = struct {
                 abortCompilation(
                     "the graph derives an edge the emitted body never performs: from_inst={d} from_tag={s} to_inst={d} to_tag={s} to_block={d}",
                     .{
-                        @intFromEnum(from_inst),                      @tagName(AirView.tagOf(self.sema, from_inst)),
-                        @intFromEnum(to_inst),                        @tagName(AirView.tagOf(self.sema, to_inst)),
+                        @intFromEnum(from_inst),                      AirView.tagNameOf(self.sema, from_inst),
+                        @intFromEnum(to_inst),                        AirView.tagNameOf(self.sema, to_inst),
                         self.blocks.block_of_pos[self.first_pos[to]],
                     },
                 );

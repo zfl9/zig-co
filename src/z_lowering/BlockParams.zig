@@ -156,7 +156,7 @@ pub fn materialize(
             if (tag == .loop_switch_br) {
                 if (self.label_of_owner.contains(inst)) continue;
                 const operand = InstView.dataAs(sema, inst, .pl_op).operand;
-                const operand_ty = AirView.of(sema).typeOf(operand, &sema.pt.zcu.intern_pool);
+                const operand_ty = AirView.typeOf(sema, operand);
                 if (!operand_ty.hasRuntimeBits(sema.pt.zcu)) continue;
                 const label_inst = try writer.appendZLabel(0, Air.internedToRef(operand_ty.toIntern()));
                 try self.addEntry(gpa, .{ .owner = inst, .label = label_inst, .kind = .loop_switch });

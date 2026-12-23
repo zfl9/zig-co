@@ -98,8 +98,6 @@ pub fn analyze(
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const view = AirView.of(sema);
-    const ip = &zcu.intern_pool;
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
     spill_record.resetPreservingSlots(gpa);
@@ -110,7 +108,7 @@ pub fn analyze(
     var block_param_count: u32 = 0;
     var block_param_bytes: u64 = 0;
     for (0..block_params.entryCount()) |index| {
-        const label_ty = view.typeOfIndex(block_params.labelAt(index), ip);
+        const label_ty = AirView.typeOfIndex(sema, block_params.labelAt(index));
         if (!try label_ty.hasRuntimeBitsSema(pt)) continue;
         block_param_count += 1;
         block_param_bytes += try label_ty.abiSizeSema(pt);
@@ -140,7 +138,7 @@ pub fn analyze(
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
         alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
-        const def_ty = view.typeOfIndex(def, ip);
+        const def_ty = AirView.typeOfIndex(sema, def);
         // The placement event's denominator covers every runtime-bit candidate, including the ones
         // that stay direct. Carry the answer to the zero-width admission below so both readings use
         // one type query.

@@ -97,8 +97,6 @@ fn decodeDriveInput(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!DriveInput {
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const view = AirView.of(sema);
     // Decode reads stay live per use (AirView.tagOf/InstView.dataAs re-derive the slice; no bound
     // slice spans statements here - use_after_growth).
 
@@ -113,7 +111,7 @@ fn decodeDriveInput(
     // erased lowered zfn address. Nothing else needs to be in scope, so a task may arrive from a
     // local, a container element or a parameter (the same `@Task()` type is shared by
     // every zfn of a given signature, hence the entry rather than a type lookup).
-    const task_ptr_ty = view.typeOf(task_ref, ip);
+    const task_ptr_ty = AirView.typeOf(sema, task_ref);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
         return sink.fail(.decodeDrive("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
             @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
@@ -351,7 +349,7 @@ fn emitDriveResumeStore(
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const arg_ty = AirView.of(writer.sema).typeOf(drive_input.arg_ref, &zcu.intern_pool);
+    const arg_ty = AirView.typeOf(writer.sema, drive_input.arg_ref);
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
@@ -401,7 +399,6 @@ fn emitDriveCalleeOperands(
     state_ptr_inst: Air.Inst.Index,
 ) Zcu.SemaError!DriveCallOperands {
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
     const sema = writer.sema;
     const gpa = zcu.gpa;
     const usize_ty = Type.fromInterned(.usize_type);
@@ -431,7 +428,7 @@ fn emitDriveCalleeOperands(
     // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
-    const task_ty = AirView.of(sema).typeOf(drive_input.task_ref, ip).childType(zcu);
+    const task_ty = AirView.typeOf(sema, drive_input.task_ref).childType(zcu);
     const head_size = try TaskAbi.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
