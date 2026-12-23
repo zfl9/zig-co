@@ -198,7 +198,7 @@ fn collectSites(
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
 /// caller-side slot -- an entry-zone stack slot when every read stays in the segment that produces
 /// it, a frame slot when a read crosses a suspension. The question is about laid-down reads, so it
-/// runs inside `Storage.init` after `buildEmissionTables` and reads its users index; the result
+/// runs inside `Storage.init` after `prepareEmission` and reads its users index; the result
 /// tables are empty until this point. `Storage.Builder.build` calls it before `collectCallTails`
 /// and `placeCallResults`.
 ///

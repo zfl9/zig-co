@@ -139,7 +139,7 @@ fn reset(plan: *Plan) void {
 
 /// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
 /// clears the shared carriers, `build` re-derives the body tree, labels and audit record while
-/// leaving try provenance untouched, and `buildEmissionTables` first materializes any block-
+/// leaving try provenance untouched, and `prepareEmission` first materializes any block-
 /// parameter label the body now needs, then re-derives order, graph and spill while preserving slot
 /// numbers. Each step resets the table it re-derives, so the plan can be rebuilt again without a
 /// caller moving identity across the boundary. Callers only bring the frame-signature proof that
@@ -147,7 +147,7 @@ fn reset(plan: *Plan) void {
 pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
     plan.reset();
     try plan.build();
-    try plan.buildEmissionTables(null);
+    try plan.prepareEmission(null);
 }
 
 /// Build the body tree, label tables and audit record over the body as it stands, then audit the
@@ -155,7 +155,7 @@ pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
 /// after a spawn expansion changed the body: the lowering tries themselves are not re-run, because
 /// their stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and
 /// audit record are reset first, so a second call replaces them instead of leaking them. Block
-/// parameters are materialized at the start of `buildEmissionTables`, after these tables exist.
+/// parameters are materialized at the start of `prepareEmission`, after these tables exist.
 pub fn build(plan: *Plan) FailureChannel.Error!void {
     plan.resetLabelTables();
     const sema = plan.sema;
@@ -196,7 +196,7 @@ pub fn build(plan: *Plan) FailureChannel.Error!void {
 /// and preserves the slot numbers the published frame reserved. The step must run after lowering
 /// tries appended their stand-ins: the recording only covers body members, all of them Sema-era
 /// indices, and a query for an instruction appended later answers absence.
-pub fn buildEmissionTables(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.Index) FailureChannel.Error!void {
+pub fn prepareEmission(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.Index) FailureChannel.Error!void {
     const pt = plan.pt;
     const sema = plan.sema;
     const body_tree = &plan.body_tree;

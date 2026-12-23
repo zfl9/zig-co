@@ -133,7 +133,7 @@ pub fn fallthroughArg(
 /// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple;
 /// it comes from `CallSites.stack_param_merge_sites` (body-member order) on the initial
 /// materialization. A rebuild passes `null`: every `.call_merge` owner already has an entry and
-/// spawn expansion creates no new `z_call` sites. `Plan.buildEmissionTables` calls this before
+/// spawn expansion creates no new `z_call` sites. `Plan.prepareEmission` calls this before
 /// recording the emission order, which must see the materialized labels.
 pub fn materialize(
     self: *BlockParams,

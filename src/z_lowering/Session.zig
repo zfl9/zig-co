@@ -226,7 +226,7 @@ fn dropPublication(self: *const Session) void {
 ///                      and the transaction's snapshot restores it too, so a refusal leaves the
 ///                      instruction stream exactly as Sema handed it over.
 ///   . first growth   -- the try stand-ins appear here and never earlier.
-///   . emission tables -- `Plan.buildEmissionTables` materializes block-parameter labels at its
+///   . emission tables -- `Plan.prepareEmission` materializes block-parameter labels at its
 ///                      start (the second growth) and then derives the emission order, graph and
 ///                      spill; both growths must exist before the order walks the body.
 ///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
@@ -282,9 +282,9 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try LoweredTry.lower(sema, &self.plan.body_tree, &self.plan.lowered_try_of, sink);
 
     // ---- Emission tables: block parameters, order, graph, spill ----
-    // `buildEmissionTables` starts by materializing block-parameter labels; the stack-merge sites
+    // `prepareEmission` starts by materializing block-parameter labels; the stack-merge sites
     // are supplied on this initial build before it derives the emission tables.
-    try self.plan.buildEmissionTables(self.call_sites.stackParamMergeSites());
+    try self.plan.prepareEmission(self.call_sites.stackParamMergeSites());
 
     // ---- Parameter facts ----
     self.param_fact = try ParamFact.init(
