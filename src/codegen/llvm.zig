@@ -1309,8 +1309,12 @@ pub const Object = struct {
                         const param_index = it.zig_index - 1;
                         if (param_index >= z_hidden_start) {
                             const hidden_pos = param_index - z_hidden_start;
-                            assert(hidden_pos < z_hidden_llvm_args.len);
-                            if (hidden_pos < z_hidden_llvm_args.len) z_hidden_llvm_args[hidden_pos] = llvm_arg_i;
+                            if (hidden_pos >= z_hidden_llvm_args.len) {
+                                std.debug.panic("zfn hidden parameter index out of range: position={d} hidden={d}", .{
+                                    hidden_pos, z_hidden_llvm_args.len,
+                                });
+                            }
+                            z_hidden_llvm_args[hidden_pos] = llvm_arg_i;
                             z_hidden_arg_count += 1;
                         }
                         const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[param_index]);
