@@ -821,7 +821,6 @@ fn explainInvisibleOperand(
         switch (use_tag) {
             .store, .store_safe => {
                 const bin = InstView.dataAs(self.sema, inst, .bin_op);
-
                 return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
                     "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d} " ++
                     "inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
