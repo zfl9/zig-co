@@ -1466,13 +1466,15 @@ pub const Object = struct {
             }
         }
         // A zfn's hidden parameters always lower to one LLVM argument each (an erased pointer), so a
-        // count that does not match says the ABI tail moved; the attributes are then left off rather
-        // than attached to the wrong arguments.
+        // count that does not match says the ABI tail moved; panic rather than attach the attributes
+        // to the wrong arguments.
         if (fn_info.is_zfn) {
-            assert(z_hidden_arg_count == z_hidden_llvm_args.len);
-            if (z_hidden_arg_count == z_hidden_llvm_args.len) {
-                try o.addZfnHiddenParamAttrs(pt, &attributes, func_index, &z_hidden_llvm_args);
+            if (z_hidden_arg_count != z_hidden_llvm_args.len) {
+                std.debug.panic("zfn hidden argument count mismatch: recorded={d} expected={d}", .{
+                    z_hidden_arg_count, z_hidden_llvm_args.len,
+                });
             }
+            try o.addZfnHiddenParamAttrs(pt, &attributes, func_index, &z_hidden_llvm_args);
         }
 
         const file, const subprogram = if (!wip.strip) debug_info: {
