@@ -79,7 +79,7 @@ const log = FailureChannel.log;
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
 ///     asks for.
 ///
-/// `spawn_stack_allocs` is filled by `Session.expand` after `init`, when spawn sites add
+/// `spawn_stack_allocs` is filled by `Session.expandSpawn` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
 /// positions. LLVM's `buildAllocaInner` lifts every AIR `alloc` to the function entry block, so a
 /// spawn inside a loop still owns one static stack slot, not one per iteration.

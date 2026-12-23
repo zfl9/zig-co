@@ -244,11 +244,11 @@ fn dropPublication(self: *const Session) void {
 ///   . publish        -- the storage frame is registered before the spawn sites expand, because a site sizes
 ///                      the spawned task's allocation from the target frame, and that is also what lets
 ///                      a worker spawn its own type.
-///   . expand         -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
+///   . expandSpawn    -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout.
 ///   . placement audit -- reports placement counts and frame bytes after the final plan rebuild.
 ///                      Frame maps are fixed by `layout` and proved unchanged by `FrameSignature`;
-///                      the spill record is re-derived by `expand`, so its register-value
+///                      the spill record is re-derived by `expandSpawn`, so its register-value
 ///                      denominator describes the body the emitter sees.
 ///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
@@ -309,7 +309,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.publish();
 
     // ---- Expansion ----
-    try self.expand(counts.spawn_count);
+    try self.expandSpawn(counts.spawn_count);
 
     // ---- Placement audit ----
     // One entry prints placement counts first, then the frame byte decomposition: the documented
@@ -480,7 +480,7 @@ fn publish(self: *Session) FailureChannel.Error!void {
 /// indices extend `FrameSignature`'s operand scan past the instructions it appended. The proof
 /// still asks whether the rebuilt plan fits the published layout instead of assuming it. The entry
 /// spawn count is only an early exit for the common spawn-free body.
-fn expand(self: *Session, spawn_count: u32) FailureChannel.Error!void {
+fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     if (spawn_count == 0) return;
     var signature = try FrameSignature.capture(self.gpa, &self.plan, &self.storage);
     defer signature.deinit(self.gpa);

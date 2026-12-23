@@ -924,7 +924,7 @@ pub fn assertZFnFlatControl(sema: *const Sema, body: []const Air.Inst.Index) voi
 
 /// Assert the stack-local placement on the body the backend will see.
 ///
-/// The decision runs on the plan that exists before `expand` splices the spawn prologue and
+/// The decision runs on the plan that exists before `expandSpawn` splices the spawn prologue and
 /// before the emitter appends its own stores and loads; both can name a stack local's `alloc`
 /// through an instruction `classify` never saw. The pass produced both sides, so a violation is an
 /// internal invariant, not a program shape: it aborts through `abortCompilation` instead of
@@ -1008,7 +1008,7 @@ fn assertLaidDownStackUse(
     // after this drive, whatever segment the user itself runs in. The question is asked
     // of the tag alone, which is what makes the guard independent of the site: an ordinary
     // call is `escape` in the table, and the one call that is not an escape -- a spawn's
-    // first drive -- has already been replaced by `expand` with the erased entry
+    // first drive -- has already been replaced by `expandSpawn` with the erased entry
     // call, whose operands are the task, the frame and the result location. So a call
     // left in this body is an ordinary one, and the table's answer covers it.
     if (PointerFlow.escapesByTagAlone(tag)) abortCompilation(

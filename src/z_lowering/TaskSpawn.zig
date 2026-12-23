@@ -493,7 +493,7 @@ fn copyRegistration(
 /// writes go by index). Every refusal is taken during decode, before the first append, so an ordinary
 /// body never keeps partial prologue material when its site is skipped.
 ///
-/// `Expansion.count` is the plan-rebuild trigger: a non-zero count tells `Session.expand`
+/// `Expansion.count` is the plan-rebuild trigger: a non-zero count tells `Session.expandSpawn`
 /// that the AIR it planned has changed. The fact that every successful expansion also appends at
 /// least the task head is a separate property of this function, not the contract the caller reads;
 /// a rewrite that stopped appending would need a rebuild trigger of its own rather than a
