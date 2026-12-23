@@ -151,9 +151,9 @@ fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema)
 }
 
 /// Decode every `z_call` body member and record the stack-parameter merge sites that need a
-/// synthetic block parameter. Sites with no runtime bits take the value path here; the sites with
-/// runtime bits are settled later by `collectCallResults` once the emission order's users index
-/// exists.
+/// synthetic block parameter. `CallSites.build` classifies zero-width results in a separate pass
+/// after this scan; runtime-bit sites are settled later by `collectCallResults` once the emission
+/// order's users index exists.
 fn collectSites(
     self: *CallSites,
     pt: Zcu.PerThread,
@@ -174,24 +174,23 @@ fn collectSites(
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             if (AirView.tagOf(sema, inst) != .z_call) continue;
-            // A body member belongs to one body only, so `put` must never replace a site: that
+            // A body member belongs to one body only, so insertion must never replace a site: that
             // would orphan the previous decoded argument list and leave one body without a record.
-            // `put` takes ownership on success, and the inner scope keeps the `errdefer` from
-            // firing on a later refusal after a successful insert.
-            {
-                if (self.call_site_of.contains(inst)) abortCompilation(
-                    "a z_call belongs to more than one body: inst={d}",
-                    .{@intFromEnum(inst)},
-                );
-                var site = try CallSite.decode(pt, sema, inst, sink);
-                errdefer site.deinit(gpa);
-                const has_stack_params = site.param_fact.hasStackParams();
-                try self.call_site_of.put(gpa, inst, site);
-                if (has_stack_params) try self.stack_param_merge_sites.append(gpa, inst);
-            }
+            // Reserve both destinations before the map takes ownership, so no fallible step
+            // remains after a successful insert.
+            if (self.call_site_of.contains(inst)) abortCompilation(
+                "a z_call belongs to more than one body: inst={d}",
+                .{@intFromEnum(inst)},
+            );
+            var site = try CallSite.decode(pt, sema, inst, sink);
+            errdefer site.deinit(gpa);
+            const has_stack_params = site.param_fact.hasStackParams();
+            if (has_stack_params) try self.stack_param_merge_sites.ensureUnusedCapacity(gpa, 1);
+            try self.call_site_of.ensureUnusedCapacity(gpa, 1);
+            self.call_site_of.putAssumeCapacityNoClobber(inst, site);
+            if (has_stack_params) self.stack_param_merge_sites.appendAssumeCapacity(inst);
         }
     }
-    try self.collectZeroWidthCalls(pt, sema);
 }
 
 /// Settle each call result's delivery policy: only a `.ret`/`.ret_safe` that reads the site
@@ -231,8 +230,8 @@ pub fn collectCallResults(
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
         const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
-        // A result with no runtime bits took the value path in `collectSites`; it has no
-        // location to deliver and no slot to ask for.
+        // A result with no runtime bits took the value path and was marked by the zero-width
+        // pass; it has no location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
         var reader_count: u32 = 0;
         var last_reader: ?Air.Inst.Index = null;
@@ -414,9 +413,10 @@ pub fn collectCallTails(
     }
 }
 
-/// Build the call-site table by decoding every `z_call` body member. A refusing collector records
-/// in the plan's sink and returns `error.ZLoweringFail`, so the `errdefer` below releases the
-/// partial sites on that path as well as on an allocation error.
+/// Build the call-site table by decoding every `z_call` body member, then classifying the sites
+/// whose result has no runtime bits. A refusing collector records in the plan's sink and returns
+/// `error.ZLoweringFail`, so the `errdefer` below releases the partial sites on that path as well
+/// as on an allocation error.
 pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     const pt = plan.pt;
     const sema = plan.sema;
@@ -425,6 +425,7 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     var sites: CallSites = .{};
     errdefer sites.deinit(gpa);
     try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
+    try sites.collectZeroWidthCalls(pt, sema);
     return sites;
 }
 
