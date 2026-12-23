@@ -40,7 +40,7 @@
 不是一份文件清单；新增文件还要在门面 `test` 块里加一行 `@import`，否则它的 inline test 不进 `test-unit`
 （`test-registration` 门守这条），而源码读取门按目录自动发现整个集合，不需要另行登记。
 
-依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`，由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`／`TaskAbi.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`／`PlacementAudit`；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
+依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`，由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`／`TaskAbi.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`／`PlacementAudit`；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstSchema.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
@@ -50,7 +50,7 @@
 读侧是 `SuspensionGraph.zig`（`pos_of` 的节点位置）、`EmittedBody.zig`（提交门的定义可见性）、`Operands.zig`
 （`DefinitionVisibility`）与 `SlotLoads.zig`；读侧只查不建表，所以不因这一步获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
-`ZFnAbi.zig` 是叶（只向 `TypeFacts.zig` 与上游类型取值），`TaskAbi.zig` 依赖 `ZFnAbi.zig`（`entry` 字段签名校验与隐藏参数类型共用 `ZFnAbi` 的定义）：`CallSites.zig`／`EmittedBody.zig` 只取 `TaskAbi`，`Session.zig`／`CallSite.zig`／`ParamFact.zig` 只取 `ZFnAbi`；`BodyPrologue.zig`／`Emitter.zig`／`TaskDrive.zig`／`TaskSpawn.zig` 两者都取。
+`ZFnAbi.zig` 是叶（只向 `TypeFacts.zig` 与上游类型取值），`TaskAbi.zig` 依赖 `ZFnAbi.zig`（`entry` 字段签名校验与隐藏参数类型共用 `ZFnAbi` 的定义）：`EmittedBody.zig`／`ValueRequests.zig` 只取 `TaskAbi`，`CallSite.zig`／`ParamFact.zig` 只取 `ZFnAbi`；`Session.zig`／`BodyPrologue.zig`／`Emitter.zig`／`TaskDrive.zig`／`TaskSpawn.zig` 两者都取。
 
 读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
 归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`

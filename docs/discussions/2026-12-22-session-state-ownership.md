@@ -87,12 +87,12 @@ Session
 | `SessionTables.zig` | 已删除 | 字段按上述生命周期与消费者归属完成拆分 |
 
 `task_ty`（编译期全局唯一的 `@Task()` head 类型）不归任何 phase 对象缓存：
-`CallSites.build`、`ValueRequests.build`、`BodyPrologue`、`Emitter`、`Session.verify` 都在需要的点
-通过 `TaskAbi.publishedType(zcu)` 从 owner 读取；`CallSites` 只负责调用点相关的 `task-ty` 拒绝检查。
+`ValueRequests.build`、`BodyPrologue`、`Emitter`、`Session.verify` 都在需要的点通过
+`TaskAbi.publishedType(zcu)` 从 owner 读取；`CallSites` 不依赖 TaskAbi，也不做 task head 检查。
 Task head 的布局证明由 `Session.proveTaskHead` 在 scope gate 统一执行（`TaskAbi.Head.resolve`），
 不再挂在 `CallSites` 上；该调用的返回值是校验证明，不需要被后续阶段消费。缺失已发布的 Task head
-不是可跳过的分支，而是在 scope gate 拒绝 `task-ty`（`CallSites`/`ValueRequests` 的特定 `task-ty`/
-`yield-task-ty` 拒绝保持优先，因此 `proveTaskHead` 在两者之后运行）。
+不是可跳过的分支，而是在 scope gate 拒绝 `task-ty`；`ValueRequests` 的 `yield-task-ty` 特定拒绝
+保持优先，因此 `proveTaskHead` 在它之后运行。
 
 ## 4. 实施顺序与取舍
 

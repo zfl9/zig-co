@@ -489,7 +489,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `cancel_guard_elided`、`zero_width_calls`；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/`siteValues`/
   `stackParamMergeSites`/`callResultRequests`/`callResultDelegatedCount`/
   `callResultDelegatedKeys`/`zeroWidthCallKeys`/`isCallResultDelegated`/`isCancelGuardElided`；
-  `build`（解码站点、zero_width_calls 与 stack merge 站点，并对非空调用站点检查 task head 已发布）、
+  `build`（解码站点、zero_width_calls 与 stack merge 站点）、
   `collectCallResults`、`collectCallTails`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。
   跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。

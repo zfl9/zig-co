@@ -15,7 +15,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const requirePresent = FailureChannel.requirePresent;
 const Plan = @import("./Plan.zig");
 const TagSets = @import("./TagSets.zig");
-const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
@@ -151,10 +150,10 @@ fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema)
     }
 }
 
-/// Decode every `z_call` body member, record the stack-parameter merge sites that need a synthetic
-/// block parameter, and read the task layout the cancel guards need. Sites with no runtime bits
-/// take the value path here; the sites with runtime bits are settled later by `collectCallResults`
-/// once the emission order's users index exists.
+/// Decode every `z_call` body member and record the stack-parameter merge sites that need a
+/// synthetic block parameter. Sites with no runtime bits take the value path here; the sites with
+/// runtime bits are settled later by `collectCallResults` once the emission order's users index
+/// exists.
 fn collectSites(
     self: *CallSites,
     pt: Zcu.PerThread,
@@ -162,7 +161,6 @@ fn collectSites(
     body_tree: *const BodyTree,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
-    const zcu = pt.zcu;
     const gpa = sema.gpa;
     // Decode every call site up front: the emitter needs the parameter metadata, child frame type
     // and result type, and the decode itself can fail. The callee result type is the z instruction's own, not
@@ -192,11 +190,6 @@ fn collectSites(
                 if (has_stack_params) try self.stack_param_merge_sites.append(gpa, inst);
             }
         }
-    }
-    // A call site's done path checks the task's cancel flag, so a body with call sites needs the
-    // published Task head; the head layout itself is proved once by the scope gate.
-    if (self.call_site_of.count() != 0 and TaskAbi.publishedType(zcu) == null) {
-        return sink.fail(.decodeAir("task-ty"));
     }
     try self.collectZeroWidthCalls(pt, sema);
 }
