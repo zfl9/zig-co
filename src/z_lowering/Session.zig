@@ -323,11 +323,11 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try PlacementAudit.report(
         self.pt,
         self.sema,
+        self.func_index,
         &self.call_sites,
         &self.value_requests,
         &self.storage,
         &self.plan.spill_record,
-        self.func_index,
     );
 
     // ---- Prologue, emission, and verification ----

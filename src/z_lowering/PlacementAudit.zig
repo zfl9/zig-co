@@ -34,14 +34,14 @@ const log = FailureChannel.log;
 pub fn report(
     pt: Zcu.PerThread,
     sema: *const Sema,
+    func_index: InternPool.Index,
     call_sites: *const CallSites,
     value_requests: *const ValueRequests,
     storage: *const Storage,
     spill_record: *const SpillRecord,
-    func_index: InternPool.Index,
 ) Zcu.SemaError!void {
-    try Placements.report(pt, sema, call_sites, value_requests, storage, spill_record, func_index);
-    try FrameBytes.report(pt, storage, func_index);
+    try Placements.report(pt, sema, func_index, call_sites, value_requests, storage, spill_record);
+    try FrameBytes.report(pt, func_index, storage);
 }
 
 /// The placement report's private namespace. Six value-family constructors compute their counts
@@ -98,9 +98,9 @@ const Placements = struct {
         fn alloc(
             pt: Zcu.PerThread,
             sema: *const Sema,
+            func_index: InternPool.Index,
             value_requests: *const ValueRequests,
             storage: *const Storage,
-            func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = value_requests.allocInsts().len;
             var counts: PlacementCounts = .{ .total = total };
@@ -139,9 +139,9 @@ const Placements = struct {
         /// reuse is observable and distinguishable from the per-site byte sum.
         fn callResult(
             pt: Zcu.PerThread,
+            func_index: InternPool.Index,
             call_sites: *const CallSites,
             storage: *const Storage,
-            func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
@@ -227,8 +227,8 @@ const Placements = struct {
         /// body has no `ret_ptr` subject and reports zero.
         fn retLocation(
             pt: Zcu.PerThread,
-            storage: *const Storage,
             func_index: InternPool.Index,
+            storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
             var counts: PlacementCounts = .{};
             const total: usize = switch (storage.ret_location) {
@@ -267,9 +267,9 @@ const Placements = struct {
         fn resumeValue(
             pt: Zcu.PerThread,
             sema: *const Sema,
+            func_index: InternPool.Index,
             value_requests: *const ValueRequests,
             storage: *const Storage,
-            func_index: InternPool.Index,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = value_requests.resumeValueRequests().len;
             var counts: PlacementCounts = .{ .total = total };
@@ -317,8 +317,8 @@ const Placements = struct {
         /// `FrameSlotSource.block_param` record.
         fn blockParam(
             pt: Zcu.PerThread,
-            spill_record: *const SpillRecord,
             func_index: InternPool.Index,
+            spill_record: *const SpillRecord,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = spill_record.block_param_count;
             var counts: PlacementCounts = .{ .total = total };
@@ -376,8 +376,8 @@ const Placements = struct {
         /// equal set: logging there would count one body twice.
         fn registerValue(
             pt: Zcu.PerThread,
-            spill_record: *const SpillRecord,
             func_index: InternPool.Index,
+            spill_record: *const SpillRecord,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = spill_record.register_count;
             var counts: PlacementCounts = .{ .total = total };
@@ -488,11 +488,11 @@ const Placements = struct {
     fn report(
         pt: Zcu.PerThread,
         sema: *const Sema,
+        func_index: InternPool.Index,
         call_sites: *const CallSites,
         value_requests: *const ValueRequests,
         storage: *const Storage,
         spill_record: *const SpillRecord,
-        func_index: InternPool.Index,
     ) Zcu.SemaError!void {
         const frame_slot_counts = try FrameSlotCounts.init(pt, &storage.frame_layout);
 
@@ -501,12 +501,12 @@ const Placements = struct {
             source: FrameSlotSource,
             placement: PlacementCounts,
         }{
-            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, value_requests, storage, func_index) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, call_sites, storage, func_index) },
-            .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, storage, func_index) },
-            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, value_requests, storage, func_index) },
-            .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, spill_record, func_index) },
-            .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, spill_record, func_index) },
+            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, value_requests, storage) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, func_index, call_sites, storage) },
+            .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, func_index, storage) },
+            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, value_requests, storage) },
+            .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, spill_record) },
+            .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, func_index, spill_record) },
         };
 
         var locals_placement: PlacementCounts = .{};
@@ -602,8 +602,8 @@ const FrameBytes = struct {
     /// index while the group bytes silently described a layout that does not exist.
     fn report(
         pt: Zcu.PerThread,
-        storage: *const Storage,
         func_index: InternPool.Index,
+        storage: *const Storage,
     ) Zcu.SemaError!void {
         const frame_layout = &storage.frame_layout;
         const frame_ty = storage.frame_ty;
