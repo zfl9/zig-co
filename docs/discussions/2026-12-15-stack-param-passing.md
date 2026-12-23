@@ -278,7 +278,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   之前写完，四条参数与 `Task.entry` 的类型一致。
 - `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
   宿主 `Session` 把它们并入 `storage.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
-  继续只由 `Storage` 的 `appendPreambleSlots` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
+  继续只由 `Storage.promoteAllocs` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
   管。zfn 的 flat emitter 在 `emitBody` 前把 `storage.spawn_stack_allocs` 的 `.alloc` 一并铺进
   emitted body；普通函数 body 的展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst`
   把 `.alloc` 加入白名单，并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；
@@ -341,7 +341,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `Storage.appendPreambleSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
+- `Storage.appendFrameParamSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
   `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
   字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的

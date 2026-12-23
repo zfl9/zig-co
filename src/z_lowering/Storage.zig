@@ -50,27 +50,32 @@ const log = FailureChannel.log;
 /// 3. `collectCancelTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
-/// 4. `appendPreambleSlots`: the pc slot and one parameter slot per `frame`-passed parameter. Every
-///    slot-appending phase depends on this prefix, so nothing that appends a slot may precede it;
-///    `stack` and `none` parameters own no `frame.params` slot.
-/// 5. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
+/// 4. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
 ///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
-///    per-site merge label, so no pointer slot is allocated.
-/// 6. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 7. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+///    per-site merge label, so no pointer slot is allocated. It appends entry-zone AIR and no
+///    frame slot, so it runs before the fixed prefix and leaves every frame-slot append
+///    contiguous through `finishFrameType`.
+/// 5. `appendPcSlot`: the program-counter slot as the frame's first field, named by the
+///    dispatch-width type `LabelTables.pc_ty`. Every later frame slot depends on this prefix, so
+///    no other slot may be appended before it.
+/// 6. `appendFrameParamSlots`: one `frame.params` slot per `frame`-passed parameter in
+///    declaration order; must follow `appendPcSlot` and precede any locals or child slot. `stack`
+///    and `none` parameters own no `frame.params` slot.
+/// 7. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
+/// 8. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
 ///    `.frame`; this is a `frame.locals` slot with source `ret_slot`.
-/// 8. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 9. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 9. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+/// 10. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `build` returns.
-/// 10. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+/// 11. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
 ///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
 ///    the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 11. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
-/// 12. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
+/// 12. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 13. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
 ///     asks for.
 ///
@@ -263,8 +268,9 @@ const Builder = struct {
         try self.decideRetLocation();
         try self.collectCallResults();
         try self.collectCancelTails();
-        try self.appendPreambleSlots();
         try self.placeZCallStackParams();
+        try self.appendPcSlot();
+        try self.appendFrameParamSlots();
         try self.promoteAllocs();
         try self.placeRetSlot();
         try self.placeCallResults();
@@ -303,15 +309,19 @@ const Builder = struct {
         try self.call_sites.collectCallResults(self.plan, self.result_ty);
     }
 
-    /// Establish the frame's fixed prefix: pc, then the `frame` parameters in declaration order.
-    /// `stack` parameters travel in the per-drive tuple and `none` parameters have no path, so
-    /// neither takes a `frame.params` slot.
-    fn appendPreambleSlots(self: *Builder) Zcu.SemaError!void {
+    /// Append the program-counter slot as the frame's first field. `LabelTables.pc_ty` is a `Type`;
+    /// Storage's append family takes interned types, because a frame slot is storage and never a
+    /// query. Every later frame slot depends on this prefix.
+    fn appendPcSlot(self: *Builder) Zcu.SemaError!void {
+        try self.storage.frame_layout.appendPcSlot(self.sema.gpa, self.plan.label_tables.pc_ty.toIntern());
+    }
+
+    /// Append one `frame.params` slot per `frame`-passed parameter in declaration order. Must run
+    /// after `appendPcSlot` and before any locals or child slot; `stack` parameters travel in the
+    /// per-drive tuple and `none` parameters have no path, so neither takes a slot.
+    fn appendFrameParamSlots(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const entries = self.param_fact.entries;
-        // `LabelTables.pc_ty` is a `Type`; Storage's append family takes interned types, because a
-        // frame slot is storage and never a query.
-        try self.storage.frame_layout.appendPcSlot(gpa, self.plan.label_tables.pc_ty.toIntern());
         var frame_slot: u32 = 0;
         for (entries) |entry| switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),

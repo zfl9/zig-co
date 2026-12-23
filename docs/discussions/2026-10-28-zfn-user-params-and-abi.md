@@ -152,8 +152,9 @@ child frame 指针重新 load。
 
 ### 4.2 callee：入口读槽与改指
 
-`Storage.init` 先 `appendPcSlot` 建 `pc`，再对 `ZFnParamFact.PassingMode` 标为 `frame` 的 `.arg`
-逐个 `appendParamSlot`（`stack` 参数不占帧槽），`placeZCallStackParams` 另建共享输入存储。
+`Storage.init` 的 `Builder.build` 先由 `placeZCallStackParams` 另建共享输入存储，再由
+`appendPcSlot` 建 `pc`，并由 `appendFrameParamSlots` 对 `ZFnParamFact.PassingMode`
+标为 `frame` 的 `.arg` 逐个 `appendParamSlot`（`stack` 参数不占帧槽）。
 在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把
 “站点按 `slot_pos` ／ tuple 字段写”和“callee 按 `.arg` 序号读”绑在一起；破坏它只会表现为
