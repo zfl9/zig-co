@@ -25,7 +25,7 @@ param_load_reason
 param_load_two_loops
 param_load_branch
 param_load_two_loops_branch
-param_load_cleanup_body
+param_load_cleanup_counts
 block_param_load_ir
 block_param_load_ir_frame
 block_param_load_anchor
@@ -115,6 +115,7 @@ source_layout_tail_ok
 source_layout_nested_return
 source_layout_nested_return_helper
 source_layout_nested_return_idempotent
+source_layout_local_container_non_return
 walk_vacant
 failure_origins
 log_schema

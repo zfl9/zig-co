@@ -167,6 +167,17 @@ def source_layout_nested_return_idempotent(ctx: Fixtures):
 
 
 @case
+def source_layout_local_container_non_return(ctx: Fixtures):
+    path = ctx.write("probe.zig", """fn explain() bool {
+    const Evidence = struct { value: u8 };
+    const flag = true;
+    return flag;
+}
+""")
+    return ExpectGreen(ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", path))
+
+
+@case
 def walk_vacant(ctx: Fixtures):
     root = ctx.clone_pass()
     source = (ctx.repo / "src/Sema.zig").read_text()

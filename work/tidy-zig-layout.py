@@ -1159,8 +1159,12 @@ def plan_function_local_containers(
     skipped: list[str] = []
     starts = line_offsets(raw)
     containers = record["containers"]
+    anonymous_by_function: dict[int, list[dict[str, Any]]] = {}
+    for container in record.get("anonymous_containers", ()):
+        anonymous_by_function.setdefault(container["function"], []).append(container)
 
     for function in record["functions"]:
+        returned_anonymous = anonymous_by_function.get(function["id"], ())
         body_start = function["body_span"]["start"]
         body_end = function["body_span"]["end"]
         inner = [
@@ -1170,6 +1174,34 @@ def plan_function_local_containers(
             and container["span"]["end"] <= body_end
         ]
         if not inner:
+            continue
+        # A local helper container inside an ordinary function does not make that function a
+        # container factory. Apply the rule only when the function actually returns a container:
+        # an anonymous `return struct { ... }` the index publishes separately, or a local named
+        # container (`const Deep = struct { ... }; return Deep;`).
+        container_returns = [
+            statement
+            for statement in record["return_statements"]
+            if statement.get("function") == function["id"]
+            and statement["expr_span"]["start"] != statement["expr_span"]["end"]
+        ]
+
+        def returns_container(statement: dict[str, Any]) -> bool:
+            span = statement["expr_span"]
+            for container in returned_anonymous:
+                container_span = container["span"]
+                if (
+                    span["start"] <= container_span["start"]
+                    and container_span["end"] <= span["end"]
+                ):
+                    return True
+            returned_text = raw[span["start"] : span["end"]].strip()
+            return any(
+                returned_text == container["name"].encode("utf-8")
+                for container in inner
+            )
+
+        if not any(returns_container(statement) for statement in container_returns):
             continue
         inner_ids = {container["id"] for container in inner}
         roots = sorted(
