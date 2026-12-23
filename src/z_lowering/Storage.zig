@@ -41,7 +41,7 @@ const log = FailureChannel.log;
 /// may pick from. Every step `build` calls appears here in the same order; the ones with a
 /// precondition state what would go wrong if they ran earlier:
 ///
-/// 1. `placeRetLocation`: analyze the function's `.ret_ptr` root through the shared
+/// 1. `decideRetLocation`: analyze the function's `.ret_ptr` root through the shared
 ///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
 ///    and `collectCancelTails`.
 /// 2. `collectCallResults`: choose each runtime-bit call result's delivery policy (caller-result
@@ -130,7 +130,7 @@ resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// is what outlives it.
 resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Return result location ---
-/// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `placeRetLocation` and
+/// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `decideRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
 /// that type and reserves its slot in `ret_slot` (whose prologue-built pointer lives in
 /// `FlatBody.ret_slot_ptr`), and `.none` carries nothing.
@@ -260,7 +260,7 @@ const Builder = struct {
     /// invokes this entry point, and reads `storage`; the phase order and preconditions live here
     /// and in the file header rather than in the caller.
     fn build(self: *Builder) Zcu.SemaError!void {
-        try self.placeRetLocation();
+        try self.decideRetLocation();
         try self.collectCallResults();
         try self.collectCancelTails();
         try self.appendPreambleSlots();
@@ -280,14 +280,15 @@ const Builder = struct {
         self.storage.deinit(self.sema.gpa);
     }
 
-    /// Analyze the function's merged `.ret_ptr` ret-location root through `PointerFlow` and record
-    /// `.none`, `.direct`, or `.frame`. The analysis runs before `placeRetSlot` and before
-    /// `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema AIR: every access, observation,
-    /// derivation, or pointer escape that can reach a suspension requires the callee's own frame
-    /// result slot and terminal `.ret_load` copy. A body with no runtime-bit `ret_ptr` is `.none`;
-    /// a runtime-bit body whose uses stay in the terminal segment with no escape is `.direct`.
-    fn placeRetLocation(self: *Builder) Zcu.SemaError!void {
-        self.storage.ret_location = try decideRetLocation(
+    /// Record the function's return-location decision: analyze the merged `.ret_ptr` root through
+    /// `Storage.decideRetLocation` and store `.none`, `.direct`, or `.frame`. The analysis runs
+    /// before `placeRetSlot` and before `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema
+    /// AIR: every access, observation, derivation, or pointer escape that can reach a suspension
+    /// requires the callee's own frame result slot and terminal `.ret_load` copy. A body with no
+    /// runtime-bit `ret_ptr` is `.none`; a runtime-bit body whose uses stay in the terminal segment
+    /// with no escape is `.direct`.
+    fn decideRetLocation(self: *Builder) Zcu.SemaError!void {
+        self.storage.ret_location = try Storage.decideRetLocation(
             self.plan,
             self.value_requests.retPtrInsts(),
             self.result_ty,
