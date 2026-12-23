@@ -417,8 +417,10 @@ const Builder = struct {
             };
             switch (result.placement) {
                 .stack => {
-                    if (result.anchor != inst) try self.storage.alloc_anchor.put(gpa, inst, result.anchor);
-                    try self.storage.alloc_stack.put(gpa, inst, {});
+                    if (result.anchor != inst) try self.storage.alloc_anchor.ensureUnusedCapacity(gpa, 1);
+                    try self.storage.alloc_stack.ensureUnusedCapacity(gpa, 1);
+                    if (result.anchor != inst) self.storage.alloc_anchor.putAssumeCapacityNoClobber(inst, result.anchor);
+                    self.storage.alloc_stack.putAssumeCapacityNoClobber(inst, {});
                 },
                 .frame => |reason| {
                     log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
@@ -433,6 +435,7 @@ const Builder = struct {
                     }
                     const alloc_ty = InstView.dataAs(self.sema, inst, .ty);
                     const alloc_value_ty = alloc_ty.childType(zcu);
+                    try self.storage.alloc_frame.ensureUnusedCapacity(gpa, 1);
                     // A zero-width local keeps its slot even though no value is ever written through it: the
                     // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
                     // suspend), and a field of a zero-width type has an offset without occupying bytes.
@@ -441,7 +444,7 @@ const Builder = struct {
                     // would honor it. The frame is that storage now, so the declaration travels with the
                     // slot.
                     frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
-                    try self.storage.alloc_frame.put(gpa, inst, slot);
+                    self.storage.alloc_frame.putAssumeCapacityNoClobber(inst, slot);
                 },
             }
         }
@@ -492,12 +495,14 @@ const Builder = struct {
                     max_align = max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
                 },
                 .frame => |source| {
+                    try self.storage.call_result_frame.ensureUnusedCapacity(gpa, 1);
                     const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
-                    try self.storage.call_result_frame.put(gpa, z_inst, slot);
+                    self.storage.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
                 },
             }
         }
         if (stack_sites.items.len == 0) return;
+        try self.storage.call_result_stack.ensureUnusedCapacity(gpa, @intCast(stack_sites.items.len));
         // One entry-zone alloca serves every stack site: the sites' live ranges cannot overlap
         // because a `.stack` result has no reader across a suspension and every other zcall is a
         // suspension point (a reader behind it would have made the site `.frame`). Size and
@@ -519,7 +524,7 @@ const Builder = struct {
             const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
             const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
             try self.emitted_body.append(gpa, site_ptr);
-            try self.storage.call_result_stack.put(gpa, z_inst, site_ptr);
+            self.storage.call_result_stack.putAssumeCapacityNoClobber(z_inst, site_ptr);
         }
     }
 
@@ -538,8 +543,9 @@ const Builder = struct {
             switch (Placement.resumeValue(self.plan, inst)) {
                 .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
                 .frame => |source| {
+                    try self.storage.resume_value_frame.ensureUnusedCapacity(gpa, 1);
                     const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), source);
-                    try self.storage.resume_value_frame.put(gpa, inst, slot);
+                    self.storage.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
                 },
                 .stack => abortCompilation("a resume value reported a stack placement", .{}),
             }
@@ -561,8 +567,9 @@ const Builder = struct {
         for (self.plan.spill_record.defs.items) |def| {
             const def_ty: Type = requirePresent(self.plan.spill_record.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
             const source: FrameSlotSource = if (AirView.tagOf(self.sema, def) == .z_label) .block_param else .register_value;
+            try self.plan.spill_record.slot_of.ensureUnusedCapacity(gpa, 1);
             const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
-            try self.plan.spill_record.slot_of.put(gpa, def, slot);
+            self.plan.spill_record.slot_of.putAssumeCapacityNoClobber(def, slot);
         }
     }
 

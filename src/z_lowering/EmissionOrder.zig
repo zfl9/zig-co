@@ -488,17 +488,36 @@ fn prepare(self: *EmissionOrder, body_tree: *const BodyTree) Zcu.SemaError!void 
 }
 
 fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
+    // Reserve every table this member can touch before publishing any of them. The reverse-edge
+    // entry is staged locally until its first load is resident, so a failure leaves no empty list.
+    try self.order.ensureUnusedCapacity(self.gpa, 1);
+    const branch_target: ?Air.Inst.Index = blk: {
+        if (AirView.tagOf(self.sema, inst) != .br) break :blk null;
+        const target = InstView.dataAs(self.sema, inst, .br).block_inst;
+        if (!TagSets.isBodyContainer(AirView.tagOf(self.sema, target))) break :blk null;
+        break :blk target;
+    };
+    if (branch_target) |target| {
+        if (self.branches_of.getPtr(target)) |list| {
+            try list.ensureUnusedCapacity(self.gpa, 1);
+        } else {
+            try self.branches_of.ensureUnusedCapacity(self.gpa, 1);
+            var list: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            errdefer list.deinit(self.gpa);
+            try list.ensureUnusedCapacity(self.gpa, 1);
+            self.branches_of.putAssumeCapacityNoClobber(target, list);
+        }
+    }
     // A second claimant would put two nodes in `order` while `pos_of` kept only the last one,
     // leaving the graph to walk positions the instruction no longer names.
     self.pos_of.setOnce(inst, @intCast(self.order.items.len), "pos_of");
-    try self.order.append(self.gpa, inst);
-    if (AirView.tagOf(self.sema, inst) == .br) {
-        const target = InstView.dataAs(self.sema, inst, .br).block_inst;
-        if (TagSets.isBodyContainer(AirView.tagOf(self.sema, target))) {
-            const entry = try self.branches_of.getOrPut(self.gpa, target);
-            if (!entry.found_existing) entry.value_ptr.* = .empty;
-            try entry.value_ptr.append(self.gpa, inst);
-        }
+    self.order.appendAssumeCapacity(inst);
+    if (branch_target) |target| {
+        const list = self.branches_of.getPtr(target) orelse abortCompilation(
+            "a staged branch target lost its reverse-edge list: inst={d} target={d}",
+            .{ @intFromEnum(inst), @intFromEnum(target) },
+        );
+        list.appendAssumeCapacity(inst);
     }
 }
 
@@ -512,13 +531,14 @@ fn recordMember(
     previous: *?Air.Inst.Index,
 ) Zcu.SemaError!void {
     const node: u32 = @intCast(self.order.items.len);
+    try self.body_of_node.ensureUnusedCapacity(self.gpa, 1);
     try self.record(inst);
     // A member has at most one successor in its own body; a second link would make the chain
     // depend on which covering walk arrived last.
     if (previous.*) |before| self.next_in_body.setOnce(before, node, "next_in_body");
     alwaysAssert(body_id < self.first_of.items.len, "the emission order recorded into an unknown body", .{});
     if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
-    try self.body_of_node.append(self.gpa, body_id);
+    self.body_of_node.appendAssumeCapacity(body_id);
     previous.* = inst;
 }
 
@@ -555,8 +575,9 @@ fn recordBody(
         // this walk without an arm here -- the two tables cannot disagree about the set. `z_call`
         // is the one suspend point that also owns a child body, so it takes its own arm below.
         if (TagSets.isSuspendPoint(AirView.tagOf(self.sema, inst)) and AirView.tagOf(self.sema, inst) != .z_call) {
+            try self.suspend_points.ensureUnusedCapacity(self.gpa, 1);
             try self.recordMember(body_id, inst, &previous);
-            try self.suspend_points.append(self.gpa, inst);
+            self.suspend_points.appendAssumeCapacity(inst);
             continue;
         }
         switch (AirView.tagOf(self.sema, inst)) {
@@ -565,8 +586,9 @@ fn recordBody(
                 // the emitter lays down immediately after the site's cancel guard. The cleanup is
                 // a terminal child: its own fall-through ends the drive, so it is not an arm of a
                 // join. An empty cleanup range means the site owns no body and has no child.
+                try self.suspend_points.ensureUnusedCapacity(self.gpa, 1);
                 try self.recordMember(body_id, inst, &previous);
-                try self.suspend_points.append(self.gpa, inst);
+                self.suspend_points.appendAssumeCapacity(inst);
                 if (body_tree.childBodyId(inst, .cleanup_body, .none)) |child| {
                     if (try self.recordBody(body_tree, lowered_try_of, block_params, child)) |failure| return failure;
                 }

@@ -158,16 +158,19 @@ pub fn materialize(
                 const operand = InstView.dataAs(sema, inst, .pl_op).operand;
                 const operand_ty = AirView.typeOf(sema, operand);
                 if (!operand_ty.hasRuntimeBits(sema.pt.zcu)) continue;
+                try self.reserveEntry(gpa);
                 const label_inst = try writer.appendZLabel(0, Air.internedToRef(operand_ty.toIntern()));
-                try self.addEntry(gpa, .{ .owner = inst, .label = label_inst, .kind = .loop_switch });
+                self.addEntryAssumeCapacity(.{ .owner = inst, .label = label_inst, .kind = .loop_switch });
             } else if (TagSets.isBlockParamContainer(tag)) {
                 if (InstView.containerIsNoreturn(sema, inst)) continue;
                 if (self.label_of_owner.contains(inst)) continue;
                 const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
+                try added.ensureUnusedCapacity(gpa, 1);
+                try self.reserveEntry(gpa);
                 const label_inst = try writer.appendZLabel(0, ty_pl.ty);
                 const entry: Entry = .{ .owner = inst, .label = label_inst, .kind = .container };
-                try self.addEntry(gpa, entry);
-                try added.append(gpa, entry);
+                self.addEntryAssumeCapacity(entry);
+                added.appendAssumeCapacity(entry);
             }
         }
     }
@@ -183,8 +186,9 @@ pub fn materialize(
                 .{@intFromEnum(site)},
             );
             if (self.label_of_owner.contains(site)) continue;
+            try self.reserveEntry(gpa);
             const label_inst = try writer.appendZLabel(0, merge_ty_ref);
-            try self.addEntry(gpa, .{ .owner = site, .label = label_inst, .kind = .call_merge });
+            self.addEntryAssumeCapacity(.{ .owner = site, .label = label_inst, .kind = .call_merge });
         }
     }
     for (added.items) |entry| {
@@ -193,15 +197,27 @@ pub fn materialize(
     try self.refreshLabelIds(sema, label_tables);
 }
 
+fn reserveEntry(self: *BlockParams, gpa: std.mem.Allocator) !void {
+    try self.entries.ensureUnusedCapacity(gpa, 1);
+    try self.label_of_owner.ensureUnusedCapacity(gpa, 1);
+    try self.kind_of_label.ensureUnusedCapacity(gpa, 1);
+}
+
+fn addEntryAssumeCapacity(self: *BlockParams, entry: Entry) void {
+    self.entries.appendAssumeCapacity(entry);
+    self.label_of_owner.putAssumeCapacityNoClobber(entry.owner, entry.label);
+    self.kind_of_label.putAssumeCapacityNoClobber(entry.label, entry.kind);
+}
+
 fn addEntry(self: *BlockParams, gpa: std.mem.Allocator, entry: Entry) !void {
-    try self.entries.append(gpa, entry);
-    try self.label_of_owner.put(gpa, entry.owner, entry.label);
-    try self.kind_of_label.put(gpa, entry.label, entry.kind);
+    try self.reserveEntry(gpa);
+    self.addEntryAssumeCapacity(entry);
 }
 
 fn refreshLabelIds(self: *BlockParams, sema: *Sema, label_tables: *const LabelTables) FailureChannel.Error!void {
     const gpa = sema.gpa;
     self.label_by_id.clearRetainingCapacity();
+    try self.label_by_id.ensureUnusedCapacity(gpa, @intCast(self.entries.items.len));
     var next_local = label_tables.localLabelStart();
     for (self.entries.items) |entry| {
         const id: u32 = switch (entry.kind) {
@@ -216,7 +232,7 @@ fn refreshLabelIds(self: *BlockParams, sema: *Sema, label_tables: *const LabelTa
             },
         };
         InstWriter.setZLabelId(sema, entry.label, id);
-        const gop = try self.label_by_id.getOrPut(gpa, id);
+        const gop = self.label_by_id.getOrPutAssumeCapacity(id);
         if (gop.found_existing) abortCompilation(
             "duplicate materialized block-parameter label id {d}",
             .{id},

@@ -46,10 +46,17 @@ pub const LoadsBefore = struct {
     }
 
     /// Append `load` to the list laid down in front of `before`, keeping the loads already there.
+    /// A failed allocation leaves no empty map entry behind: the new list is staged locally until
+    /// it owns the load, then inserted without another fallible step.
     pub fn add(self: *LoadsBefore, gpa: std.mem.Allocator, before: Air.Inst.Index, load: Air.Inst.Index) std.mem.Allocator.Error!void {
-        const entry = try self.entries.getOrPut(gpa, before);
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.append(gpa, load);
+        if (self.entries.getPtr(before)) |loads| {
+            return loads.append(gpa, load);
+        }
+        try self.entries.ensureUnusedCapacity(gpa, 1);
+        var loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        errdefer loads.deinit(gpa);
+        try loads.append(gpa, load);
+        self.entries.putAssumeCapacityNoClobber(before, loads);
     }
 
     /// The loads laid down in front of `before`, in registration order; null when it has none.
@@ -117,6 +124,23 @@ pub const StoreByDef = struct {
         return self.entries.count();
     }
 };
+
+test "LoadsBefore.add leaves no empty entry when its allocation fails" {
+    const Case = struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            var loads: LoadsBefore = .{};
+            defer loads.deinit(gpa);
+            const reader: Air.Inst.Index = @enumFromInt(3);
+            const load: Air.Inst.Index = @enumFromInt(11);
+            loads.add(gpa, reader, load) catch |err| {
+                try std.testing.expectEqual(@as(usize, 0), loads.entries.count());
+                return err;
+            };
+            try std.testing.expectEqual(@as(u32, 1), loads.totalLoads());
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
 
 test "LoadsBefore.add appends per anchor and deinit frees every list" {
     const gpa = std.testing.allocator;
