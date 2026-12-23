@@ -109,7 +109,6 @@ fn decodeMainBody(extra: []const u32) MainBodyDecode {
 /// which is why the name says `checkLoweredAir`.
 pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
     const gpa = sema.gpa;
-    const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
     const main_body = switch (decodeMainBody(extra_items)) {
         .body => |body| body,
@@ -137,6 +136,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
     // would snapshot the initial length). Width stays unbounded because an entry dispatch carries
     // one arm per suspend point; depth is capped by `enqueueBody` so a cyclic self-description
     // cannot append the same range forever.
+    const tags = sema.air_instructions.items(.tag);
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         const queued = bodies.items[body_idx];
         for (queued.body) |inst| {
