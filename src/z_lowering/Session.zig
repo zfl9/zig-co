@@ -282,8 +282,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.call_sites = try CallSites.build(&self.plan);
-    try self.proveTaskHead();
     self.value_requests = try ValueRequests.build(&self.plan);
+    try self.proveTaskHead();
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth: try stand-ins ----
@@ -334,13 +334,15 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.verify();
 }
 
-/// Prove the compilation-wide Task head layout on every zfn body that has a published head.
-/// Drive and spawn decode prove it on their own paths and consume its fields; a root body with no
-/// drive or spawn site still reaches the emitter, prologue, and hidden-region verifier through the
-/// same `TaskAbi.Layout` constants, so the scope gate runs this one head proof before any lowering
-/// append.
-fn proveTaskHead(self: *const Session) Zcu.SemaError!void {
-    const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse return;
+/// Prove the compilation-wide Task head layout on every lowered zfn body. The head is an ABI fact
+/// that must already be published before a zfn body can be lowered; a missing publication or a
+/// drifted layout is refused here at the scope gate before any lowering append. Drive and spawn
+/// decode prove it again on their own paths where the resolved fields are consumed; a root body
+/// with no drive or spawn site still reaches the emitter, prologue, and hidden-region verifier
+/// through the same `TaskAbi.Layout` constants this proof pins.
+fn proveTaskHead(self: *const Session) FailureChannel.Error!void {
+    const task_ty = TaskAbi.publishedType(self.pt.zcu) orelse
+        return self.failure_sink.fail(.decodeAir("task-ty"));
     _ = try TaskAbi.Head.resolve(self.pt, task_ty);
 }
 
