@@ -316,11 +316,11 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.expand(counts.spawn_count);
 
     // ---- Placement audit ----
-    // Placement counts first, then the frame byte decomposition: the documented per-body log
-    // order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both read the layout fixed
-    // by `initStorage` and proved unchanged by `FrameSignature`, while the spill denominators
-    // are the ones `Plan.rebuild` just re-derived.
-    try PlacementAudit.reportPlacements(
+    // One entry prints placement counts first, then the frame byte decomposition: the documented
+    // per-body log order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both halves read
+    // the layout fixed by `initStorage` and proved unchanged by `FrameSignature`, while the spill
+    // denominators are the ones `Plan.rebuild` just re-derived.
+    try PlacementAudit.report(
         self.pt,
         self.sema,
         &self.call_sites,
@@ -329,7 +329,6 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         &self.plan.spill_record,
         self.func_index,
     );
-    try PlacementAudit.reportFrameBytes(self.pt, &self.storage, self.func_index);
 
     // ---- Prologue, emission, and verification ----
     try self.prologue();
@@ -447,9 +446,9 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
     });
-    // Both placement reports slice group windows (`reportFrameBytes` every group,
-    // `reportPlacements` the locals group). Check them against the slot list here, so a
-    // mis-offset fails before publication or either report derives counts from it.
+    // The placement report slices every group window for frame bytes and the locals group for
+    // placement counts. Check them against the slot list here, so a mis-offset fails before
+    // publication or the report derives counts from it.
     self.storage.assertLayout();
 }
 

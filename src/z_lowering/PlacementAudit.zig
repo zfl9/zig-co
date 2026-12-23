@@ -1,9 +1,9 @@
 //! Placement audit in the lowering pass.
 //!
-//! `reportPlacements` logs one line per placement value family and cross-checks their frame counters against
-//! the layout's `FrameSlotSource` record; `reportFrameBytes` separately reports frame group bytes
-//! and padding. Both reports live inside their own namespace structs so only the two public entry
-//! points occupy the file root.
+//! `report` is the single diagnostic entry: it logs one line per placement value family and
+//! cross-checks their frame counters against the layout's `FrameSlotSource` record, then reports
+//! frame group bytes and padding. The placement and frame-byte reports live in their own private
+//! namespace structs, and the entry keeps that order for the documented per-body log tail.
 
 const std = @import("std");
 const InternPool = @import("../InternPool.zig");
@@ -25,9 +25,13 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
-/// Report the six placement value families after the final plan rebuild and cross-check them against the frame
-/// layout's locals-group record.
-pub fn reportPlacements(
+/// Report the six placement value families after the final plan rebuild, cross-check them against
+/// the frame layout's locals-group record, then report each frame group's bytes and cross-group
+/// padding. The entry owns the documented per-body log order (`locals-placement:` -> `frame-bytes:`
+/// -> `frame-padding:`) instead of leaving callers to preserve two calls. The frame layout is fixed
+/// by `Storage.init` and proved unchanged by `FrameSignature`; the placement denominators come from
+/// the spill record after `Plan.rebuild`.
+pub fn report(
     pt: Zcu.PerThread,
     sema: *const Sema,
     call_sites: *const CallSites,
@@ -37,16 +41,6 @@ pub fn reportPlacements(
     func_index: InternPool.Index,
 ) Zcu.SemaError!void {
     try Placements.report(pt, sema, call_sites, value_requests, storage, spill_record, func_index);
-}
-
-/// Report how much of the frame each group owns and how many bytes between groups no slot owns.
-/// The frame layout is fixed by `Storage.init` and proved unchanged by `FrameSignature`, so this
-/// reports beside `reportPlacements` after the final plan rebuild.
-pub fn reportFrameBytes(
-    pt: Zcu.PerThread,
-    storage: *const Storage,
-    func_index: InternPool.Index,
-) Zcu.SemaError!void {
     try FrameBytes.report(pt, storage, func_index);
 }
 

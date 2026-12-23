@@ -340,7 +340,7 @@ register-value-placement: func=<函数> total=<值定义> direct=<就地读> fra
 - `frame` 是跨挂起时停车在 `locals` 槽的定义数（`FrameSlotSource.register_value`）。
 - `total = direct + frame`，两个 `*_bytes` 是各自承载的类型的字节和。
 
-这行由 `PlacementAudit.Placements.PlacementCounts.registerValue` 在 `PlacementAudit.reportPlacements` 里打印，发生在最终 plan rebuild 之后；
+这行由 `PlacementAudit.Placements.PlacementCounts.registerValue` 在 `PlacementAudit.report` 里打印，发生在最终 plan rebuild 之后；
 不记在 `SpillAnalysis.analyze` 里，因为重建会用同样的集合重跑分析，记在那里会把同一个体数两次。
 
 ### 为什么没有 `stack`
@@ -463,7 +463,6 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `SpillAnalysis.analyze`（块参数 label 分支，走 `crossesSuspend`） / `Storage.Builder.Placement.zInstResultStaysInSegment`（call result、resume value，走 `liveAcrossSuspend`）：块参数、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `register_count` 分母。
-- `PlacementAudit.reportPlacements` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
-  打印处。
+- `PlacementAudit.report`：六个逐类计数、`locals-placement` 聚合与帧字节分解的单一打印入口。
 - `SlotLoads.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
   锚点；事件为 `register-value-load`、`resume-value-load` 与 `call-result-load`。

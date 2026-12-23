@@ -448,7 +448,7 @@ while (round < 4) : (round += 1) {
   `EmissionOrder.collectSpawnFirstCalls`、`assertAllocPlacements`、`PointerFlow.PromotionReason`、
   `FrameSignature`、`BodyPrologue.rewriteStorage`、
   `SuspensionGraph.classifyCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
-  `Storage.init`、`PlacementAudit.reportPlacements`。
+  `Storage.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；

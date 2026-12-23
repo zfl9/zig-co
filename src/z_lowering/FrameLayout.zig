@@ -80,7 +80,7 @@ values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
 aligns: std.ArrayListUnmanaged(Alignment) = .empty,
 /// The decision that asked for each locals-group slot. Recording it is what makes "the group's
-/// fields are exactly the placed values" a computable statement: `PlacementAudit.reportPlacements` counts
+/// fields are exactly the placed values" a computable statement: `PlacementAudit.report` counts
 /// this list and compares the result with the tables that produced the placements, so a slot
 /// appended outside a counted placement fails instead of reading as full coverage.
 local_sources: std.ArrayListUnmanaged(FrameSlotSource) = .empty,
