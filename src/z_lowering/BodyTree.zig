@@ -76,7 +76,7 @@ pub const BodyKind = enum {
             .block_body => "block",
             .loop_body => "loop",
             .inline_body => "inline",
-            else => abortCompilation("body kind {s} has no body container token", .{@tagName(self)}),
+            .main, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .cleanup_body => abortCompilation("body kind {s} has no body container token", .{@tagName(self)}),
         };
     }
 
@@ -516,7 +516,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         .case_body => {
             const case_idx = switch (info.key) {
                 .case_idx => |case_idx| case_idx,
-                else => abortCompilation("switch case body without a case index: body={d}", .{body_id}),
+                .none => abortCompilation("switch case body without a case index: body={d}", .{body_id}),
             };
             return switchArmOf(sema, owner, case_idx);
         },

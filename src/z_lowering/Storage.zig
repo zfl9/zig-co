@@ -166,15 +166,15 @@ pub const RetLocation = union(enum) {
         return switch (self) {
             .none => switch (other) {
                 .none => true,
-                else => false,
+                .direct, .frame => false,
             },
             .direct => |ty| switch (other) {
                 .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
-                else => false,
+                .none, .frame => false,
             },
             .frame => |ty| switch (other) {
                 .frame => |other_ty| ty.toIntern() == other_ty.toIntern(),
-                else => false,
+                .none, .direct => false,
             },
         };
     }
@@ -442,7 +442,7 @@ const Builder = struct {
     fn placeRetSlot(self: *Builder) Zcu.SemaError!void {
         const ret_ty = switch (self.storage.ret_location) {
             .frame => |ty| ty,
-            else => return,
+            .none, .direct => return,
         };
         const slot = try self.storage.frame_layout.appendLocalSlot(
             self.sema.gpa,

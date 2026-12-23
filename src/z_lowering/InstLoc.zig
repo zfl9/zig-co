@@ -281,7 +281,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
     return switch (body_kind) {
         .then_body => cond.then_body,
         .else_body => cond.else_body,
-        else => abortCompilation("cond_br arm body kind expected, found {s}", .{@tagName(body_kind)}),
+        .main, .block_body, .loop_body, .try_body, .case_body, .switch_else_body, .inline_body, .cleanup_body => abortCompilation("cond_br arm body kind expected, found {s}", .{@tagName(body_kind)}),
     };
 }
 
@@ -336,10 +336,14 @@ fn singleBodyHost(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 /// that pair lives below any snapshot extra length, so a rollback restores the old range by
 /// restoring the prefix.
 fn writeSingleBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
-    switch (AirView.tagOf(sema, owner)) {
+    const owner_tag = AirView.tagOf(sema, owner);
+    switch (owner_tag) {
         .dbg_inline_block => return InstWriter.replaceInlineBody(sema, owner, replacement),
         .z_call => return InstWriter.setZCallCleanup(sema, owner, replacement),
-        else => return AirWriter.setBlockBody(sema, owner, replacement),
+        .block, .loop => return AirWriter.setBlockBody(sema, owner, replacement),
+        else => abortCompilation("single-body host expected, found {s}: owner={d}", .{
+            @tagName(owner_tag), @intFromEnum(owner),
+        }),
     }
 }
 
@@ -414,7 +418,7 @@ fn writeSwitchBody(
             "the switch else body has no case index: owner={d} case_idx={d}",
             .{ @intFromEnum(owner), idx },
         ),
-        else => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
+        .main, .block_body, .loop_body, .then_body, .else_body, .try_body, .inline_body, .cleanup_body => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
     }
     assertSwitchOwner(sema, owner, body_kind);
     return InstWriter.replaceSwitchArm(sema, owner, case_idx, replacement);

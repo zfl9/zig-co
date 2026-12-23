@@ -733,7 +733,7 @@ const Flow = struct {
                     return switch (tracked_state) {
                         .cell_address => .{ .derive = .{ .state = .address } },
                         .cell_carrier => .{ .derive = .{ .state = .carrier } },
-                        else => .access,
+                        .address, .carrier => .access,
                     };
                 }
                 if (refIs(bin.rhs, tracked)) return .escape;

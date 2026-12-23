@@ -385,7 +385,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
             },
-            else => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
+            .none, .direct => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
         }
     } else if (self.result_ptr) |result_ptr| {
         for (self.value_requests.ret_ptr_insts.items) |ret_ptr_inst| {
@@ -1125,7 +1125,7 @@ fn serveDirectResumeValueReads(
             });
             return;
         },
-        else => {},
+        .none, .frame => {},
     }
     var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);

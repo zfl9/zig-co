@@ -4387,7 +4387,11 @@ fn fnDeclInner(
         if (fn_proto.extern_export_inline_token) |tok| switch (tree.tokenTag(tok)) {
             .keyword_inline => return astgen.failTok(tok, "zfn cannot be inline", .{}),
             .keyword_export => return astgen.failTok(tok, "zfn cannot be exported", .{}),
-            else => {},
+            // `noinline` is harmless and admitted. A body-bearing `extern` declaration is
+            // rejected by the parser before fnDeclInner; refuse it here too if that changes.
+            .keyword_noinline => {},
+            .keyword_extern => return astgen.failTok(tok, "zfn cannot be extern", .{}),
+            else => return astgen.failTok(tok, "zfn cannot use this qualifier", .{}),
         };
         if (fn_proto.ast.callconv_expr != .none) {
             return astgen.failNode(fn_proto.ast.callconv_expr.unwrap().?, "zfn must use auto calling convention", .{});

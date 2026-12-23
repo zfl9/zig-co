@@ -486,7 +486,7 @@ pub fn insertSlotLoads(
     const reason: ?PreheaderVerdict = switch (load.kind) {
         .entry => result.entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
         .cycle_container => .admissible,
-        else => null,
+        .def_reader, .continuation, .body_first, .branch, .delivery => null,
     };
     return .{ .load = load, .reason = reason };
 }
@@ -801,7 +801,7 @@ fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) F
                             break;
                         }
                     },
-                    else => {},
+                    .main, .block_body, .loop_body, .try_body, .case_body, .switch_else_body, .inline_body, .cleanup_body => {},
                 }
                 body = self.body_tree.parentBody(body) orelse break;
             }

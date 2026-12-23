@@ -301,7 +301,7 @@ fn emitDriveGuard(
         if (panic_fn_idx == .none) break :blk null;
         switch (sema.owner.unwrap()) {
             .func => |owner_func| ip.funcSetHasErrorTrace(owner_func, true),
-            else => {},
+            .@"comptime", .nav_val, .nav_ty, .type, .memoized_state => {},
         }
         try zcu.ensureFuncBodyAnalysisQueued(ip.unwrapCoercedFunc(panic_fn_idx));
         break :blk try writer.appendCall(Air.internedToRef(panic_fn_idx), &.{});

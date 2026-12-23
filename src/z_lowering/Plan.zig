@@ -266,7 +266,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
         // each reported reason then names the actual gap.
         switch (body_info.body_kind) {
             .main, .loop_body, .cleanup_body => {},
-            else => {
+            .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {
                 const owner = body_info.owner orelse return "child body without an owner container";
                 if (!label_tables.join_label_of.contains(owner)) return "body fall-through without a join label";
             },

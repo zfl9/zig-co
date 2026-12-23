@@ -6751,7 +6751,7 @@ pub const FuncGen = struct {
             // is recorded on that one label, matching the ordinary `cond_br` collapse.
             .then_cold => try self.cold_z_labels.put(self.gpa, extra.then_label, {}),
             .else_cold => try self.cold_z_labels.put(self.gpa, extra.else_label, {}),
-            else => {},
+            .none, .unpredictable, .then_likely, .else_likely => {},
         }
         // z-dialect: transfer the source branch's coverage points to the target labels while fuzz
         // instrumentation is active. The marker is consumed when the target label opens its block,

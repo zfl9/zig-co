@@ -13,6 +13,7 @@ const LoweredTry = @import("./LoweredTry.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const BodyKind = BodyTree.BodyKind;
+const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
@@ -1150,10 +1151,13 @@ pub fn build(
                 }
             },
             .block, .dbg_inline_block, .loop => {
+                // The enclosing arm admitted only these three tags; name each result and fail loud
+                // rather than defaulting an unexpected tag to a loop body.
                 const body_kind: BodyKind = switch (tag) {
                     .block => .block_body,
                     .dbg_inline_block => .inline_body,
-                    else => .loop_body,
+                    .loop => .loop_body,
+                    else => abortCompilation("a non-container reached the container graph arm: tag={s}", .{@tagName(tag)}),
                 };
                 // A laid-down container was entered by the walk, which enters a container only through
                 // the body tree: no child body means the two disagree, and the arm would otherwise

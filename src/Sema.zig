@@ -8783,7 +8783,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // own ZIR payload.
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
-        else => 0,
+        .resolved, .call_builtin => 0,
     };
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, std.meta.fields(Air.ZCall).len);
     const z_inst_payload = sema.addExtraAssumeCapacity(Air.ZCall{
