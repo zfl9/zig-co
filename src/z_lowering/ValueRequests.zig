@@ -8,7 +8,6 @@ const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Plan = @import("./Plan.zig");
-const TaskAbi = @import("./TaskAbi.zig");
 
 /// The body-derived placement subjects collected once before layout: source `.alloc` locals, the
 /// function's `.ret_ptr` placeholders, valued yield resume requests, and the zero-width yield
@@ -101,14 +100,13 @@ pub fn zeroWidthYieldKeys(self: *const ValueRequests) std.AutoHashMapUnmanaged(A
 
 /// What the prologue has to rewire: locals and the return pointer are function-level storage,
 /// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
-/// yield whose resume value has runtime bits is a value like any other, and its body needs the
-/// same task layout the cancel guard reads.
+/// yield whose resume value has runtime bits is a value like any other; the Task head layout its
+/// save and reads rely on is proved once by the scope gate.
 fn collect(
     self: *ValueRequests,
     pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
-    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -130,18 +128,10 @@ fn collect(
             }
         }
     }
-    // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
-    // same real Task layout the cancel guard reads; without the published head there is no field
-    // to read. Query the compilation-wide type from its owner instead of caching it in a phase
-    // object.
-    if (self.resume_value_requests.items.len != 0 and TaskAbi.publishedType(pt.zcu) == null) {
-        return sink.fail(.decodeAir("yield-task-ty"));
-    }
 }
 
-/// Build the body-derived request lists from the planned bodies. A refusing collector records in
-/// the plan's sink and returns `error.ZLoweringFail`, so the `errdefer` below releases the partial
-/// tables on that path as well as on an allocation error.
+/// Build the body-derived request lists from the planned bodies. The collector only allocates;
+/// the `errdefer` below releases partial tables on an allocation error.
 pub fn build(plan: *Plan) FailureChannel.Error!ValueRequests {
     const pt = plan.pt;
     const sema = plan.sema;
@@ -149,6 +139,6 @@ pub fn build(plan: *Plan) FailureChannel.Error!ValueRequests {
     const gpa = sema.gpa;
     var requests: ValueRequests = .{};
     errdefer requests.deinit(gpa);
-    try requests.collect(pt, sema, body_tree, plan.failure_sink);
+    try requests.collect(pt, sema, body_tree);
     return requests;
 }

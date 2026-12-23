@@ -499,7 +499,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`ValueRequests.zig`**
 - 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields`；查询接口
   `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isZeroWidthYield`/`zeroWidthYieldKeys`；`build`
-  一次扫描 body tree（并检查 `yield-task-ty`）。跨 `Plan.rebuild` 保留，spawn 展开新增的 `.alloc`
+  一次扫描 body tree。跨 `Plan.rebuild` 保留，spawn 展开新增的 `.alloc`
   归 `Storage.spawn_stack_allocs`。
 - 不做：槽位分配（`Storage`）；站点解码（`CallSites`）；只提供放置输入与零宽 yield 分类。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
