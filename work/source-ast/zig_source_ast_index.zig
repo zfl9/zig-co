@@ -1118,11 +1118,15 @@ fn span_len(span: Span) u32 {
 }
 
 fn containingFunction(functions: []const FunctionFact, span: Span, current: usize) ?u32 {
+    // The owner is the innermost function whose body contains the span, not whose whole
+    // declaration does: a signature's return type can itself hold an `if`/`switch` expression,
+    // and that construct is not executed by the function body. The client validates the same
+    // body-span relation, so a fact in a parameter or return type publishes `function: null`.
     var best: ?usize = null;
     for (functions, 0..) |candidate, index| {
-        if (index == current or !span_contains(candidate.span, span)) continue;
+        if (index == current or !span_contains(candidate.body_span, span)) continue;
         if (best) |best_index| {
-            if (span_len(candidate.span) < span_len(functions[best_index].span)) {
+            if (span_len(candidate.body_span) < span_len(functions[best_index].body_span)) {
                 best = index;
             }
         } else {
@@ -1514,6 +1518,39 @@ test "index conditionals with both branches" {
     try std.testing.expect(std.mem.indexOf(u8, chained_body, "return 3") != null);
     const chained_else = document.source[chained.else_span.start..chained.else_span.end];
     try std.testing.expect(std.mem.indexOf(u8, chained_else, "return 4") != null);
+}
+
+test "a signature conditional is not owned by the function body" {
+    // `if` in a return type is written in the signature, outside the function's body span; the
+    // owner relation and the client validation both use the body, so that conditional publishes
+    // no function while an `if` in the body still names its function.
+    const source =
+        "const A = u8;\n" ++
+        "const B = noreturn;\n" ++
+        "fn f(cond: bool) if (cond) A else B {\n" ++
+        "    if (cond) return;\n" ++
+        "}\n" ++
+        "fn g(x: u8) switch (x) {\n" ++
+        "    0 => u8,\n" ++
+        "    else => noreturn,\n" ++
+        "} {\n" ++
+        "    return;\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), index.functions.items.len);
+    try std.testing.expectEqual(@as(usize, 2), index.conditionals.items.len);
+    try std.testing.expect(index.conditionals.items[0].span.start < index.functions.items[0].body_span.start);
+    try std.testing.expectEqual(@as(?u32, null), index.conditionals.items[0].function);
+    try std.testing.expectEqual(@as(?u32, 0), index.conditionals.items[1].function);
+    try std.testing.expectEqual(@as(usize, 1), index.switches.items.len);
+    try std.testing.expect(index.switches.items[0].span.start < index.functions.items[1].body_span.start);
+    try std.testing.expectEqual(@as(?u32, null), index.switches.items[0].function);
 }
 
 test "root declarations cover imports, var kinds, tests and comptime blocks" {

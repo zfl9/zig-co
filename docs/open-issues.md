@@ -7,43 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### source-ast 桥把函数签名里的 `if` 归给函数，客户端校验拒绝整份记录
-
-**优先级：稍低（源码索引桥的边界盲区，不影响编译器产物；但会让按 `src/` 批量索引的工具在
-读文件阶段失败）。**
-
-**当前状态：** `work/source-ast/run.sh src/dev.zig` 与 `work/source-ast/run.sh src/link.zig`
-都能产出事实，但 `zig_source_ast_client.load_file` 在读取时抛出
-`SourceAstError: ...: a conditional names a function whose body does not hold it`。
-`src/dev.zig:358`、`:364`、`:373` 的 `check`/`checkAny`/`checkAll` 返回值是
-`if (env.supports(...)) ... else noreturn`，`src/link.zig:566` 的 `File.cast` 返回值是
-`if (dev.env.supports(...)) ?*tag.Type() else ?noreturn`；这些 `if` 都位于函数签名的返回类型里，
-在声明范围内、在函数体 `{...}` 之前。
-
-**触发边界：** `if` 表达式出现在函数签名／类型位置（至少包括返回类型）而不在函数体内。
-源码索引桥生成 conditional 事实时，`containingFunction` 按函数的整个 `span`（含参数表、返回类型）
-判断包含关系，于是把签名里的 `if` 归到该函数；客户端校验要求 conditional 的 span 落在该函数
-`body_span` 内，因而拒绝整份文件。没有该边界的语法正常文件（如 `src/z_lowering/ParamFact.zig`）
-可以加载。
-
-**机理：** `work/source-ast/zig_source_ast_index.zig` 的 conditional 构造用
-`containingFunction(index.functions.items, span, ...)`（约 `:539-545`），该 helper 比较
-`candidate.span`（`:1120-1133`）；`zig_source_ast_client.py` 的 conditional 校验（`:249-255`）
-要求 `owner.body_span` 包含它。对 `pub fn check(...) if (...) A else B { ... }`，`if` span
-（`src/dev.zig` 的 `check` 为 11139..11184）落在 `FunctionFact.span`（含签名）内但早于
-`body_span`（11185..11337）。同样的 `containingFunction(span)` 也服务 switch／loop／return
-事实，需在同一修法里确认签名位置的 switch 是否同形，避免下一个类型位边界再次让整份记录不可读。
-
-**候选修法与验收：** 让 conditional 的 owner 判定使用函数 `body_span`（与
-`insideFunctionBody`／客户端校验的契约一致），签名／类型位置的 `if` 发布为
-`function: null`，不改变它在文件中的 span；或若消费者确实需要“声明级”归属，则在桥与客户端
-同时区分声明归属和 body 归属，而不是让一个 `function` 字段同时承担两种语义。补一个
-source-ast 单测：`fn f() if (cond) A else B { ... }`（以及签名位置的 `switch` 若同受影响）能被
-`load_file` 加载，并断言该 conditional 的 `function` 归属符合选定语义。验收：
-`work/source-ast/run.sh` 自测与 `check-source-ast-bridge.sh` 全绿，`load_file` 对
-`src/dev.zig`/`src/link.zig` 成功，按 `src/` 全量批量扫描不再因该边界 fail-closed；
-`work/gates.sh` 默认全量绿。
-
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
