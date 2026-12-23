@@ -1178,7 +1178,7 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// no task/state access material at all.
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
     const task_ty: Type = requirePresent(
-        self.call_sites.taskType(),
+        TaskAbi.publishedType(self.pt.zcu),
         "a yield payload read without a task type",
         .{},
     );

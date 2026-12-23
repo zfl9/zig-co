@@ -3,12 +3,12 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Plan = @import("./Plan.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 
 /// The body-derived placement subjects collected once before layout: source `.alloc` locals, the
 /// function's `.ret_ptr` placeholders, valued yield resume requests, and the zero-width yield
@@ -108,7 +108,6 @@ fn collect(
     pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
-    task_ty: ?Type,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
@@ -132,9 +131,10 @@ fn collect(
         }
     }
     // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
-    // same real Task layout the cancel guard reads; without the registry entry there is no field
-    // to read.
-    if (self.resume_value_requests.items.len != 0 and task_ty == null) {
+    // same real Task layout the cancel guard reads; without the published head there is no field
+    // to read. Query the compilation-wide type from its owner instead of caching it in a phase
+    // object.
+    if (self.resume_value_requests.items.len != 0 and TaskAbi.publishedType(pt.zcu) == null) {
         return sink.fail(.decodeAir("yield-task-ty"));
     }
 }
@@ -142,13 +142,13 @@ fn collect(
 /// Build the body-derived request lists from the planned bodies. A refusing collector records in
 /// the plan's sink and returns `error.ZLoweringFail`, so the `errdefer` below releases the partial
 /// tables on that path as well as on an allocation error.
-pub fn build(plan: *Plan, task_ty: ?Type) FailureChannel.Error!ValueRequests {
+pub fn build(plan: *Plan) FailureChannel.Error!ValueRequests {
     const pt = plan.pt;
     const sema = plan.sema;
     const body_tree = &plan.body_tree;
     const gpa = sema.gpa;
     var requests: ValueRequests = .{};
     errdefer requests.deinit(gpa);
-    try requests.collect(pt, sema, body_tree, task_ty, plan.failure_sink);
+    try requests.collect(pt, sema, body_tree, plan.failure_sink);
     return requests;
 }

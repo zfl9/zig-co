@@ -23,6 +23,7 @@ const PlacementAudit = @import("./PlacementAudit.zig");
 const Plan = @import("./Plan.zig");
 const FlatBody = @import("./FlatBody.zig");
 const Storage = @import("./Storage.zig");
+const TaskAbi = @import("./TaskAbi.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
@@ -281,7 +282,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.initParamInsts();
     try self.lowerZTaskInst();
     self.call_sites = try CallSites.build(&self.plan);
-    self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.taskType());
+    self.value_requests = try ValueRequests.build(&self.plan);
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
     // ---- First growth: try stand-ins ----
@@ -694,7 +695,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, self.call_sites.taskType(), frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, TaskAbi.publishedType(self.pt.zcu), frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing

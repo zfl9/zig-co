@@ -76,7 +76,7 @@ Session
 
 | 原 `SessionTables` 字段/类型 | 新归属 | 理由 |
 |---|---|---|
-| `task_ty`、`call_site_of`、`stack_param_merge_sites`、`zero_width_calls`、`call_result_delegated`、`call_result_requests`、`cancel_guard_elided` | `CallSites` | 全部由 `.z_call` 站点解码/派生，同属 call-site 域；`CallSites` 拥有 `build`、`collectCallResults`、`collectCallTails` |
+| `call_site_of`、`stack_param_merge_sites`、`zero_width_calls`、`call_result_delegated`、`call_result_requests`、`cancel_guard_elided` | `CallSites` | 全部由 `.z_call` 站点解码/派生，同属 call-site 域；`CallSites` 拥有 `build`、`collectCallResults`、`collectCallTails` |
 | `alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields` | `ValueRequests` | 从 body tree 一次收集的放置输入/零宽 yield 分类；不随 `Plan.rebuild` 重收 |
 | `alloc_frame`、`call_result_frame`、`resume_value_frame` | `Storage` | layout 的最终放置结果；与 `alloc_stack`、`call_result_stack`、`resume_value_direct` 同属“值放在哪”的唯一答案 |
 | `alloc_forwarded_loads`、`debug_dropped`、`resume_value_save_readers` | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
@@ -85,6 +85,10 @@ Session
 | `FrameSignature.MatchInput.tables` | `ret_ptr_insts: []const Air.Inst.Index` | 该参数唯一用途是读 `ret_ptr_insts`；传切片避免无谓绑定整个对象 |
 | `Storage.ret_slot_ptr` | `FlatBody.ret_slot_ptr` | prologue 生成、emitter 读取的发射材料，不再回写布局产物 `Storage` |
 | `SessionTables.zig` | 已删除 | 字段按上述生命周期与消费者归属完成拆分 |
+
+`task_ty`（编译期全局唯一的 `@Task()` head 类型）不归任何 phase 对象缓存：
+`CallSites.build`、`ValueRequests.build`、`BodyPrologue`、`Emitter`、`Session.verify` 都在需要的点
+通过 `TaskAbi.publishedType(zcu)` 从 owner 读取；`CallSites` 只负责调用点相关的 `task-ty` 拒绝检查。
 
 ## 4. 实施顺序与取舍
 

@@ -27,7 +27,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `CallSites.build` | `call_site_of`, `task_ty`, `stack_param_merge_sites`, `zero_width_calls` | result and cancel policy |
+/// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `zero_width_calls` | result and cancel policy |
 /// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice (in `Storage`) |
 /// | `collectCallTails` | `Storage.init` (`Storage.Builder.build`) | `cancel_guard_elided` | none of the call-site policies |
 ///
@@ -41,10 +41,6 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///     `Storage.call_result_stack` or `Storage.call_result_frame`.
 const CallSites = @This();
 
-/// Real Task layout of this zfn, read by any lowered body that addresses the task head: call-site
-/// invocation and cancel guards, framed or payload-backed yield resume values, and the hidden-region
-/// verifier. Bodies with none of those never read it; the collectors that need it refuse a miss.
-task_ty: ?Type = null,
 /// Decoded call site per `z_call` instruction; the emitter reads parameter metadata, frame type,
 /// result type and delivery policy from it, while the live inner `.call` owns the operand refs
 /// (`CallSite.loadLiveOperands`).
@@ -104,11 +100,6 @@ pub fn hasSite(self: *const CallSites, z_inst: Air.Inst.Index) bool {
 /// Every admitted site's record; the map owns the records.
 pub fn siteValues(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite).ValueIterator {
     return self.call_site_of.valueIterator();
-}
-
-/// The real Task layout every lowered body reads; null for a body with no call-site-driven reads.
-pub fn taskType(self: *const CallSites) ?Type {
-    return self.task_ty;
 }
 
 /// Decoded `z_call` sites whose callee takes a non-empty stack-parameter tuple.
@@ -204,18 +195,20 @@ fn collectSites(
     }
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
     // layout: without the published head there is no field to read, and an unguarded call site
-    // would run the caller's effectful tail after a cancel request.
-    self.task_ty = TaskAbi.publishedType(zcu);
+    // would run the caller's effectful tail after a cancel request. The task head is a
+    // compilation-wide type owned by `TaskAbi`; validate it here without caching it on the
+    // call-site table.
+    const task_ty = TaskAbi.publishedType(zcu);
     // The lowered bodies below read the task head directly (cancel flag, state union, frame
     // offset). A root zfn reaches no spawn site that would have proved the head against the
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
     // the resolve call is the check, and it panics on a head that drifted.
-    if (self.task_ty) |task_ty| {
+    if (task_ty) |published_task_ty| {
         // A root zfn never passes a spawn site, so this is the body's one head proof.
         // `resolve` resolves the declaration itself before reading field names and types.
-        _ = try TaskAbi.Head.resolve(pt, task_ty);
+        _ = try TaskAbi.Head.resolve(pt, published_task_ty);
     }
-    if (self.call_site_of.count() != 0 and self.task_ty == null) {
+    if (self.call_site_of.count() != 0 and task_ty == null) {
         return sink.fail(.decodeAir("task-ty"));
     }
     try self.collectZeroWidthCalls(pt, sema);
