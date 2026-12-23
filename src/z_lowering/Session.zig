@@ -233,8 +233,8 @@ fn dropPublication(self: *const Session) void {
 ///   . scope gate     -- refusals here cost nothing: the only earlier mutation is drive expansion,
 ///                      and the transaction's snapshot restores it too, so a refusal leaves the
 ///                      instruction stream exactly as Sema handed it over.
-///   . first growth   -- the try stand-ins appear here and never earlier; block-parameter
-///                      materialization follows the try lowering, and both must exist before the
+///   . first growth   -- the try stand-ins appear here and never earlier; `buildEmissionTables`
+///                      then materializes block-parameter labels, and both must exist before the
 ///                      emission order walks the body.
 ///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
 ///                      lives in, derived from emission position) and takes its spill slots from
@@ -283,18 +283,12 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.taskType());
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
-    // ---- First growth ----
+    // ---- First growth and emission tables ----
+    // Try stand-ins come first; `buildEmissionTables` then materializes block-parameter labels
+    // (the stack-merge sites are supplied on this initial build) before deriving order, graph
+    // and spill.
     try LoweredTry.lower(sema, &self.plan.body_tree, &self.plan.lowered_try_of, sink);
-    try self.plan.block_params.materialize(
-        sema,
-        &self.plan.body_tree,
-        &self.plan.label_tables,
-        self.call_sites.stackParamMergeSites(),
-        sink,
-    );
-
-    // ---- Emission tables ----
-    try self.plan.buildEmissionTables();
+    try self.plan.buildEmissionTables(self.call_sites.stackParamMergeSites());
 
     // ---- Parameter facts ----
     self.param_fact = try ParamFact.init(

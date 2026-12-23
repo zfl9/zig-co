@@ -56,7 +56,6 @@ label_of_owner: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empt
 kind_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, EntryKind) = .empty,
 label_by_id: std.AutoHashMapUnmanaged(u32, Air.Inst.Index) = .empty,
 first_free_label: u32 = 0,
-started: bool = false,
 
 pub fn deinit(self: *BlockParams, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);
@@ -134,7 +133,8 @@ pub fn fallthroughArg(
 /// `stack_param_merge_sites` lists the `z_call` sites whose callee takes a non-empty stack tuple;
 /// it comes from `CallSites.stack_param_merge_sites` (body-member order) on the initial
 /// materialization. A rebuild passes `null`: every `.call_merge` owner already has an entry and
-/// spawn expansion creates no new `z_call` sites.
+/// spawn expansion creates no new `z_call` sites. `Plan.buildEmissionTables` calls this before
+/// recording the emission order, which must see the materialized labels.
 pub fn materialize(
     self: *BlockParams,
     sema: *Sema,
@@ -191,7 +191,6 @@ pub fn materialize(
         try replaceRefs(sema, live_count, entry.owner, entry.label, sink);
     }
     try self.refreshLabelIds(sema, label_tables);
-    self.started = true;
 }
 
 fn addEntry(self: *BlockParams, gpa: std.mem.Allocator, entry: Entry) !void {

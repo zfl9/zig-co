@@ -115,8 +115,8 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 0. drive expansion | `TaskDrive.expand`（`@resume`/`@cancel`） | 驱动重写先于体树与站点解码；在 `Session.init` 捕获的 snapshot 下运行 | 体树/站点表看到未展开的 z_resume/z_cancel |
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
 | 2. scope gate（无 lowering append） | `resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`CallSites.build` → `ValueRequests.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`CallSites.collectSites` 要在 try 替身出现前解出站点，`ValueRequests` 同时一次收集 body 请求 | 拒绝需回滚；站点解码会看见替身 |
-| 3. first growth | `LoweredTry.lower` → `BlockParams.materialize` | 替身与块参数 `z_label(T)` 必须先存在；发射序与图要看见它们 | 替身/标签缺节点、无支配 |
-| 4. emission tables | `Plan.buildEmissionTables`（`EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 图少边、跨挂起判据 `unknown`、spill 集合漏项 |
+| 3. first growth | `LoweredTry.lower` | try 替身先于块参数物化与发射表；它们必须被后续走查看见 | try 替身缺节点 |
+| 4. emission tables | `Plan.buildEmissionTables`（开头 `BlockParams.materialize` → `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是首次增长的另一半，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
 | 6. layout | `Storage.init`（`Builder.build`：`decideRetLocation` → `collectCallResults` → 固定相位顺序）→ `assertLayout` | 帧版式输入（发射序、图、spill、请求表、call-result 政策与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
@@ -132,8 +132,9 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
   指令本身留着给 `BodyTree` 找错误体。
 - 源 `.block`/`.dbg_inline_block` 的 join 结果现在是块参数：`BlockParams.materialize` 为每个
   可物化容器追加 `z_label(T)`，把源容器值读者重指到 label；runtime-bit `loop_switch_br` 追加
-  合成 head 参数；有非空 stack 参数的 `z_call` 追加 merge 参数。它在 `LoweredTry.lower` 之后、
-  `buildEmissionTables` 之前，仍在 snapshot 事务内，失败整体回滚。
+  合成 head 参数；有非空 stack 参数的 `z_call` 追加 merge 参数。它在 `LoweredTry.lower` 之后，
+  由 `Plan.buildEmissionTables` 开头调用（初始构建传入 `CallSites.stackParamMergeSites()`，rebuild 传
+  `null`），仍在 snapshot 事务内，失败整体回滚。
 - 这些追加会改变 AIR 长度与 `air_extra`，因此**之前的只读视图全部失效**；之后的每次读取按
   index 或通过 `BodyRef`/`InstView` 重新取。
 
@@ -464,8 +465,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`BlockParams.zig`**
 - 职责：`Entry{owner,label,kind}`（`container`/`loop_switch`/`call_merge`）、`entries`/
-  `label_of_owner`/`kind_of_label`/`label_by_id`/`first_free_label`/`started`；
-  `materialize`（按 body 扫描追加 `z_label(T)`、重指源容器值读者、刷新 id、计算 `firstFreeLabel`）、
+  `label_of_owner`/`kind_of_label`/`label_by_id`/`first_free_label`；
+  `materialize`（由 `Plan.buildEmissionTables` 开头调用：按 body 扫描追加 `z_label(T)`、重指源容器值读者、刷新 id、计算 `firstFreeLabel`）、
   `fallthroughArg`（void/零宽/运行期位不同答案）、`labelOf`/`ownerAt`/`labelAt`/`kindAt`/`isLabel`/
   `isJoinLabel`。
 - 不做：发射 label（`Emitter` 在 child body 后或 owner run 内铺下）；不分配帧槽（由 `SpillAnalysis`
@@ -506,7 +507,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`Plan.zig`**
 - 职责：规划层 owner：`body_tree`/`label_tables`/`block_params`/`emission_order`/`spill_record`/
-  `graph`/`lowered_try_of`/`missed_refs`；`build`（`checkPlan` 审计）、`buildEmissionTables`、
+  `graph`/`lowered_try_of`/`missed_refs`；`build`（纯扫描与 `checkPlan` 审计）、`buildEmissionTables`
+  （先 `BlockParams.materialize`，再发射序/图/spill；初始传入 stack-merge sites，rebuild 传 `null`）、
   `rebuild`（spawn 展开后保留 `lowered_try_of`/块参数/槽号，重派生其余表）、`reset`/`resetLabelTables`。
 - 不做：帧版式与发射；`checkPlan` 只检查标签/续点/分支/回边结构。
 - 第一处：`checkPlan` 的逐组对账与 `rebuild` doc。

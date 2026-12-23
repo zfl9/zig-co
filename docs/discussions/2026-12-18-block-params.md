@@ -222,7 +222,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 `ParamFact` → `Storage.init`（含 `decideRetLocation` → `collectCallResults` → 固定相位顺序）→ publish/expand（可能 rebuild）→
 prologue → emitter → verify。
 
-建议在 `LoweredTry.lower` 之后、`buildEmissionTables` 之前增加一个块参数物化阶段
+建议在 `LoweredTry.lower` 之后、`buildEmissionTables` 开头执行块参数物化阶段
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
 
 1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
@@ -244,8 +244,8 @@ prologue → emitter → verify。
    `BlockParams.materialize`。
 3. spawn 展开会重建 `Plan`（`LabelTables` 的 join 标签可能重编号，虽然通常稳定）。
    block-param 表要像 `lowered_try_of` 一样跨 rebuild 保留；在 `Plan.build`（含 rebuild）
-   完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，按容器到 `plan.label_tables.join_label_of` 的
-   新值刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/`InstWriter` 的原地写入口）。不要依赖
+   完成 `LabelTables.build` 后、进入 `EmissionOrder.build` 前，由 `Plan.buildEmissionTables` 开头
+   物化缺失标签并刷新预建 `z_label` 的 `id` 载荷（用 `AirWriter`/`InstWriter` 的原地写入口）。不要依赖
    “重建后 label 编号绝不变”这个未证明前提。
 4. `BlockParams` 是发射序、挂起图、`PointerFlow`、`Storage`/序言/审计共同需要的读表；
    把它挂在 session 上并传给相关构建函数，避免各模块各自扫描 AIR 找 label。
@@ -805,12 +805,12 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 13.1 已落地形状
 
-- **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Session`
-  在 `LoweredTry.lower` 后、`buildEmissionTables` 前调用 `materialize`：对 `.block`/`.loop`/
+- **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Plan.buildEmissionTables`
+  在开头调用 `materialize`（初始构建传入 `CallSites.stackParamMergeSites()`，rebuild 传 `null`）：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
   零宽），`id = plan.label_tables.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
   结构字段 `br.block_inst` 不改；`CallSite` 不缓存实参 ref/`callee_ref`，emitter 发射站点时
-  经 `loadLiveOperands` 从 live inner `.call` 读取。`Plan.build` 在 `started` 为真后的 rebuild 再物化新容器（spawn 状态分支的
+  经 `loadLiveOperands` 从 live inner `.call` 读取。rebuild 时 `Plan.buildEmissionTables` 再物化新容器（spawn 状态分支的
   void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随
   刷新重建，供 Emitter 与 fallthrough 查类型。
 - **发射序与挂起图**：`EmissionOrder.recordBody` 在 `.block`/`.dbg_inline_block`/`.loop` 子体记录后
@@ -855,8 +855,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 13.2 实施取舍与需用户过目的点
 
-1. **物化时机与 rebuild 新增容器**：首次物化放在 `LoweredTry.lower` 后（按 §4.1），
-   `BlockParams.started` 使初始 `Plan.build` 不物化；spawn rebuild 时 `Plan.build`
+1. **物化时机与 rebuild 新增容器**：首次物化放在 `LoweredTry.lower` 后（按 §4.1），由
+   `Plan.buildEmissionTables` 开头调用（初始传 `CallSites.stackParamMergeSites()`，rebuild 传 `null`）；
+   `Plan.build` 保持纯扫描；rebuild 时 `Plan.buildEmissionTables`
    物化 expansion 新增的 void `.block` 并刷新全部 id。`FrameSignature` 单独放行无运行期位的新
    label；若将来 expansion 新增有运行期位的容器，会由该检查 abort。请确认接受此边界，或以
    `TaskSpawn` 显式生成其块参数材料替代。
@@ -1163,7 +1164,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   owner），改为 `owner` 后所有调用方用 `labelOf(owner)`；移除 `label_of_container` /
   `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
   `kind_of_label` + 完整 `label_by_id`。
-- **物化与 id 归属**：`materialize` 在 `LoweredTry.lower` 后扫描 body tree 物化源容器 join 与
+- **物化与 id 归属**：`Plan.buildEmissionTables` 开头调用 `materialize`（在 `LoweredTry.lower` 后）扫描 body tree 物化源容器 join 与
   runtime-bit loop-switch head，并按 `CallSites.stack_param_merge_sites`（`collectSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
   `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
@@ -1186,7 +1187,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 - **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
   分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
   跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`CallSites`
-  记录 `stack_param_merge_sites`；`BlockParams.materialize` 在首次物化接收该列表，rebuild 保留已有 call_merge 条目。
+  记录 `stack_param_merge_sites`；`Plan.buildEmissionTables` 首次物化传入该列表，rebuild 传 `null` 并保留已有 call_merge 条目。
 - **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
   恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
   注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`

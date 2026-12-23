@@ -1,6 +1,7 @@
 //! Plan state and emission analysis in the lowering pass.
 
 const std = @import("std");
+const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -138,21 +139,23 @@ fn reset(plan: *Plan) void {
 
 /// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
 /// clears the shared carriers, `build` re-derives the body tree, labels and audit record while
-/// leaving try provenance untouched, and `buildEmissionTables` re-derives order, graph and spill
-/// while preserving slot numbers. Each step resets the table it re-derives, so the plan can be
-/// rebuilt again without a caller moving identity across the boundary. Callers only bring the
-/// frame-signature proof that the result still fits the published layout.
+/// leaving try provenance untouched, and `buildEmissionTables` first materializes any block-
+/// parameter label the body now needs, then re-derives order, graph and spill while preserving slot
+/// numbers. Each step resets the table it re-derives, so the plan can be rebuilt again without a
+/// caller moving identity across the boundary. Callers only bring the frame-signature proof that
+/// the result still fits the published layout.
 pub fn rebuild(plan: *Plan) FailureChannel.Error!void {
     plan.reset();
     try plan.build();
-    try plan.buildEmissionTables();
+    try plan.buildEmissionTables(null);
 }
 
 /// Build the body tree, label tables and audit record over the body as it stands, then audit the
-/// result. Both are pure data over the current AIR, which is why a rebuild can reuse this step after
-/// a spawn expansion changed the body: the lowering tries themselves are not re-run, because their
-/// stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and audit
-/// record are reset first, so a second call replaces them instead of leaking them.
+/// result. All three are pure data over the current AIR, which is why a rebuild can reuse this step
+/// after a spawn expansion changed the body: the lowering tries themselves are not re-run, because
+/// their stand-ins stay in `lowered_try_of` and the table is not cleared here. The label tables and
+/// audit record are reset first, so a second call replaces them instead of leaking them. Block
+/// parameters are materialized at the start of `buildEmissionTables`, after these tables exist.
 pub fn build(plan: *Plan) FailureChannel.Error!void {
     plan.resetLabelTables();
     const sema = plan.sema;
@@ -181,35 +184,32 @@ pub fn build(plan: *Plan) FailureChannel.Error!void {
         log.debug("plan-audit-fail: func={d} reason={s}", .{ @intFromEnum(plan.func_index), audit_reason });
         return plan.failure_sink.fail(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
     }
-    // A rebuild after spawn expansion can introduce a new void container (the state branch's
-    // outer block); materialize its label here before the emission order records the body. On the
-    // first build `started` is still false: the lowered-try stand-ins are appended before the
-    // initial materialization, which the pipeline runs explicitly.
-    if (plan.block_params.started) {
-        try plan.block_params.materialize(
-            sema,
-            body_tree,
-            label_tables,
-            null,
-            plan.failure_sink,
-        );
-    }
 }
 
-/// Build the emission order, the control-flow graph and the spill record in one step.
-/// `EmissionOrder.build` owns the order's table sizing, body walks and user index; the plan
-/// re-derives the other two on the same recording and resets each table it owns, so no caller has to
-/// clear them first. `SpillAnalysis.analyze` resets the record's derived fields and preserves the
-/// slot numbers the published frame reserved. The step must run after lowering tries appended
-/// their stand-ins: the recording only covers body members, all of them Sema-era indices, and a
-/// query for an instruction appended later answers absence.
-pub fn buildEmissionTables(plan: *Plan) FailureChannel.Error!void {
+/// Materialize any missing block-parameter labels (`stack_param_merge_sites` carries the initial
+/// stack-merge sites; a rebuild passes null), then build the emission order, the control-flow
+/// graph and the spill record in one step. Materialization is AIR growth, so it happens before the
+/// recording: the emission order and graph must see the appended `z_label(T)` nodes and repointed
+/// container readers. `EmissionOrder.build` owns the order's table sizing, body walks and user
+/// index; the plan re-derives the other two on the same recording and resets each table it owns,
+/// so no caller has to clear them first. `SpillAnalysis.analyze` resets the record's derived fields
+/// and preserves the slot numbers the published frame reserved. The step must run after lowering
+/// tries appended their stand-ins: the recording only covers body members, all of them Sema-era
+/// indices, and a query for an instruction appended later answers absence.
+pub fn buildEmissionTables(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.Index) FailureChannel.Error!void {
     const pt = plan.pt;
     const sema = plan.sema;
     const body_tree = &plan.body_tree;
     const emission_order = &plan.emission_order;
     const spill_record = &plan.spill_record;
     const gpa = pt.zcu.gpa;
+    try plan.block_params.materialize(
+        sema,
+        body_tree,
+        &plan.label_tables,
+        stack_param_merge_sites,
+        plan.failure_sink,
+    );
     const build_input: EmissionOrder.BuildInput = .{
         .body_tree = body_tree,
         .lowered_try_of = &plan.lowered_try_of,
