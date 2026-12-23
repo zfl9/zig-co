@@ -245,10 +245,10 @@ fn dropPublication(self: *const Session) void {
 ///                      a worker spawn its own type.
 ///   . expand         -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout.
-///   . placement audit -- reports placement counts after the final plan rebuild. Frame maps are
-///                      fixed by `layout` and proved unchanged by `FrameSignature`; the spill record
-///                      is re-derived by `expand`, so its register-value denominator describes the
-///                      body the emitter sees.
+///   . placement audit -- reports placement counts and frame bytes after the final plan rebuild.
+///                      Frame maps are fixed by `layout` and proved unchanged by `FrameSignature`;
+///                      the spill record is re-derived by `expand`, so its register-value
+///                      denominator describes the body the emitter sees.
 ///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
 ///                      argument definitions and the frame access come first for that reason.
@@ -316,6 +316,10 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     try self.expand(counts.spawn_count);
 
     // ---- Placement audit ----
+    // Placement counts first, then the frame byte decomposition: the documented per-body log
+    // order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both read the layout fixed
+    // by `initStorage` and proved unchanged by `FrameSignature`, while the spill denominators
+    // are the ones `Plan.rebuild` just re-derived.
     try PlacementAudit.reportPlacements(
         self.pt,
         self.sema,
@@ -325,6 +329,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         &self.plan.spill_record,
         self.func_index,
     );
+    try PlacementAudit.reportFrameBytes(self.pt, &self.storage, self.func_index);
 
     // ---- Prologue, emission, and verification ----
     try self.prologue();
@@ -442,11 +447,10 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
     });
-    // The frame-byte report slices every group window, and the placement audit later walks the
-    // locals group through the same boundaries. Check them against the slot list here, so a
-    // mis-offset fails before either report derives counts from it.
+    // Both placement reports slice group windows (`reportFrameBytes` every group,
+    // `reportPlacements` the locals group). Check them against the slot list here, so a
+    // mis-offset fails before publication or either report derives counts from it.
     self.storage.frame_layout.assertLayout();
-    try PlacementAudit.reportFrameBytes(self.pt, &self.storage, self.func_index);
 }
 
 /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

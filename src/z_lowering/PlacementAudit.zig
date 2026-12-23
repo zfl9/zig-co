@@ -39,6 +39,8 @@ pub fn reportPlacements(
 }
 
 /// Report how much of the frame each group owns and how many bytes between groups no slot owns.
+/// The frame layout is fixed by `Storage.init` and proved unchanged by `FrameSignature`, so this
+/// reports beside `reportPlacements` after the final plan rebuild.
 pub fn reportFrameBytes(
     pt: Zcu.PerThread,
     storage: *const Storage,
