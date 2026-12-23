@@ -233,9 +233,10 @@ fn dropPublication(self: *const Session) void {
 ///   . scope gate     -- refusals here cost nothing: the only earlier mutation is drive expansion,
 ///                      and the transaction's snapshot restores it too, so a refusal leaves the
 ///                      instruction stream exactly as Sema handed it over.
-///   . first growth   -- the try stand-ins appear here and never earlier; `buildEmissionTables`
-///                      then materializes block-parameter labels, and both must exist before the
-///                      emission order walks the body.
+///   . first growth   -- the try stand-ins appear here and never earlier.
+///   . emission tables -- `Plan.buildEmissionTables` materializes block-parameter labels at its
+///                      start (the second growth) and then derives the emission order, graph and
+///                      spill; both growths must exist before the order walks the body.
 ///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
 ///                      lives in, derived from emission position) and takes its spill slots from
 ///                      `plan.spill_record`, so both have to be complete; the slot maps it fills are
@@ -283,11 +284,12 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     self.value_requests = try ValueRequests.build(&self.plan, self.call_sites.taskType());
     self.assertNoAirGrowth(entry_air_len, entry_extra_len);
 
-    // ---- First growth and emission tables ----
-    // Try stand-ins come first; `buildEmissionTables` then materializes block-parameter labels
-    // (the stack-merge sites are supplied on this initial build) before deriving order, graph
-    // and spill.
+    // ---- First growth: try stand-ins ----
     try LoweredTry.lower(sema, &self.plan.body_tree, &self.plan.lowered_try_of, sink);
+
+    // ---- Emission tables: block parameters, order, graph, spill ----
+    // `buildEmissionTables` starts by materializing block-parameter labels; the stack-merge sites
+    // are supplied on this initial build before it derives the emission tables.
     try self.plan.buildEmissionTables(self.call_sites.stackParamMergeSites());
 
     // ---- Parameter facts ----
