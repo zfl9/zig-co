@@ -122,7 +122,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expandSpawn | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.report`（先 placement 计数，再 frame 字节） | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变，frame bytes 与 placement 同入口按序打印 | 审计数字描述展开前的体 |
-| 10. prologue / emission / verification | `prologue` → `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数） | 序言必须描述展开后的最终体，且先于任何体 | 序言读到被替换前的操作数 |
+| 10. prologue / emission / verification | `prologue` → `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数、`AirChecks.checkLoweredAir`） | 序言必须描述展开后的最终体，且先于任何体；`verify` 先查发射体结构与清理契约，再以 `checkLoweredAir` 自检整张 lowered AIR | 序言读到被替换前的操作数；自检缺位时带着半套 AIR 提交 |
 
 ### 2.1 `LoweredTry.lower` 与 `BlockParams.materialize` 为什么是第一次增长
 
@@ -652,9 +652,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`Head.resolve` doc。
 
 **`Session.zig`**
-- 职责：`AirSnapshot`、`Session` 字段、`init`/`deinit`、`lowerZFnBody`/`failAndRollback`/`rollback`/
+- 职责：`AirSnapshot`、`Session` 字段、`init`/`deinit`、`lowerZFnBody`（`errdefer rollback`）/`rollback`/
   `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
-  `proveTaskHead`/`assertNoAirGrowth`/`initStorage`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`。
+  `proveTaskHead`/`assertNoAirGrowth`/`initStorage`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`
+  （含末步 `AirChecks.checkLoweredAir`）。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
 - 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
 

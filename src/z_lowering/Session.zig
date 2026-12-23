@@ -169,8 +169,9 @@ pub const ExpansionCounts = struct {
 };
 
 /// Lower one zfn body with the flat emitter under one snapshot: it owns the whole body or none of
-/// it. Drive expansion, planning, layout, spawn expansion, and emission all sit inside the same
-/// transaction; a refusal restores the AIR and drops any publication before returning.
+/// it. Drive expansion, planning, layout, spawn expansion, emission, and final verification all sit
+/// inside the same transaction; any error unwinds through `errdefer session.rollback`, restoring
+/// the AIR and dropping any publication before returning.
 pub fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -180,26 +181,16 @@ pub fn lowerZFnBody(
 ) FailureChannel.Error!void {
     var session = try Session.init(pt, func_index, sema, sink);
     defer session.deinit();
+    // Registered after the defer above, so an error rolls the snapshot back and drops the
+    // publication before deinit releases the session's tables.
+    errdefer session.rollback();
 
-    session.runPipeline(counts) catch |err| return session.failAndRollback(err);
-
-    if (try AirChecks.checkLoweredAir(session.sema)) |violation| {
-        log.debug("rollback: func={d}", .{@intFromEnum(session.func_index)});
-        session.rollback();
-        return session.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
-    }
-}
-
-/// End a failed lowering step: absorb its error, restore the AIR and drop publication, then
-/// return the lowering tag for the body boundary. Non-refusal errors leave through absorb first.
-fn failAndRollback(self: *Session, err: FailureChannel.Error) FailureChannel.Error!void {
-    try self.failure_sink.absorb(err);
-    self.rollback();
-    return error.ZLoweringFail;
+    try session.runPipeline(counts);
 }
 
 /// Restore the AIR prefix and drop this transaction's published facts.
 fn rollback(self: *Session) void {
+    log.debug("rollback: func={d}", .{@intFromEnum(self.func_index)});
     self.snapshot.restore(self.sema);
     self.dropPublication();
     self.published = false;
@@ -257,8 +248,9 @@ fn dropPublication(self: *const Session) void {
 ///   . emission       -- the walk lays down every plan body, then the two terminal tails: every
 ///                      body edge is an explicit branch, and the entry body's fall-through branches
 ///                      to the done label that opens the tail.
-///   . verification   -- the finished body is checked before it is committed, and the cleanup contract
-///                      reads what emission recorded.
+///   . verification   -- the finished body is checked before it is committed: the emitted-body
+///                      checks and cleanup contract read what emission recorded, and the final
+///                      lowered-AIR check proves the rewritten AIR still describes itself.
 fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
@@ -741,4 +733,11 @@ fn verify(self: *Session) FailureChannel.Error!void {
         "cancel cleanup bodies emitted={d} tabled={d}",
         .{ self.flat_body.cleanup_bodies_emitted, cleanup_body_count },
     );
+    // The finished AIR must still describe itself: every reachable body names live definitions,
+    // no frontend z instruction survived, and the emission order is acyclic and ordered. This is
+    // the last check before the transaction commits; a violation records the body failure and
+    // unwinds to `lowerZFnBody`'s rollback.
+    if (try AirChecks.checkLoweredAir(sema)) |violation| {
+        return self.failure_sink.fail(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
+    }
 }

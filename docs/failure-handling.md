@@ -81,7 +81,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.fail(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLoweredAir`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`Plan.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop publication，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLoweredAir` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLoweredAir`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`Plan.checkPlan`）：zfn 体在 snapshot 内，失败由 `Session.rollback` restore AIR、drop publication 并写回滚行，再由 body 边界按返回的 `Failure` 措辞；各 check 与拒绝共用这一条回滚路径，不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `internal.check.operand_walk`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
 ### 判定流程
@@ -119,7 +119,7 @@ Task 头偏离发射器编码的版式常量（字段移位、
 `internal.decode` 的 ICE，不是“本 pass 不支持”的用户形状；origin `body-walk-switch-zero-width`
 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
-`EmittedBody.check` 的走查未建模（unmodeled）为 `internal.check.operand_walk`，报文点名指令；`AirChecks.checkLoweredAir` 的回滚写成 `rollback:`）。
+`EmittedBody.check` 的走查未建模（unmodeled）为 `internal.check.operand_walk`，报文点名指令；回滚行 `rollback:` 由 `Session.rollback` 统一写）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
@@ -174,7 +174,11 @@ walk 与自己刚读的体对不上”，没有任何程序能触发，报文说
 ### 回滚边界
 
 zfn 的体由 `Session.init` 在 `lowerZFnBody` 入口、drive 展开之前取 snapshot（`Session.deinit` 释放）：
-drive／spawn／lower／verify 任一拒绝都 restore AIR、drop publication，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
+`lowerZFnBody` 在 `defer session.deinit()` 之后注册 `errdefer session.rollback()`，因此 `runPipeline`
+的任一错误——拒绝、`OutOfMemory`／`AnalysisFail` 或流水线末段自检失败——都会先 restore AIR、
+drop publication 并写一行 `rollback:`，再由 body 边界报告 `sink.first`（`sink.absorb` 收下
+`error.ZLoweringFail` 或原样传播 transport 错误）。`AirChecks.checkLoweredAir` 是 `verify` 结束前
+的最后自检，失败后同样走 `errdefer` 回滚。普通函数不取 snapshot：展开是原位改写，失败就留下
 z instruction；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
 普通函数留下的未降指令就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
@@ -311,7 +315,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
-  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`Plan.build` 的
+  `runPipeline` 末段 `verify` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`Plan.build` 的
   `internal.check.body_tree_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`body-tree:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
@@ -331,10 +335,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `operand-walk: <violation> inst=...` —— 操作数走查自身的不变量检查：`dangling-operand`（`check`
   可见性作用域不包含该操作数）与 `replace-on-read-only-walker`（没有可写槽却收到替换）。它和 lowered
   AIR 的 `air-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
-- `rollback: func=...` —— `AirChecks.checkLoweredAir` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
-  于是快照被还原（体回到落笔前的形态）。只在 `AirChecks.checkLoweredAir` 的失败路径写一行；`EmittedBody.check`／
-  `EmittedBody.checkSlotAlign`／`Plan.checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
-  不各写这一行。
+- `rollback: func=...` —— zfn 事务回滚通知：`Session.rollback` 在 `lowerZFnBody` 的任一错误出口写一行，
+  随即将快照还原（体回到降级前的形态）并 drop publication。拒绝、`OutOfMemory`／`AnalysisFail`、
+  `AirChecks.checkLoweredAir` 与 `EmittedBody.check`／`EmittedBody.checkSlotAlign`／`Plan.checkPlan` 共用这一条路径，
+  各步不另写回滚行。
 - `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— unlowered z 指令的条件行。它在
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
   添一条编译器形状的行。干净那条分支不写这一行（它走 `Diagnostics.reportFailure` 的 ICE 诊断，用户必须看到），

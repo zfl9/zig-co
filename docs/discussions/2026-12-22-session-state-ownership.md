@@ -45,8 +45,9 @@ god object；`Plan` 的 `Derived`/`Carried` 细分留待后续。
 
 ### 2.2 脚本编排
 
-- `Session.lowerZFnBody` 只保留事务外壳：`Session.init`/`deinit`、唯一的 `failAndRollback` catch、
-  提交前 `AirChecks`。
+- `Session.lowerZFnBody` 只保留事务外壳：`Session.init`/`deinit`（`errdefer rollback` 在 `deinit`
+  之后注册，所以出错先回滚再释放）与单次 `try runPipeline`；末段自检 `AirChecks.checkLoweredAir`
+  归 `verify`，不再单列提交前步骤。
 - `Session.runPipeline` 是阶段级脚本：drive expansion 起头，之后每阶段一个明确调用；
   阶段内部子脚本（如 `Storage.Builder.build`）只在本 owner 文件内展开。
 - 单跳转/单赋值 wrapper 不保留；顺序说明只在脚本入口写一处，阶段 helper 注释只写自己的前置条件与
