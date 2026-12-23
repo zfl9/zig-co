@@ -708,7 +708,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, TaskAbi.publishedType(self.pt.zcu), frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing

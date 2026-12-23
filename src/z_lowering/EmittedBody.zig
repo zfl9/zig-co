@@ -1130,10 +1130,10 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
 pub fn assertHiddenRegionsStayTyped(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    task_ty: ?Type,
     frame_ty: Type,
 ) void {
     const zcu = sema.pt.zcu;
+    const task_ty = TaskAbi.publishedType(zcu);
     const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskAbi.Layout.state, zcu) else null;
     for (body) |inst| {
         const tag = AirView.tagOf(sema, inst);
