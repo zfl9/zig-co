@@ -838,18 +838,17 @@ fn explainInvisibleOperand(
                     if (bin.rhs.toIndex()) |idx| AirView.tagNameOf(self.sema, idx) else "const",
                 });
             },
-            else => {},
+            else => return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
+                "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
+                @tagName(use_tag),
+                pos,
+                block,
+                @intFromEnum(found.inst),
+                AirView.tagNameOf(self.sema, found.inst),
+                found.def_pos,
+                found.def_block,
+            }),
         }
-        return .emittedBody(.dominance, "use_tag={s} use_pos={d} block={d} " ++
-            "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
-            @tagName(use_tag),
-            pos,
-            block,
-            @intFromEnum(found.inst),
-            AirView.tagNameOf(self.sema, found.inst),
-            found.def_pos,
-            found.def_block,
-        });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
     return .operandWalk("operand-walk", AirView.tagOf(self.sema, inst));
