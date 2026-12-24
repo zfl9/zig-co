@@ -508,8 +508,8 @@ pub fn collectCallTails(
     caller_ret_location_is_none: bool,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    var call_site_it = self.call_site_of.keyIterator();
-    while (call_site_it.next()) |z_inst_ptr| {
+    var z_inst_it = self.call_site_of.keyIterator();
+    while (z_inst_it.next()) |z_inst_ptr| {
         const z_inst = z_inst_ptr.*;
         if (body_tree.childBodyId(z_inst, .cleanup_body, .none)) |cleanup_id| {
             if (cleanupBodyHasRuntimeEffect(sema, body_tree, cleanup_id)) continue;
