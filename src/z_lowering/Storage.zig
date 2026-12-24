@@ -356,28 +356,21 @@ const Builder = struct {
     }
 
     /// Place non-stack call results in frame slots; stack-placed requests own no frame slot here
-    /// (their shared entry-zone material is emitted by `BodyPrologue.emitEntryStorage`). All
-    /// fallible reservations finish before the first map or layout write.
+    /// (their shared entry-zone material is emitted by `BodyPrologue.emitEntryStorage`).
     fn placeCallResults(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
-        var frame_count: usize = 0;
-        for (self.call_sites.callResultRequests()) |z_inst| {
-            if (!self.call_sites.isCallResultOnStack(z_inst)) frame_count += 1;
-        }
-        try self.storage.call_result_frame.ensureUnusedCapacity(gpa, @intCast(frame_count));
-        try frame_layout.ensureLocalSlotCapacity(gpa, frame_count);
         for (self.call_sites.callResultRequests()) |z_inst| {
             if (self.call_sites.isCallResultOnStack(z_inst)) continue;
             const site: CallSite = requirePresent(self.call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            const slot = frame_layout.appendLocalSlotAssumeCapacity(site.callee_result_ty.toIntern(), .call_result);
+            try self.storage.call_result_frame.ensureUnusedCapacity(gpa, 1);
+            const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
             self.storage.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
         }
     }
 
     /// Read a resume value straight from the `.resuming` payload when no further suspension stands
-    /// between the driver's write and the read; reserve a save slot otherwise. Both destinations
-    /// are reserved before either table or the frame layout is written.
+    /// between the driver's write and the read; reserve a save slot otherwise.
     fn placeResumeValues(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
@@ -386,24 +379,13 @@ const Builder = struct {
         // dispatching, so a read before the next suspension reads it in place and needs no slot at
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot
         // in the frame that the resume value save fills, because only a save outlives the payload.
-        var direct_count: usize = 0;
-        var frame_count: usize = 0;
-        for (self.value_requests.resumeValueRequests()) |inst| {
-            if (self.plan.graph.zInstResultStaysInSegment(&self.plan.emission_order, inst)) {
-                direct_count += 1;
-            } else {
-                frame_count += 1;
-            }
-        }
-        try self.storage.resume_value_direct.ensureUnusedCapacity(gpa, @intCast(direct_count));
-        try self.storage.resume_value_frame.ensureUnusedCapacity(gpa, @intCast(frame_count));
-        try frame_layout.ensureLocalSlotCapacity(gpa, frame_count);
         for (self.value_requests.resumeValueRequests()) |inst| {
             const yield_ty = AirView.typeOfIndex(self.sema, inst);
             if (self.plan.graph.zInstResultStaysInSegment(&self.plan.emission_order, inst)) {
-                self.storage.resume_value_direct.putAssumeCapacityNoClobber(inst, {});
+                try self.storage.resume_value_direct.put(gpa, inst, {});
             } else {
-                const slot = frame_layout.appendLocalSlotAssumeCapacity(yield_ty.toIntern(), .resume_value);
+                try self.storage.resume_value_frame.ensureUnusedCapacity(gpa, 1);
+                const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
                 self.storage.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
             }
         }

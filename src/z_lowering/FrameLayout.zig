@@ -252,21 +252,8 @@ pub fn appendLocalSlot(
     ty: InternPool.Index,
     source: FrameSlotSource,
 ) !u32 {
-    try self.ensureLocalSlotCapacity(gpa, 1);
-    return self.appendLocalSlotAssumeCapacity(ty, source);
-}
-
-/// Reserve capacity for `count` locals-group slots before a placement phase publishes any of
-/// them, so every fallible reservation finishes before the first layout or map write.
-pub fn ensureLocalSlotCapacity(self: *FrameLayout, gpa: std.mem.Allocator, count: usize) !void {
-    try self.local_sources.ensureUnusedCapacity(gpa, count);
-    try self.types.ensureUnusedCapacity(gpa, count);
-    try self.values.ensureUnusedCapacity(gpa, count);
-    try self.aligns.ensureUnusedCapacity(gpa, count);
-}
-
-/// Append a locals-group slot after `ensureLocalSlotCapacity` covered it.
-pub fn appendLocalSlotAssumeCapacity(self: *FrameLayout, ty: InternPool.Index, source: FrameSlotSource) u32 {
+    try self.local_sources.ensureUnusedCapacity(gpa, 1);
+    try self.ensureSlotCapacity(gpa);
     self.advance(.locals);
     _ = self.openGroup(.locals);
     self.local_sources.appendAssumeCapacity(source);
