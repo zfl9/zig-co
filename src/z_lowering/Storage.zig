@@ -210,19 +210,15 @@ pub const RetLocation = union(enum) {
 
     /// Whether two ret-location decisions have the same tag and value type.
     pub fn eql(a: RetLocation, b: RetLocation) bool {
-        return switch (a) {
-            .none => switch (b) {
-                .none => true,
-                .direct, .frame => false,
-            },
-            .direct => |ty| switch (b) {
-                .direct => |b_ty| ty.toIntern() == b_ty.toIntern(),
-                .none, .frame => false,
-            },
-            .frame => |ty| switch (b) {
-                .frame => |b_ty| ty.toIntern() == b_ty.toIntern(),
-                .none, .direct => false,
-            },
+        return std.meta.activeTag(a) == std.meta.activeTag(b) and
+            a.payloadTypeIndex() == b.payloadTypeIndex();
+    }
+
+    /// Interned payload type of the active arm; `.none` for the tagless `.none` arm.
+    fn payloadTypeIndex(self: RetLocation) InternPool.Index {
+        return switch (self) {
+            .none => .none,
+            .direct, .frame => |ty| ty.toIntern(),
         };
     }
 };
