@@ -1000,10 +1000,9 @@ fn assertLaidDownStackUse(
     user: Air.Inst.Index,
 ) void {
     const tag = AirView.tagOf(sema, user);
-    // Debug records are metadata the placement treats as silent: they read no bytes and do not
-    // participate in the segment question, including when the initializing store is the anchor
-    // and the record stands before it.
-    if (TagSets.isDebugRecord(tag)) return;
+    // Debug records read no bytes and a `br` that targets the local as a container is not a read;
+    // neither participates in the segment question.
+    if (!InstView.isEmittedRead(sema, operand, user)) return;
     // An escaping user has no same-segment exception: the holder can read the address
     // after this drive, whatever segment the user itself runs in. The question is asked
     // of the tag alone, which is what makes the guard independent of the site: an ordinary

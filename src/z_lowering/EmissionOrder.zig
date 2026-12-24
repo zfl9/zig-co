@@ -360,10 +360,29 @@ pub fn bodyOfNode(self: *const EmissionOrder, node: u32) u32 {
     return self.body_of_node.items[node];
 }
 
-/// Iterate the laid-down readers of one definition.
-pub fn usersOf(self: *const EmissionOrder, def: Air.Inst.Index) UsersIndex.Cursor {
-    return self.users.cursor(def);
+/// Iterate the laid-down runtime readers of one definition: the users the emitted body actually
+/// reads, excluding debug records and a `br` whose `block_inst` is the definition itself (that is
+/// a container delivery, not a read of its result). This is the single reader qualification for
+/// placement, delivery and cross-suspend walks.
+pub fn readersOf(self: *const EmissionOrder, def: Air.Inst.Index) ReadersCursor {
+    return .{ .order = self, .def = def, .cursor = self.users.cursor(def) };
 }
+
+/// Cursor over the runtime readers of one definition; the filter is `InstView.isEmittedRead`.
+const ReadersCursor = struct {
+    order: *const EmissionOrder,
+    def: Air.Inst.Index,
+    cursor: UsersIndex.Cursor,
+
+    pub fn next(self: *ReadersCursor) ?Air.Inst.Index {
+        while (self.cursor.next()) |user| {
+            if (user == self.def) continue;
+            if (!InstView.isEmittedRead(self.order.sema, self.def, user)) continue;
+            return user;
+        }
+        return null;
+    }
+};
 
 /// Instructions in emission order; node ids index this slice.
 pub fn orderedInsts(self: *const EmissionOrder) []const Air.Inst.Index {

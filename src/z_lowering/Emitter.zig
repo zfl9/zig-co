@@ -343,7 +343,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             .{@intFromEnum(z_inst)},
         ).ref;
     }
-    if (self.storage.callResultStackPtr(z_inst)) |slot_ptr| return slot_ptr.toRef();
+    if (self.flat_body.callResultStackPtr(z_inst)) |slot_ptr| return slot_ptr.toRef();
     if (self.storage.callResultFrameSlot(z_inst)) |slot| {
         const ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, site.callee_result_ty);
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
@@ -513,7 +513,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     const tuple_ty = site.param_fact.stackParamsType();
     const has_stack_params = site.param_fact.hasStackParams();
     const zcall_stack_alloc: ?Air.Inst.Index = if (has_stack_params) blk: {
-        break :blk self.storage.zcall_stack_params_alloc orelse
+        break :blk self.flat_body.zcallStackParamsAlloc() orelse
             return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;
     const merge_label_inst: ?Air.Inst.Index = if (has_stack_params)

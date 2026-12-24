@@ -56,8 +56,9 @@ const non_register = [_]Air.Inst.Tag{
     .inferred_alloc_comptime,
     // A parameter definition: the prologue stores the argument where its uses read it.
     .arg,
-    // No-code decorations: no instruction is laid down (see `emits_nothing`), except the two
-    // whose record is kept for the debugger (see `kept_void`).
+    // No-code decorations: no instruction is laid down for `dbg_arg_inline`; the other debug
+    // records are kept as metadata (see `emitted_debug_record`), and the two whose record is kept
+    // for the debugger are in `kept_void` below.
     .dbg_stmt,
     .dbg_empty_stmt,
     .dbg_var_val,
@@ -87,21 +88,9 @@ const non_register = [_]Air.Inst.Tag{
 /// includes `dbg_arg_inline` even though its operand is walked: it is still not a placement read.
 const debug_record = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_param_ptr, .dbg_arg_inline };
 
-/// Tags the body walk lays no instruction down for: an inlined call's parameter record belongs to a
-/// scope the flat walk never enters. The other debug records are laid down (see
-/// `emitted_debug_record`); outside this set, `arg` and `ret_ptr` also emit nothing, but their own
-/// arms skip them for different reasons.
-const emits_nothing = [_]Air.Inst.Tag{.dbg_arg_inline};
-
 /// Debug records the body walk lays down as metadata. They produce no runtime instruction and no
 /// load; membership here is what lets the emitter keep them without turning them into reads.
 const emitted_debug_record = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };
-
-/// Tags whose operand the emitter never reads for a delivery decision, although the walk still
-/// indexes the record as a user of the value it names. `dbg_arg_inline` stays out on purpose: the
-/// walk reads the value it names, and keeping that read counted is the conservative side of the
-/// delivery rules.
-const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_param_ptr };
 
 /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
 /// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
@@ -112,8 +101,6 @@ const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 /// Mirrors of the debug-record arms in `Emitter.emitBody`. Naming them makes the comptime pin
 /// below an auditable table: `check-tag-placement.py` keeps each mirror equal to the set its arm
 /// must classify.
-const no_op_debug_arm = [_]Air.Inst.Tag{.dbg_arg_inline};
-
 const kept_void_debug_arm = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };
@@ -195,26 +182,18 @@ comptime {
         }
     }
     assertSubset("suspend_point", &suspend_point, "non_register", &non_register);
-    assertSubset("reads_nothing", &reads_nothing, "debug_record", &debug_record);
     assertSubset("debug_record", &debug_record, "non_register", &non_register);
     assertSubset("emitted_debug_record", &emitted_debug_record, "non_register", &non_register);
-    assertSubset("emits_nothing", &emits_nothing, "non_register", &non_register);
     assertSubset("kept_void", &kept_void, "non_register", &non_register);
-    assertSubset("no_op_debug_arm", &no_op_debug_arm, "emits_nothing", &emits_nothing);
     assertSubset("emitted_debug_arm", &emitted_debug_arm, "emitted_debug_record", &emitted_debug_record);
-    // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
-    // first claims the body holds it, the second claims nothing of it reaches the body.
-    assertDisjoint("kept_void", &kept_void, "emits_nothing", &emits_nothing);
+    // A record the walk lays down and a kept-void marker cannot be the same tag: the first is
+    // metadata for a value, the second is only a line/column marker.
+    assertDisjoint("kept_void", &kept_void, "debug_record", &debug_record);
     // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
     // than in the arm is the difference between a build failure and nothing at all: the arm would be
     // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
     // the assertion. The mirrors are audited by `check-tag-placement.py`, so dropping one from this
     // block cannot silently take the build failure away.
-    for (no_op_debug_arm) |tag| {
-        if (!emitsNothing(tag)) {
-            @compileError(@tagName(tag) ++ " must stay in emits_nothing: the emission drops it");
-        }
-    }
     for (kept_void_debug_arm) |tag| {
         if (!contains(&kept_void, tag)) {
             @compileError(@tagName(tag) ++ " must stay in kept_void: the emission lays it down");
@@ -224,16 +203,6 @@ comptime {
         if (!isEmittedDebugRecord(tag)) {
             @compileError(@tagName(tag) ++ " must stay in emitted_debug_record: the emission keeps it");
         }
-    }
-    // `dbg_arg_inline` emits nothing, yet its operand is still read, so it must stay out of the
-    // no-read set. Folding it in would silently stop a read the delivery rules count on.
-    if (contains(&reads_nothing, .dbg_arg_inline)) {
-        @compileError("reads_nothing must not hold dbg_arg_inline: the walk reads the value it names");
-    }
-    if (contains(&emits_nothing, .dbg_var_ptr) or contains(&emits_nothing, .dbg_var_val) or
-        contains(&emits_nothing, .dbg_param_ptr))
-    {
-        @compileError("emits_nothing must not hold an emitted debug record");
     }
     // Every tag the switch predicate names must already own a child body. A switch-like tag that
     // forgets the container set would pass the arm walks and fail the body tree instead, which is
@@ -329,13 +298,6 @@ pub fn isSuspendPoint(tag: Air.Inst.Tag) bool {
     return contains(&suspend_point, tag);
 }
 
-/// True for the tags the body walk lays no instruction down for: the flattening erases the record, so
-/// nothing about it reaches the emitted body. Only the inlined-parameter record is still dropped; the
-/// emitted debug records are metadata and keep their position.
-fn emitsNothing(tag: Air.Inst.Tag) bool {
-    return contains(&emits_nothing, tag);
-}
-
 /// True for a debug record, whether it is laid down or dropped. The placement walks ask this one: a
 /// record names a value but consumes no slot and no load, so it must not compete with real readers.
 pub fn isDebugRecord(tag: Air.Inst.Tag) bool {
@@ -349,7 +311,7 @@ pub fn isDebugRecord(tag: Air.Inst.Tag) bool {
 pub fn laysNoRuntimeInstruction(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .arg, .ret_ptr, .dbg_stmt, .dbg_empty_stmt => true,
-        else => isDebugRecord(tag) or emitsNothing(tag),
+        else => isDebugRecord(tag),
     };
 }
 
@@ -357,15 +319,6 @@ pub fn laysNoRuntimeInstruction(tag: Air.Inst.Tag) bool {
 /// placement walks ask `isDebugRecord`.
 fn isEmittedDebugRecord(tag: Air.Inst.Tag) bool {
     return contains(&emitted_debug_record, tag);
-}
-
-/// True for the tags the emitter never reads the operand of for a delivery decision, although the walk
-/// still indexes the record as a user of the value it names. The call-result placement policy asks
-/// this (`collectCallResults`): it decides whether another consumer competes with caller-result
-/// delegation or a slot read, and counting a dropped record as a competitor is the conservative
-/// answer there. `dbg_arg_inline` stays out for the same reason it stays out of `reads_nothing`.
-pub fn readsNothing(tag: Air.Inst.Tag) bool {
-    return contains(&reads_nothing, tag);
 }
 
 test "records that lay no runtime instruction down are the markers and debug records" {

@@ -29,7 +29,7 @@
 `TagSets.zig`（tag 分类）、`LabelTables.zig`（标签与续点）、`BlockParams.zig`（统一块参数表：源容器 join、loop-switch head 与 stack 参数 merge 的物化、`owner→label` 映射、label id 分配与刷新）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `ParamFact.zig`（每参数传递事实：三档 `PassingMode` 与 `StackParams` tuple 类型）、
-`FrameLayout.zig`、`Storage.zig`、`SlotLoads.zig`、`CallSite.zig`、`CallSites.zig`（call-site 解码与策略：`call_site_of`/`stack_param_merge_sites`/`zero_width_calls`/`call_result_delegated`/`call_result_requests`/`cancel_guard_elided`，跨 `Plan.rebuild` 存活）、`ValueRequests.zig`（body 派生的 `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集）、`Plan.zig`（规划层 owner：`label_tables/body_tree/block_params/emission_order/spill_record/graph/lowered_try_of/missed_refs`）、`FlatBody.zig`（发射态：writer/emitted_body/marks/splices/frame access，以及 `alloc_forwarded_loads`/`resume_value_save_readers`/`debug_dropped`/`ret_slot_ptr`）、
+`FrameLayout.zig`、`Storage.zig`、`SlotLoads.zig`、`CallSite.zig`、`CallSites.zig`（call-site 解码与策略：`call_site_of`/`stack_param_merge_sites`/`zero_width_calls`/`call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_stack_summary`/`cancel_guard_elided`，跨 `Plan.rebuild` 存活）、`ValueRequests.zig`（body 派生的 `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集）、`Plan.zig`（规划层 owner：`label_tables/body_tree/block_params/emission_order/spill_record/graph/lowered_try_of/missed_refs`）、`FlatBody.zig`（发射态：writer/emitted_body/marks/splices/frame access，以及 `alloc_forwarded_loads`/`resume_value_save_readers`/`debug_dropped`/`ret_slot_ptr`/`zcall_stack_params_alloc`/`call_result_stack`）、
 `PointerFlow.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskAbi.zig`（task ABI 与尺寸测量）、`ZFnAbi.zig`（zfn ABI 常量与基类型派生）、`Session.zig`（per-zfn lowering 事务根与阶段驱动：snapshot、发布、回滚与 `plan/call_sites/value_requests/param_fact/storage/flat_body`）、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`（构建计划与发射）。
@@ -44,6 +44,7 @@
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstSchema.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
+并提供 `readersOf`（经 `InstView.isEmittedRead` 过滤掉 debug record 与容器 `br` 的统一 reader 查询）；
 因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
 `EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig`／`UsersIndex.zig` 取依赖。
 `InstTable.zig` 的实例由拥有发射序的上层建表（`EmissionOrder.zig` 的三张表、`BodyTree.zig` 的 `body_of`），
@@ -57,7 +58,7 @@
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`FlatBody` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`.alloc` 根的建立锚点也在这里判定（`allocEstablishmentAnchor`：最早非 silent use 是支配其余 use 的直接初始化 store 时以该 store 为锚点，否则保持 `.alloc` 自身），并随 `Result.anchor` 返回。`Storage.promoteAllocs` 消费 `.alloc` 根、把该锚点记入 `alloc_anchor` 并把 alloc 事件与提升理由集中记录在同一阶段；`Storage.allocAnchor` 供放置复验与帧展开证明查询同一锚点；`Storage.allocEmission` 统一决定 `.alloc` 的 AIR 定义落在 prologue（entry-zone 提升）还是原 body 成员位置，hoisted alloc 的定义支配全部 debug record（含初始化 store 之前的记录）。`Storage.RetLocation.decide` 消费 `.ret_ptr` 根给出决策，`Storage.Builder.decideRetLocation` 把决策记录到 `Storage.ret_location`，`Storage.Builder.placeRetSlot` 在 `.frame` 时预留 `ret_slot`。`CallSites.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`）与取消尾判据；`ValueRequests.zig` 拥有 body 派生的 `alloc_insts`／`ret_ptr_insts`／`resume_value_requests`／`zero_width_yields`；`Storage.Builder.build` 在 `decideRetLocation` 之后调用 `CallSites.collectCallResults`、再调用 `CallSites.collectCallTails`；`Storage.zig` 拥有 ret-location 决策、帧槽落点与最终放置槽（`alloc_frame`／`call_result_frame`／`resume_value_frame`），把它们落成共享 `.stack` alloca 指针或 `.frame` locals 槽；prologue 填写的 ret slot 指针在 `FlatBody.ret_slot_ptr`。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `Storage` 取 off-frame 集合，向 `TaskSpawn` 只问 `isExpansionInst`，并要求调用方传入捕获前的 `ret_ptr_insts` 切片与解析后的 `result_ty`。`AirSnapshot` 随事务留在 `Session`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `CallSites`：`CallTailShape`、`callContinuationIsPureReturn` 与 cleanup body 的运行期指令扫描只读已落定的委托表、零宽表、ret-location 决定和 body 序列；无运行期指令的统一分类来自 `TagSets.laysNoRuntimeInstruction`。`BlockParams.zig` 依赖 `BodyTree`／`LabelTables`／`Operands`／`AirWriter`／`InstWriter`，由 `Plan.prepareEmission` 开头调用 `materialize`，在 `LoweredTry.lower` 后为源容器 join、runtime-bit loop-switch head 与 stack 参数 merge 物化 `z_label(T)` 并重指容器值读者；`Plan` 持有其生命周期，`EmissionOrder` 把源容器 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型并铺下所有物化 label，`EmittedBody` 校验每个物化 label 的 id/指令身份与入边。`BlockParams` 统一分配合成 label id 并从 rebuilt plan 刷新全部 id；`SpillAnalysis` 以表内全部有运行期位条目作为 `block-param-placement` 分母，只有发射序中的源容器 label 会进入跨挂起 spill。
+`PointerFlow.zig` 拥有共享指针派生闭包（`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`），同时服务 `.alloc` 根与合并的 `.ret_ptr` 结果位置根；`.alloc` 根的建立锚点也在这里判定（`allocEstablishmentAnchor`：最早非 silent use 是支配其余 use 的直接初始化 store 时以该 store 为锚点，否则保持 `.alloc` 自身），并随 `Result.anchor` 返回。`Storage.promoteAllocs` 消费 `.alloc` 根、把该锚点记入 `alloc_anchor` 并把 alloc 事件与提升理由集中记录在同一阶段；`Storage.allocAnchor` 供放置复验与帧展开证明查询同一锚点；`Storage.allocEmission` 统一决定 `.alloc` 的 AIR 定义落在 prologue（entry-zone 提升）还是原 body 成员位置，hoisted alloc 的定义支配全部 debug record（含初始化 store 之前的记录）。`Storage.RetLocation.decide` 消费 `.ret_ptr` 根给出决策，`Storage.Builder.decideRetLocation` 把决策记录到 `Storage.ret_location`，`Storage.Builder.placeRetSlot` 在 `.frame` 时预留 `ret_slot`。`CallSites.zig` 拥有 call-result 策略表（`call_result_delegated`／`call_result_requests`／`call_result_stack_sites`／`call_result_stack_summary`）与取消尾判据；结果同段判据 `SuspensionGraph.zInstResultStaysInSegment` 由 CallSites 与 `Storage` 的 resume-value 路径共用，reader 集合统一取 `EmissionOrder.readersOf`。`ValueRequests.zig` 拥有 body 派生的 `alloc_insts`／`ret_ptr_insts`／`resume_value_requests`／`zero_width_yields`；`Storage.Builder.build` 在 `decideRetLocation` 之后调用 `CallSites.collectCallResults`、再调用 `CallSites.collectCallTails`；`Storage.zig` 拥有 ret-location 决策、帧槽落点与最终放置槽（`alloc_frame`／`call_result_frame`／`resume_value_frame`），prologue 填写的 ret slot 指针与共享 entry-zone 存储材料（`zcall_stack_params_alloc`／`call_result_stack`）分别在 `FlatBody.ret_slot_ptr` 与 `FlatBody` 的对应字段；`BodyPrologue.emitEntryStorage` 消费 `CallSites` 的 `StackParamsSummary`／`CallResultStackSummary` 并发射共享 entry-zone 材料。`SpillAnalysis.zig` 只判定跨挂起寄存器值并记录 `SpillRecord.defs`，不做任何 place 重定位或重发：跨挂起的 thread id、TLS 指针、`runtime_nav_ptr` 派生链与普通值一样进帧槽（用户裁定，2026-12-18；`z-spec.md` §6.9）。`FrameSignature.zig` 只向 `Storage` 取 off-frame 集合并另问 `CallSites.isCallResultOnStack`（共享栈 alloca 归 call-site 域），向 `TaskSpawn` 只问 `isExpansionInst`，并要求调用方传入捕获前的 `ret_ptr_insts` 切片、解析后的 `result_ty` 与 `CallSites`。`AirSnapshot` 随事务留在 `Session`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在 `CallSites`：`CallTailShape`、`callContinuationIsPureReturn` 与 cleanup body 的运行期指令扫描只读已落定的委托表、零宽表、ret-location 决定和 body 序列；无运行期指令的统一分类来自 `TagSets.laysNoRuntimeInstruction`。`BlockParams.zig` 依赖 `BodyTree`／`LabelTables`／`Operands`／`AirWriter`／`InstWriter`，由 `Plan.prepareEmission` 开头调用 `materialize`，在 `LoweredTry.lower` 后为源容器 join、runtime-bit loop-switch head 与 stack 参数 merge 物化 `z_label(T)` 并重指容器值读者；`Plan` 持有其生命周期，`EmissionOrder` 把源容器 join label 记为 child body 后的 parent 成员，`Emitter` 用映射找目标与 fallthrough 类型并铺下所有物化 label，`EmittedBody` 校验每个物化 label 的 id/指令身份与入边。`BlockParams` 统一分配合成 label id 并从 rebuilt plan 刷新全部 id；`SpillAnalysis` 以表内全部有运行期位条目作为 `block-param-placement` 分母，只有发射序中的源容器 label 会进入跨挂起 spill。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -204,9 +205,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
-- 放置消费者优先读索引：`Storage.Builder.Placement.zInstResultStaysInSegment` 与 `Storage.Builder.Placement.resumeValue` 的读侧用
-  `emission_order.users.cursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
-  call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
+- 放置消费者优先读索引：`SuspensionGraph.zInstResultStaysInSegment` 与 `Storage.Builder.Placement.resumeValue` 的读侧用
+  `emission_order.readersOf`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
+  call-result 的投递策略（`collectCallResults`）同样读这个 reader 集。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
 - **读取点晚于定义点的隐藏操作数**：两个事实不同——一条指令读某个操作数，与它在**哪一点**读。
   `UsersIndex` 只回答前者，并把读记在指令自己的发射位置上。现行语义只允许值在产生它的指令处定义：
@@ -262,8 +263,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - **`observe`、`carrier_field` 与 `silent` 三者不要合并**：`observe` 读的是地址**值**（比较、
   指针值形式谓词、`@prefetch`），`carrier_field` 读的是承载地址的聚合里**另一个字段**
   （`slice_len` 的 len、`get_union_tag` 的 tag），两者都不触碰地址命名的存储、但都读到了声明段
-  产生的那份值，所以都过跨挂起判据；`silent` 是发射器根本不落指令的记录（`emits_nothing`
-  调试记录），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
+  产生的那份值，所以都过跨挂起判据；`silent` 是发射器根本不落指令的记录（`debug_record`
+  中的 debug 记录，特别是被丢弃的 `dbg_arg_inline`），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
   留栈或报 `emit-verify-dominance` ICE；把 `carrier_field` 并进 `observe` 则会让规则声称读了
   地址的位，而它读的是长度或 tag。
 - `PointerFlow.useRole` 是唯一的判决表：一次 use 只有一个 `PointerFlow.UseRole` 成员，不是一组可以
@@ -504,8 +505,9 @@ anchor。
   `abortCompilation` 直接报 ICE，不退回 per-reader 分组（那会重新打开共享载荷覆盖窗口）。
   `redirectRead` 内置“必须替换到引用”的 `alwaysAssert`，所以 load 不可能没使用者；
   `assertSplicesLaid` 仍对“登记的总数 == 铺下的条数”兜底。
-- reader 过滤只有一份：`SlotLoads.isEmittedRead`（`emitsNothing`、容器投递的
-  `br`）。两条插入路径都走它；新增一种“不是 reader”的形状时改这里，不要在两处各写一遍。
+- reader 过滤只有一份：`EmissionOrder.readersOf`（`InstView.isEmittedRead`，排除 debug record 与容器投放的
+  `br`）。各放置/跨挂起路径都从它取得 reader；新增一种“不是 reader”的形状时改 `InstView.isEmittedRead`，
+  不要在各消费方分别手写过滤。
 - `resume_value` 的 frame 半边（`resume_value_frame`）与 register value 共用引擎，未共享的锚点报 `continuation`
   （槽的唯一写点是 yield 续点）。与 save 同段、且在 yield 之后发射的 reader 不铺槽 load：
   `BodyPrologue.serveGroupedResumeValueReads` 把它们记进 `FlatBody.resume_value_save_readers`，
@@ -513,7 +515,7 @@ anchor。
   槽分组。事件 `readers` 数全部 reader，`loads` 只数槽 load。
 - `resume_value` 的 direct 半边（`resume_value_direct`）与 `resume_value_frame` 共用同一套分组
   （`BodyPrologue.serveDirectResumeValueReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
-  payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
+  payload，`SuspensionGraph.zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的
   block/父体 reader 都算）、通过 preheader 证明的环组取环容器 preheader（`cycle_container`）、没有覆盖锚点时每
   reader 一条（`def_reader`）。当 `storage.ret_location == .direct` 时，`serveDirectResumeValueReads`
@@ -751,7 +753,7 @@ anchor。
 |---|---|
 | `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
 | `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
-| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
+| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`non_register`；镜像表与 comptime 审计 |
 | `src/z_lowering/BodyPrologue.zig`／`FlatBody.zig` | `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr` 归 `BodyPrologue` 局部并在 prologue 结束释放；`debug_dropped`、`alloc_forwarded_loads`、`resume_value_save_readers` 归 `FlatBody`，由 prologue 填充、emitter 消费 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/Session.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
@@ -759,7 +761,7 @@ anchor。
 | `src/z_lowering/PointerFlow.zig` / `Storage.zig` | 新记录在 `PointerFlow` 角色表保持 `silent`；`Storage.promoteAllocs` 消费 `.alloc` 根并记录 alloc 事件与 `alloc_anchor`；hoisted stack alloc 的 debug record home 由 `allocEmission == .prologue` 直接判定 |
 | `src/codegen/llvm.zig` | `airDbgParamPtr`（源码序 `arg_no`）、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表（跳过 comptime）、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
-| `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |
+| `work/gates/check-tag-placement.py` | `emitted_debug_arm`／`kept_void_debug_arm` 镜像 |
 | `work/gates/check-zfn-debug-info.py` | 三种正例；frame formal 的序言 home、stack 参数首驱值记录的位置、local/hidden、组后缀与 `z_task` 类型的断言 |
 | `work/gates/check-zfn-debug-info-strip.py` | 两种去记录模式（`-fstrip`/ReleaseSmall）；pin 的 zfn 体内不得留 `llvm.dbg` 记录 |
 | `work/probe-zfn-debug.sh` | gdb 端到端：首驱 stack 参数可读、resume 后 unavailable、frame 对照可读 |

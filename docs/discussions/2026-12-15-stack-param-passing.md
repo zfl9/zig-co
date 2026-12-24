@@ -118,7 +118,7 @@ passing_mode = if 存在任一 emitted reader r of .arg:
           else stack
 ```
 
-- reader 集合与 `SlotLoads.collectEmittedReaders` 同一过滤语义：`emission_order.users` 的边，去掉
+- reader 集合与 `SlotLoads.collectEmittedReaders` 同一过滤语义：`EmissionOrder.readersOf` 的边，去掉
   debug 记录等不发射指令的 user；容器 `br` 目标规则不适用于 `.arg`。
 - `crossesSuspend` 的 `unknown` 计入 crossing（fail-closed，进帧）；cleanup body、跨挂起后读、
   回边把读带到挂起之后，都判 `frame`。
@@ -210,7 +210,7 @@ stack tuple** 时创建：
 1. **共享 `StackParams` 存储槽**：`CallSites.build` 汇总 `stack_params_summary`：对每个非空站点 tuple
    的 `abiSize` 最大值与 `abiAlignment` 最大值，**分别取最大**，因为最大的 tuple 不一定带最大
    对齐（与 `child_slot_summary` 对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是
-   搬到栈上）；`Storage.placeZCallStackParams` 据该 summary 分配一个字节数组型存储，其指针类型
+   搬到栈上）；`BodyPrologue.emitEntryStorage` 据该 summary 分配一个字节数组型存储，其指针类型
    显式带上该最大对齐，避免只沿用最大 size tuple 的自然对齐；每个站点在 setup 处把地址
    bitcast 成自己的 `*StackParams` 写字段。
 
@@ -349,7 +349,7 @@ merge_label:                         // 非空时；空 tuple 不需要
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
 - `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
-  `frame_slot` 与 `stack_field`；`Storage.Builder.placeCallResults`/`Storage.Builder.Placement.callResult` 不再涉及 store
+  `frame_slot` 与 `stack_field`；`CallSites.collectCallResults`/`Storage.Builder.placeCallResults` 不再涉及 store
   目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
   帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由

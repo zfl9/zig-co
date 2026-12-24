@@ -19,7 +19,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TagSets = @import("./TagSets.zig");
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -413,9 +412,8 @@ fn allocEstablishmentAnchor(
 ) Air.Inst.Index {
     var earliest: ?Air.Inst.Index = null;
     var earliest_pos: u32 = EmissionOrder.no_node;
-    var users = emission_order.usersOf(alloc);
-    while (users.next()) |user| {
-        if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
+    var readers = emission_order.readersOf(alloc);
+    while (readers.next()) |user| {
         const pos = emission_order.nodeOf(user) orelse abortCompilation(
             "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
             .{ @intFromEnum(alloc), @intFromEnum(user) },
@@ -431,10 +429,9 @@ fn allocEstablishmentAnchor(
     const bin = InstView.dataAs(sema, store, .bin_op);
     const target = bin.lhs.toIndexAllowNone() orelse return alloc;
     if (target != alloc) return alloc;
-    users = emission_order.usersOf(alloc);
-    while (users.next()) |user| {
+    readers = emission_order.readersOf(alloc);
+    while (readers.next()) |user| {
         if (user == store) continue;
-        if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
         const pos = emission_order.nodeOf(user) orelse abortCompilation(
             "an alloc user reported by the users index is outside the emission order: alloc_inst={d} user={d}",
             .{ @intFromEnum(alloc), @intFromEnum(user) },
@@ -881,8 +878,8 @@ const Flow = struct {
         var cursor: usize = 0;
         while (cursor < self.worklist.items.len) : (cursor += 1) {
             const tracked = self.worklist.items[cursor];
-            var users = self.emission_order.usersOf(tracked);
-            while (users.next()) |user| {
+            var readers = self.emission_order.readersOf(tracked);
+            while (readers.next()) |user| {
                 // The verdict is exhaustive by construction: one union member per use, so the four
                 // read roles are one arm instead of four flags that could disagree.
                 switch (try self.classify(tracked, user)) {

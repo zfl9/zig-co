@@ -16,7 +16,7 @@
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
-`return false` 的处数包含大量普通谓词（`Storage.Builder.Placement.callResult`、`Storage.Builder.Placement.resumeValue` 等），
+`return false` 的处数包含大量普通谓词（`Storage.Builder.Placement.resumeValue` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -441,7 +441,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   字段与另两个 load 事件相同，只在至少铺一条 load 时打印；无 reader 站点仍有合法 `.stack` 槽但
   不装 load。存储由 callee 终态写：它在 `ret` 处通过调用时传入的结果指针落值，而这次写发生在
   caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。`.stack`（共享 entry-zone
-  alloca 中按站点类型 bitcast 的指针，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）
+  alloca 中按站点类型 bitcast 的指针（`FlatBody.call_result_stack`），读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）
   都走与落槽 register value 相同的 `groupReaders` 分组，报 `body_first`／`cycle_container`／
   `def_reader`／`branch`／`delivery`；`.frame` 的未共享锚点报 `continuation`，`.stack` 的未共享
   锚点报 `def_reader`。loop-switch dispatch 是普通 reader：其 operand 先 load 成普通值，直接作为

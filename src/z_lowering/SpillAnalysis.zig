@@ -10,7 +10,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
-const UsersIndex = @import("./UsersIndex.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Runtime type IDs a frame slot can carry. Scalars and aggregates take the same path: the slot
@@ -151,18 +150,12 @@ pub fn analyze(
             register_bytes += try def_ty.abiSizeSema(pt);
         }
         needs_slot = false;
-        var user_cursor: UsersIndex.Cursor = emission_order.usersOf(def);
-        while (user_cursor.next()) |user| {
-            if (user == def) continue;
+        var readers = emission_order.readersOf(def);
+        while (readers.next()) |user| {
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
             alwaysAssert(emission_order.hasNode(user), "a read the users index reported has no node", .{});
-            // A record the emitter lays no instruction down for is not a read the slot exists for:
-            // the flattening erases it, so nothing would consume the load such a slot places.
-            // `serveReads` skips the same set when it places loads, and skipping here keeps the slot
-            // set derived from the reads the emitted body actually performs.
-            if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;

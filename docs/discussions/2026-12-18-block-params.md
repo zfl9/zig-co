@@ -634,12 +634,12 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 10. 后续独立消费者要点
 
-- **stack params merge_label**：`Storage.zcall_stack_params_alloc` 保存共享 `StackParams` alloca；
+- **stack params merge_label**：`FlatBody.zcall_stack_params_alloc` 保存共享 `StackParams` alloca（由 `BodyPrologue.emitEntryStorage` 发射）；
   `params_slot_alloc` 与其 alloca 已删除。`emitChildCall` 的非空 stack tuple
   setup 路径改为创建带 `?*const anyopaque` 类型的 merge `z_label`，setup `z_br(merge,
   tuple_opt)`，resume 路径 `z_br(merge, null_opt_const_anyopaque_ref)`，merge label 定义的块参数值
   直接作为 call 的 `params_arg`；两条 store 与 merge 处 load 删除。空 tuple 路径不变。
-  需要同步 `Storage.placeZCallStackParams`、`FrameSignature` 的 off-frame 检查、
+  需要同步 `CallSites.stackParamsSummary`、`BodyPrologue.emitEntryStorage`、`FrameSignature` 的 off-frame 检查、
   `param-stack`/placement 门与 stack-param 讨论档。
 - **loop-switch head**：`emitSwitch` 的 loop-switch head 由 `z_label(T)` 定义块参数，
   初入边用带分支实参的 `z_br(head, initial_operand)`（在显式 fallthrough 契约下不能直落），
@@ -910,9 +910,7 @@ ReleaseSmall `run-tests-1219-033731`。
 
 ### 14.1 已落地形状
 
-- `Storage.zcall_stack_params_alloc` 直接保存共享 `StackParams` alloca；`placeZCallStackParams` 不再分配
-  `params_slot_alloc`，只在存在至少一个非空 stack tuple 站点时分配共享字节数组存储（size 与
-  alignment 独立取最大值）。
+- `FlatBody.zcall_stack_params_alloc` 保存共享 `StackParams` alloca（`BodyPrologue.emitEntryStorage` 在存在至少一个非空 stack tuple 站点时分配共享字节数组存储；size 与 alignment 由 `CallSites.stackParamsSummary` 独立取最大值）；不再分配 `params_slot_alloc`。
 - `Emitter` 新增 `emitBlockParamLabel(id, ty)`：验证前一条为 terminator 后追加 `z_label(ty)` 并返回其
   指令 index 的 value ref。`emitChildCall` 的非空 stack tuple 站点：
   - setup 写 tuple 字段后以 `z_br(merge, tuple_opt)` 结束，分支实参是 `?*const anyopaque` 的

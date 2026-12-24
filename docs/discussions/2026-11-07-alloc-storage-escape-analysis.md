@@ -190,8 +190,8 @@ expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` �
 
 ### silent
 
-发射器对这些记录不落任何指令（`emits_nothing`）：`dbg_var_ptr`／`dbg_var_val`／`dbg_arg_inline`。
-没有发射出来的读取点，也就没有可跨的东西，所以它们既不过 segment 判据，也不触发提升。把 `observe`
+这些 debug record（`debug_record`：`dbg_var_ptr`／`dbg_var_val`／`dbg_arg_inline`／`dbg_param_ptr`）都不作为运行期 reader：
+`dbg_arg_inline` 不发射，其余作为 metadata 保留；没有运行期读取点，所以它们既不过 segment 判据，也不触发提升。把 `observe`
 与 `silent` 合成一个 `ignore` 角色会让前者静默留栈（`emit-verify-dominance` 才会发现），而把后者并
 进 `observe` 会让每条丢弃的调试记录换来一次无谓的进帧。
 

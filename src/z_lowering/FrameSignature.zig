@@ -10,6 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const CallSites = @import("./CallSites.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
@@ -66,6 +67,8 @@ const MatchInput = struct {
     /// so the recomputation consumes the same type input instead of recovering it from the old
     /// decision.
     result_ty: Type,
+    /// Call-site policies the off-frame operand check reads for stack-placed call results.
+    call_sites: *const CallSites,
     storage: *const Storage,
     rewritten_insts: []const Air.Inst.Index,
 };
@@ -76,6 +79,7 @@ const UseCheck = struct {
     sema: *const Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
+    call_sites: *const CallSites,
     storage: *const Storage,
     walker: ReadOnlyWalker,
     operands: std.ArrayListUnmanaged(Air.Inst.Index),
@@ -106,7 +110,7 @@ const UseCheck = struct {
         // says the operand is laid down at all, so a superseded index on either side is skipped.
         if (!self.emission_order.hasNode(inst)) return;
         for (self.operands.items) |operand| {
-            const outside_frame = self.storage.isOutsideFrame(operand);
+            const outside_frame = self.call_sites.isCallResultOnStack(operand) or self.storage.isOutsideFrame(operand);
             if (!outside_frame) continue;
             if (!self.emission_order.hasNode(operand)) continue;
             if (self.graph.crossesSuspend(&self.emission_order.pos_of, self.storage.allocAnchor(operand), inst)) {
@@ -185,6 +189,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         .sema = sema,
         .emission_order = emission_order,
         .graph = &plan.graph,
+        .call_sites = input.call_sites,
         .storage = input.storage,
         .walker = .{ .sema = sema },
         .operands = .empty,

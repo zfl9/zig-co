@@ -19,7 +19,6 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const InstView = @import("./InstView.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
@@ -90,7 +89,7 @@ pub fn init(
             .{ @intFromEnum(func_index), arg_cursor, user_param_insts.len },
         );
         const arg_inst = user_param_insts[arg_cursor];
-        const crossing = argCrossesSuspend(sema, emission_order, graph, arg_inst);
+        const crossing = argCrossesSuspend(emission_order, graph, arg_inst);
         log.debug("param-crossing: func={d} def={d} crossing={s} passing={s}", .{
             @intFromEnum(func_index),
             @intFromEnum(arg_inst),
@@ -231,15 +230,12 @@ fn declaredUserParamTypes(zcu: *Zcu, func_index: InternPool.Index) []const Inter
 /// predicate is `InstView.isEmittedRead`, the same one `SlotLoads.collectEmittedReaders` asks.
 /// `crossesSuspend` counts `unknown` as a crossing, so an unmodeled read lands in the frame.
 fn argCrossesSuspend(
-    sema: *const Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     arg_inst: Air.Inst.Index,
 ) bool {
-    var users = emission_order.usersOf(arg_inst);
-    while (users.next()) |user| {
-        if (user == arg_inst) continue;
-        if (!InstView.isEmittedRead(sema, arg_inst, user)) continue;
+    var readers = emission_order.readersOf(arg_inst);
+    while (readers.next()) |user| {
         if (graph.crossesSuspend(&emission_order.pos_of, arg_inst, user)) return true;
     }
     return false;

@@ -52,8 +52,8 @@
 
 - `CallSites.build` 汇总 `stack_params_summary`：对每个非空 zcall tuple 站点取 `abiSize` 与
   `abiAlignment` 的最大值（最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点）；
-  没有非空站点时 summary 为 `null`。`Storage.placeZCallStackParams` 经 `stackParamsSummary()`
-  消费该 summary，在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，且只在 summary
+  没有非空站点时 summary 为 `null`。`BodyPrologue.emitEntryStorage` 经 `stackParamsSummary()`
+  消费该 summary，在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储（地址存 `FlatBody.zcall_stack_params_alloc`），且只在 summary
   非空时创建；`params` 实参不再是内存槽，不另建 alloca。
 - 指针类型显式携带 summary 的最大 align（无对齐要求时退到 1），避免把低对齐 tuple 的指针当成高对齐。
 - 每个站点 setup 路径写 tuple 字段并以 `z_br(merge, tuple_opt)` 跳到 merge label；resume 续体
@@ -107,7 +107,7 @@
   `check-param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
 - `ParamFact`/`CallSites`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
-  字段中读取。call-result 部署使用 `call_result_requests` / `call_result_delegated`，
+  字段中读取。call-result 部署使用 `call_result_requests` / `call_result_delegated` / `call_result_stack_sites`，
   源 store 目的地不再由准入逻辑重放。`stack` 参数
   拒绝（没有持久 home，且防御性地避免 `.arg` 误落到 `.constant_or_abi_arg`）。地址逃逸 `&a`
   仍由 `PointerFlow` 独立决定是否提升 alloc，与 `ParamFact` 是两条判据。

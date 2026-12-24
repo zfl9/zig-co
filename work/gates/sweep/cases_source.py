@@ -547,9 +547,9 @@ def tagplace(ctx: Fixtures):
 def tagplace_mirror(ctx: Fixtures):
     root = _lowered_replace(
         ctx, "z_lowering/TagSets.zig",
-        "const no_op_debug_arm = [_]Air.Inst.Tag{.dbg_arg_inline};",
-        "const no_op_debug_arm = [_]Air.Inst.Tag{};")
-    return ExpectRed("no_op_debug_arm and emits_nothing disagree: dbg_arg_inline",
+        "const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };",
+        "const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val };")
+    return ExpectRed("emitted_debug_arm and emitted_debug_record disagree: dbg_param_ptr",
                      ctx.gate("check-tag-placement.py", "--file", root / "z_lowering.zig"))
 
 

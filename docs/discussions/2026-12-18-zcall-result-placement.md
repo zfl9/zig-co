@@ -57,8 +57,8 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 - 计算在 body emission/verification 完成后由 `Session.publishResultWrites` 发布到
   `Zcu.zfn_result_writes_terminal`；`CallSite.decode` 读为 `callee_result_writes_terminal`，缺失
   默认 `false`（保守走 frame）。
-- 非终态 callee 的调用站点在 `Storage.Builder.Placement.callResult` 强制 `.frame`，并在
-  `CallSites.collectCallResults` 拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
+- 非终态 callee 的调用站点由 `CallSites.collectCallResults`（`SuspensionGraph.zInstResultStaysInSegment`）
+  强制 `.frame` 并拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
   drive 重发、或重发的 caller 隐藏结果位置不会丢提前写入的字节。
 - 契约检查是偏保守的：无法证明的写/未知节点落到 `false`，代价只是帧槽，不会把不安全的写
   误判为可委托。契约没有单独的单测，由 `tests/zcall-result-early-write.zig`、
@@ -78,7 +78,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 - 逻辑站点字节和 `stack_bytes` 与物理 alloca 的 `alloca`/`alloca_bytes`/
   `alloca_align` 在 `call-result-placement` 行分别报告，`PlacementAudit.Placements.PlacementCounts.callResult` 校验
   两者一致；
-- 不需要额外的重叠/liveness 证明：`.stack` 的判据是 `zInstResultStaysInSegment`，所有 reader
+- 不需要额外的重叠/liveness 证明：`.stack` 的判据是 `SuspensionGraph.zInstResultStaysInSegment`，所有 reader
   都在产生结果的同一 segment；其他 `zcall` 本身是挂起点，若 reader 落在下一次挂起之后它就会
   被判 crossing 而进 `.frame`。嵌套 `zcall` 实参的内层结果在外层 callee 终态写之前已作为实参
   复制/读取进子帧；互斥分支与循环每次执行也在下一次写之前完成读回；每次 drive 重新分配

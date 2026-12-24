@@ -8,18 +8,13 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
-const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
 const CallSites = @import("./CallSites.zig");
-const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const PointerFlow = @import("./PointerFlow.zig");
 const ParamFact = @import("./ParamFact.zig");
 const Plan = @import("./Plan.zig");
-const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TagSets = @import("./TagSets.zig");
-const TypeFacts = @import("./TypeFacts.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -48,37 +43,31 @@ const log = FailureChannel.log;
 /// 3. `collectCallTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
-/// 4. `placeZCallStackParams`: allocate the shared entry-zone `StackParams` storage from
-///    `CallSites.stackParamsSummary()` when any zcall site has a non-empty stack tuple. The `params`
-///    argument itself is a block parameter of the per-site merge label, so no pointer slot is
-///    allocated. It appends entry-zone AIR and no frame slot, so it runs before the fixed prefix
-///    and leaves every frame-slot append contiguous through `finishFrameType`.
-/// 5. `appendPcSlot`: the program-counter slot as the frame's first field, named by the
+/// 4. `appendPcSlot`: the program-counter slot as the frame's first field, named by the
 ///    dispatch-width type `LabelTables.pc_ty`. Every later frame slot depends on this prefix, so
 ///    no other slot may be appended before it.
-/// 6. `appendFrameParamSlots`: one `frame.params` slot per `frame`-passed parameter in
+/// 5. `appendFrameParamSlots`: one `frame.params` slot per `frame`-passed parameter in
 ///    declaration order; must follow `appendPcSlot` and precede any locals or child slot. `stack`
 ///    and `none` parameters own no `frame.params` slot.
-/// 7. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 8. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
-///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
-///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
-///    a valid result pointer.
-/// 9. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+/// 6. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
+/// 7. `placeCallResults`: the call-result frame placement. A non-delegated site takes a frame
+///    slot when a read crosses a suspension; a stack-placed site owns no frame slot here (its
+///    shared entry-zone storage is emitted by `BodyPrologue.emitEntryStorage`).
+/// 8. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `build` returns.
-/// 10. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
-///     value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
-///     the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 11. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+/// 9. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
+///    the iteration order is part of the rebuild proof (`FrameSignature`).
+/// 10. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
 ///     `.frame`; this is a `frame.locals` slot with source `ret_slot`. It follows the spilled
 ///     values so locals slots are appended in `FrameSlotSource` order (`alloc`, `call_result`,
 ///     `resume_value`, `block_param`/`register_value`, `ret_slot`).
-/// 12. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
-/// 13. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
+/// 11. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
+/// 12. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
 ///     asks for.
-/// 14. `assertFrameLayout`: verify the finished layout's slot groups against the slot columns after
+/// 13. `assertFrameLayout`: verify the finished layout's slot groups against the slot columns after
 ///     the final tuple is built.
 ///
 /// `spawn_stack_allocs` is filled by `Session.expandSpawn` after `init`, when spawn sites add
@@ -103,28 +92,10 @@ alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
 /// `alloc_stack` was never a promotion subject; see `ValueRequests.alloc_insts` for the boundary.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-// --- Call-result stack placement ---
-/// Site -> pointer of the site's own result type into the shared entry-zone alloca. Every
-/// `.stack` call-result site shares `call_result_stack_alloc`; this map keeps the type-correct
-/// pointer each site hands to its callee and each reader loads through.
-call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// The one shared entry-zone alloca for all `.stack` call-result sites; null when no site took
-/// the stack placement. The audit reports both the per-site delivered bytes and this physical slot
-/// so union reuse stays visible.
-call_result_stack_alloc: ?Air.Inst.Index = null,
-/// Padded byte size of the shared stack call-result alloca; zero when absent.
-call_result_stack_bytes: u64 = 0,
-/// Strictest alignment among the `.stack` call-result result types; `.none` when absent.
-call_result_stack_align: InternPool.Alignment = .none,
+// --- Call-result frame placement ---
 /// Frame slot a call result lands in when a read crosses a suspension; the callee writes it and
 /// every reader reads it back through the shared load engine.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-// --- Stack-parameter storage ---
-/// The shared entry-zone `StackParams` storage alloca when any `zcall` site has a non-empty
-/// `stack` tuple: one byte array sized/aligned to the widest and strictest site tuple and reissued
-/// on every drive. The `?*const anyopaque` call argument is the merge label's block parameter,
-/// not a pointer slot. Null for a leaf or stack-free body.
-zcall_stack_params_alloc: ?Air.Inst.Index = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
 /// per-drive stack storage the flat emitter lays at their body positions, distinct from source
 /// allocs in `alloc_stack` whose placement is partitioned by `promoteAllocs`. LLVM emits every AIR
@@ -222,8 +193,6 @@ const Builder = struct {
     value_requests: *const ValueRequests,
     param_fact: *const ParamFact,
     result_ty: Type,
-    writer: *AirWriter,
-    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: Storage = .{},
 
     /// Run the placement phases in dependency order. `Storage.init` constructs this builder,
@@ -233,7 +202,6 @@ const Builder = struct {
         try self.decideRetLocation();
         try self.collectCallResults();
         try self.collectCallTails();
-        try self.placeZCallStackParams();
         try self.appendPcSlot();
         try self.appendFrameParamSlots();
         try self.promoteAllocs();
@@ -281,24 +249,6 @@ const Builder = struct {
     /// placement.
     fn collectCallTails(self: *Builder) Zcu.SemaError!void {
         try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
-    }
-
-    /// Allocate the shared `StackParams` storage when `CallSites.stackParamsSummary()` reports any
-    /// zcall site with a non-empty stack tuple. The alloca is entry-zone material and is reissued
-    /// on every drive. The per-site `params` argument is the merge label's block parameter, not a
-    /// memory slot.
-    fn placeZCallStackParams(self: *Builder) Zcu.SemaError!void {
-        const pt = self.pt;
-        const gpa = self.sema.gpa;
-        const summary = self.call_sites.stackParamsSummary() orelse return;
-        const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
-        const storage_ptr_ty = try pt.ptrType(.{
-            .child = array_ty.toIntern(),
-            .flags = .{ .alignment = summary.alignment },
-        });
-        const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
-        try self.emitted_body.append(gpa, storage_alloc);
-        self.storage.zcall_stack_params_alloc = storage_alloc;
     }
 
     /// Append the program-counter slot as the frame's first field. `LabelTables.pc_ty` is a `Type`;
@@ -403,57 +353,17 @@ const Builder = struct {
         }
     }
 
-    /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
-    /// are not in the request list and own no storage here.
+    /// Place non-stack call results in frame slots; stack-placed requests own no frame slot here
+    /// (their shared entry-zone material is emitted by `BodyPrologue.emitEntryStorage`).
     fn placeCallResults(self: *Builder) Zcu.SemaError!void {
-        const pt = self.pt;
         const gpa = self.sema.gpa;
         const frame_layout = &self.storage.frame_layout;
-        var stack_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer stack_sites.deinit(gpa);
-        var max_size: u64 = 0;
-        var max_align: InternPool.Alignment = .none;
         for (self.call_sites.callResultRequests()) |z_inst| {
+            if (self.call_sites.isCallResultOnStack(z_inst)) continue;
             const site: CallSite = requirePresent(self.call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            switch (Placement.callResult(self.plan, z_inst)) {
-                .direct => abortCompilation("a call result reported a direct placement", .{}),
-                .stack => {
-                    try stack_sites.append(gpa, z_inst);
-                    const size = try site.callee_result_ty.abiSizeSema(pt);
-                    max_size = @max(max_size, size);
-                    max_align = max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
-                },
-                .frame => |source| {
-                    try self.storage.call_result_frame.ensureUnusedCapacity(gpa, 1);
-                    const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
-                    self.storage.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
-                },
-            }
-        }
-        if (stack_sites.items.len == 0) return;
-        try self.storage.call_result_stack.ensureUnusedCapacity(gpa, @intCast(stack_sites.items.len));
-        // One entry-zone alloca serves every stack site: the sites' live ranges cannot overlap
-        // because a `.stack` result has no reader across a suspension and every other zcall is a
-        // suspension point (a reader behind it would have made the site `.frame`). Size and
-        // alignment take independent maxima over the sites; each site's typed pointer bitcast is
-        // derived once in the entry zone and reused by its callee handoff and reader loads.
-        const storage_align = if (max_align == .none) InternPool.Alignment.@"1" else max_align;
-        const array_ty = try pt.arrayType(.{ .len = max_size, .child = .u8_type });
-        const storage_ptr_ty = try pt.ptrType(.{
-            .child = array_ty.toIntern(),
-            .flags = .{ .alignment = storage_align },
-        });
-        const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
-        try self.emitted_body.append(gpa, storage_alloc);
-        self.storage.call_result_stack_alloc = storage_alloc;
-        self.storage.call_result_stack_bytes = max_size;
-        self.storage.call_result_stack_align = storage_align;
-        for (stack_sites.items) |z_inst| {
-            const site: CallSite = requirePresent(self.call_sites.siteOf(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
-            const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
-            try self.emitted_body.append(gpa, site_ptr);
-            self.storage.call_result_stack.putAssumeCapacityNoClobber(z_inst, site_ptr);
+            try self.storage.call_result_frame.ensureUnusedCapacity(gpa, 1);
+            const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
+            self.storage.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
         }
     }
 
@@ -476,7 +386,6 @@ const Builder = struct {
                     const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), source);
                     self.storage.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
                 },
-                .stack => abortCompilation("a resume value reported a stack placement", .{}),
             }
         }
     }
@@ -540,112 +449,42 @@ const Builder = struct {
         self.storage.frame_layout.assertLayout();
     }
 
-    /// Where a value path puts a value it has to place. The two value paths return it -- call result
-    /// and resume value -- so "two maps, who contains whom" becomes one expression at the call site.
-    /// An `alloc` instruction answers the same question through `PointerFlow.Placement`: that one also
-    /// carries the reason a promotion happened, and is never `direct`, because an `alloc` has storage by
-    /// definition.
+    /// Where a resume-value path puts a value it has to place. An `alloc` instruction answers
+    /// the same question through `PointerFlow.Placement`: that one also carries the reason a
+    /// promotion happened, and is never `direct`, because an `alloc` has storage by definition.
     ///
-    /// The three arms are the destination buckets of the placement audit's counts, each concrete
-    /// answer carrying what its own question needs: a call-result or resume-value placement carries its
-    /// frame-slot source. The concrete types stay distinct because the questions do: an `alloc` asks
-    /// "where does this storage live", and its answer decides how every use of the address is
-    /// rewritten; a value asks "which storage covers this live range", and its answer decides where
-    /// one definition is read from. Each is private to its own owner and carries the bare name
-    /// `Placement` there, so the namespace, not a prefix, says which question was answered.
+    /// The two arms are the destination buckets of the resume-value counts, each concrete answer
+    /// carrying what its own question needs: a framed resume value carries its frame-slot source.
+    /// Call results are decided in `CallSites` (delegated, stack, or frame request) and do not
+    /// enter this constructor.
     ///
-    /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
-    /// what the producer already wrote. It is used only by resume values here; call-result delegation
-    /// is decided in `CallSites` and those sites never enter the slot placement. The constructors
-    /// below answer one path's question and write no table: they read the tables their question needs
-    /// and return the answer, which `Builder` records where that path's tables live, because a
-    /// call result and a resume value each keep their own stack alloca, their own frame slot map and
-    /// their own direct marker. Their segment queries stay private here because the same
-    /// "reads stay in one segment" answer means a different placement on each path: an entry-zone slot
-    /// for a call result and the resume payload for a yield. Keeping the query path-agnostic is what
-    /// lets call result and resume value share it.
+    /// `direct` is the answer that says the resume value needs no storage of the pass's: the
+    /// consumer reads what the driver already wrote into the `.resuming` payload. The constructor
+    /// below answers the resume path's question and writes no table: it reads the tables its
+    /// question needs and returns the answer, which `Builder` records where that path's tables
+    /// live. The same "reads stay in one segment" answer (`SuspensionGraph.zInstResultStaysInSegment`)
+    /// means the resume payload here and the shared stack alloca for a call result.
     ///
     /// `block_param` and `register_value` get no constructor on purpose. A spilled definition (block
     /// parameter or register value) is the `SpillRecord`'s answer rather than a question asked here;
     /// giving either an empty constructor would say "this path decides" where it does not.
     const Placement = union(enum) {
-        direct: ?Air.Inst.Index,
-        stack,
+        direct,
         frame: FrameSlotSource,
-
-        /// A non-delegated call result takes an entry-zone stack slot when every read stays in the
-        /// segment that produces the result; a read crossing a suspension takes the frame slot.
-        /// Caller-result delegation is already excluded from the request list, so this constructor
-        /// never answers `.direct`. The callee's own ret-location contract guarantees its hidden
-        /// result pointer is written only at the terminal return.
-        fn callResult(
-            plan: *Plan,
-            z_inst: Air.Inst.Index,
-        ) Placement {
-            if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, z_inst)) {
-                return .stack;
-            }
-            return .{ .frame = .call_result };
-        }
 
         /// A resume value is written into the task's `.resuming` payload by the driver before it
         /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
         /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
         /// fills, because the next resume overwrites the payload.
         fn resumeValue(plan: *Plan, inst: Air.Inst.Index) Placement {
-            if (zInstResultStaysInSegment(&plan.emission_order, &plan.graph, inst)) return .{ .direct = null };
+            if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, inst)) return .direct;
             return .{ .frame = .resume_value };
-        }
-
-        /// Whether every read of a z instruction's result stays in the segment that produces it, so that
-        /// no suspension ever stands between the value and a read of it. `callResult` and `resumeValue`
-        /// ask it: a call site's callee writes the result in the segment that resumes past the z
-        /// instruction, and a yield's resume value save stores the `.resuming` payload's value into its
-        /// slot in that same segment, so in both cases the reads are the caller's own uses and no later
-        /// write reaches the slot.
-        ///
-        /// The z instruction is a suspend point, so its live range starts at the continuation; the graph
-        /// query knows that, and it also knows about the read a loop carries back, which the read's
-        /// emission position alone cannot show. Only a read the users index recorded counts: the index
-        /// holds the laid-down instructions and their operand edges, so a superseded Sema index and a
-        /// reader the walk cannot enumerate have no edge and cannot move the value into the frame.
-        fn zInstResultStaysInSegment(
-            emission_order: *const EmissionOrder,
-            graph: *SuspensionGraph,
-            z_inst: Air.Inst.Index,
-        ) bool {
-            // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
-            // and `resume_value_requests`), and a successful recording covers every member of every body it
-            // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
-            // `false` would put the value in a frame slot the correct answer may not need, and would leave the
-            // inconsistency that produced it silently in place.
-            if (!emission_order.hasNode(z_inst)) {
-                abortCompilation("a z instruction carrying a placement request is outside the emission order: inst={d}", .{
-                    @intFromEnum(z_inst),
-                });
-            }
-            var users = emission_order.usersOf(z_inst);
-            while (users.next()) |user| {
-                if (user == z_inst) continue;
-                // A record the emitter lays no instruction down for performs no runtime read, even when
-                // the operand walk still visits it (`dbg_arg_inline`), so it cannot move the value out of
-                // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
-                // `serveReads` ask keeps the placement sites agreeing on what a laid-down reader is: a
-                // value held in the frame for a dropped record would take a slot no emitted instruction reads.
-                if (TagSets.isDebugRecord(AirView.tagOf(emission_order.sema, user))) continue;
-                // The result is delivered by the segment that resumes past the z instruction, and the reads
-                // that share that segment never see a suspension between the two. A read a loop carries back
-                // does, even though it is written down in this same segment: the z instruction's own earlier
-                // execution is what wrote the slot the read finds.
-                if (graph.liveAcrossSuspend(&emission_order.pos_of, .z_value, z_inst, user)) return false;
-            }
-            return true;
         }
     };
 };
 
-/// The inputs of `Storage.init`, named so the context, planning facts and the two output sinks are
-/// paired at the call site and cannot be passed in the wrong order.
+/// The inputs of `Storage.init`, named so the context and planning facts are paired at the
+/// call site and cannot be passed in the wrong order.
 const StorageInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -656,9 +495,6 @@ const StorageInput = struct {
     param_fact: *const ParamFact,
     /// The resolved user return type the ret-location decision analyzes.
     result_ty: Type,
-    /// The instruction writer and the body list the entry-zone allocas are appended to.
-    writer: *AirWriter,
-    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
 /// Construct the transient `Builder` for one function, run its placement phases, and return the
@@ -674,8 +510,6 @@ pub fn init(input: StorageInput) Zcu.SemaError!Storage {
         .value_requests = input.value_requests,
         .param_fact = input.param_fact,
         .result_ty = input.result_ty,
-        .writer = input.writer,
-        .emitted_body = input.emitted_body,
     };
     errdefer builder.deinit();
     try builder.build();
@@ -687,7 +521,6 @@ pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
     self.alloc_stack.deinit(gpa);
     self.alloc_anchor.deinit(gpa);
     self.alloc_frame.deinit(gpa);
-    self.call_result_stack.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.spawn_stack_allocs.deinit(gpa);
     self.resume_value_direct.deinit(gpa);
@@ -715,16 +548,6 @@ pub fn allocStackCount(self: *const Storage) usize {
 /// Frame slot a promoted source `.alloc` was given, if it was promoted.
 pub fn allocFrameSlot(self: *const Storage, inst: Air.Inst.Index) ?u32 {
     return self.alloc_frame.get(inst);
-}
-
-/// Whether a call-result site's result went to the shared entry-zone stack slot.
-pub fn isCallResultOnStack(self: *const Storage, z_inst: Air.Inst.Index) bool {
-    return self.call_result_stack.contains(z_inst);
-}
-
-/// Pointer of one site's typed result into the shared entry-zone stack slot.
-pub fn callResultStackPtr(self: *const Storage, z_inst: Air.Inst.Index) ?Air.Inst.Index {
-    return self.call_result_stack.get(z_inst);
 }
 
 /// Frame slot a call result landed in when a reader crosses a suspension.
@@ -757,11 +580,11 @@ pub fn addSpawnStackAlloc(self: *Storage, gpa: std.mem.Allocator, inst: Air.Inst
     try self.spawn_stack_allocs.put(gpa, inst, {});
 }
 
-/// Whether a value stays outside the frame (stack alloca, shared call-result slot, or direct
-/// payload) and therefore needs no frame slot.
+/// Whether a value stays outside the frame (stack alloca, spawn stack alloc, or direct payload)
+/// and therefore needs no frame slot. A stack-placed call result is asked of `CallSites` by
+/// `FrameSignature` because that placement belongs to the call-site domain.
 pub fn isOutsideFrame(self: *const Storage, inst: Air.Inst.Index) bool {
     return self.alloc_stack.contains(inst) or
-        self.call_result_stack.contains(inst) or
         self.spawn_stack_allocs.contains(inst) or
         self.resume_value_direct.contains(inst);
 }

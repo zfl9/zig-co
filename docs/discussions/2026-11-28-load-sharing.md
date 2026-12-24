@@ -368,11 +368,13 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`。entry 组 append 到
   `emitted_body`（field pointer 之后、dispatch 之前）；`cleanup_entry` 与指令锚点走
   `loads_before.add`；`Emitter.emitLoadsFor` 在锚点前发出。
-- `isEmittedRead` 是唯一的读过滤：`emitsNothing`（debug record 等不发射的指令）、`br` 的目标就是容器（那是投递，
-  不是读）。call-result 的源 store 是普通读者；参数收集与 `auditUses` 用同一问法，避免新增“不是 reader”的形状只改一处。
-- 每个来源各写一遍“遍历 `users` + `isEmittedRead`”的读者收集（`rewriteParamReaders`、
-  `emitSpills`、`serveCallResultReads`、`serveGroupedResumeValueReads`、`serveDirectResumeValueReads`、
-  `serveSlotReads`）；过滤条件一致，是重复的收集代码，不是判据重复。收成辅助函数的方向在
+- `EmissionOrder.readersOf` 是唯一的 reader 查询：内部用 `InstView.isEmittedRead` 过滤 debug record、
+  `br` 的目标就是容器（那是投递，不是读）以及自引用。call-result 的源 store 是普通读者；参数收集与
+  `auditUses` 用同一判定，避免新增“不是 reader”的形状只改一处。
+- 每个来源都从 `readersOf` 或 `SlotLoads.collectEmittedReaders`（同一过滤语义）取得读者集合
+  （`rewriteParamReaders`、`emitSpills`、`serveCallResultReads`、`serveGroupedResumeValueReads`、
+  `serveDirectResumeValueReads`、`serveSlotReads`）；过滤条件已收口到 `EmissionOrder.readersOf`。
+  后续方向在
   `open-issues.md` 的 SlotLoads 接口契约里。
 - `insertSlotLoads` 与 `groupReaders` 的步骤顺序目前各写一遍：`partitionReaders` →
   `groupByBody` → `preheaderFor` → `mergeForwardGroups` → `mergeBranchGroups` →

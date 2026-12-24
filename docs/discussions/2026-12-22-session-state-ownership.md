@@ -77,9 +77,9 @@ Session
 
 | 原 `SessionTables` 字段/类型 | 新归属 | 理由 |
 |---|---|---|
-| `call_site_of`、`stack_param_merge_sites`、`zero_width_calls`、`call_result_delegated`、`call_result_requests`、`cancel_guard_elided` | `CallSites` | 全部由 `.z_call` 站点解码/派生，同属 call-site 域；`CallSites` 拥有 `build`、`collectCallResults`、`collectCallTails` |
+| `call_site_of`、`stack_param_merge_sites`、`zero_width_calls`、`call_result_delegated`、`call_result_requests`、`call_result_stack_sites`、`call_result_stack_summary`、`cancel_guard_elided` | `CallSites` | 全部由 `.z_call` 站点解码/派生，同属 call-site 域；`CallSites` 拥有 `build`、`collectCallResults`、`collectCallTails` |
 | `alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`zero_width_yields` | `ValueRequests` | 从 body tree 一次收集的放置输入/零宽 yield 分类；不随 `Plan.rebuild` 重收 |
-| `alloc_frame`、`call_result_frame`、`resume_value_frame` | `Storage` | layout 的最终放置结果；与 `alloc_stack`、`call_result_stack`、`resume_value_direct` 同属“值放在哪”的唯一答案 |
+| `alloc_frame`、`call_result_frame`、`resume_value_frame` | `Storage` | layout 的最终放置结果；与 `alloc_stack`、`resume_value_direct` 同属“值放在哪”的唯一答案（stack call-result 共享槽由 `BodyPrologue.emitEntryStorage` 发射、`FlatBody.call_result_stack` 持有） |
 | `alloc_forwarded_loads`、`debug_dropped`、`resume_value_save_readers` | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，生命周期与 `BodyPrologue` 一致 |
 | `SessionTables.StackParamLoadSite` | `SlotLoads.StackParamLoadSite` | 构造方是 `SlotLoads.installStackParamLoads`，`BodyPrologue` 复用同一类型 |
@@ -115,8 +115,9 @@ task head 检查。Task head 的布局证明由 `Session.proveTaskHead` 在 scop
   是一次收集的事实，spawn expansion 新增的 `.alloc`（stack tuple）不能混入源 alloc 分母；
   独立对象让“只收集一次”的生命周期显式可见。
 - **`CallSites` 保留 call-result 策略**：`call_result_delegated`/`call_result_requests`/
-  `cancel_guard_elided` 都只从 `.z_call` 站点与 `EmissionOrder.users` 派生，且 Emitter/PlacementAudit
-  需要与 `call_site_of` 一起读；分开会重新制造跨对象查询。
+  `call_result_stack_sites`/`call_result_stack_summary`/`cancel_guard_elided` 都只从 `.z_call` 站点与
+  `EmissionOrder.readersOf`／发射图派生，且 Emitter/PlacementAudit/BodyPrologue 需要与 `call_site_of`
+  一起读；分开会重新制造跨对象查询。
 - **`FrameSignature` 只收切片**：它不消费整个值请求域，`ret_ptr_insts` 切片与原输入语义等价且依赖更窄。
 - **`BodyPrologue` 临时字段**：三个 map 不再跨出 prologue；`BodyPrologue.deinit` 负责释放，
   `Session.prologue` 在局部 worker 上 `defer` 清理。

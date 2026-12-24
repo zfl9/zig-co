@@ -138,7 +138,7 @@ slot_pos += 1
 并用同一个 `assertPrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 `frame` 参数 `store` 在 continuation label **之前**完成；有 `stack` 参数的站点把所有非空
 站点共享的 entry-zone tuple 存储（`CallSites.build` 汇总的 `stack_params_summary` 对非空站点 tuple 的 max
-`abiSize` 与 max `abiAlignment` 分别取最大，`Storage.placeZCallStackParams` 落 alloca）铺在
+`abiSize` 与 max `abiAlignment` 分别取最大，`BodyPrologue.emitEntryStorage` 落 alloca 并存入 `FlatBody`）铺在
 entry zone。setup 路径以 `z_br(merge, tuple_opt)`、resume 续体
 路径以 `z_br(merge, null)` 进入 merge `z_label(?*const anyopaque)`，块参数值直接作为唯一一条
 call 的第四参（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）；没有 `params`
@@ -153,8 +153,7 @@ child frame 指针重新 load。
 
 ### 4.2 callee：入口读槽与改指
 
-`Storage.init` 的 `Builder.build` 先由 `placeZCallStackParams` 另建共享输入存储，再由
-`appendPcSlot` 建 `pc`，并由 `appendFrameParamSlots` 对 `ZFnParamFact.PassingMode`
+`Storage.init` 的 `Builder.build` 只做帧布局并由 `appendPcSlot` 建 `pc`（共享 entry-zone 存储由 `BodyPrologue.emitEntryStorage` 建），并由 `appendFrameParamSlots` 对 `ZFnParamFact.PassingMode`
 标为 `frame` 的 `.arg` 逐个 `appendParamSlot`（`stack` 参数不占帧槽）。
 在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把
@@ -270,7 +269,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | `.arg` 的产生 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner`（`typeHasOnePossibleValue`） |
 | 原型 / 调试类型 | `iterateParamTypes`；`lowerDebugType` 的 `.@"fn"`（跳过 comptime） |
 | callee 侧 `undef` | `airArg` |
-| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`placeZCallStackParams` |
+| 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`BodyPrologue.emitEntryStorage` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
 | 版式 / 序列断言 | `initParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |

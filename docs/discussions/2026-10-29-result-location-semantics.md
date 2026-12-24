@@ -12,7 +12,7 @@
 > 类型，并看同一套 AIR。探针与列见文末“最小复现”。
 > **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费（术语表里是
 > “前端结果位置”一行）；`docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的
-> call result site（`call_result_delegated` / `Storage.Builder.Placement.callResult`），两者同名不同物，勿混用。
+> call result site（`call_result_delegated` / `CallSites.collectCallResults`），两者同名不同物，勿混用。
 
 ## 结论
 
@@ -284,7 +284,7 @@ fn setBreakResultInfo(gz: *GenZir, parent_ri: AstGen.ResultInfo) void {
   的 `.store` 始终存在，`p.* = f()` 不能依赖后端消除。
 - **`.z_call` 的对照。** `.z_call` 结果在 AIR 同样是 UserRet 值 ref；fork 的 lowering 用显式的
   编译器结果槽承接它：callee 在终态 `.done` 写槽，caller 在读者处 `load`，槽按
-  `zInstResultStaysInSegment` 分 `.stack`（entry-zone alloca，每次 drive 新一份）或 `.frame`
+  `SuspensionGraph.zInstResultStaysInSegment` 分 `.stack`（entry-zone alloca，每次 drive 新一份）或 `.frame`
   （跨挂起 readers 的 `locals` 槽），源 AIR 的 store/ret/br 形状保留。与普通 sret 的差异：
   - zfn 隐藏 `result` 参数是普通擦除指针，带 align/dereferenceable 但不是 LLVM `sret`/`noalias`，
     函数返回 `DriveStatus` 而非 `void`；`.yielded` 返回路径不写结果，零宽结果传 null；
@@ -293,7 +293,7 @@ fn setBreakResultInfo(gz: *GenZir, parent_ri: AstGen.ResultInfo) void {
   - 取消 guard 位于源 AIR store 之前，禁止把 `p.*` 直接作为 callee 结果指针提前写，否则取消会
     改变目的地；无 `sret`/`noalias` 且指针逃逸到 callee 也使 LLVM 通常无法折叠；
   - 唯一能整体去掉 `.z_call` 的是 Sema 的纯尾站点内联（callee body 替换站点），不依赖 LLVM。
-  当前树只保留 caller-result 委托（唯一 immediate `.ret`/`.ret_safe`、两侧经同一错误集解析后 UserRet 精确相同、caller 有运行期结果位置；callee 的终态写入由 `PointerFlow` 判定的 `ret_ptr` 结果位置槽/终态复制保证）；其余运行期位站点由 callee 写 caller-side 槽（共享 entry-zone `.stack` 或 `.frame`），caller 读回后在 guard 之后执行源 store/ret/br。实现见 `CallSites.collectCallResults`、`Storage.Builder.Placement.callResult` 与 `docs/z-spec.md` §4。大 `UserRet` 的显式 out 参数写法建议见 `z-spec.md` §5.2。
+  当前树只保留 caller-result 委托（唯一 immediate `.ret`/`.ret_safe`、两侧经同一错误集解析后 UserRet 精确相同、caller 有运行期结果位置；callee 的终态写入由 `PointerFlow` 判定的 `ret_ptr` 结果位置槽/终态复制保证）；其余运行期位站点由 callee 写 caller-side 槽（共享 entry-zone `.stack` 或 `.frame`），caller 读回后在 guard 之后执行源 store/ret/br。实现见 `CallSites.collectCallResults`、`SuspensionGraph.zInstResultStaysInSegment` 与 `docs/z-spec.md` §4。大 `UserRet` 的显式 out 参数写法建议见 `z-spec.md` §5.2。
 
 ### Sema：三条终局
 

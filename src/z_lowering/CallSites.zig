@@ -29,7 +29,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `zero_width_calls`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
-/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice (in `Storage`) |
+/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_stack_summary` | the frame slots and emitted entry storage (in `Storage`/`BodyPrologue`) |
 /// | `collectCallTails` | `Storage.init` (`Storage.Builder.build`) | `cancel_guard_elided` | none of the call-site policies |
 ///
 /// The checkable invariants:
@@ -38,8 +38,10 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///   * `call_result_delegated` and `call_result_requests` are disjoint: a delegated result
 ///     writes the caller's hidden result location and owns no caller-side slot; every other
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
-///   * `call_result_requests` is a request log, not a final placement: each entry ends in
-///     `Storage.call_result_stack` or `Storage.call_result_frame`.
+///   * `call_result_stack_sites` is a subset of `call_result_requests`; each request ends in
+///     either the shared stack alloca (`call_result_stack_sites`) or `Storage.call_result_frame`.
+///   * `call_result_stack_summary` is present exactly when `call_result_stack_sites` is non-empty
+///     and carries the independent maxima of its sites' result `abiSize` and alignment.
 const CallSites = @This();
 
 /// Decoded call site per `z_call` instruction; the emitter reads parameter metadata, frame type,
@@ -56,10 +58,18 @@ stack_param_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The marker is the `direct` source of the call-result policy; every other runtime-bit site
 /// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// Runtime-bit call sites that still own a caller-side result slot (`.stack` in Storage or
-/// `Storage.call_result_frame`). No-reader sites are included so the callee always receives a valid
-/// result pointer.
+/// Runtime-bit call sites that still own a caller-side result slot (the shared `.stack` alloca
+/// when the site is in `call_result_stack_sites`, otherwise `Storage.call_result_frame`).
+/// No-reader sites are included so the callee always receives a valid result pointer.
 call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// Runtime-bit request sites whose result stays in the producing segment and therefore takes a
+/// typed pointer into the shared entry-zone call-result alloca. A subset of
+/// `call_result_requests`; the rest take a `Storage.call_result_frame` slot.
+call_result_stack_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Shared entry-zone call-result alloca shape summarized over `call_result_stack_sites`: the
+/// widest result size and strictest alignment as independent maxima; null when no request took
+/// the stack path. `BodyPrologue.emitEntryStorage` turns this summary into the shared alloca.
+call_result_stack_summary: ?CallResultStackSummary = null,
 /// Call sites whose done path is a pure return and whose cleanup has no runtime effect. The
 /// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
 /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
@@ -90,11 +100,21 @@ const ChildSlotSummary = struct {
 
 /// Shared entry-zone `StackParams` storage shape summarized from the call sites: the widest
 /// non-empty stack tuple size and strictest alignment among them, both independent maxima.
-/// `Storage.placeZCallStackParams` turns this summary into the entry-zone alloca.
+/// `BodyPrologue.emitEntryStorage` turns this summary into the entry-zone alloca.
 const StackParamsSummary = struct {
     /// Widest tuple size across the stack-parameter sites.
     size: u64,
     /// Strictest tuple alignment across those sites, floored to 1 for pointer flags.
+    alignment: InternPool.Alignment,
+};
+
+/// Shared entry-zone call-result alloca shape summarized from the `.stack` request sites: the
+/// widest result size and strictest alignment among them, both independent maxima.
+/// `BodyPrologue.emitEntryStorage` turns this summary into the shared alloca.
+const CallResultStackSummary = struct {
+    /// Widest callee result size across the stack call-result sites.
+    size: u64,
+    /// Strictest result alignment across those sites, floored to 1 for pointer flags.
     alignment: InternPool.Alignment,
 };
 
@@ -107,6 +127,7 @@ pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     self.stack_param_merge_sites.deinit(gpa);
     self.call_result_delegated.deinit(gpa);
     self.call_result_requests.deinit(gpa);
+    self.call_result_stack_sites.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
     self.zero_width_calls.deinit(gpa);
 }
@@ -149,6 +170,16 @@ pub fn stackParamsSummary(self: *const CallSites) ?StackParamsSummary {
 /// Runtime-bit sites that still own a caller-side result slot.
 pub fn callResultRequests(self: *const CallSites) []const Air.Inst.Index {
     return self.call_result_requests.items;
+}
+
+/// Whether this call-result request takes the shared entry-zone `.stack` alloca.
+pub fn isCallResultOnStack(self: *const CallSites, z_inst: Air.Inst.Index) bool {
+    return self.call_result_stack_sites.contains(z_inst);
+}
+
+/// The shared entry-zone call-result alloca shape, or null when no request stays in segment.
+pub fn callResultStackSummary(self: *const CallSites) ?CallResultStackSummary {
+    return self.call_result_stack_summary;
 }
 
 /// Number of sites whose delivery is delegated to the caller's hidden result location.
@@ -302,11 +333,12 @@ fn collectSites(
 /// Settle each call result's delivery policy: only a `.ret`/`.ret_safe` that reads the site
 /// immediately in the same body and names the same resolved result type delegates delivery to the
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
-/// caller-side slot -- an entry-zone stack slot when every read stays in the segment that produces
-/// it, a frame slot when a read crosses a suspension. The question is about laid-down reads, so it
-/// runs inside `Storage.init` after `prepareEmission` and reads its users index; the result
-/// tables are empty until this point. `Storage.Builder.build` calls it before `collectCallTails`
-/// and `placeCallResults`.
+/// caller-side slot; the runtime readers are `EmissionOrder.readersOf(z_inst)` (debug records do
+/// not compete), and `SuspensionGraph.zInstResultStaysInSegment` splits each request into the
+/// shared `.stack` alloca or a `Storage.call_result_frame` slot. The question is about laid-down
+/// reads, so it runs inside `Storage.init` after `prepareEmission` and reads its readers index;
+/// the result tables are empty until this point. `Storage.Builder.build` calls it before
+/// `collectCallTails` and `placeCallResults`.
 ///
 /// The execution-point requirement is what keeps the callee's terminal write and the skipped caller
 /// store in the same instance at the same time. A single-read count only says no other reader
@@ -343,11 +375,8 @@ pub fn collectCallResults(
         var reader_count: u32 = 0;
         var last_reader: ?Air.Inst.Index = null;
         var single_reader_is_ret = false;
-        var user_cursor = emission_order.usersOf(z_inst);
-        while (user_cursor.next()) |user| {
-            // A record the emitter drops is not a laid-down read (`readsNothing`); every other
-            // user the index reports counts once, whatever its operand list repeats.
-            if (TagSets.readsNothing(AirView.tagOf(sema, user))) continue;
+        var readers = emission_order.readersOf(z_inst);
+        while (readers.next()) |user| {
             reader_count += 1;
             last_reader = user;
             const tag = AirView.tagOf(sema, user);
@@ -372,7 +401,34 @@ pub fn collectCallResults(
             }
         }
         try self.call_result_requests.append(gpa, z_inst);
+        if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, z_inst)) {
+            try self.call_result_stack_sites.put(gpa, z_inst, {});
+        }
     }
+    try self.collectCallResultStackSummary(pt);
+}
+
+/// Summarize the shared entry-zone call-result alloca shape over the sites whose reads stay in
+/// the producing segment: result size and alignment are independent maxima; alignment is floored
+/// to 1 for pointer flags, and `null` records that no request took the stack placement.
+fn collectCallResultStackSummary(self: *CallSites, pt: Zcu.PerThread) Zcu.SemaError!void {
+    var summary: ?CallResultStackSummary = null;
+    for (self.call_result_requests.items) |z_inst| {
+        if (!self.call_result_stack_sites.contains(z_inst)) continue;
+        const site: CallSite = requirePresent(self.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        const size = try site.callee_result_ty.abiSizeSema(pt);
+        const alignment = site.callee_result_ty.abiAlignment(pt.zcu);
+        if (summary) |*current| {
+            current.size = @max(current.size, size);
+            current.alignment = current.alignment.max(alignment);
+        } else {
+            summary = .{ .size = size, .alignment = alignment };
+        }
+    }
+    self.call_result_stack_summary = if (summary) |current| .{
+        .size = current.size,
+        .alignment = if (current.alignment == .none) InternPool.Alignment.@"1" else current.alignment,
+    } else null;
 }
 
 /// Whether `reader` is the next laid-down runtime instruction after `z_inst` in the same body. The

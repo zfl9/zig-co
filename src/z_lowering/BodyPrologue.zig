@@ -57,7 +57,7 @@ const log = FailureChannel.log;
 /// |---|---|---|
 /// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body | no `walk`; the inner `.call` is its own body member |
 /// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
-/// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
+/// | `emitSpills` | `EmissionOrder.readersOf`, then `redirectRead`'s `walk` | yes |
 /// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveResumeValueReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
 /// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
@@ -157,6 +157,50 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
         .graph = self.graph,
         .loads_before = self.loads_before,
     };
+}
+
+/// Allocate the shared entry-zone storage the call sites ask for: the shared `StackParams` alloca
+/// when any site has a non-empty stack tuple, and the shared call-result alloca plus each stack
+/// site's typed pointer. The emitted instructions and handles belong to `FlatBody`; the phase
+/// runs before any body is emitted and before reader rewrites name them.
+pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
+    const pt = self.pt;
+    const gpa = self.gpa;
+    if (self.call_sites.stackParamsSummary()) |summary| {
+        const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
+        const storage_ptr_ty = try pt.ptrType(.{
+            .child = array_ty.toIntern(),
+            .flags = .{ .alignment = summary.alignment },
+        });
+        const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
+        try self.emitted_body.append(gpa, storage_alloc);
+        self.flat_body.zcall_stack_params_alloc = storage_alloc;
+    }
+    const summary = self.call_sites.callResultStackSummary() orelse return;
+    const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
+    const storage_ptr_ty = try pt.ptrType(.{
+        .child = array_ty.toIntern(),
+        .flags = .{ .alignment = summary.alignment },
+    });
+    var stack_count: u32 = 0;
+    for (self.call_sites.callResultRequests()) |z_inst| {
+        if (self.call_sites.isCallResultOnStack(z_inst)) stack_count += 1;
+    }
+    try self.flat_body.reserveCallResultStackPtrs(gpa, stack_count);
+    const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
+    try self.emitted_body.append(gpa, storage_alloc);
+    for (self.call_sites.callResultRequests()) |z_inst| {
+        if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
+        const site: CallSite = requirePresent(
+            self.call_sites.siteOf(z_inst),
+            "call-result stack site without a call-site record: inst={d}",
+            .{@intFromEnum(z_inst)},
+        );
+        const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
+        const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
+        try self.emitted_body.append(gpa, site_ptr);
+        self.flat_body.addCallResultStackPtr(z_inst, site_ptr);
+    }
 }
 
 /// Rewrite one parameter's readers and lay down the loads they share. The parameter is the
@@ -536,18 +580,17 @@ fn hoistAllocLoad(
 }
 
 /// Collect the alloc's uses only when every one of them is a direct load or store of the alloc
-/// itself. A derived address would make the alias question below a different one; a debug record
-/// emits no instruction and is ignored. Any other use means the local is not the simple cell this
-/// rule can forward.
+/// itself. A derived address would make the alias question below a different one; debug records
+/// are filtered by `readersOf` because they lay no runtime instruction down. Any other use means
+/// the local is not the simple cell this rule can forward.
 fn collectDirectAllocUses(
     self: *BodyPrologue,
     alloc_inst: Air.Inst.Index,
     loads: *std.ArrayListUnmanaged(Air.Inst.Index),
     stores: *std.ArrayListUnmanaged(Air.Inst.Index),
 ) std.mem.Allocator.Error!bool {
-    var cursor = self.emission_order.usersOf(alloc_inst);
-    while (cursor.next()) |user| {
-        if (user == alloc_inst) continue;
+    var readers = self.emission_order.readersOf(alloc_inst);
+    while (readers.next()) |user| {
         switch (AirView.tagOf(self.sema, user)) {
             .load => {
                 const operand = InstView.dataAs(self.sema, user, .ty_op).operand.toIndexAllowNone() orelse return false;
@@ -559,10 +602,6 @@ fn collectDirectAllocUses(
                 if (dest != alloc_inst) return false;
                 try stores.append(self.gpa, user);
             },
-            // Debug records emit no instruction. `dbg_var_ptr` names the local's address and
-            // `dbg_var_val` names a value read from it; neither is an access that can change the
-            // storage, and the load rewrite updates the value record with the same all-uses sweep.
-            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             else => return false,
         }
     }
@@ -758,16 +797,15 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 /// all sit behind loop preheaders has no dominating entry load to sweep a leftover
 /// into, so `rewriteParamReaders` calls this instead of leaving the audit out. Records the emitter
 /// drops and stores the callee already filled carry refs on purpose, so the same membership and
-/// `isEmittedRead` gates as collection decide which instructions owe a redirect.
+/// `InstView.isEmittedRead` gates as collection decide which instructions owe a redirect.
 fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
-    const engine = self.slotLoads();
     var walker: ReadOnlyWalker = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
         // The users index only carries instructions the emission order recorded; an instruction
         // outside every walked body is never emitted and owes no redirect here.
-        if (!self.emission_order.hasNode(user) or !engine.isEmittedRead(old, user)) continue;
+        if (!self.emission_order.hasNode(user) or !InstView.isEmittedRead(self.sema, old, user)) continue;
         const outcome = try Operands.walk(&walker, user, .{ .find = old });
         if (!outcome.ok) {
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
@@ -900,9 +938,9 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
-        const is_stack = self.storage.isCallResultOnStack(z_inst);
+        const is_stack = self.call_sites.isCallResultOnStack(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
-            if (self.storage.callResultStackPtr(z_inst)) |site_ptr| break :blk site_ptr;
+            if (self.flat_body.callResultStackPtr(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
                 try TypeFacts.naturalPtrRef(self.pt, callee_result_ty),
                 self.frame_ptr_inst.toRef(),
@@ -953,8 +991,8 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// instruction, and the slot's only write is the save laid down at that yield's continuation, so
 /// every anchor the grouping accepts is behind the write. A directly placed value takes the same
 /// grouping, with the `@yield` as the definition whose storage the driver fills before it dispatches:
-/// every read is in the segment the driver wrote it for (`zInstResultStaysInSegment` answers `.none`
-/// only then), so one load at the body's earliest reader, or at a cycle container's preheader when
+/// every read is in the segment the driver wrote it for (`SuspensionGraph.zInstResultStaysInSegment`
+/// answers `.none` only then), so one load at the body's earliest reader, or at a cycle container's preheader when
 /// the readers repeat inside one drive, reads this dispatch's value. The same `resume-value-load`
 /// event reports both gears: the gear decides the storage and the unshared anchor kind
 /// (`continuation` for the frame save, `def_reader` for the payload), not the event name.
@@ -1057,7 +1095,7 @@ fn serveGroupedResumeValueReads(
         }
     }
     // A framed yield always has a slot reader. `Storage` framed the value because some emitted
-    // reader crosses a suspension (`Storage.zInstResultStaysInSegment` asks `classifyCrossing`
+    // reader crosses a suspension (`SuspensionGraph.zInstResultStaysInSegment` asks `classifyCrossing`
     // with the yield's own path cut and its suspend bit masked), while this partition asks the
     // weaker `resumeSaveReachesReader` (`classifyFromStart`: no cut, the own bit counted), whose
     // witnesses are a superset -- every reader that made `Storage` choose the frame gear is not a

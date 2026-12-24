@@ -141,7 +141,6 @@ const Placements = struct {
             pt: Zcu.PerThread,
             func_index: InternPool.Index,
             call_sites: *const CallSites,
-            storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
@@ -162,7 +161,7 @@ const Placements = struct {
                 const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
-                if (storage.isCallResultOnStack(z_inst)) {
+                if (call_sites.isCallResultOnStack(z_inst)) {
                     stack_max_bytes = @max(stack_max_bytes, result_bytes);
                     stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
                     call.stack.count += 1;
@@ -182,24 +181,29 @@ const Placements = struct {
                 "call-result placed bytes do not match requested bytes: requested={d} placed={d}",
                 .{ requested_bytes, call.direct.bytes + call.stack.bytes + call.frame.bytes },
             );
-            const alloca_count: usize = if (storage.call_result_stack_alloc == null) 0 else 1;
+            const summary = call_sites.callResultStackSummary();
+            const alloca_count: usize = if (summary == null) 0 else 1;
             alwaysAssert(
                 alloca_count == @intFromBool(call.stack.count != 0),
                 "call-result stack alloca presence disagrees with stack sites: allocas={d} stack_sites={d}",
                 .{ alloca_count, call.stack.count },
             );
-            alwaysAssert(
-                storage.call_result_stack_bytes == stack_max_bytes and
-                    storage.call_result_stack_align == stack_max_align,
-                "call-result shared alloca size/align disagrees with stack sites: stored_bytes={d} max_bytes={d} stored_align={d} max_align={d}",
-                .{
-                    storage.call_result_stack_bytes,
-                    stack_max_bytes,
-                    storage.call_result_stack_align.toByteUnits() orelse 0,
-                    stack_max_align.toByteUnits() orelse 0,
-                },
-            );
+            if (summary) |shared| {
+                const expected_align: InternPool.Alignment = if (stack_max_align == .none) InternPool.Alignment.@"1" else stack_max_align;
+                alwaysAssert(
+                    shared.size == stack_max_bytes and shared.alignment == expected_align,
+                    "call-result shared alloca size/align disagrees with stack sites: summary_bytes={d} max_bytes={d} summary_align={d} max_align={d}",
+                    .{
+                        shared.size,
+                        stack_max_bytes,
+                        shared.alignment.toByteUnits() orelse 0,
+                        expected_align.toByteUnits() orelse 0,
+                    },
+                );
+            }
             if (total > 0) {
+                const alloca_bytes: u64 = if (summary) |shared| shared.size else 0;
+                const alloca_align: u64 = if (summary) |shared| shared.alignment.toByteUnits() orelse 0 else 0;
                 log.debug(
                     "call-result-placement: func={d} total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} alloca={d} alloca_bytes={d} alloca_align={d}",
                     .{
@@ -212,8 +216,8 @@ const Placements = struct {
                         call.stack.bytes,
                         call.frame.bytes,
                         alloca_count,
-                        storage.call_result_stack_bytes,
-                        storage.call_result_stack_align.toByteUnits() orelse 0,
+                        alloca_bytes,
+                        alloca_align,
                     },
                 );
             }
@@ -502,7 +506,7 @@ const Placements = struct {
             placement: PlacementCounts,
         }{
             .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, value_requests, storage) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, func_index, call_sites, storage) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, func_index, call_sites) },
             .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, func_index, storage) },
             .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, value_requests, storage) },
             .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, spill_record) },

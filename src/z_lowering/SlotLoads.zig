@@ -19,7 +19,7 @@
 //! | `installGroupedLoads` | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
 //! | `installContinuationSnapshot` | -- | `.continuation` | one direct resume snapshot at the delivery point |
 //! | `serveReads` | -- | -- | `ReadSource.slot` or `.single` |
-//! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | the shared reader filter |
+//! | `collectEmittedReaders` | -- | -- | the shared reader population |
 //!
 //! `groupReaders` is the frame-slot, resume-value and call-result wrapper; `insertSlotLoads` is the
 //! parameter wrapper and the only entry that may create the entry load. `groupByBody` is the body
@@ -38,7 +38,6 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const AirView = @import("./AirView.zig");
-const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -1297,34 +1296,17 @@ pub fn serveReads(
     }
 }
 
-/// Every `isEmittedRead` read of `def` in the emitted body, in the users index order. This is the
-/// one reader population every load placement starts from: the filter is `isEmittedRead`, and a
-/// source adds its own evidence (a crossing, a save partition) after the list exists. Keeping the
-/// loop here is what keeps a new exclusion from being applied to one source and forgotten in
-/// another. Appends to `out`; the caller decides whether the list starts empty.
+/// Every runtime reader of `def` in the emitted body, in the users index order. This is the
+/// one reader population every load placement starts from: the filter is
+/// `EmissionOrder.readersOf` (`InstView.isEmittedRead`), and a source adds its own evidence (a
+/// crossing, a save partition) after the list exists. Keeping the loop here is what keeps a new
+/// exclusion from being applied to one source and forgotten in another. Appends to `out`; the
+/// caller decides whether the list starts empty.
 pub fn collectEmittedReaders(
     self: SlotLoads,
     def: Air.Inst.Index,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
 ) std.mem.Allocator.Error!void {
-    var user_cursor = self.emission_order.usersOf(def);
-    while (user_cursor.next()) |user| {
-        if (user == def) continue;
-        if (!self.isEmittedRead(def, user)) continue;
-        try out.append(self.gpa, user);
-    }
-}
-
-/// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a
-/// load is never hung on an instruction that reads nothing. A record the emitter lays no
-/// instruction down for is not a reader (the flattening drops it, and a load in front of it would
-/// have nothing to consume it); a `br` whose target *is* the definition is that container's
-/// delivery, not a read of its result.
-///
-/// A parameter's collection and `auditUses` ask the same question without a definition in hand:
-/// their subject is the `.arg`, which no `br` can deliver, so they pass it and the delivery clause
-/// never fires. One predicate serves both so a new "not a reader" shape cannot be added to one
-/// placement path and forgotten in the other.
-pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index) bool {
-    return InstView.isEmittedRead(self.sema, def, user);
+    var readers = self.emission_order.readersOf(def);
+    while (readers.next()) |user| try out.append(self.gpa, user);
 }

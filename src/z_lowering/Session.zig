@@ -307,8 +307,6 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
         .result_ty = self.result_ty,
-        .writer = &self.flat_body.writer,
-        .emitted_body = &self.flat_body.emitted_body,
     });
 
     // ---- Publish ----
@@ -489,6 +487,7 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
             .plan = &self.plan,
             .ret_ptr_insts = self.value_requests.retPtrInsts(),
             .result_ty = self.result_ty,
+            .call_sites = &self.call_sites,
             .storage = &self.storage,
             .rewritten_insts = expansion.rewritten_insts.items,
         });
@@ -508,21 +507,12 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(pt, drive_status_ty, self.plan.label_tables.pc_ty);
     const frame_ty = self.storage.frame_ty;
     const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);
-    // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
-    // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
-    // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
-    // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
-    for (self.main_body) |inst| {
-        if (AirView.tagOf(sema, inst) == .arg) try self.flat_body.emitted_body.append(gpa, inst);
-    }
     const frame_access = try FrameLayout.emitFrameAccess(
         &self.flat_body.writer,
         frame_ptr_ty_ref,
         self.param_insts.frame.toRef(),
         self.flat_body.base_refs.pc_ptr_ty_ref,
     );
-    const frame_ptr_inst = frame_access.frame_ptr_inst;
-    try self.flat_body.emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
     // has none, so it emits no material and its call sites hand the callee a null.
     const result_has_bits = self.result_ty.hasRuntimeBits(pt.zcu);
@@ -533,7 +523,6 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         self.param_insts.result.toRef(),
         self.result_ty,
     );
-    if (result_ptr) |ptr| try self.flat_body.emitted_body.appendSlice(gpa, &ptr.insts);
     self.flat_body.frame_access = frame_access;
     self.flat_body.result_ptr = result_ptr;
     var body_prologue: BodyPrologue = .{
@@ -553,13 +542,25 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .graph = &self.plan.graph,
         .param_insts = self.param_insts,
         .param_fact = &self.param_fact,
-        .frame_ptr_inst = frame_ptr_inst,
+        .frame_ptr_inst = frame_access.frame_ptr_inst,
         .result_ptr = result_ptr,
         .loads_before = &self.flat_body.loads_before,
         .store_by_def = &self.flat_body.store_by_def,
         .failure_sink = self.failure_sink,
     };
     defer body_prologue.deinit();
+    // The shared entry-zone storage is emitted first, matching the old Storage layout order;
+    // the prefix material follows before the body walk lays down any continuation.
+    try body_prologue.emitEntryStorage();
+    // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
+    // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
+    // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
+    // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
+    for (self.main_body) |inst| {
+        if (AirView.tagOf(sema, inst) == .arg) try self.flat_body.emitted_body.append(gpa, inst);
+    }
+    try self.flat_body.emitted_body.appendSlice(gpa, &.{ frame_access.frame_ptr_inst, frame_access.pc_ptr_inst });
+    if (result_ptr) |ptr| try self.flat_body.emitted_body.appendSlice(gpa, &ptr.insts);
     try body_prologue.rewriteStorage();
     try body_prologue.emitSpills();
     try body_prologue.serveCallResultReads();

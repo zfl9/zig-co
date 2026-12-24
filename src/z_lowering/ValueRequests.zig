@@ -32,8 +32,9 @@ resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// `.alloc` are never here, both because they belong to no body.
 ///
 /// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after the body
-/// scan runs, and two of those appends are recorded under `Storage`'s per-path stack maps, keyed
-/// by the instruction that asked for them: a call-result slot under `call_result_stack`.
+/// scan runs, and the shared entry-zone storage material is emitted by `BodyPrologue.emitEntryStorage`
+/// under `FlatBody`: a call-result stack alloca and its typed site pointers (`FlatBody.call_result_stack`),
+/// and the shared `StackParams` alloca (`FlatBody.zcall_stack_params_alloc`).
 /// Loop-switch heads and stack-params merges use synthetic block parameters and own no slot. The
 /// `ret_ptr` scratch the prologue issues when the result has no runtime bits is recorded in no map
 /// at all: its only reference is the redirect that sends the `ret_ptr`'s uses at the scratch

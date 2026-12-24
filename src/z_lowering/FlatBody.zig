@@ -32,6 +32,12 @@ result_ptr: ?ResultPointer = null,
 /// Prologue-built field pointer for a framed `ret_slot`; the emitter loads through it at terminal
 /// `ret_load`. Null until the prologue builds it.
 ret_slot_ptr: ?Air.Inst.Index = null,
+/// Shared entry-zone `StackParams` storage alloca emitted by the prologue; null when no call site
+/// passes a stack tuple.
+zcall_stack_params_alloc: ?Air.Inst.Index = null,
+/// Typed call-result pointers into the shared entry-zone alloca, emitted by the prologue for the
+/// stack-placed `.z_call` sites and consumed by the emitter and reader loads.
+call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Load splice table filled by the prologue and consumed by the emitter.
 loads_before: LoadsBefore = .{},
 /// Store splice table filled by the prologue and consumed by the emitter.
@@ -55,6 +61,7 @@ pub fn init(sema: *Sema) FlatBody {
 }
 
 pub fn deinit(self: *FlatBody, gpa: std.mem.Allocator) void {
+    self.call_result_stack.deinit(gpa);
     var save_readers_it = self.resume_value_save_readers.valueIterator();
     while (save_readers_it.next()) |readers| readers.deinit(gpa);
     self.resume_value_save_readers.deinit(gpa);
@@ -64,4 +71,25 @@ pub fn deinit(self: *FlatBody, gpa: std.mem.Allocator) void {
     self.loads_before.deinit(gpa);
     self.emitted_body.deinit(gpa);
     self.member_marks.deinit(gpa);
+}
+
+/// Shared `StackParams` alloca emitted by the prologue, or null when no call site takes one.
+pub fn zcallStackParamsAlloc(self: *const FlatBody) ?Air.Inst.Index {
+    return self.zcall_stack_params_alloc;
+}
+
+/// Reserve the map slots for every stack-placed call-result site before the prologue emits or
+/// records any of their typed pointers.
+pub fn reserveCallResultStackPtrs(self: *FlatBody, gpa: std.mem.Allocator, count: u32) std.mem.Allocator.Error!void {
+    try self.call_result_stack.ensureUnusedCapacity(gpa, count);
+}
+
+/// Record one stack-placed call-result site's typed pointer; capacity was reserved by the caller.
+pub fn addCallResultStackPtr(self: *FlatBody, z_inst: Air.Inst.Index, ptr: Air.Inst.Index) void {
+    self.call_result_stack.putAssumeCapacityNoClobber(z_inst, ptr);
+}
+
+/// Typed pointer a stack-placed call-result site hands its callee and its readers load through.
+pub fn callResultStackPtr(self: *const FlatBody, z_inst: Air.Inst.Index) ?Air.Inst.Index {
+    return self.call_result_stack.get(z_inst);
 }

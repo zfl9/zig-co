@@ -141,7 +141,7 @@ const no_suspend_bit: u32 = std.math.maxInt(u32);
 /// The member answers "which placement path asked", not "which frame slot the value lands in".
 /// `alloc` and `register_value` happen to name a `FrameSlotSource`, `z_value` and `block_param` do not:
 /// a call result and a `@yield` resume value share `z_value` because they share the segment query
-/// (`Storage.Builder.Placement.zInstResultStaysInSegment`) even though the frame files them under two sources.
+/// (`SuspensionGraph.zInstResultStaysInSegment`) even though the frame files them under two sources.
 /// Giving that predicate two kinds would make the log say more than the predicate knows.
 ///
 /// Not `pub`: the callers pass an inferred enum literal, so no other file names this type. The log
@@ -198,6 +198,42 @@ pub fn liveAcrossSuspend(
         });
     }
     return answer.crossing != .none;
+}
+
+/// Whether every runtime read of a z instruction's result stays in the segment that produces it,
+/// so no suspension ever stands between the value and a read of it. A call site's callee writes
+/// the result in the segment that resumes past the z instruction, and a yield's resume value
+/// save stores the `.resuming` payload's value into its slot in that same segment, so in both
+/// cases the reads are the caller's own uses and no later write reaches the slot.
+///
+/// The z instruction is a suspend point, so its live range starts at the continuation; the graph
+/// query knows that, and it also knows about the read a loop carries back, which the read's
+/// emission position alone cannot show. Only a runtime reader `EmissionOrder.readersOf` reports
+/// counts: debug records and a `br` targeting the instruction itself are not reads.
+pub fn zInstResultStaysInSegment(
+    graph: *SuspensionGraph,
+    emission_order: *const EmissionOrder,
+    z_inst: Air.Inst.Index,
+) bool {
+    // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
+    // and `resume_value_requests`), and a successful recording covers every member of every body it
+    // collects. A miss is therefore the collection and the recording disagreeing, not a shape:
+    // answering `false` would put the value in a frame slot the correct answer may not need, and
+    // would leave the inconsistency that produced it silently in place.
+    if (!emission_order.hasNode(z_inst)) {
+        abortCompilation("a z instruction carrying a placement request is outside the emission order: inst={d}", .{
+            @intFromEnum(z_inst),
+        });
+    }
+    var readers = emission_order.readersOf(z_inst);
+    while (readers.next()) |user| {
+        // The result is delivered by the segment that resumes past the z instruction, and the
+        // reads that share that segment never see a suspension between the two. A read a loop
+        // carries back does, even though it is written down in this same segment: the z
+        // instruction's own earlier execution is what wrote the slot the read finds.
+        if (graph.liveAcrossSuspend(&emission_order.pos_of, .z_value, z_inst, user)) return false;
+    }
+    return true;
 }
 
 /// Which suspend points stand between a definition and a read, and in which direction they lie. The
