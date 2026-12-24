@@ -212,10 +212,14 @@ pub fn isCancelGuardElided(self: *const CallSites, z_inst: Air.Inst.Index) bool 
 /// the type's one value. The question is about the decoded site only, so it stays separate from
 /// the body-member scan that collects containers.
 fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    // Reserve the whole site count before publishing any classification, so a failed allocation
+    // leaves the map exactly as it was instead of half-filled.
+    try self.zero_width_calls.ensureUnusedCapacity(gpa, self.call_site_of.count());
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
-        try self.zero_width_calls.put(sema.gpa, entry.key_ptr.*, {});
+        self.zero_width_calls.putAssumeCapacityNoClobber(entry.key_ptr.*, {});
     }
 }
 
@@ -330,6 +334,13 @@ fn collectSites(
     }
 }
 
+/// One runtime-bit site's admitted delivery choice, staged before the policy tables publish.
+const CallResultDecision = union(enum) {
+    delegated: Air.Inst.Index,
+    stack: Air.Inst.Index,
+    frame: Air.Inst.Index,
+};
+
 /// Settle each call result's delivery policy: only a `.ret`/`.ret_safe` that reads the site
 /// immediately in the same body and names the same resolved result type delegates delivery to the
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
@@ -365,6 +376,16 @@ pub fn collectCallResults(
     const gpa = sema.gpa;
     const caller_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
     const caller_has_result = if (caller_resolved) |ty| ty.hasRuntimeBits(zcu) else false;
+    // Decide every site and compute the shared-alloca summary first: all fallible classification
+    // (callee type resolution, size measurement) and capacity reservation happen before the policy
+    // tables publish anything, so an error leaves CallSites in its prior stable state.
+    var decisions: std.ArrayListUnmanaged(CallResultDecision) = .empty;
+    defer decisions.deinit(gpa);
+    var stack_summary: ?CallResultStackSummary = null;
+    var delegated_count: usize = 0;
+    var stack_count: usize = 0;
+    var frame_count: usize = 0;
+    try decisions.ensureTotalCapacity(gpa, self.call_site_of.count());
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         const z_inst = entry.key_ptr.*;
@@ -393,39 +414,42 @@ pub fn collectCallResults(
                     const callee_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, site_ptr.callee_result_ty);
                     if (callee_resolved) |callee_ty| {
                         if (caller_ty.toIntern() == callee_ty.toIntern()) {
-                            try self.call_result_delegated.put(gpa, z_inst, {});
+                            decisions.appendAssumeCapacity(.{ .delegated = z_inst });
+                            delegated_count += 1;
                             continue;
                         }
                     }
                 }
             }
         }
-        try self.call_result_requests.append(gpa, z_inst);
         if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, z_inst)) {
-            try self.call_result_stack_sites.put(gpa, z_inst, {});
-        }
-    }
-    try self.collectCallResultStackSummary(pt);
-}
-
-/// Summarize the shared entry-zone call-result alloca shape over the sites whose reads stay in
-/// the producing segment: result size and alignment are independent maxima; alignment is floored
-/// to 1 for pointer flags, and `null` records that no request took the stack placement.
-fn collectCallResultStackSummary(self: *CallSites, pt: Zcu.PerThread) Zcu.SemaError!void {
-    var summary: ?CallResultStackSummary = null;
-    for (self.call_result_requests.items) |z_inst| {
-        if (!self.call_result_stack_sites.contains(z_inst)) continue;
-        const site: CallSite = requirePresent(self.call_site_of.get(z_inst), "call-result stack site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-        const size = try site.callee_result_ty.abiSizeSema(pt);
-        const alignment = site.callee_result_ty.abiAlignment(pt.zcu);
-        if (summary) |*current| {
-            current.size = @max(current.size, size);
-            current.alignment = current.alignment.max(alignment);
+            const size = try site_ptr.callee_result_ty.abiSizeSema(pt);
+            const alignment = site_ptr.callee_result_ty.abiAlignment(zcu);
+            if (stack_summary) |*current| {
+                current.size = @max(current.size, size);
+                current.alignment = current.alignment.max(alignment);
+            } else {
+                stack_summary = .{ .size = size, .alignment = alignment };
+            }
+            decisions.appendAssumeCapacity(.{ .stack = z_inst });
+            stack_count += 1;
         } else {
-            summary = .{ .size = size, .alignment = alignment };
+            decisions.appendAssumeCapacity(.{ .frame = z_inst });
+            frame_count += 1;
         }
     }
-    self.call_result_stack_summary = if (summary) |current| .{
+    try self.call_result_delegated.ensureUnusedCapacity(gpa, delegated_count);
+    try self.call_result_requests.ensureUnusedCapacity(gpa, stack_count + frame_count);
+    try self.call_result_stack_sites.ensureUnusedCapacity(gpa, stack_count);
+    for (decisions.items) |decision| switch (decision) {
+        .delegated => |z_inst| self.call_result_delegated.putAssumeCapacityNoClobber(z_inst, {}),
+        .stack => |z_inst| {
+            self.call_result_requests.appendAssumeCapacity(z_inst);
+            self.call_result_stack_sites.putAssumeCapacityNoClobber(z_inst, {});
+        },
+        .frame => |z_inst| self.call_result_requests.appendAssumeCapacity(z_inst),
+    };
+    self.call_result_stack_summary = if (stack_summary) |current| .{
         .size = current.size,
         .alignment = if (current.alignment == .none) InternPool.Alignment.@"1" else current.alignment,
     } else null;
@@ -564,6 +588,8 @@ pub fn collectCallTails(
     caller_ret_location_is_none: bool,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
+    // Reserve the worst case before publishing; the eligibility checks themselves are pure.
+    try self.cancel_guard_elided.ensureUnusedCapacity(gpa, self.call_site_of.count());
     var z_inst_it = self.call_site_of.keyIterator();
     while (z_inst_it.next()) |z_inst_ptr| {
         const z_inst = z_inst_ptr.*;
@@ -572,7 +598,7 @@ pub fn collectCallTails(
         }
         const shape = callTailShape(self, z_inst) orelse continue;
         if (!callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
-        try self.cancel_guard_elided.put(gpa, z_inst, {});
+        self.cancel_guard_elided.putAssumeCapacityNoClobber(z_inst, {});
     }
 }
 
