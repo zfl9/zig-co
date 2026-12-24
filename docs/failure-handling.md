@@ -242,7 +242,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
 - `work/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
   lowering pass（`src/z_lowering/`）。`slice_return` 要求返回切片函数的每个 return 都由 source-ast
-  证明是 own 型容器字段的 `.items` getter，`wrapper_slice` 拒绝把借用包在载体类型里（一个别名，或一个
+  证明是所属容器（或文件根类型）own 型容器字段的 `.items` getter，`wrapper_slice` 拒绝把借用包在载体类型里（一个别名，或一个
   结构体字段）；两者都不接受未证明的返回。
 - **跨调用不借**：`sema.resolveValue`、`pt.ensureFuncBodyUpToDate`（以及经它到达的
   `PerThread.analyzeFnBodyInner`）会重入 Sema。切片或 Air view 不得跨过这类调用：被调函数今天各自

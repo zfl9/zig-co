@@ -86,6 +86,26 @@ const SliceReturnOwnedProbe = struct {
 
 
 @case
+def slice_return_foreign_field(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnForeignOwned = struct {
+    items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+const SliceReturnForeignBorrowedItems = struct {
+    items: []const Air.Inst.Index,
+};
+const SliceReturnForeignBorrowed = struct {
+    items: SliceReturnForeignBorrowedItems,
+    fn view(self: *const @This()) []const Air.Inst.Index {
+        return self.items.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def borrow_view(ctx: Fixtures):
     root = _lowered_append(ctx, """
 fn borrow_view_probe(sema: *Sema) void {

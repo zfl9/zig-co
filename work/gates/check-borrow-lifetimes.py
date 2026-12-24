@@ -29,10 +29,10 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
   slice_return. A function returning `[]const Air.Inst.Index`/`[]const Air.Inst.Ref` (or an
       optional of one) must prove every return is an owned pass container getter: the index's
       return facts and field facts must show `self.<owned-list-field>.items` from an
-      `ArrayList`/`ArrayListUnmanaged` field. A body/extra/AIR borrow or any unproven return
-      expression is rejected; return a `BodyRef`/`Window` handle instead so callers cannot bind a
-      slice across a growth point. The reviewed handle reads (BodyRef.get/Window.get) are
-      allowlisted.
+      `ArrayList`/`ArrayListUnmanaged` field of the function's own container (or its file-root
+      type). A body/extra/AIR borrow or any unproven return expression is rejected; return a
+      `BodyRef`/`Window` handle instead so callers cannot bind a slice across a growth point.
+      The reviewed handle reads (BodyRef.get/Window.get) are allowlisted.
   wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
       Air.Inst.Index`/`[]const Air.Inst.Ref` alias, or a struct/union with such a field):
       the caller binding `t.field` across its own appends is the same hazard.
@@ -78,6 +78,7 @@ from strip_comments import strip_comments  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
     fields_for_container,
+    innermost_container,
 )
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
@@ -363,22 +364,31 @@ def main() -> int:
             "ANCHOR CHECK! the index published no loops: the map and slab rules read loop spans, "
             "so an empty array leaves them blind"
         )
-    owned_slice_fields = set()
+    owned_fields_by_container: dict[int, set[str]] = {}
     for container in record["containers"]:
+        names = set()
         for field in fields_for_container(record, container):
             if field.get("type_text") and OWNED_SLICE_FIELD_TYPE.search(field["type_text"]):
-                owned_slice_fields.add(field["name"])
+                names.add(field["name"])
+        if names:
+            owned_fields_by_container[container["id"]] = names
     # File-root self-referential types (`const Foo = @This();`) publish their fields as spans
-    # without names/type_text; the exact field declaration span is still an AST fact.
+    # without names/type_text; the exact field declaration span is still an AST fact. Scope these
+    # fields to the file that declares them, because the merged pass record combines every file.
+    owned_root_fields_by_file: dict[Path, set[str]] = {}
     for field in record.get("root_fields", ()):
         match = OWNED_SLICE_FIELD_DECL.match(source.slice(field["span"]))
         if match:
-            owned_slice_fields.add(match.group(1))
+            origin_path = source_set.origin(field["span"]["start"])[0]
+            owned_root_fields_by_file.setdefault(origin_path, set()).add(match.group(1))
+    function_containers = [
+        innermost_container(record, function["span"]) for function in record["functions"]
+    ]
     returns_by_function = {}
     for statement in record["return_statements"]:
         if statement.get("function") is not None:
             returns_by_function.setdefault(statement["function"], []).append(statement)
-    if not owned_slice_fields or not returns_by_function:
+    if not (owned_fields_by_container or owned_root_fields_by_file) or not returns_by_function:
         failures.append(
             "ANCHOR CHECK! owned slice fields or return facts are missing: the slice_return rule "
             "derives its verdicts from both, so the index leaves it blind"
@@ -719,7 +729,7 @@ def main() -> int:
                     return sig[i + 1 :]
         return sig[start:]
 
-    def is_owned_slice_return(statement, optional_return):
+    def is_owned_slice_return(statement, optional_return, allowed_fields):
         expr_span = statement["expr_span"]
         if expr_span["start"] == expr_span["end"]:
             return False
@@ -727,7 +737,7 @@ def main() -> int:
         if optional_return and expr == "null":
             return True
         match = OWNED_SLICE_GETTER_EXPR.fullmatch(expr)
-        return bool(match and match.group(1) in owned_slice_fields)
+        return bool(match and match.group(1) in allowed_fields)
 
     owned_slice_getters = 0
     for k, (name, s, e) in enumerate(scopes):
@@ -737,12 +747,19 @@ def main() -> int:
         ret = return_type(sig)
         if RET_SLICE.search(ret):
             optional_return = ret.strip().startswith("?")
-            function_id = record["functions"][k]["id"]
+            function = record["functions"][k]
+            function_id = function["id"]
+            owner_container = function_containers[k]
+            if owner_container is not None:
+                allowed_fields = owned_fields_by_container.get(owner_container["id"], ())
+            else:
+                origin_path = source_set.origin(function["span"]["start"])[0]
+                allowed_fields = owned_root_fields_by_file.get(origin_path, ())
             statements = returns_by_function.get(function_id, ())
             if not statements:
                 continue
             bad = next(
-                (statement for statement in statements if not is_owned_slice_return(statement, optional_return)),
+                (statement for statement in statements if not is_owned_slice_return(statement, optional_return, allowed_fields)),
                 None,
             )
             if bad is not None:
