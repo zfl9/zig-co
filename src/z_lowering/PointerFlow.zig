@@ -476,7 +476,7 @@ const Flow = struct {
             .emission_order = input.emission_order,
             .graph = input.graph,
             .spawn_first_calls = input.emission_order.spawnFirstCalls(),
-            .walker = ReadOnlyWalker{ .sema = input.sema },
+            .walker = .{ .sema = input.sema },
             .root_kind = input.root_kind,
             .roots = input.roots,
             .anchor = undefined,
