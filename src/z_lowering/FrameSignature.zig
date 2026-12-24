@@ -169,7 +169,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         input.ret_ptr_insts,
         input.storage.ret_location.valueType(),
     );
-    if (!rebuilt_ret_location.sameDecision(self.ret_location)) {
+    if (!Storage.RetLocation.eql(rebuilt_ret_location, self.ret_location)) {
         abortCompilation("spawn expansion changed the ret-location placement the published frame was sized for", .{});
     }
 

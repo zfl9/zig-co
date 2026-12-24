@@ -208,19 +208,19 @@ pub const RetLocation = union(enum) {
         };
     }
 
-    /// Compare two decisions by tag and value type.
-    pub fn sameDecision(self: RetLocation, other: RetLocation) bool {
-        return switch (self) {
-            .none => switch (other) {
+    /// Whether two ret-location decisions have the same tag and value type.
+    pub fn eql(a: RetLocation, b: RetLocation) bool {
+        return switch (a) {
+            .none => switch (b) {
                 .none => true,
                 .direct, .frame => false,
             },
-            .direct => |ty| switch (other) {
-                .direct => |other_ty| ty.toIntern() == other_ty.toIntern(),
+            .direct => |ty| switch (b) {
+                .direct => |b_ty| ty.toIntern() == b_ty.toIntern(),
                 .none, .frame => false,
             },
-            .frame => |ty| switch (other) {
-                .frame => |other_ty| ty.toIntern() == other_ty.toIntern(),
+            .frame => |ty| switch (b) {
+                .frame => |b_ty| ty.toIntern() == b_ty.toIntern(),
                 .none, .direct => false,
             },
         };
