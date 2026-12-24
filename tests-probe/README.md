@@ -73,7 +73,7 @@ Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placem
 `resume-value-load` readings below are what the probes print): the gear of a `@yield()` resume value is
 `direct` (the read loads the driver's `.resuming` payload, no slot) or `frame` (the save at the
 yield's continuation fills a `locals` slot), and it is decided per yield by
-`Storage.Builder.Placement.zInstResultStaysInSegment` — one reader beyond a suspension is enough for the frame.
+`SuspensionGraph.zInstResultStaysInSegment` — one reader beyond a suspension is enough for the frame.
 
 | file | shape | measured |
 |---|---|---|

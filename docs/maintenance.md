@@ -753,7 +753,7 @@ anchor。
 |---|---|
 | `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
 | `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
-| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`non_register`；镜像表与 comptime 审计 |
+| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`non_register`；镜像表与 comptime 审计 |
 | `src/z_lowering/BodyPrologue.zig`／`FlatBody.zig` | `param_frame_field_ptr`、`param_stack_load_sites`、`spill_slot_ptr` 归 `BodyPrologue` 局部并在 prologue 结束释放；`debug_dropped`、`alloc_forwarded_loads`、`resume_value_save_readers` 归 `FlatBody`，由 prologue 填充、emitter 消费 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
 | `src/z_lowering/Session.zig` | `mod.strip` 下不调用 `emitDebugInfo` |

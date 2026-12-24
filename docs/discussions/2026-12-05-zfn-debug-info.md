@@ -172,7 +172,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 |---|---|
 | `src/Air.zig` | `dbg_param_ptr` tag；`typeOfIndex`／`mustLower` 分组 |
 | `src/z_lowering/InstSchema.zig` | `dbg_param_ptr` 的 `.pl_op` 行 |
-| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`non_register`；镜像表与 comptime 审计 |
+| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`non_register`；镜像表与 comptime 审计 |
 | `src/z_lowering/Emitter.zig` | 保留 `dbg_var_ptr`／`dbg_var_val`／`dbg_param_ptr`；`dbg_arg_inline` 丢；被 `debug_dropped` 挡住的记录跳过 |
 | `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`：`frame` 参数记录、`const` home 选择、hidden 具名组 `z_task`／`z_frame`／`z_result`、组后缀、`debug-drop`；`emitParamDebugRecords`：`stack` 参数在每个非 absorbed 组的首驱 `dbg_var_val` 值记录（锚点/load 来自 `rewriteStackParamReaders`） |
 | `src/z_lowering/Session.zig` | `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；`mod.strip` 时不调用 |

@@ -1244,7 +1244,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
 | 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
 | 存储放置结果 | `Storage`（`session.storage`；`frame_layout: FrameLayout`） | `SlotLayout`；把该对象叫 `layout` |
-| 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、task 类型、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
+| 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、child/StackParams 摘要、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
 | body 派生放置请求 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集） | `PlacementTables`、裸 `Requests` |
 | 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`/entry-zone storage handles） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
