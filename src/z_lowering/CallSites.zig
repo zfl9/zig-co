@@ -375,7 +375,7 @@ pub fn collectCallResults(
     }
 }
 
-/// Whether `reader` is the next laid-down runtime instruction after `site` in the same body. The
+/// Whether `reader` is the next laid-down runtime instruction after `z_inst` in the same body. The
 /// member chain is the emission order's own body chain (which already follows lowered-try
 /// stand-ins); records that lay no runtime instruction down are skipped by the shared tag
 /// predicate so the walk agrees with the emitter about what separates two runtime instructions.
@@ -384,10 +384,10 @@ pub fn collectCallResults(
 fn readerFollowsCallInBody(
     sema: *const Sema,
     emission_order: *const EmissionOrder,
-    site: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
     reader: Air.Inst.Index,
 ) bool {
-    var next_node = emission_order.next_in_body.get(site);
+    var next_node = emission_order.next_in_body.get(z_inst);
     while (next_node) |node| {
         const member = emission_order.instAt(node);
         if (member == reader) return true;
@@ -413,9 +413,9 @@ const CallTailShape = union(enum) {
 /// or null when the site is not one of the admitted pure-return shapes. The zero-width case owns
 /// no result pointer to deliver, so it is named by its own table; a runtime-bit site has a pure
 /// tail only when `call_result_delegated` admitted the caller-result delegation.
-fn callTailShape(sites: *const CallSites, site: Air.Inst.Index) ?CallTailShape {
-    if (sites.zero_width_calls.contains(site)) return .zero_width_direct_return;
-    if (sites.call_result_delegated.contains(site)) return .delegated_direct_return;
+fn callTailShape(sites: *const CallSites, z_inst: Air.Inst.Index) ?CallTailShape {
+    if (sites.zero_width_calls.contains(z_inst)) return .zero_width_direct_return;
+    if (sites.call_result_delegated.contains(z_inst)) return .delegated_direct_return;
     return null;
 }
 
@@ -432,16 +432,16 @@ fn callTailShape(sites: *const CallSites, site: Air.Inst.Index) ?CallTailShape {
 fn callContinuationIsPureReturn(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    site: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
     shape: CallTailShape,
     caller_ret_location_is_none: bool,
 ) bool {
-    const body_id = body_tree.body_of.get(site) orelse return false;
+    const body_id = body_tree.body_of.get(z_inst) orelse return false;
     const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
     var cursor = body.cursor();
     var found = false;
     while (cursor.next()) |member| {
-        if (member == site) {
+        if (member == z_inst) {
             found = true;
             break;
         }
@@ -457,7 +457,7 @@ fn callContinuationIsPureReturn(
             .ret, .ret_safe => {
                 const operand = InstView.dataAs(sema, member, .un_op);
                 if (operand.toIndexAllowNone()) |operand_inst| {
-                    if (operand_inst == site) return true;
+                    if (operand_inst == z_inst) return true;
                 }
                 return shape == .zero_width_direct_return and
                     !AirView.typeOf(sema, operand).hasRuntimeBits(sema.pt.zcu);
@@ -508,15 +508,15 @@ pub fn collectCallTails(
     caller_ret_location_is_none: bool,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    var site_it = self.call_site_of.keyIterator();
-    while (site_it.next()) |site_ptr| {
-        const site = site_ptr.*;
-        if (body_tree.childBodyId(site, .cleanup_body, .none)) |cleanup_id| {
+    var call_site_it = self.call_site_of.keyIterator();
+    while (call_site_it.next()) |z_inst_ptr| {
+        const z_inst = z_inst_ptr.*;
+        if (body_tree.childBodyId(z_inst, .cleanup_body, .none)) |cleanup_id| {
             if (cleanupBodyHasRuntimeEffect(sema, body_tree, cleanup_id)) continue;
         }
-        const shape = callTailShape(self, site) orelse continue;
-        if (!callContinuationIsPureReturn(sema, body_tree, site, shape, caller_ret_location_is_none)) continue;
-        try self.cancel_guard_elided.put(gpa, site, {});
+        const shape = callTailShape(self, z_inst) orelse continue;
+        if (!callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
+        try self.cancel_guard_elided.put(gpa, z_inst, {});
     }
 }
 
@@ -544,22 +544,22 @@ test "call tail shape follows the delegation and zero-width markers" {
     const gpa = std.testing.allocator;
     var sites: CallSites = .{};
     defer sites.deinit(gpa);
-    const site: Air.Inst.Index = @enumFromInt(7);
+    const z_inst: Air.Inst.Index = @enumFromInt(7);
 
-    try std.testing.expect(callTailShape(&sites, site) == null);
+    try std.testing.expect(callTailShape(&sites, z_inst) == null);
 
-    try sites.call_result_delegated.put(gpa, site, {});
-    const direct = callTailShape(&sites, site).?;
+    try sites.call_result_delegated.put(gpa, z_inst, {});
+    const direct = callTailShape(&sites, z_inst).?;
     try std.testing.expectEqual(CallTailShape.delegated_direct_return, std.meta.activeTag(direct));
 
-    const zero_width_site: Air.Inst.Index = @enumFromInt(13);
-    try sites.zero_width_calls.put(gpa, zero_width_site, {});
-    const zero_width = callTailShape(&sites, zero_width_site).?;
+    const zero_width_inst: Air.Inst.Index = @enumFromInt(13);
+    try sites.zero_width_calls.put(gpa, zero_width_inst, {});
+    const zero_width = callTailShape(&sites, zero_width_inst).?;
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 
     // A runtime-bit site that was not delegated owns a slot and is not a pure tail, even when
     // its only source reader is a `.ret`; the guard stays.
-    const requested_site: Air.Inst.Index = @enumFromInt(9);
-    try sites.call_result_requests.append(gpa, requested_site);
-    try std.testing.expect(callTailShape(&sites, requested_site) == null);
+    const requested_inst: Air.Inst.Index = @enumFromInt(9);
+    try sites.call_result_requests.append(gpa, requested_inst);
+    try std.testing.expect(callTailShape(&sites, requested_inst) == null);
 }
