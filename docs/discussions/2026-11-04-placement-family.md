@@ -123,7 +123,7 @@ zfn h() u32 {
 把地址交给闭包跟不出的持有者，理由为 `address_escape`。仅“取地址”不足以进帧：同段内可跟踪的
 派生访问仍可留栈（`alloc-derived-address-same-segment`）。
 
-完整判据是 `Storage.promoteAllocs` 的两条反向条件（`PointerFlow.PromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `ValueRequests.classifyAllocs` 的两条反向条件（`PointerFlow.PromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -266,7 +266,7 @@ zfn yield_crossing() u32 {
 没有 emitted reader 的 `@yield()`（例如 `_ = @yield();`）仍按空 reader 集归 `direct`，但既没有
 slot 也没有 load，并且连只为读回服务的 state access 与 `.resuming` payload 指针都不发：
 `BodyPrologue.serveResumeValueReads` 先收集 emitted reader，0 reader 的 yield 直接跳过，全部 yield 都
-无 reader 时不调用 `payloadStatePointer`。`ResumeArg = void` 进 `zero_width_yields`，同样无任何
+无 reader 时不调用 `payloadStatePointer`。`ResumeArg = void` 进 `resume_value_zero_width`，同样无任何
 payload 材料、也不进入 `resume-value-placement`。钉子：`tests/zfn-resume-value-no-reader.zig`、
 `tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门的 pre-opt IR 检查。
 
@@ -446,10 +446,10 @@ locals-placement.frame  = alloc.frame + call-result.frame
 ## 11. 源码锚点
 
 - `CallSites.collectSites` 与 `ValueRequests.build`：收集 call site、`alloc` 与 yield resume value；
-  `CallSites.collectCallResults` 在 `Storage.Builder.build` 里于发射序的 users index 就绪后定下 call result 的交付策略。
+  `CallSites.collectCallResults` 在 storage-decision 相位于发射序的 users index 就绪后定下 call result 的交付策略。
   `BlockParams` 预物化块参数 label（源容器 join 与 loop-switch head）；loop-switch head 也登记在
   `BlockParams` 中，由 `block-param-placement` 计数。
-- `Storage.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
+- `Storage.build`：只把已定判决落成槽（每个都带
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `PlacementAudit.Placements.FrameSlotCounts`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
@@ -459,7 +459,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
   `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
   `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `alloca_*`。
-- `Storage.promoteAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
+- `ValueRequests.classifyAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SpillAnalysis.analyze`（块参数 label 分支，走 `crossesSuspend`） / `SuspensionGraph.zInstResultStaysInSegment`（call result、resume value，走 `liveAcrossSuspend`）：块参数、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `register_count` 分母。

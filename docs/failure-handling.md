@@ -16,7 +16,7 @@
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
-`return false` 的处数包含大量普通谓词（`Storage.Builder.placeResumeValues` 等），
+`return false` 的处数包含大量普通谓词（`ValueRequests.classifyResumeValues` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -413,7 +413,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。无 emitted reader 的
   `@yield` 不发任何 task/state 或 payload 指针材料，也不发这一行；`ResumeArg = void` 走
-  `zero_width_yields`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
+  `resume_value_zero_width`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
   `tests/zfn-resume-value-void.zig` 与门钉住）。未共享的帧放置报
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；当 zfn 的
   `ret_location` 是 `.direct` 时，直投半边在 yield 续点先发一条 payload 快照 load（同样报

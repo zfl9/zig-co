@@ -218,9 +218,9 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 当前管线在 `Session.runPipeline` 中的关键顺序是：
 `Plan.build` → `CallSites.build` → `ValueRequests.build` → `LoweredTry.lower` →
-`Plan.prepareEmission`（发射序、图、spill 分析）→ `ParamFact` →
-`ParamFact` → `Storage.init`（含 `decideRetLocation` → `collectCallResults` → 固定相位顺序）→ publish/expand（可能 rebuild）→
-prologue → emitter → verify。
+`Plan.prepareEmission`（发射序、图、spill 分析）→ `ParamFact` → storage decisions
+（`decideRetLocation` → `collectCallResults` → `collectCallTails` → `classifyAllocs` → `classifyResumeValues`）→
+`Storage.build`（纯布局槽分配）→ publish/expand（可能 rebuild）→ prologue → emitter → verify。
 
 建议在 `LoweredTry.lower` 之后、`prepareEmission` 开头执行块参数物化阶段
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
@@ -969,7 +969,7 @@ ReleaseSmall `run-tests-1219-033731`。
   发 `z_br(head_label, .void_value)`；不再写 `loop_switch_stack`、不产生 load 或 store。仍拒绝未
   被 reader 重写处理的 call-result operand。
 - `Storage` 删除 `loop_switch_stack`、`loop_switch_operand_count/bytes` 与
-  `placeLoopSwitchOperands`；`Storage.init` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
+  `placeLoopSwitchOperands`；`Storage.build` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
   直接从 `Session` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
   事件改为 `total/direct/frame/direct_bytes/frame_bytes`：全部操作数走 `direct` 块参数，
   `frame`/`frame_bytes` 恒 0。

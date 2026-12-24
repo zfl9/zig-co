@@ -45,7 +45,7 @@ AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cas
 ### 1.2 终态写入契约（`zfn_result_writes_terminal`，已删除的过渡实现记录）
 
 > 用户裁定（2026-12-18）：改为 callee result location 条件性进 frame + 终态复制；本节只记录
-> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `Storage.RetLocation`）。
+> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `ValueRequests.RetLocation`）。
 
 `ret_ptr` 是 return 结果位置的指针占位。已退役的 `resultLocationWritesTerminal` 从所有
 `ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload

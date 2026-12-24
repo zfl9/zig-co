@@ -78,12 +78,12 @@
   站点不共享，也不复用宿主 zfn 的 zcall 共享槽：spawn 展开可以出现在普通函数或任意 zfn 位置，
   不应依赖或改变宿主栈布局。
 - `TaskSpawn.expand` 通过 `Expansion.stack_allocs` 把新 `.alloc` 交给宿主 `Session`；
-  lowering 把它们并入 `Storage.spawn_stack_allocs`，flat emitter 在 body 走查中按源码位置铺下
+  lowering 把它们并入 `SpawnAllocs`，flat emitter 在 body 走查中按源码位置铺下
   这些 `.alloc`；LLVM 后端 `buildAllocaInner` 把所有 AIR `.alloc` 统一发到函数入口块，所以展开式
-  在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `Storage.alloc_stack`：后者是
+  在循环内也只占静态栈槽、不随迭代增长。它们**不**进入 `ValueRequests.alloc_stack`：后者是
   `PointerFlow` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
   放置来源审计。
-- `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `Storage.spawn_stack_allocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
+- `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `SpawnAllocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
   `FrameSignature` 把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查其使用不跨挂起 segment。
 - 否决的替代方案：复用宿主 zfn 的 zcall 共享槽（普通函数没有该槽，且会与宿主其它站点的生命期
   假设耦合）；把 spawn tuple 放进 root task 帧（重新引入持久帧字节，且 root 的 stack 参数按定义

@@ -415,7 +415,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `Storage.promoteAllocs` / `SuspensionGraph.zInstResultStaysInSegment` / `SpillAnalysis.analyze` /
+5. `ValueRequests.classifyAllocs` / `SuspensionGraph.zInstResultStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令

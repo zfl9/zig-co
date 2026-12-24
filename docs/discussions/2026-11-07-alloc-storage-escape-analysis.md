@@ -8,7 +8,7 @@
 
 ## 判据
 
-`Storage.promoteAllocs` 只在两条理由下把局部放进帧：
+`ValueRequests.classifyAllocs` 只在两条理由下把局部放进帧：
 
 * `crosses_suspend`：某个存储访问或派生地址观察与分配不在同一个 segment，包括回边把一次读
   带到挂起之后的情形；
@@ -24,7 +24,7 @@ use（debug record 等 `TagSets.isDebugRecord` 忽略），仅当它是直接写
 且支配其余所有非 silent use 时，才用该 store 作为 `Flow.anchor` / `Result.anchor`；否则保持 `.alloc`。
 因此 `var x = zcall f(); return x;` 与 `var x = @yield(); return x;` 的存储留栈，而初始化后还有
 挂起、地址逃逸或分支里各自 store（首个 store 不支配另一条路径）的形状仍按 `crosses_suspend` /
-`address_escape` 进帧。`Storage.promoteAllocs` 把 anchor 记入 `alloc_anchor`；`Storage.allocAnchor`
+`address_escape` 进帧。`ValueRequests.classifyAllocs` 把 anchor 记入 `alloc_anchor`；`Storage.allocAnchor`
 供最终体复验与帧展开证明查询同一锚点，`Storage.allocEmission` 把这类栈局部的 AIR `.alloc` 定义统一发在
 prologue entry zone（不改变 AIR 指令与发射序），使定义支配后续 segment 的读与全部 debug record。
 原因是扁平体在入口 `z_switch_br(pc)` 派发前先执行序言材料，而 resume 直接进入 continuation label，
@@ -363,9 +363,9 @@ while (round < 4) : (round += 1) {
   `PointerFlow.useRole` 的角色表与 `PointerFlow.joinState` 的显式合并各自独立，spawn 首驱集合由
   `EmissionOrder.buildSpawnFirstCalls` 从发射序解码一次保存在 `EmissionOrder.spawn_first_calls`，`Flow.init` 直接读取。`decide` 按严重度选主理由：
   `address_escape` > `crosses_suspend`，所以真实逃逸不会被派生的读穿越盖住。
-* `Storage.promoteAllocs`：由 `PointerFlow.Flow` 给出 `PointerFlow.Placement`（`.stack` 留栈，
-  `.frame(reason)` 进帧）与 `Result.anchor`；`Storage.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
-  把 store 锚点记入 `alloc_anchor`，剩下的由下面的帧循环分配 `alloc_frame`。`allocEmission` 回答每个
+* `ValueRequests.classifyAllocs`：由 `PointerFlow.Flow` 给出 `PointerFlow.Placement`（`.stack` 留栈，
+  `.frame(reason)` 进帧）与 `Result.anchor`，用穷尽 `switch` 决定是否进 `alloc_stack`，
+  把 store 锚点记入 `alloc_anchor`；`Storage.build` 的布局相位只为帧侧的 `alloc_insts` 分配 `alloc_frame`。`allocEmission` 回答每个
   `.alloc` 的定义落在 `prologue`（entry-zone 提升）还是原 `member` 位置，供 `BodyPrologue.rewriteStorage`
   与 `Emitter.emitBody` 共用。
 * `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；debug record 按 silent 跳过，
@@ -375,7 +375,7 @@ while (round < 4) : (round += 1) {
 * `SuspensionGraph.classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`：跨挂起判定；
   `UsersIndex`/`buildUsersIndex`：操作数反向边；
   `SpillAnalysis.analyze`：值级 spill 的同一套 segment 判据。
-* `Storage.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
+* `Storage.build`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
   不因地址流改变。
 
 本分析不新增用户可见拒绝：分类读不懂、payload 不完整或状态冲突都收敛为 escape/进帧；
@@ -441,14 +441,14 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering/`：`Storage.promoteAllocs`、`Storage.allocAnchor`、`Storage.allocEmission`、
+* `src/z_lowering/`：`ValueRequests.classifyAllocs`、`Storage.allocAnchor`、`Storage.allocEmission`、
   `PointerFlow.Placement`、`PointerFlow.Flow`
   （`PointerFlow.State`、`PointerFlow.useRole`、`PointerFlow.joinState`、`allocEstablishmentAnchor`、
   `classify`、`noteCrossesSuspend`、`merge`、`trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、
   `EmissionOrder.spawnFirstCalls`、`assertAllocPlacements`、`PointerFlow.PromotionReason`、
   `FrameSignature`、`BodyPrologue.rewriteStorage`、
   `SuspensionGraph.classifyCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
-  `Storage.init`、`PlacementAudit.report`。
+  `Storage.build`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；

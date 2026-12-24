@@ -151,12 +151,12 @@ crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这�
 
 **三档模型（按 emitted reader）：**
 
-**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `zero_width_yields`，无任何 payload 材料。
+**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `resume_value_zero_width`，无任何 payload 材料。
 
 1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不发只为
    materialize 服务的 state/payload 指针材料。`serveResumeValueReads` 先收集 emitted reader，0 reader 的
    yield 直接跳过：不建 payload 指针、不建 frame slot；全部 yield 都无 reader 时连 `payloadStatePointer`
-   的 task/state access 也不发。`ResumeArg = void` 仍走 `zero_width_yields`，同样无 payload 材料。
+   的 task/state access 也不发。`ResumeArg = void` 仍走 `resume_value_zero_width`，同样无 payload 材料。
    钉子：`tests/zfn-resume-value-no-reader.zig` 与 `tests/zfn-resume-value-void.zig`；
    `resume-value-load` 门读 pre-opt IR 断言无 task-field／payload 指针，`.direct` 对前者仍由
    `resume-value-placement` 记 `total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`（后者不进该事件）。
@@ -184,7 +184,7 @@ crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这�
 
 - 新增/补充无 reader 的有运行期位 `_ = @yield()` 用例：`resume-value-placement` 记 `direct`、无
   `resume-value-load` 行、IR 无 payload load/state-payload 指针材料（或至少无 load/store）、无帧
-  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `zero_width_yields`，无任何 payload
+  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `resume_value_zero_width`，无任何 payload
   材料。
 - 全非 crossing 多组（分支/循环/preheader）用例保持每组 load 从 payload、continuation 无提前
   load；`resume-value-load` 的 `direct` pin 不变。
@@ -256,12 +256,12 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f54ac58d8d74193ac8e96fb06ec67377588b66e48c6a1fe78e013cbd2aef68c2`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-24）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report` 在 prologue 之后读取 `FlatBody` 实际发射的 entry-zone alloca 与 AIR 形状），`Storage.init` 以 `.alloc` 建立锚点判定栈局部、只做纯布局不写 AIR，返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`FlatBody.ret_slot_ptr` 表达（`Storage.RetLocation.decide`/`Builder.placeRetSlot`）；`CallSites.collectCallResults` 先完成失败点与容量预留再发布 call-result 策略，`BodyPrologue.emitEntryStorage` 发射共享 entry-zone 栈材料并存入 `FlatBody`；ABI 尺寸与对齐查询统一走 Sema 路径（`abiSizeSema`/`abiAlignmentSema`）；`TagSets` 以 `emits_nothing`/`no_op_debug_arm` 钉住 `dbg_arg_inline` 丢弃，`check-borrow-lifetimes.py` 以 source-ast 按所属容器/文件根作用域证明 `slice_return` 的 owned 容器 getter；reader 资格统一经 `EmissionOrder.readersOf`（`InstView.isEmittedRead`），call-result/resume-value 同段判据统一为 `SuspensionGraph.zInstResultStaysInSegment`；接口归口与链式访问见 `conventions.md` §7，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
+指纹 `693ab930b5b5264e983de234bf05a4265364960e650dca84583f5af5e17807b5`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-25）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`SpawnAllocs`/`FrameLayout`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report` 在 prologue 之后读取 `FlatBody` 实际发射的 entry-zone alloca 与 AIR 形状），storage-decision 相位由值族 owner 自行判决（`ValueRequests.decideRetLocation`/`classifyAllocs`/`classifyResumeValues`，`CallSites.collectCallResults`/`collectCallTails`），`Storage.build` 只做纯帧槽布局并返回借用各 owner 的只读视图（`Storage.isOutsideFrame` 合并 alloc/spawn/direct-resume/stack-call 查询，`FrameSignature` 只问该视图），返回位置由 `ValueRequests.RetLocation` + `ValueRequests.ret_slot`/`FlatBody.ret_slot_ptr` 表达（`ValueRequests.RetLocation.decide`/`Builder.placeRetSlot`）；`CallSites.collectCallResults` 先完成失败点与容量预留再发布 call-result 策略，`BodyPrologue.emitEntryStorage` 发射共享 entry-zone 栈材料并存入 `FlatBody`；ABI 尺寸与对齐查询统一走 Sema 路径（`abiSizeSema`/`abiAlignmentSema`）；`TagSets` 以 `emits_nothing`/`no_op_debug_arm` 钉住 `dbg_arg_inline` 丢弃，`check-borrow-lifetimes.py` 以 source-ast 按所属容器/文件根作用域证明 `slice_return` 的 owned 容器 getter；reader 资格统一经 `EmissionOrder.readersOf`（`InstView.isEmittedRead`），call-result/resume-value 同段判据统一为 `SuspensionGraph.zInstResultStaysInSegment`；接口归口与链式访问见 `conventions.md` §7，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/discussions/2026-12-22-session-state-ownership.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.f54ac58d...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.693ab930...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **880/880 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
-- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**；`./work/gates/sweep.sh --check-names` **195 case(s)**；定向牙齿 `--only slice_return_direct,slice_return_indirect,slice_return_owned,slice_return_foreign_field,tagplace_mirror,tagplace_dropped_mirror` **pass=6 fail=0**（全量 sweep 未重跑）。
+- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**；全量 sweep 本轮未重跑（上一轮 `--check-names` 195 case(s)，读数绑定旧指纹）。
 - Release 定向：本轮未重跑 `-OReleaseFast`/`-OReleaseSmall` 定向；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、`run-bug.sh`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
 - 在账 bug：`tests-bug/` 保留三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`（`run-bug.sh` 本轮未重跑，既有 crash=4/4 记录）。
 

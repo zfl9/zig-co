@@ -128,7 +128,7 @@ slot_pos += 1
 单值参数（`none`）在中间时，`slot_pos` 不前进，所以它后面的参数不会整体错位。
 `stack` 档实参不写 `frame.params`：`emitSpawnParams` 为每个非空站点建一个普通栈 `.alloc`
 装 callee 的 `StackParams` tuple，把字段写完后的指针作为第四实参传给首驱；该站点登记在
-`Storage.spawn_stack_allocs`，由 `FrameSignature` 检查同段。
+`SpawnAllocs`，由 `FrameSignature` 通过 `Storage.isOutsideFrame` 检查同段。
 `CallArg` 把实参 ref、callee 的**声明参数类型**与 `passing_mode` 放在一起；`paramNeedsSlot` 问的是
 声明类型（与 callee body 的 `.arg` 同源），不是实参表达式自身的类型。
 返回的 `param_slot_count` 交给 `assertPrologueSlotsWritten` 逐槽检查：
@@ -153,7 +153,7 @@ child frame 指针重新 load。
 
 ### 4.2 callee：入口读槽与改指
 
-`Storage.init` 的 `Builder.build` 只做帧布局并由 `appendPcSlot` 建 `pc`（共享 entry-zone 存储由 `BodyPrologue.emitEntryStorage` 建），并由 `appendFrameParamSlots` 对 `ZFnParamFact.PassingMode`
+`Storage.build` 的 `Builder.build` 只做帧布局并由 `appendPcSlot` 建 `pc`（共享 entry-zone 存储由 `BodyPrologue.emitEntryStorage` 建），并由 `appendFrameParamSlots` 对 `ZFnParamFact.PassingMode`
 标为 `frame` 的 `.arg` 逐个 `appendParamSlot`（`stack` 参数不占帧槽）。
 在这之前，`ParamFact.assertArgSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
 声明的运行期参数列表去掉单值参数后的结果，顺序和类型都一致。这条不变量把

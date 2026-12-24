@@ -101,7 +101,7 @@ zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) =
 
 ### 3.2 决策函数
 
-`ParamFact.init` 与 `Storage.promoteAllocs` 同形，输入是当前 body 的
+`ParamFact.init` 与 `ValueRequests.classifyAllocs` 同形，输入是当前 body 的
 `EmissionOrder`、`SuspensionGraph`、声明运行期用户参数类型和 `.arg` 序列，输出：
 
 - 按声明序的 `passing_modes`（含 `none`）；
@@ -126,7 +126,7 @@ passing_mode = if 存在任一 emitted reader r of .arg:
   填值，只是 callee 不会为它发 load。这与“未使用参数不凭空消失”的布局契约一致。
 - 单值参数直接判 `none`，不产生 `.arg`，也不打 `param-crossing` 行。
 
-决策阶段在每个 body 的 `prepareEmission` 之后、`Storage.init` 之前运行：此时 graph 完整、
+决策阶段在每个 body 的 `prepareEmission` 之后、`Storage.build` 之前运行：此时 graph 完整、
 spill 已算完，而帧版式尚未确定。`ParamFact` 由 `Session` 持有并在 `publish` 时登记进
 `zfn_param_facts`；发布、展开、发射任一步失败时由现有事务回滚与 `dropPublication` 清理。
 
@@ -278,8 +278,8 @@ merge_label:                         // 非空时；空 tuple 不需要
 - 首驱 call 为四参 `(task, root_frame, result, params_arg)`；root frame 与 stack tuple 都在首驱
   之前写完，四条参数与 `Task.entry` 的类型一致。
 - `TaskSpawn.expand` 返回 `Expansion.stack_allocs`（本展开新插的 per-site `.alloc` 指令）；
-  宿主 `Session` 把它们并入 `storage.spawn_stack_allocs`，不放进 `alloc_stack`。`alloc_stack`
-  继续只由 `Storage.promoteAllocs` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
+  宿主 `Session` 把它们并入 `SpawnAllocs`，不放进 `alloc_stack`。`alloc_stack`
+  继续只由 `ValueRequests.classifyAllocs` 产生、只归 `PointerFlow` 与 `assertAllocPlacements`
   管。zfn 的 flat emitter 在 `emitBody` 前把 `storage.spawn_stack_allocs` 的 `.alloc` 一并铺进
   emitted body；普通函数 body 的展开直接插入 `.alloc`，按普通 AIR 发射。`TaskSpawn.isExpansionInst`
   把 `.alloc` 加入白名单，并在注释里限定它只能是这些 per-drive stack tuple alloca（不产生帧输入）；

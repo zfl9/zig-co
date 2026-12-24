@@ -790,7 +790,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 `fn build(plan: *Plan, ...)`），receiver 参数名不强制叫 `self`。**反例是对称关系或比较 helper**：
 `InstLoc.sameBody(a, b)` 没有“操作 a”的不对称 receiver 语义，点号写成 `a.sameBody(b)` 反而让 b 退居次席；
 这类两元关系保持 `Type.method(a, b)` 的 namespace 调用。静态入口与输入结构同理：`Type.eql(a, b, zcu)`、
-`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.init(input)`。模块级自由函数
+`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.build(input)`。模块级自由函数
 （如 `Operands.walk(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改成方法，必须先改声明归属，
 不属本条。上游既有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本条执行。
 
@@ -811,7 +811,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
 
-**结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`Storage.init(input: StorageInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
+**结构体封装的输入参数（`input: XxxInput`）**：当函数需要多个相关参数、参数列表过长，或存在多个同类型参数而按位置传参容易错位（类型匹配使编译器可能放行，错误要到运行期才暴露）时，把输入收进专用结构体，参数声明为 `input: XxxInput`。类型名一律用单数 `XxxInput`（不写 `XxxInputs`），参数与局部量一律用单数 `input`（不写 `inputs` 等复数或带前缀别名）；字段用描述性名词，调用点用带字段名的结构体字面量传入，使对应关系在调用处自明。函数只有一个自然输入或参数列表本身已无歧义时保留普通参数，不为形式强套 wrapper。现行例子：`Storage.build(input: BuildInput)`、`PointerFlow.Flow.init(input: FlowInput)` / `PointerFlow.analyze(input: FlowInput)`、`FrameSignature.assertMatches(input: MatchInput)`、`TaskDrive.decodeDriveInput(...) -> DriveInput`。
 
 **失败账本参数（`sink` / `failure_sink`）排在最后**：函数接收 `*FailureChannel.FailureSink` 时，把它作为参数列表的最后一个参数，业务输入与输出参数在前（例如 `LoweredTry.lower(sema, body_tree, lowered_try_of, failure_sink)`、`TaskSpawn.expand(pt, sema, out, sink)`）。这样以后插入或重排业务参数不会把账本指针夹在中间，调用点也能一致地把它读作“这次调用从哪里报错”。结构体里持有账本指针的字段与 `FailureSink.fail`/`absorb` 的接收者 `self` 不属于此条。
 
@@ -1112,7 +1112,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 
 - 判据是**可读性与重复次数**：路径跨越三个及以上层段（如
   `Failure.Internal.Check.LoweredAirViolation`）或在同一文件多次出现时，使用本地别名；单次出现、
-  短路径（如 `Storage.RetLocation`）保持完整限定。
+  短路径（如 `ValueRequests.RetLocation`）保持完整限定。
 - 别名只服务本文件，默认不写 `pub`；若它本身是跨文件契约的一部分才公开。别名名使用路径末段的
   完整语义名，不做进一步缩写；出现同名冲突时保留完整路径或加真实区分词，不为缩短而改名。
 - 别名右侧保留完整路径作为唯一来源，让读者能直接回到定义；不得用别名隐藏跨模块归属或制造第二个概念名。
@@ -1167,8 +1167,8 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 完整释放/回滚已写入的条目（含半填的 map/list/槽表）时，逐项写入属于受清理覆盖的局部暂存，
 不构成发布：允许在循环内逐项 `put`/`append`/`appendLocalSlot` 后再继续 `try`，
 不要求为了形式改成两阶段，也不要求为此新增批量预留接口。典型例子是 `Storage.Builder` 在
-`Storage.init` 内构造私有 `Storage`：只有 `build` 全部成功才返回 `builder.storage`，任一错误
-先由 `errdefer builder.deinit()` 释放所有表，再由外层 `Session.rollback` 恢复 AIR 与撤销发布。
+`Storage.build` 内把槽写进 `Session` 拥有的 `FrameLayout` 与值族 owner 的槽表：它们尚未对外发布，
+任一错误由 `Session.deinit` 释放半填表并由外层 `Session.rollback` 恢复 AIR 与撤销发布。
 
 这条边界不适用于以下情况，它们仍是真实发布，必须按规则 1–5 前置失败点或登记补偿回滚：
 
@@ -1244,7 +1244,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 块参数（源 block/inline join、合成 loop-switch head 与 stack 参数 merge） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`Storage.promoteAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`ValueRequests.classifyAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
 | `alloc` 局部进帧 | `promotion`（`PointerFlow.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
@@ -1254,18 +1254,19 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
 | 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
-| `ret_ptr` 的返回位置决策 | `RetLocation` / `ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `Storage.ret_slot`，prologue 填写的字段指针为 `FlatBody.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
+| `ret_ptr` 的返回位置决策 | `ValueRequests.RetLocation` / `ValueRequests.ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `ValueRequests.ret_slot`（`Storage.retSlot()` 查询），prologue 填写的字段指针为 `FlatBody.ret_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
 | 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。两者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
 | 帧槽的读取者（操作数读该槽的指令） | `reader`（`groupReaders`、`isEmittedRead`；日志计数 `readers`） | 用 `load` 指读取者；代码里把 reader 另叫 `consumer` 一套 |
 | 帧槽的读回指令 | `load`（`LoadAnchor`、`LoadAnchorKind`、`LoadSummary`、`insertSlotLoads`、`*-load` 事件；一条 load 可服务多个 reader） | 用 `read` 指 load 指令；把 `readers` 叫 `loads`，或把 `readers` 叫 `uses`（那是操作数出现次数，不是 reader 数）；把 `.direct`／zero-width 的读也叫 load（它们没有 load） |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
 | def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifyCrossing` 的 `.crossing` 四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
-| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记、`plan/call_sites/value_requests/param_fact/storage/flat_body` 与 scope facts） | `BodyPipeline`、`Context` |
+| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记、`plan/call_sites/value_requests/spawn_allocs/param_fact/frame_layout/storage/flat_body` 与 scope facts） | `BodyPipeline`、`Context` |
 | 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
 | 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
-| 存储放置结果 | `Storage`（`session.storage`；`frame_layout: FrameLayout`） | `SlotLayout`；把该对象叫 `layout` |
+| 存储查询视图 | `Storage`（`session.storage`；借用 `frame_layout: FrameLayout` 与各值族 owner 的只读门面；`Storage.build` 只负责布局槽分配） | `SlotLayout`；把该对象叫 `layout`；把集合放回视图当数据 owner |
 | 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、child/StackParams 摘要、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
-| body 派生放置请求 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集） | `PlacementTables`、裸 `Requests` |
+| body 派生放置请求与判决 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width` 与 `alloc_stack`/`alloc_anchor`/`alloc_frame`/`resume_value_direct`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot`；`build` 一次收集，判决在 emission 表后） | `PlacementTables`、裸 `Requests` |
+| spawn 追加栈分配 | `SpawnAllocs`（`session.spawn_allocs`：spawn 展开登记的 per-site `StackParams` `.alloc` 集合） | 放进 `ValueRequests.alloc_insts`／`Plan` 派生表或放入 `Storage` 视图 |
 | 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`/entry-zone storage handles） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
