@@ -361,7 +361,7 @@ while (round < 4) : (round += 1) {
 * `PointerFlow.Flow`：状态表、worklist 与 `fired_reasons`，以及
   `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
   `PointerFlow.useRole` 的角色表与 `PointerFlow.joinState` 的显式合并各自独立，spawn 首驱集合由
-  `EmissionOrder.SpawnFirstCalls` 从发射序解码一次传入。`decide` 按严重度选主理由：
+  `EmissionOrder.buildSpawnFirstCalls` 从发射序解码一次保存在 `EmissionOrder.spawn_first_calls`，`Flow.init` 直接读取。`decide` 按严重度选主理由：
   `address_escape` > `crosses_suspend`，所以真实逃逸不会被派生的读穿越盖住。
 * `Storage.promoteAllocs`：由 `PointerFlow.Flow` 给出 `PointerFlow.Placement`（`.stack` 留栈，
   `.frame(reason)` 进帧）与 `Result.anchor`；`Storage.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
@@ -445,7 +445,7 @@ while (round < 4) : (round += 1) {
   `PointerFlow.Placement`、`PointerFlow.Flow`
   （`PointerFlow.State`、`PointerFlow.useRole`、`PointerFlow.joinState`、`allocEstablishmentAnchor`、
   `classify`、`noteCrossesSuspend`、`merge`、`trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、
-  `EmissionOrder.collectSpawnFirstCalls`、`assertAllocPlacements`、`PointerFlow.PromotionReason`、
+  `EmissionOrder.spawnFirstCalls`、`assertAllocPlacements`、`PointerFlow.PromotionReason`、
   `FrameSignature`、`BodyPrologue.rewriteStorage`、
   `SuspensionGraph.classifyCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `Storage.init`、`PlacementAudit.report`。

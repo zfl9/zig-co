@@ -389,8 +389,6 @@ const FlowInput = struct {
     block_params: ?*const BlockParams,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-    walker: *ReadOnlyWalker,
     root_kind: RootKind,
     roots: []const Air.Inst.Index,
 };
@@ -460,7 +458,7 @@ const Flow = struct {
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-    walker: *ReadOnlyWalker,
+    walker: ReadOnlyWalker,
     root_kind: RootKind,
     roots: []const Air.Inst.Index,
     anchor: Air.Inst.Index,
@@ -477,8 +475,8 @@ const Flow = struct {
             .block_params = input.block_params,
             .emission_order = input.emission_order,
             .graph = input.graph,
-            .spawn_first_calls = input.spawn_first_calls,
-            .walker = input.walker,
+            .spawn_first_calls = input.emission_order.spawnFirstCalls(),
+            .walker = ReadOnlyWalker{ .sema = input.sema },
             .root_kind = input.root_kind,
             .roots = input.roots,
             .anchor = undefined,
@@ -584,7 +582,7 @@ const Flow = struct {
 
     fn trackedOperandState(self: *Flow, user: Air.Inst.Index) Zcu.SemaError!?State {
         self.collected.clearRetainingCapacity();
-        const outcome = try Operands.walk(self.walker, user, .{ .collect = &self.collected });
+        const outcome = try Operands.walk(&self.walker, user, .{ .collect = &self.collected });
         // `buildUsersIndex` refuses the whole body when this walk cannot read an instruction, so a
         // reader the index reported cannot fail here. Degrading to a bare address would claim the
         // local's isolation is unproven in a direction the analysis cannot justify; the invariant

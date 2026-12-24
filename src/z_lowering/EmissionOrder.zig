@@ -107,6 +107,9 @@ stand_in_body_of: InstTable = .{},
 /// Whether the recording already entered a body. A body reached through two payload shapes is
 /// still one body, so the guard keeps its members from being recorded twice.
 entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
+/// The first-drive `.call` of each recorded `@spawn`, decoded from this order; Flow reads it
+/// from the order instead of rebuilding the set for every root.
+spawn_first_calls: SpawnFirstCalls = .{},
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
@@ -149,10 +152,10 @@ pub const SpawnFirstCalls = struct {
     }
 };
 
-/// Decode the spawn payloads the order walked. A spawn whose first call cannot be named yields no
-/// entry here; expansion later refuses that site, so the placement stays conservative rather than
-/// pretending to know a drive that will not happen.
-pub fn collectSpawnFirstCalls(self: *const EmissionOrder) Zcu.SemaError!SpawnFirstCalls {
+/// Decode the spawn payloads the order walked into the order's spawn-first-call set. A spawn
+/// whose first call cannot be named yields no entry here; expansion later refuses that site, so
+/// the placement stays conservative rather than pretending to know a drive that will not happen.
+fn buildSpawnFirstCalls(self: *EmissionOrder) Zcu.SemaError!void {
     var set: SpawnFirstCalls = .{};
     errdefer set.deinit(self.gpa);
     const tags = self.sema.air_instructions.items(.tag);
@@ -162,7 +165,12 @@ pub fn collectSpawnFirstCalls(self: *const EmissionOrder) Zcu.SemaError!SpawnFir
         const call_inst = first_call.toIndexAllowNone() orelse continue;
         try set.calls.put(self.gpa, call_inst, {});
     }
-    return set;
+    self.spawn_first_calls = set;
+}
+
+/// The recorded spawn first-call set; the flow borrows it until the next build or deinit.
+pub fn spawnFirstCalls(self: *const EmissionOrder) *const SpawnFirstCalls {
+    return &self.spawn_first_calls;
 }
 
 pub fn deinit(self: *EmissionOrder) void {
@@ -179,6 +187,7 @@ pub fn deinit(self: *EmissionOrder) void {
     self.body_of_node.deinit(gpa);
     self.stand_in_body_of.deinit(gpa);
     self.entered_bodies.deinit(gpa);
+    self.spawn_first_calls.deinit(gpa);
     // Leave the object reusable: `prepare` clears what it owns, but a deinit that leaves dangling
     // ArrayLists would make the next `users.reset` read lengths from freed memory.
     self.order = .empty;
@@ -191,6 +200,7 @@ pub fn deinit(self: *EmissionOrder) void {
     self.body_of_node = .empty;
     self.stand_in_body_of = .{};
     self.entered_bodies = .empty;
+    self.spawn_first_calls = .{};
 }
 
 /// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
@@ -439,10 +449,11 @@ fn refuseRecord(
     return sink.fail(.decodeAirFmt(origin, "body_id={d} reason={s}", .{ failure.body_id, @tagName(failure.reason) }));
 }
 
-/// Size every table this module owns, record every body the plan holds, and fill the reverse-edge
-/// index. Sizing and step order live here instead of in `Plan`/`EmissionOrder` because adding a table must not
-/// depend on another module remembering to clear it. The graph and spill analysis are built on top
-/// by the caller: they need this order complete but own their own state.
+/// Size every table this module owns, record every body the plan holds, fill the reverse-edge
+/// index, and decode the recorded spawn first-call set. Sizing and step order live here instead of
+/// in `Plan`/`EmissionOrder` because adding a table must not depend on another module remembering
+/// to clear it. The graph and spill analysis are built on top by the caller: they need this order
+/// complete but own their own state.
 pub fn build(
     self: *EmissionOrder,
     input: BuildInput,
@@ -458,6 +469,7 @@ pub fn build(
         .{ self.order.items.len, self.body_of_node.items.len },
     );
     try self.buildUsersIndex(input.missed_refs, input.failure_sink);
+    try self.buildSpawnFirstCalls();
 }
 
 /// Prepare every table this module owns for one recording. The instruction count is the AIR length
@@ -477,6 +489,8 @@ fn prepare(self: *EmissionOrder, body_tree: *const BodyTree) Zcu.SemaError!void 
     self.users.deinit(gpa);
     self.users = .{};
     try self.users.reset(gpa, inst_count);
+    self.spawn_first_calls.deinit(gpa);
+    self.spawn_first_calls = .{};
     try self.pos_of.reset(gpa, inst_count);
     try self.next_in_body.reset(gpa, inst_count);
     try self.stand_in_body_of.reset(gpa, inst_count);

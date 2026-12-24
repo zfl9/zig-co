@@ -438,9 +438,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`EmissionOrder.zig`**
 - 职责：`order`、`suspend_points`、`pos_of`、`users`、`branches_of`、`first_of`/`next_in_body`、
-  `body_of_node`、`stand_in_body_of`、`entered_bodies`；查询接口 `nodeOf`/`hasNode`/`hasNodes`/
-  `bodyOfNode`/`usersOf`/`orderedInsts`/`suspendPoints`/`instAt`；`build`/`prepare`/`recordBody`/
-  `recordStandInBodies`/`buildUsersIndex`、`collectSpawnFirstCalls`、`bodyOfInst`、
+  `body_of_node`、`stand_in_body_of`、`entered_bodies`、`spawn_first_calls`；查询接口 `nodeOf`/`hasNode`/`hasNodes`/
+  `bodyOfNode`/`usersOf`/`orderedInsts`/`suspendPoints`/`instAt`/`spawnFirstCalls`；`build`/`prepare`/`recordBody`/
+  `recordStandInBodies`/`buildUsersIndex`、`buildSpawnFirstCalls`、`bodyOfInst`、
   `anchorDominatesReader`、`cycleContainer`。
 - 不做：判定谁跨挂起（`SpillAnalysis`）；但 users/pos 是全部放置查询的基础。
 - 牵动：`body-containers`、`walk`、`borrows`、`live-across-suspend-reach`。
@@ -482,7 +482,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `analyze`。
 - 不做：分配帧槽（`Storage`）；日志事件由 consumer 按 `Result.events` 记录。
 - 牵动：`alloc-placement-reach`、`placement-reach`、`ret-location`、`alloc-load`。
-- 第一处：`Flow.init` 与 `useRole`/`classify`；`.alloc` 根的 `flow.anchor` 同时服务 `Storage.allocAnchor`。
+- 第一处：`Flow.init` 与 `useRole`/`classify`；`Flow.init` 自建 `ReadOnlyWalker` 并从发射序读取 spawn first-call 集合；`.alloc` 根的 `flow.anchor` 同时服务 `Storage.allocAnchor`。
 
 **`CallSites.zig`**
 - 职责：`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`、

@@ -15,7 +15,6 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const PointerFlow = @import("./PointerFlow.zig");
-const Operands = @import("./Operands.zig");
 const ParamFact = @import("./ParamFact.zig");
 const Plan = @import("./Plan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -23,7 +22,6 @@ const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -177,17 +175,12 @@ pub const RetLocation = union(enum) {
         const sema = plan.sema;
         if (!result_ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
         const gpa = sema.gpa;
-        var spawn_first_calls = try plan.emission_order.collectSpawnFirstCalls();
-        defer spawn_first_calls.deinit(gpa);
-        var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
         var result = try PointerFlow.analyze(.{
             .sema = sema,
             .body_tree = &plan.body_tree,
             .block_params = &plan.block_params,
             .emission_order = &plan.emission_order,
             .graph = &plan.graph,
-            .spawn_first_calls = &spawn_first_calls,
-            .walker = &walker,
             .root_kind = .ret_ptr,
             .roots = ret_ptr_insts,
         });
@@ -352,9 +345,6 @@ const Builder = struct {
         // count below is the measurement that judges it. The decision and its slot are recorded in the
         // same pass because the pointer flow reads the emission order and the graph, never the tables
         // this loop writes: no local's decision depends on an earlier local's slot.
-        var spawn_first_calls = try self.plan.emission_order.collectSpawnFirstCalls();
-        defer spawn_first_calls.deinit(gpa);
-        var walker: ReadOnlyWalker = .{ .sema = self.sema };
         for (self.value_requests.allocInsts()) |inst| {
             const roots = [_]Air.Inst.Index{inst};
             var result = try PointerFlow.analyze(.{
@@ -363,8 +353,6 @@ const Builder = struct {
                 .block_params = &self.plan.block_params,
                 .emission_order = &self.plan.emission_order,
                 .graph = &self.plan.graph,
-                .spawn_first_calls = &spawn_first_calls,
-                .walker = &walker,
                 .root_kind = .alloc,
                 .roots = &roots,
             });
