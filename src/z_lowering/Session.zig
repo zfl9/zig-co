@@ -299,7 +299,9 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     );
 
     // ---- Storage, frame layout ----
-    self.storage = try Storage.init(self.pt, self.sema, .{
+    self.storage = try Storage.init(.{
+        .pt = self.pt,
+        .sema = self.sema,
         .plan = &self.plan,
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,

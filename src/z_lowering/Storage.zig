@@ -192,10 +192,11 @@ pub const RetLocation = union(enum) {
     }
 };
 
-/// The inputs of `Storage.init`, named so the parameter list and the two output sinks cannot be
-/// passed in the wrong order. `pt` and `sema` stay positional: they are the context every function
-/// in the file takes, not this storage placement's data.
+/// The inputs of `Storage.init`, named so the context, planning facts and the two output sinks are
+/// paired at the call site and cannot be passed in the wrong order.
 const StorageInput = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
     plan: *Plan,
     call_sites: *CallSites,
     value_requests: *const ValueRequests,
@@ -656,14 +657,10 @@ const Builder = struct {
 /// finished `Storage`. `Builder.build` is the phase script and its call order is the contract; the
 /// phase checks that can fail silently live in the owning analysis (`CallSites`) rather than in
 /// a comment here.
-pub fn init(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    input: StorageInput,
-) Zcu.SemaError!Storage {
+pub fn init(input: StorageInput) Zcu.SemaError!Storage {
     var builder: Builder = .{
-        .pt = pt,
-        .sema = sema,
+        .pt = input.pt,
+        .sema = input.sema,
         .plan = input.plan,
         .call_sites = input.call_sites,
         .value_requests = input.value_requests,
