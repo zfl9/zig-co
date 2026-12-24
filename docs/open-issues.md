@@ -171,7 +171,7 @@ crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这�
    `serveGroupedResumeValueReads` 分 `resume_value_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
    `slot_readers`（分组 slot load），`emitResumeValueSave` 发 `%v` 与 store。
 
-同 segment 判定必须与 placement 的 crossing 判据同源（`zInstResultStaysInSegment` 的 `.z_value`
+同 segment 判定必须与 placement 的 crossing 判据同源（`SuspensionGraph.zInstResultStaysInSegment` 的 `.z_value`
 查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；
 `resume-value-load` 日志与 `resume-value-placement` 的 `direct`/`frame` 计数继续分别记录读者 load
 数与放置，frame 槽计入 `locals-placement`。
@@ -256,12 +256,12 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `a7400e36e7849233608ce0e62f691eaa6fd240f4a75484bdccd2e2c8c83ffd3b`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+指纹 `a072b03eace76440812c531e07dd4d2717a63592e35511ea9b3b99c797990a60`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
 本水线（2026-12-24）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report` 在 prologue 之后读取 `FlatBody` 实际发射的 entry-zone alloca 与 AIR 形状），`Storage.init` 以 `.alloc` 建立锚点判定栈局部、只做纯布局不写 AIR，返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`FlatBody.ret_slot_ptr` 表达（`Storage.RetLocation.decide`/`Builder.placeRetSlot`）；`CallSites.collectCallResults` 先完成失败点与容量预留再发布 call-result 策略，`BodyPrologue.emitEntryStorage` 发射共享 entry-zone 栈材料并存入 `FlatBody`；`TagSets` 以 `emits_nothing`/`no_op_debug_arm` 钉住 `dbg_arg_inline` 丢弃，`check-borrow-lifetimes.py` 以 source-ast 证明 `slice_return` 的 owned 容器 getter；reader 资格统一经 `EmissionOrder.readersOf`（`InstView.isEmittedRead`），call-result/resume-value 同段判据统一为 `SuspensionGraph.zInstResultStaysInSegment`；接口归口与链式访问见 `conventions.md` §7，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.a7400e36...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.a072b03e...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **880/880 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
-- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**；`./work/gates/sweep.sh --check-names` **194 case(s)**；定向牙齿 `--only slice_return_direct,slice_return_indirect,slice_return_owned,tagplace_mirror,tagplace_dropped_mirror` **pass=5 fail=0**（全量 sweep 未重跑）。
+- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**；`./work/gates/sweep.sh --check-names` **195 case(s)**；定向牙齿 `--only slice_return_direct,slice_return_indirect,slice_return_owned,slice_return_foreign_field,tagplace_mirror,tagplace_dropped_mirror` **pass=6 fail=0**（全量 sweep 未重跑）。
 - Release 定向：本轮未重跑 `-OReleaseFast`/`-OReleaseSmall` 定向；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、`run-bug.sh`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
 - 在账 bug：`tests-bug/` 保留三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`（`run-bug.sh` 本轮未重跑，既有 crash=4/4 记录）。
 
