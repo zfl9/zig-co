@@ -51,6 +51,41 @@ fn borrow_slice_probe(sema: *Sema) void {
 
 
 @case
+def slice_return_direct(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn slice_return_direct_probe(sema: *Sema) []const Air.Inst.Index {
+    return sema.air_extra.items[0..0];
+}
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_indirect(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn slice_return_indirect_probe() []const Air.Inst.Index {
+    return some_helper();
+}
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_owned(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnOwnedProbe = struct {
+    items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    fn all(self: *const @This()) []const Air.Inst.Index {
+        return self.items.items;
+    }
+};
+""")
+    return ExpectGreen(ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def borrow_view(ctx: Fixtures):
     root = _lowered_append(ctx, """
 fn borrow_view_probe(sema: *Sema) void {
@@ -550,6 +585,16 @@ def tagplace_mirror(ctx: Fixtures):
         "const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };",
         "const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val };")
     return ExpectRed("emitted_debug_arm and emitted_debug_record disagree: dbg_param_ptr",
+                     ctx.gate("check-tag-placement.py", "--file", root / "z_lowering.zig"))
+
+
+@case
+def tagplace_dropped_mirror(ctx: Fixtures):
+    root = _lowered_replace(
+        ctx, "z_lowering/TagSets.zig",
+        "const no_op_debug_arm = [_]Air.Inst.Tag{.dbg_arg_inline};",
+        "const no_op_debug_arm = [_]Air.Inst.Tag{};")
+    return ExpectRed("no_op_debug_arm and emits_nothing disagree: dbg_arg_inline",
                      ctx.gate("check-tag-placement.py", "--file", root / "z_lowering.zig"))
 
 

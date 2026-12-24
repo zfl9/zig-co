@@ -92,6 +92,10 @@ const debug_record = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_param_ptr
 /// load; membership here is what lets the emitter keep them without turning them into reads.
 const emitted_debug_record = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };
 
+/// Tags the body walk lays no instruction down for: an inlined call's parameter record belongs to a
+/// scope the flat walk never enters.
+const emits_nothing = [_]Air.Inst.Tag{.dbg_arg_inline};
+
 /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
 /// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
 /// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
@@ -104,6 +108,8 @@ const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 const kept_void_debug_arm = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 const emitted_debug_arm = [_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr };
+
+const no_op_debug_arm = [_]Air.Inst.Tag{.dbg_arg_inline};
 
 fn contains(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {
@@ -171,6 +177,7 @@ comptime {
     // `kept_void_debug_arm` is the one mirror no `assertSubset` names, so its own uniqueness has
     // no other check. A repeat here would let the mirror agree with its table by accident.
     assertUnique("kept_void_debug_arm", &kept_void_debug_arm);
+    assertUnique("no_op_debug_arm", &no_op_debug_arm);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("body_container", &body_container, "body_host", &body_host);
     assertSubset("block_param_container", &block_param_container, "body_container", &body_container);
@@ -184,8 +191,18 @@ comptime {
     assertSubset("suspend_point", &suspend_point, "non_register", &non_register);
     assertSubset("debug_record", &debug_record, "non_register", &non_register);
     assertSubset("emitted_debug_record", &emitted_debug_record, "non_register", &non_register);
+    assertSubset("emits_nothing", &emits_nothing, "debug_record", &debug_record);
     assertSubset("kept_void", &kept_void, "non_register", &non_register);
     assertSubset("emitted_debug_arm", &emitted_debug_arm, "emitted_debug_record", &emitted_debug_record);
+    assertSubset("no_op_debug_arm", &no_op_debug_arm, "emits_nothing", &emits_nothing);
+    // Every debug record is emitted as metadata or dropped; a new debug tag cannot fall between
+    // the two arms without a build failure.
+    assertDisjoint("emitted_debug_record", &emitted_debug_record, "emits_nothing", &emits_nothing);
+    for (debug_record) |tag| {
+        if (!isEmittedDebugRecord(tag) and !contains(&emits_nothing, tag)) {
+            @compileError(@tagName(tag) ++ " is a debug record neither emitted nor dropped");
+        }
+    }
     // A record the walk lays down and a kept-void marker cannot be the same tag: the first is
     // metadata for a value, the second is only a line/column marker.
     assertDisjoint("kept_void", &kept_void, "debug_record", &debug_record);
@@ -202,6 +219,11 @@ comptime {
     for (emitted_debug_arm) |tag| {
         if (!isEmittedDebugRecord(tag)) {
             @compileError(@tagName(tag) ++ " must stay in emitted_debug_record: the emission keeps it");
+        }
+    }
+    for (no_op_debug_arm) |tag| {
+        if (!contains(&emits_nothing, tag)) {
+            @compileError(@tagName(tag) ++ " must stay in emits_nothing: the emission drops it");
         }
     }
     // Every tag the switch predicate names must already own a child body. A switch-like tag that

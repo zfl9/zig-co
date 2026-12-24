@@ -42,6 +42,9 @@ annot
 dup
 borrow
 borrow_slice
+slice_return_direct
+slice_return_indirect
+slice_return_owned
 borrow_view
 borrow_map
 borrow_slab
@@ -99,6 +102,7 @@ instloc
 order_recording
 tagplace
 tagplace_mirror
+tagplace_dropped_mirror
 zir
 gloss
 gloss_local

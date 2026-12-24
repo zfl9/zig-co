@@ -190,6 +190,7 @@ def main() -> int:
         containers = tag_list(record, source, "body_container")
         answered = arm_tags(record, source, "emitBody")
         mirror_tables = {
+            "no_op_debug_arm": "emits_nothing",
             "kept_void_debug_arm": "kept_void",
             "emitted_debug_arm": "emitted_debug_record",
         }
