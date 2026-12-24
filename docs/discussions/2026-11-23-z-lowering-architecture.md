@@ -148,7 +148,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 spill 集合，而帧槽号由 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
 `Storage.init` 是**布局阶段**：`Builder.build` 先完成 `decideRetLocation`、`collectCallResults` 与 `collectCallTails` 三个策略判决，
 再按固定顺序把已定判决落成帧槽，其中 `placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs` 与
-`Storage.Builder.Placement.resumeValue` 只产生放置判决与槽位；call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.init` 的 helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
+`Storage.Builder.placeResumeValues` 只产生放置判决与槽位；call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.init` 的 helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
 ---
 
@@ -184,7 +184,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 | `PointerFlow` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | `Placement`/`Result.anchor`/事件 | `Storage`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_slot`） |
 | `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `Storage` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
 | `SuspensionGraph.zInstResultStaysInSegment` + `CallSites.collectCallResults` | 非委托 call result 的读者段判据 | `call_result_stack_sites` / `call_result_stack_summary` 或 `Storage.call_result_frame` | `FlatBody.call_result_stack`（共享 entry-zone alloca 指针）/ `call_result` 帧槽 |
-| `Storage.Builder.Placement.resumeValue` | resume value 的读者段判据 | `direct`/`frame` | `.resuming` payload 直读 / `resume_value` 帧槽 |
+| `Storage.Builder.placeResumeValues` | resume value 的读者段判据 | `direct`/`frame` | `.resuming` payload 直读 / `resume_value` 帧槽 |
 
 三条判据都读 `SuspensionGraph`，但互不换算；`FrameSlotSource` 六来源
 （`alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot`）覆盖 locals 组，
@@ -454,7 +454,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `inCycle`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一 back-edge 事件记录点）、
   `zInstResultStaysInSegment`（call result 与 resume value 共用的同段判据）、`build`
   （含 lowered-try 替身边、z_call cancel edge、switch fold/else、容器/分支/回边）。
-- 不做：值级放置决策（`SpillAnalysis`/`CallSites.collectCallResults`/`Storage.Builder.Placement`）；只回答关系。
+- 不做：值级放置决策（`SpillAnalysis`/`CallSites.collectCallResults`/`Storage.Builder.placeResumeValues`）；只回答关系。
 - 牵动：`suspension-graph-arms`、`live-across-suspend-reach`、四态单测。
 - 第一处：模块 doc 与 `build` 的边臂。
 
@@ -581,7 +581,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：单一 `report` 入口先输出六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
   `registerValue`，均作为 `Placements.PlacementCounts` 的构造器）＋ `locals-placement` 帧组视图，再输出
   `frame-bytes`/`frame-padding`（`FrameSlotCounts.init` 读 `FrameLayout.local_sources`）；每事件与帧源两半对账。
-- 不做：判决（`PointerFlow`/`CallSites.collectCallResults`/`Storage.Builder.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
+- 不做：判决（`PointerFlow`/`CallSites.collectCallResults`/`Storage.Builder.placeResumeValues`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
 - 时机：唯一入口在 `Plan.rebuild` 与 `Session.prologue` 之后调用；placement 分母取重建后的 spill，frame 部分只读 `FrameSignature` 证明未变的帧版式，call-result/StackParams 共享存储存在性/指针数/AIR 形状读 `FlatBody` 实际发射结果。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 

@@ -381,13 +381,12 @@ const Builder = struct {
         // in the frame that the resume value save fills, because only a save outlives the payload.
         for (self.value_requests.resumeValueRequests()) |inst| {
             const yield_ty = AirView.typeOfIndex(self.sema, inst);
-            switch (Placement.resumeValue(self.plan, inst)) {
-                .direct => try self.storage.resume_value_direct.put(gpa, inst, {}),
-                .frame => |source| {
-                    try self.storage.resume_value_frame.ensureUnusedCapacity(gpa, 1);
-                    const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), source);
-                    self.storage.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
-                },
+            if (self.plan.graph.zInstResultStaysInSegment(&self.plan.emission_order, inst)) {
+                try self.storage.resume_value_direct.put(gpa, inst, {});
+            } else {
+                try self.storage.resume_value_frame.ensureUnusedCapacity(gpa, 1);
+                const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
+                self.storage.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
             }
         }
     }
@@ -450,39 +449,6 @@ const Builder = struct {
     fn assertFrameLayout(self: *Builder) void {
         self.storage.frame_layout.assertLayout();
     }
-
-    /// Where a resume-value path puts a value it has to place. An `alloc` instruction answers
-    /// the same question through `PointerFlow.Placement`: that one also carries the reason a
-    /// promotion happened, and is never `direct`, because an `alloc` has storage by definition.
-    ///
-    /// The two arms are the destination buckets of the resume-value counts, each concrete answer
-    /// carrying what its own question needs: a framed resume value carries its frame-slot source.
-    /// Call results are decided in `CallSites` (delegated, stack, or frame request) and do not
-    /// enter this constructor.
-    ///
-    /// `direct` is the answer that says the resume value needs no storage of the pass's: the
-    /// consumer reads what the driver already wrote into the `.resuming` payload. The constructor
-    /// below answers the resume path's question and writes no table: it reads the tables its
-    /// question needs and returns the answer, which `Builder` records where that path's tables
-    /// live. The same "reads stay in one segment" answer (`SuspensionGraph.zInstResultStaysInSegment`)
-    /// means the resume payload here and the shared stack alloca for a call result.
-    ///
-    /// `block_param` and `register_value` get no constructor on purpose. A spilled definition (block
-    /// parameter or register value) is the `SpillRecord`'s answer rather than a question asked here;
-    /// giving either an empty constructor would say "this path decides" where it does not.
-    const Placement = union(enum) {
-        direct,
-        frame: FrameSlotSource,
-
-        /// A resume value is written into the task's `.resuming` payload by the driver before it
-        /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
-        /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
-        /// fills, because the next resume overwrites the payload.
-        fn resumeValue(plan: *Plan, inst: Air.Inst.Index) Placement {
-            if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, inst)) return .direct;
-            return .{ .frame = .resume_value };
-        }
-    };
 };
 
 /// The inputs of `Storage.init`, named so the context and planning facts are paired at the

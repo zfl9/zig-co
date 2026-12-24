@@ -205,7 +205,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
-- 放置消费者优先读索引：`SuspensionGraph.zInstResultStaysInSegment` 与 `Storage.Builder.Placement.resumeValue` 的读侧用
+- 放置消费者优先读索引：`SuspensionGraph.zInstResultStaysInSegment` 与 `Storage.Builder.placeResumeValues` 的读侧用
   `emission_order.readersOf`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个 reader 集。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
