@@ -226,7 +226,7 @@ const Placements = struct {
                 requested_bytes += result_bytes;
                 if (call_sites.isCallResultOnStack(z_inst)) {
                     stack_max_bytes = @max(stack_max_bytes, result_bytes);
-                    stack_max_align = stack_max_align.max(site.callee_result_ty.abiAlignment(pt.zcu));
+                    stack_max_align = stack_max_align.max(try site.callee_result_ty.abiAlignmentSema(pt));
                     call.stack.count += 1;
                     call.stack.bytes += result_bytes;
                 } else {
@@ -719,7 +719,7 @@ const FrameBytes = struct {
         // remove: a frame layout free to reorder fields packs them without internal gaps, so only the final
         // rounding to this alignment is unavoidable. The assertion owns the invariant; `abortCompilation`
         // only supplies the value-position arm that a void `alwaysAssert` cannot.
-        const frame_alignment = frame_ty.abiAlignment(pt.zcu);
+        const frame_alignment = try frame_ty.abiAlignmentSema(pt);
         alwaysAssert(frame_alignment != .none, "frame tuple has no ABI alignment", .{});
         const frame_align_bytes = frame_alignment.toByteUnits() orelse
             abortCompilation("frame tuple has no ABI alignment", .{});

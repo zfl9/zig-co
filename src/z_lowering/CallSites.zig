@@ -254,19 +254,20 @@ fn collectStackParamMergeSites(
 /// Summarize the shared child-frame slot requirements over all call sites: the widest child
 /// frame type wins (equal sizes keep the incumbent) and alignment takes the strictest candidate
 /// independently.
-fn collectChildSlotSummary(self: *CallSites, pt: Zcu.PerThread) void {
-    const zcu = pt.zcu;
+fn collectChildSlotSummary(self: *CallSites, pt: Zcu.PerThread) Zcu.SemaError!void {
     var child_ty: ?Type = null;
     var alignment: InternPool.Alignment = .none;
     var site_it = self.siteValues();
     while (site_it.next()) |site| {
         const frame_ty = site.frame_ty;
         if (child_ty) |current| {
-            if (frame_ty.abiSize(zcu) > current.abiSize(zcu)) child_ty = frame_ty;
+            const frame_size = try frame_ty.abiSizeSema(pt);
+            const current_size = try current.abiSizeSema(pt);
+            if (frame_size > current_size) child_ty = frame_ty;
         } else {
             child_ty = frame_ty;
         }
-        alignment = alignment.max(frame_ty.abiAlignment(zcu));
+        alignment = alignment.max(try frame_ty.abiAlignmentSema(pt));
     }
     self.child_slot_summary = if (child_ty) |ty| .{ .ty = ty, .alignment = alignment } else null;
 }
@@ -424,7 +425,7 @@ pub fn collectCallResults(
         }
         if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, z_inst)) {
             const size = try site_ptr.callee_result_ty.abiSizeSema(pt);
-            const alignment = site_ptr.callee_result_ty.abiAlignment(zcu);
+            const alignment = try site_ptr.callee_result_ty.abiAlignmentSema(pt);
             if (stack_summary) |*current| {
                 current.size = @max(current.size, size);
                 current.alignment = current.alignment.max(alignment);
@@ -617,7 +618,7 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
     try sites.collectStackParamMergeSites(sema, body_tree);
     try sites.collectZeroWidthCalls(pt, sema);
-    sites.collectChildSlotSummary(pt);
+    try sites.collectChildSlotSummary(pt);
     try sites.collectStackParamsSummary(pt);
     return sites;
 }
