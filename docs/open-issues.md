@@ -256,12 +256,12 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `8a193b1f22ca8e273b4deb75b01e3e53aa0b743276bb3601d5763b4644165e90`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
-本水线（2026-12-24）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report`），`Storage.init` 以 `.alloc` 建立锚点判定栈局部，返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`FlatBody.ret_slot_ptr` 表达（`Storage.RetLocation.decide`/`Builder.placeRetSlot`）；接口归口与链式访问见 `conventions.md` §7，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
+指纹 `d785b4a3aafc0edcc2339d6f858f1825f22f0442467f301a915465582f754510`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比）。
+本水线（2026-12-24）：扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report`），`Storage.init` 以 `.alloc` 建立锚点判定栈局部、只做纯布局不写 AIR，返回位置由 `Storage.RetLocation` + `Storage.ret_slot`/`FlatBody.ret_slot_ptr` 表达（`Storage.RetLocation.decide`/`Builder.placeRetSlot`）；`CallSites` 收集 call-result stack 站点与 `CallResultStackSummary`，`BodyPrologue.emitEntryStorage` 发射共享 entry-zone 栈材料并存入 `FlatBody`；reader 资格统一经 `EmissionOrder.readersOf`（`InstView.isEmittedRead`），call-result/resume-value 同段判据统一为 `SuspensionGraph.zInstResultStaysInSegment`；接口归口与链式访问见 `conventions.md` §7，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.8a193b1f...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.d785b4a3...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **880/880 PASS**；`./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
-- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**。
+- 结构门：`./work/gates.sh` **pass=65 red=0 skip=0**；定向牙齿 `./work/gates/sweep.sh --only tagplace_mirror` **pass=1 fail=0**（全量 sweep 未重跑）。
 - Release 定向：本轮未重跑 `-OReleaseFast`/`-OReleaseSmall` 定向；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、`run-bug.sh`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、`run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
 - 在账 bug：`tests-bug/` 保留三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`（`run-bug.sh` 本轮未重跑，既有 crash=4/4 记录）。
 
