@@ -192,23 +192,6 @@ pub const RetLocation = union(enum) {
     }
 };
 
-/// The inputs of `Storage.init`, named so the context, planning facts and the two output sinks are
-/// paired at the call site and cannot be passed in the wrong order.
-const StorageInput = struct {
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    plan: *Plan,
-    call_sites: *CallSites,
-    value_requests: *const ValueRequests,
-    /// The body's parameter facts.
-    param_fact: *const ParamFact,
-    /// The resolved user return type the ret-location decision analyzes.
-    result_ty: Type,
-    /// The instruction writer and the body list the entry-zone allocas are appended to.
-    writer: *AirWriter,
-    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
-};
-
 /// The transient builder view the private storage placement phases share during one `Storage.init`
 /// call. It exists so `init` stays a short phase script whose call order is the contract, while
 /// each helper states the precondition it consumes; the frozen `Storage` is the product, owned by
@@ -653,6 +636,23 @@ const Builder = struct {
     };
 };
 
+/// The inputs of `Storage.init`, named so the context, planning facts and the two output sinks are
+/// paired at the call site and cannot be passed in the wrong order.
+const StorageInput = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    plan: *Plan,
+    call_sites: *CallSites,
+    value_requests: *const ValueRequests,
+    /// The body's parameter facts.
+    param_fact: *const ParamFact,
+    /// The resolved user return type the ret-location decision analyzes.
+    result_ty: Type,
+    /// The instruction writer and the body list the entry-zone allocas are appended to.
+    writer: *AirWriter,
+    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+};
+
 /// Construct the transient `Builder` for one function, run its placement phases, and return the
 /// finished `Storage`. `Builder.build` is the phase script and its call order is the contract; the
 /// phase checks that can fail silently live in the owning analysis (`CallSites`) rather than in
@@ -672,6 +672,18 @@ pub fn init(input: StorageInput) Zcu.SemaError!Storage {
     errdefer builder.deinit();
     try builder.build();
     return builder.storage;
+}
+
+pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
+    self.frame_layout.deinit(gpa);
+    self.alloc_stack.deinit(gpa);
+    self.alloc_anchor.deinit(gpa);
+    self.alloc_frame.deinit(gpa);
+    self.call_result_stack.deinit(gpa);
+    self.call_result_frame.deinit(gpa);
+    self.spawn_stack_allocs.deinit(gpa);
+    self.resume_value_direct.deinit(gpa);
+    self.resume_value_frame.deinit(gpa);
 }
 
 /// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
@@ -706,18 +718,6 @@ pub fn decideRetLocation(
         .stack => .{ .direct = ty },
         .frame => .{ .frame = ty },
     };
-}
-
-pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
-    self.frame_layout.deinit(gpa);
-    self.alloc_stack.deinit(gpa);
-    self.alloc_anchor.deinit(gpa);
-    self.alloc_frame.deinit(gpa);
-    self.call_result_stack.deinit(gpa);
-    self.call_result_frame.deinit(gpa);
-    self.spawn_stack_allocs.deinit(gpa);
-    self.resume_value_direct.deinit(gpa);
-    self.resume_value_frame.deinit(gpa);
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store
