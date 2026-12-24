@@ -107,8 +107,11 @@ stand_in_body_of: InstTable = .{},
 /// Whether the recording already entered a body. A body reached through two payload shapes is
 /// still one body, so the guard keeps its members from being recorded twice.
 entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
-/// The first-drive `.call` of each recorded `@spawn`, decoded from this order; Flow reads it
-/// from the order instead of rebuilding the set for every root.
+/// The first-drive `.call` of each `@spawn` recorded in this order, decoded from it once during
+/// `build`. Flow reads it from the order instead of rebuilding the set for every root. Because
+/// the set is built with the order, a rebuild after `TaskSpawn.expand` sees the rewritten AIR
+/// (no `z_spawn` remains) and therefore leaves it empty; the pre-expansion set is only needed by
+/// the layout queries that run before expansion.
 spawn_first_calls: SpawnFirstCalls = .{},
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
