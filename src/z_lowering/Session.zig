@@ -446,7 +446,6 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
         .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
         .result_ty = self.result_ty,
-        .child_slot_summary = child_slot_summary,
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
     });

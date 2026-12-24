@@ -23,7 +23,6 @@ const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const ChildSlotSummary = CallSites.ChildSlotSummary;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -191,9 +190,9 @@ pub const RetLocation = union(enum) {
     }
 };
 
-/// The inputs of `Storage.init`, named so the parameter list, the child summary and the two
-/// output sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the
-/// context every function in the file takes, not this storage placement's data.
+/// The inputs of `Storage.init`, named so the parameter list and the two output sinks cannot be
+/// passed in the wrong order. `pt` and `sema` stay positional: they are the context every function
+/// in the file takes, not this storage placement's data.
 const StorageInput = struct {
     plan: *Plan,
     call_sites: *CallSites,
@@ -202,7 +201,6 @@ const StorageInput = struct {
     param_fact: *const ParamFact,
     /// The resolved user return type the ret-location decision analyzes.
     result_ty: Type,
-    child_slot_summary: ChildSlotSummary,
     /// The instruction writer and the body list the entry-zone allocas are appended to.
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -224,7 +222,6 @@ const Builder = struct {
     value_requests: *const ValueRequests,
     param_fact: *const ParamFact,
     result_ty: Type,
-    child_slot_summary: ChildSlotSummary,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: Storage = .{},
@@ -531,7 +528,7 @@ const Builder = struct {
     fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
-        const summary = self.child_slot_summary;
+        const summary = self.call_sites.childSlotSummary();
         if (summary.ty) |child_slot_ty| {
             const slot = try self.storage.frame_layout.appendChildSlot(gpa, child_slot_ty.toIntern());
             self.storage.frame_layout.requireSlotAlign(slot, summary.alignment, child_slot_ty.abiAlignment(zcu));
@@ -665,7 +662,6 @@ pub fn init(
         .value_requests = input.value_requests,
         .param_fact = input.param_fact,
         .result_ty = input.result_ty,
-        .child_slot_summary = input.child_slot_summary,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
     };

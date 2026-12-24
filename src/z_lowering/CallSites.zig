@@ -90,7 +90,7 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 /// sites never overlap and a single slot serves them all. Its size is the largest child frame and
 /// its alignment the strictest among them; a leaf has no call site, so the slot is absent rather
 /// than empty. `Storage.Builder.appendChildSlot` turns this summary into the actual frame slot.
-pub const ChildSlotSummary = struct {
+const ChildSlotSummary = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
 
