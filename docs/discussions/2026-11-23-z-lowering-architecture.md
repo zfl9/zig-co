@@ -235,7 +235,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 
 ### 4.3 发射态与 splice
 
-`FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
+`FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、
 `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`。
 `SpliceTables.LoadsBefore`（anchor → 指令列表）与 `StoreByDef`（def → store）由 `BodyPrologue`
 写入、`Emitter` 铺下；`Emitter.assertSplicesLaid` 对账总数。`OriginMarks` 把发射位置映射到
@@ -608,7 +608,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`emitBody` 成员循环与 `emitChildCall`。
 
 **`FlatBody.zig`**
-- 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、`child_ty`、
+- 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、
   `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`；`init`/`deinit`。
 - 不做：阶段顺序与决策；由 `Session` 在序言/发射前填充。
 

@@ -435,12 +435,6 @@ fn lowerZTaskInst(self: *const Session) Zcu.SemaError!void {
 /// point: the allocas `Storage.init` issues are the first instructions the emission appends, and
 /// every read after them goes by index.
 fn initStorage(self: *Session) FailureChannel.Error!void {
-    const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
-        return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
-    self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    if (self.call_sites.childSlotSummary()) |summary| {
-        self.flat_body.child_ty = summary.ty;
-    }
     self.storage = try Storage.init(self.pt, self.sema, .{
         .plan = &self.plan,
         .call_sites = &self.call_sites,
@@ -511,12 +505,15 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
 
 /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
 /// result pointers, the parameter reads, the spill stores and the block-param/call/yield reads.
-/// It runs after the expansion (it must describe the final bodies) and before any body is
-/// emitted, because the bodies use it.
+/// It derives the ABI base refs first and runs after the expansion (it must describe the final
+/// bodies) and before any body is emitted, because the bodies use it.
 fn prologue(self: *Session) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const gpa = self.gpa;
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
+        return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
+    self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(pt, drive_status_ty, self.plan.label_tables.pc_ty);
     const frame_ty = self.storage.frame_ty;
     const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);
     // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
@@ -645,7 +642,6 @@ fn emit(self: *Session) FailureChannel.Error!void {
         .base_refs = self.flat_body.base_refs,
         .frame_access = self.flat_body.frame_access,
         .result_ptr = self.flat_body.result_ptr,
-        .child_slot_ty = self.flat_body.child_ty,
         .task_arg_ref = self.param_insts.task.toRef(),
         .child_slot = child_slot,
         .done_label = self.plan.label_tables.doneLabel(),

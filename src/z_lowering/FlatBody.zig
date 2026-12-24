@@ -3,7 +3,6 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const OriginMarks = @import("./OriginMarks.zig");
@@ -26,8 +25,6 @@ writer: AirWriter,
 emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The emitter's claim about which instruction each run of `emitted_body` implements.
 member_marks: std.ArrayListUnmanaged(OriginMarks.Mark) = .empty,
-/// Most general child frame type across call sites; null for a leaf body.
-child_ty: ?Type = null,
 /// Frame and pc pointers laid down by the prologue for the emitter.
 frame_access: FrameLayout.FrameAccess = undefined,
 /// Caller result pointer material for this body; null when the result has no runtime bits.

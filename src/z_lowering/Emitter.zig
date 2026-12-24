@@ -99,8 +99,6 @@ loads_before: *const LoadsBefore,
 // --- Delivery and dispatch state ---
 /// Null for a void body: there is no result location to hand a child.
 result_ptr: ?ResultPointer,
-/// Null for a leaf body: no `zcall` site exists, so the frame carries no child union.
-child_slot_ty: ?Type,
 /// Reference to the hidden task parameter, used for task-head accesses and child calls.
 task_arg_ref: Air.Inst.Ref,
 /// Frame slot of the shared child zone; zero for a leaf body.
@@ -492,8 +490,9 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         return self.failure_sink.fail(.decodeAir("task-ty"));
     const continuation_label = self.label_tables.continuationLabel(z_inst) orelse
         return self.failure_sink.fail(.decodeAir("call-cont"));
-    const child_slot_ty = self.child_slot_ty orelse
+    const child_slot_summary = self.call_sites.childSlotSummary() orelse
         return self.failure_sink.fail(.decodeAir("call-child"));
+    const child_slot_ty = child_slot_summary.ty;
     const child_mut_ty_ref = try TypeFacts.naturalPtrRef(self.pt, child_slot_ty);
     const child_mut_site_ref = try TypeFacts.naturalPtrRef(self.pt, site.frame_ty);
     const setup_begin = self.emitted_body.items.len;
