@@ -215,7 +215,7 @@ fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema)
     const gpa = sema.gpa;
     // Reserve the whole site count before publishing any classification, so a failed allocation
     // leaves the map exactly as it was instead of half-filled.
-    try self.zero_width_calls.ensureUnusedCapacity(gpa, self.call_site_of.count());
+    try self.zero_width_calls.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
@@ -438,9 +438,9 @@ pub fn collectCallResults(
             frame_count += 1;
         }
     }
-    try self.call_result_delegated.ensureUnusedCapacity(gpa, delegated_count);
-    try self.call_result_requests.ensureUnusedCapacity(gpa, stack_count + frame_count);
-    try self.call_result_stack_sites.ensureUnusedCapacity(gpa, stack_count);
+    try self.call_result_delegated.ensureUnusedCapacity(gpa, @intCast(delegated_count));
+    try self.call_result_requests.ensureUnusedCapacity(gpa, @intCast(stack_count + frame_count));
+    try self.call_result_stack_sites.ensureUnusedCapacity(gpa, @intCast(stack_count));
     for (decisions.items) |decision| switch (decision) {
         .delegated => |z_inst| self.call_result_delegated.putAssumeCapacityNoClobber(z_inst, {}),
         .stack => |z_inst| {
@@ -589,7 +589,7 @@ pub fn collectCallTails(
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // Reserve the worst case before publishing; the eligibility checks themselves are pure.
-    try self.cancel_guard_elided.ensureUnusedCapacity(gpa, self.call_site_of.count());
+    try self.cancel_guard_elided.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
     var z_inst_it = self.call_site_of.keyIterator();
     while (z_inst_it.next()) |z_inst_ptr| {
         const z_inst = z_inst_ptr.*;
