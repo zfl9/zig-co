@@ -52,8 +52,8 @@ pub const SwitchFact = struct {
 /// again. `else_span` is the `else` expression and is empty when the loop has none; it is published
 /// for the same reason a conditional publishes its two branches -- a construct written in there is
 /// one level deeper than the loop itself, and a consumer that had only `body_span` would count it
-/// as sitting directly in the function. `function` is the innermost function declaration whose span
-/// holds the loop, or null at container scope.
+/// as sitting directly in the function. `function` is the innermost function whose body holds the
+/// loop, or null at container scope.
 pub const LoopFact = struct {
     id: u32,
     function: ?u32,
@@ -480,8 +480,8 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         );
     }
 
-    // Loops come after functions because the owner is read from the function spans, the same
-    // relation `containingFunction` gives a switch. The AST orders these nodes by parse position,
+    // Loops come after functions because the owner is read from the function body spans, the
+    // same relation `containingFunction` gives a switch. The AST orders these nodes by parse position,
     // which is the order the JSON publishes.
     for (node_tags, 0..) |tag, raw_index| {
         const is_while = switch (tag) {

@@ -76,7 +76,7 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 布局 | `FrameSignature` | spawn 展开后的帧重证明 |
 | 发射 | `BodyPrologue` | `emitEntryStorage`（共享 entry-zone 栈材料）、参数/alloc/ret_ptr 重写、spill、call-result、resume-value、零宽、debug |
 | 发射 | `Emitter` | 平坦体递归走查（容器、调用点、开关、try、yield、出口） |
-| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表、prologue→emitter 映射、`ret_slot_ptr`、`zcall_stack_params_alloc` 与 `call_result_stack` |
+| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表、prologue→emitter 映射、`ret_slot_ptr`、`zcall_stack_params_alloc`、`call_result_stack_alloc` 与 `call_result_stack` |
 | 装配 | `EmittedBody` | 提交前自检：成员/支配/槽对齐/出口对/图边/隐藏区间 |
 | 装配 | `PlacementAudit` | 六个值族放置事件与 `locals-placement` 两半对账 |
 | 装配 | `InstLoc` | 任意 AIR 指令定位与原位改写（含 drive/spawn 展开搜索） |
@@ -116,15 +116,16 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 1. plan layer（只读） | `Plan.build`（`BodyTree`/`LabelTables`/`missed_refs`） | 体树与标签表描述 append 之前的原体 | 复用 append 后的索引 → 悬垂 |
 | 2. scope gate（无 lowering append） | `proveTaskHead`、`resolveResultType`、`captureMainBody`、`initParamInsts`、`lowerZTaskInst`（原地改 tag）、`CallSites.build` → `ValueRequests.build`、`assertNoAirGrowth` | 拒绝时只有可回滚的 drive 展开改写，尚未进入 lowering append；`proveTaskHead` 开头统一证明全局 Task head 布局（缺失或失配拒绝），`CallSites.collectSites` 要在 try 替身出现前解出站点，`ValueRequests` 同时一次收集 body 请求 | 拒绝需回滚；站点解码会看见替身；Task head 布局失配未被证明 |
 | 3. first growth | `LoweredTry.lower` | try 替身先于块参数物化与发射表；它们必须被后续走查看见 | try 替身缺节点 |
-| 4. emission tables | `Plan.prepareEmission`（**写 AIR**：开头 `BlockParams.materialize` → `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是首次增长的另一半，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
+| 4. emission tables | `Plan.prepareEmission`（**写 AIR**：开头 `BlockParams.materialize`（second growth）→ `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是第二次增长，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
 | 6. layout | `Storage.init`（`Builder.build`：`decideRetLocation` → `collectCallResults` → 固定相位顺序 → `assertFrameLayout`） | 帧版式输入（发射序、图、spill、请求表、call-result 政策与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expandSpawn | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
-| 9. placement audit | `PlacementAudit.report`（先 placement 计数，再 frame 字节） | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变，frame bytes 与 placement 同入口按序打印 | 审计数字描述展开前的体 |
-| 10. prologue / emission / verification | `prologue` → `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数、`AirChecks.checkLoweredAir`） | 序言必须描述展开后的最终体，且先于任何体；`verify` 先查发射体结构与清理契约，再以 `checkLoweredAir` 自检整张 lowered AIR | 序言读到被替换前的操作数；自检缺位时带着半套 AIR 提交 |
+| 9. prologue | `Session.prologue`（先 `BodyPrologue.emitEntryStorage` 发射共享 entry-zone storage，再铺 frame access / args / storage rewrites / loads / debug） | 序言必须描述展开后的最终体，且先于任何体；entry-zone storage 的 handle 是后续审计的实际发射证据 | 序言读到被替换前的操作数；审计无实际发射 handle 可读 |
+| 10. placement audit | `PlacementAudit.report`（先 placement 计数，再 frame 字节） | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变；entry-zone alloca 的存在/指针数/AIR 形状读 `FlatBody` 实际发射结果，frame bytes 与 placement 同入口按序打印 | 审计数字描述展开前的体，或只能自证 summary 而看不见实际发射 |
+| 11. emission / verification | `emit` → `verify`（`EmittedBody.*`、`setMainBody`、cleanup 计数、`AirChecks.checkLoweredAir`） | `verify` 先查发射体结构与清理契约，再以 `checkLoweredAir` 自检整张 lowered AIR | 自检缺位时带着半套 AIR 提交 |
 
-### 2.1 `LoweredTry.lower` 与 `BlockParams.materialize` 为什么是第一次增长
+### 2.1 `LoweredTry.lower` 与 `BlockParams.materialize`：两次增长
 
 - Sema 的 `try` 在 AIR 里是"载荷值 ＋ 必 `ret` 的错误路径"；`LoweredTry.lower` 追加
   `is_non_err[_ptr]` 与 `unwrap_errunion_payload[_ptr]` 两条替身，把消费者重指到载荷。
@@ -145,7 +146,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 `register_count`/`block_param_count` 等分母；它不分配槽（`slot_of` 归 `Storage`），也不重定位或重发值。
 它和 `SuspensionGraph` 同批重建，这样 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的
 spill 集合，而帧槽号由 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
-`Storage.init` 是**布局阶段**：`Builder.build` 先完成 `decideRetLocation` 与 `collectCallResults` 两个策略判决，
+`Storage.init` 是**布局阶段**：`Builder.build` 先完成 `decideRetLocation`、`collectCallResults` 与 `collectCallTails` 三个策略判决，
 再按固定顺序把已定判决落成帧槽，其中 `placeSpilledValues` 消费 `spill_record.defs` 并授予槽号。`Storage.promoteAllocs` 与
 `Storage.Builder.Placement.resumeValue` 只产生放置判决与槽位；call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.init` 的 helper 调用序本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
@@ -236,7 +237,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 
 `FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、
 `frame_access`、`result_ptr`、`ret_slot_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`、
-`zcall_stack_params_alloc` 与 `call_result_stack`。
+`zcall_stack_params_alloc`、`call_result_stack_alloc` 与 `call_result_stack`。
 `SpliceTables.LoadsBefore`（anchor → 指令列表）与 `StoreByDef`（def → store）由 `BodyPrologue`
 写入、`Emitter` 铺下；`Emitter.assertSplicesLaid` 对账总数。`OriginMarks` 把发射位置映射到
 AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yield edge）归 `no_origin`。
@@ -255,7 +256,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
    读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走 `Operands.walk`
    而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
 4. **顺序敏感的"空表"**：`collectCallResults` 在 `Storage.init` 的 `Builder.build` 中紧跟 `decideRetLocation` 运行、要等 `EmissionOrder.readersOf` 与发射图就绪；`collectCallTails` 在同一条 Builder 相位链内、等 `call_result_delegated`/`ret_location` 定稿后运行；`FrameSignature.capture`
-   必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 后。空表通常答 `null`
+   必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 与 `Session.prologue`（entry-zone 发射）之后。空表通常答 `null`
    而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
 
 ---
@@ -492,7 +493,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `childSlotSummary`/`stackParamsSummary`/`stackParamMergeSites`/`callResultRequests`/`callResultStackSummary`/
   `isCallResultOnStack`/`callResultDelegatedCount`/`callResultDelegatedKeys`/`zeroWidthCallKeys`/
   `isCallResultDelegated`/`isCancelGuardElided`；`build`（解码站点、收集 stack merge 站点/zero_width_calls 与各 summary）、
-  `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary）、`collectCallTails`、
+  `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary；先完成全部失败点与容量预留，再 AssumeCapacity 发布策略表）、`collectCallTails`、
   `CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
@@ -581,7 +582,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `registerValue`，均作为 `Placements.PlacementCounts` 的构造器）＋ `locals-placement` 帧组视图，再输出
   `frame-bytes`/`frame-padding`（`FrameSlotCounts.init` 读 `FrameLayout.local_sources`）；每事件与帧源两半对账。
 - 不做：判决（`PointerFlow`/`CallSites.collectCallResults`/`Storage.Builder.Placement`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
-- 时机：唯一入口在 `Plan.rebuild` 后调用；placement 分母取重建后的 spill，frame 部分只读 `FrameSignature` 证明未变的帧版式。
+- 时机：唯一入口在 `Plan.rebuild` 与 `Session.prologue` 之后调用；placement 分母取重建后的 spill，frame 部分只读 `FrameSignature` 证明未变的帧版式，call-result/StackParams 共享存储存在性/指针数/AIR 形状读 `FlatBody` 实际发射结果。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。
 
 ### 7.5 发射层
@@ -609,7 +610,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`FlatBody.zig`**
 - 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、
   `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`、`zcall_stack_params_alloc`、
-  `call_result_stack` 与查询/登记接口（`zcallStackParamsAlloc`/`reserveCallResultStackPtrs`/`addCallResultStackPtr`/`callResultStackPtr`）；`init`/`deinit`。
+  `call_result_stack`、`call_result_stack_alloc` 与查询/登记接口（`zcallStackParamsAlloc`/`callResultStackAlloc`/`callResultStackPtrCount`/`reserveCallResultStackPtrs`/`addCallResultStackPtr`/`callResultStackPtr`）；`init`/`deinit`。
 - 不做：阶段顺序与决策；由 `Session` 在序言/发射前填充。
 
 ### 7.6 装配与验证层

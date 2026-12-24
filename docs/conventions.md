@@ -1246,7 +1246,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 存储放置结果 | `Storage`（`session.storage`；`frame_layout: FrameLayout`） | `SlotLayout`；把该对象叫 `layout` |
 | 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、task 类型、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
 | body 派生放置请求 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`zero_width_yields`，一次收集） | `PlacementTables`、裸 `Requests` |
-| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`） | `EmissionState`、`BodyEmission` |
+| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`/entry-zone storage handles） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
 | 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |
