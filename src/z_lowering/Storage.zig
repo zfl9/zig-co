@@ -121,8 +121,11 @@ call_result_stack_align: InternPool.Alignment = .none,
 /// every reader reads it back through the shared load engine.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 // --- Stack-parameter storage ---
-/// The per-drive zcall argument-passing slots; see `ZCallStackParams`.
-zcall_stack_params: ?ZCallStackParams = null,
+/// The shared entry-zone `StackParams` storage alloca when any `zcall` site has a non-empty
+/// `stack` tuple: one byte array sized/aligned to the widest and strictest site tuple and reissued
+/// on every drive. The `?*const anyopaque` call argument is the merge label's block parameter,
+/// not a pointer slot. Null for a leaf or stack-free body.
+zcall_stack_params_alloc: ?Air.Inst.Index = null,
 /// `.alloc` instructions a spawn expansion added for its per-site `StackParams` tuple. They are
 /// per-drive stack storage the flat emitter lays at their body positions, distinct from source
 /// allocs in `alloc_stack` whose placement is partitioned by `promoteAllocs`. LLVM emits every AIR
@@ -186,15 +189,6 @@ pub const RetLocation = union(enum) {
             },
         };
     }
-};
-
-/// The per-drive zcall argument-passing storage, present only when at least one `zcall` site has
-/// a non-empty `stack` tuple: one shared `StackParams` storage alloca sized/aligned to the widest
-/// and strictest site tuple. It lives in the entry zone and is reissued by every drive. The
-/// `?*const anyopaque` argument the call receives is the block parameter of the site's merge
-/// `z_label(T)`, so no pointer slot is allocated.
-pub const ZCallStackParams = struct {
-    storage_alloc: Air.Inst.Index,
 };
 
 /// The inputs of `Storage.init`, named so the parameter list, the child summary and the two
@@ -306,9 +300,7 @@ const Builder = struct {
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);
-        self.storage.zcall_stack_params = .{
-            .storage_alloc = storage_alloc,
-        };
+        self.storage.zcall_stack_params_alloc = storage_alloc;
     }
 
     /// Append the program-counter slot as the frame's first field. `LabelTables.pc_ty` is a `Type`;

@@ -634,8 +634,8 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 10. 后续独立消费者要点
 
-- **stack params merge_label**：`Storage.ZCallStackParams` 删除 `params_slot_alloc`
-  与其 alloca；保留共享 `StackParams.storage_alloc`。`emitChildCall` 的非空 stack tuple
+- **stack params merge_label**：`Storage.zcall_stack_params_alloc` 保存共享 `StackParams` alloca；
+  `params_slot_alloc` 与其 alloca 已删除。`emitChildCall` 的非空 stack tuple
   setup 路径改为创建带 `?*const anyopaque` 类型的 merge `z_label`，setup `z_br(merge,
   tuple_opt)`，resume 路径 `z_br(merge, null_opt_const_anyopaque_ref)`，merge label 定义的块参数值
   直接作为 call 的 `params_arg`；两条 store 与 merge 处 load 删除。空 tuple 路径不变。
@@ -910,7 +910,7 @@ ReleaseSmall `run-tests-1219-033731`。
 
 ### 14.1 已落地形状
 
-- `Storage.ZCallStackParams` 只保留 `storage_alloc`；`placeZCallStackParams` 不再分配
+- `Storage.zcall_stack_params_alloc` 直接保存共享 `StackParams` alloca；`placeZCallStackParams` 不再分配
   `params_slot_alloc`，只在存在至少一个非空 stack tuple 站点时分配共享字节数组存储（size 与
   alignment 独立取最大值）。
 - `Emitter` 新增 `emitBlockParamLabel(id, ty)`：验证前一条为 terminator 后追加 `z_label(ty)` 并返回其

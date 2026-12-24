@@ -513,8 +513,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
     const tuple_ty = site.param_fact.stackParamsType();
     const has_stack_params = site.param_fact.hasStackParams();
-    const zcall_stack: ?Storage.ZCallStackParams = if (has_stack_params) blk: {
-        break :blk self.storage.zcall_stack_params orelse
+    const zcall_stack_alloc: ?Air.Inst.Index = if (has_stack_params) blk: {
+        break :blk self.storage.zcall_stack_params_alloc orelse
             return self.failure_sink.fail(.decodeAir("call-stack-params-layout"));
     } else null;
     const merge_label_inst: ?Air.Inst.Index = if (has_stack_params)
@@ -541,9 +541,9 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             self.emitted_body,
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
-        if (zcall_stack) |stack_slots| {
+        if (zcall_stack_alloc) |stack_alloc| {
             const tuple_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, tuple_ty);
-            const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_slots.storage_alloc.toRef());
+            const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_alloc.toRef());
             try self.emitted_body.append(self.gpa, setup_tuple_ptr);
             const stack_field_count = try CallSite.appendUserParamStores(
                 &self.writer,
@@ -570,7 +570,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
     // label, whose block parameter is the `?*const anyopaque` argument of the single call below.
     try self.emitLabel(continuation_label);
     var params_arg: Air.Inst.Ref = self.base_refs.null_opt_const_anyopaque_ref;
-    if (zcall_stack != null) {
+    if (zcall_stack_alloc != null) {
         const merge = merge_label orelse abortCompilation("a stack tuple resume path has no merge label", .{});
         const merge_inst = merge_label_inst orelse abortCompilation("a stack tuple resume path has no merge label", .{});
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(merge, self.base_refs.null_opt_const_anyopaque_ref));

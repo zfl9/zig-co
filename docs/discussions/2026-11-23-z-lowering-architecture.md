@@ -543,7 +543,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`Storage.zig`**
 - 职责：`frame_layout`/`frame_ty`、`alloc_stack`/`alloc_anchor`/`alloc_frame`、`call_result_stack`/
-  `call_result_frame`/`call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params`、`spawn_stack_allocs`、
+  `call_result_frame`/`call_result_stack_alloc`/`bytes`/`align`、`zcall_stack_params_alloc`、`spawn_stack_allocs`、
   `resume_value_direct`/`resume_value_frame`、`ret_location`/`RetLocation`、`ret_slot`；查询接口
   `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`isCallResultOnStack`/`callResultStackPtr`/
   `callResultFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
