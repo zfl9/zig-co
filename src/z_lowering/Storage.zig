@@ -528,10 +528,9 @@ const Builder = struct {
     fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
-        const summary = self.call_sites.childSlotSummary();
-        if (summary.ty) |child_slot_ty| {
-            const slot = try self.storage.frame_layout.appendChildSlot(gpa, child_slot_ty.toIntern());
-            self.storage.frame_layout.requireSlotAlign(slot, summary.alignment, child_slot_ty.abiAlignment(zcu));
+        if (self.call_sites.childSlotSummary()) |summary| {
+            const slot = try self.storage.frame_layout.appendChildSlot(gpa, summary.ty.toIntern());
+            self.storage.frame_layout.requireSlotAlign(slot, summary.alignment, summary.ty.abiAlignment(zcu));
         }
     }
 

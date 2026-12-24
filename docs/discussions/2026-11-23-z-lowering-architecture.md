@@ -486,11 +486,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`CallSites.zig`**
 - 职责：`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`、
-  `cancel_guard_elided`、`zero_width_calls`、`child_slot_summary`（跨站点汇总 child 槽的 max frame 类型与最严对齐）、
-  `stack_params_summary`（跨站点汇总 stack tuple 的 max size 与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/
+  `cancel_guard_elided`、`zero_width_calls`、`child_slot_summary`（无站点时 `null`；跨站点汇总 child 槽的 max frame 类型与最严对齐）、
+  `stack_params_summary`（无非空 stack tuple 站点时 `null`；跨站点汇总 stack tuple 的 max size 与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/
   `childSlotSummary`/`stackParamsSummary`/`stackParamMergeSites`/`callResultRequests`/`callResultDelegatedCount`/
   `callResultDelegatedKeys`/`zeroWidthCallKeys`/`isCallResultDelegated`/`isCancelGuardElided`；
-  `build`（解码站点、收集 stack merge 站点/zero_width_calls 与两个 summary）、`collectStackParamMergeSites`、
+  `build`（解码站点、收集 stack merge 站点/zero_width_calls，并调 `collectChildSlotSummary`/`collectStackParamsSummary` 收 summary）、`collectStackParamMergeSites`、
   `collectCallResults`、`collectCallTails`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。
   跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；最终槽位（`Storage`）；发射 load/store（`BodyPrologue`/`Emitter`）。

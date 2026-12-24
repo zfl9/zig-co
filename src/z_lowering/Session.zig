@@ -439,7 +439,7 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
     const child_slot_summary = self.call_sites.childSlotSummary();
-    self.flat_body.child_ty = child_slot_summary.ty;
+    self.flat_body.child_ty = if (child_slot_summary) |summary| summary.ty else null;
     self.storage = try Storage.init(self.pt, self.sema, .{
         .plan = &self.plan,
         .call_sites = &self.call_sites,

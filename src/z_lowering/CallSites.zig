@@ -70,71 +70,32 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// and every reader names the type's one value.
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Call-site derived summaries ---
-/// The shared child-frame slot requirements summarized over all call sites in `build`.
-child_slot_summary: ChildSlotSummary = .{},
+/// The shared child-frame slot requirements summarized over all call sites in `build`; null
+/// when the body has no call sites.
+child_slot_summary: ?ChildSlotSummary = null,
 /// The shared entry-zone `StackParams` storage shape summarized over all call sites in `build`;
 /// null when no site passes a stack tuple.
 stack_params_summary: ?StackParamsSummary = null,
 
-/// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
-/// incumbent so two same-size candidates cannot flip the chosen storage type mid-iteration. Alignment
-/// is not decided here -- the slot declares the strictest alignment of its candidates, so a smaller
-/// frame asking for more is served by where the slot sits, not by a different storage type.
-fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
-    const ty = current orelse return candidate;
-    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
-    return ty;
-}
-
-/// The shared child-frame slot summary: one child is done before its parent proceeds, so call
-/// sites never overlap and a single slot serves them all. Its size is the largest child frame and
-/// its alignment the strictest among them; a leaf has no call site, so the slot is absent rather
-/// than empty. `Storage.Builder.appendChildSlot` turns this summary into the actual frame slot.
+/// Shared child-frame slot requirements summarized from all call sites: the widest child frame
+/// type and strictest alignment among them. `Storage.Builder.appendChildSlot` turns this summary
+/// into the actual frame slot.
 const ChildSlotSummary = struct {
-    ty: ?Type = null,
-    alignment: InternPool.Alignment = .none,
-
-    /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
-    fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlotSummary {
-        const zcu = pt.zcu;
-        var child: ChildSlotSummary = .{};
-        var site_it = call_sites.siteValues();
-        while (site_it.next()) |site| {
-            child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
-            child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
-        }
-        return child;
-    }
+    /// Widest child frame type; equal sizes keep the incumbent type so it cannot flip
+    /// mid-iteration.
+    ty: Type,
+    /// Strictest alignment across all call sites.
+    alignment: InternPool.Alignment,
 };
 
-/// The shared entry-zone `StackParams` storage shape summarized from the call sites: the widest
-/// non-empty stack tuple by `abiSize` and the strictest alignment by `abiAlignment`, taken as
-/// independent maxima. `null` means no site has stack parameters, so `Storage` allocates no
-/// shared storage. `Storage.placeZCallStackParams` turns this summary into the entry-zone alloca.
+/// Shared entry-zone `StackParams` storage shape summarized from the call sites: the widest
+/// non-empty stack tuple size and strictest alignment among them, both independent maxima.
+/// `Storage.placeZCallStackParams` turns this summary into the entry-zone alloca.
 const StackParamsSummary = struct {
     /// Widest tuple size across the stack-parameter sites.
     size: u64,
     /// Strictest tuple alignment across those sites, floored to 1 for pointer flags.
     alignment: InternPool.Alignment,
-
-    fn init(pt: Zcu.PerThread, call_sites: *const CallSites) Zcu.SemaError!?StackParamsSummary {
-        var max_size: u64 = 0;
-        var max_align: InternPool.Alignment = .none;
-        var found = false;
-        var site_it = call_sites.siteValues();
-        while (site_it.next()) |site| {
-            if (!site.param_fact.hasStackParams()) continue;
-            const tuple_ty = site.param_fact.stackParamsType();
-            found = true;
-            max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
-            max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));
-        }
-        if (!found) return null;
-        return .{
-            .size = max_size,
-            .alignment = if (max_align == .none) InternPool.Alignment.@"1" else max_align,
-        };
-    }
 };
 
 pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
@@ -176,7 +137,7 @@ pub fn stackParamMergeSites(self: *const CallSites) []const Air.Inst.Index {
 }
 
 /// The shared child-frame slot requirements summarized from all call sites.
-pub fn childSlotSummary(self: *const CallSites) ChildSlotSummary {
+pub fn childSlotSummary(self: *const CallSites) ?ChildSlotSummary {
     return self.child_slot_summary;
 }
 
@@ -253,6 +214,50 @@ fn collectStackParamMergeSites(
             self.stack_param_merge_sites.appendAssumeCapacity(inst);
         }
     }
+}
+
+/// Summarize the shared child-frame slot requirements over all call sites: the widest child
+/// frame type wins (equal sizes keep the incumbent) and alignment takes the strictest candidate
+/// independently.
+fn collectChildSlotSummary(self: *CallSites, pt: Zcu.PerThread) void {
+    const zcu = pt.zcu;
+    var child_ty: ?Type = null;
+    var alignment: InternPool.Alignment = .none;
+    var site_it = self.siteValues();
+    while (site_it.next()) |site| {
+        const frame_ty = site.frame_ty;
+        if (child_ty) |current| {
+            if (frame_ty.abiSize(zcu) > current.abiSize(zcu)) child_ty = frame_ty;
+        } else {
+            child_ty = frame_ty;
+        }
+        alignment = alignment.max(frame_ty.abiAlignment(zcu));
+    }
+    self.child_slot_summary = if (child_ty) |ty| .{ .ty = ty, .alignment = alignment } else null;
+}
+
+/// Summarize the shared entry-zone `StackParams` storage shape over all non-empty stack-tuple
+/// sites: tuple size and alignment are independent maxima; alignment is floored to 1 for pointer
+/// flags, and `null` records that no site needs storage.
+fn collectStackParamsSummary(self: *CallSites, pt: Zcu.PerThread) Zcu.SemaError!void {
+    var summary: ?StackParamsSummary = null;
+    var site_it = self.siteValues();
+    while (site_it.next()) |site| {
+        if (!site.param_fact.hasStackParams()) continue;
+        const tuple_ty = site.param_fact.stackParamsType();
+        const size = try tuple_ty.abiSizeSema(pt);
+        const alignment = try tuple_ty.abiAlignmentSema(pt);
+        if (summary) |*current| {
+            current.size = @max(current.size, size);
+            current.alignment = current.alignment.max(alignment);
+        } else {
+            summary = .{ .size = size, .alignment = alignment };
+        }
+    }
+    self.stack_params_summary = if (summary) |current| .{
+        .size = current.size,
+        .alignment = if (current.alignment == .none) InternPool.Alignment.@"1" else current.alignment,
+    } else null;
 }
 
 /// Decode every `z_call` body member into the call-site table. Stack-parameter merge sites,
@@ -530,8 +535,8 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
     try sites.collectStackParamMergeSites(sema, body_tree);
     try sites.collectZeroWidthCalls(pt, sema);
-    sites.child_slot_summary = ChildSlotSummary.init(pt, &sites);
-    sites.stack_params_summary = try StackParamsSummary.init(pt, &sites);
+    sites.collectChildSlotSummary(pt);
+    try sites.collectStackParamsSummary(pt);
     return sites;
 }
 
