@@ -1165,7 +1165,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
   `kind_of_label` + 完整 `label_by_id`。
 - **物化与 id 归属**：`Plan.prepareEmission` 开头调用 `materialize`（在 `LoweredTry.lower` 后）扫描 body tree 物化源容器 join 与
-  runtime-bit loop-switch head，并按 `CallSites.stack_param_merge_sites`（`collectSites` 按 body 成员
+  runtime-bit loop-switch head，并按 `CallSites.stack_param_merge_sites`（`collectStackParamMergeSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
   `ZFnAbi.hiddenParamType(.params)` 给出。`BlockParams` 是全部物化 label 的唯一 id 拥有者：
   源 join id 取 rebuilt `LabelTables.join_label_of`，合成 head/merge id 从

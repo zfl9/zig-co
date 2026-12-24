@@ -438,15 +438,15 @@ fn initStorage(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(self.pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(self.pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    const child: CallSites.ChildSlot = CallSites.ChildSlot.init(self.pt, &self.call_sites);
-    self.flat_body.child_ty = child.ty;
+    const child_slot_summary = self.call_sites.childSlotSummary();
+    self.flat_body.child_ty = child_slot_summary.ty;
     self.storage = try Storage.init(self.pt, self.sema, .{
         .plan = &self.plan,
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
         .result_ty = self.result_ty,
-        .child = child,
+        .child_slot_summary = child_slot_summary,
         .writer = &self.flat_body.writer,
         .emitted_body = &self.flat_body.emitted_body,
     });

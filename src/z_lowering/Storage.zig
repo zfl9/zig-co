@@ -23,7 +23,7 @@ const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const ChildSlot = CallSites.ChildSlot;
+const ChildSlotSummary = CallSites.ChildSlotSummary;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -52,7 +52,7 @@ const log = FailureChannel.log;
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
 /// 4. `placeZCallStackParams`: allocate the shared entry-zone `StackParams` storage from
-///    `CallSites.StackParamsSummary` when any zcall site has a non-empty stack tuple. The `params`
+///    `CallSites.stackParamsSummary()` when any zcall site has a non-empty stack tuple. The `params`
 ///    argument itself is a block parameter of the per-site merge label, so no pointer slot is
 ///    allocated. It appends entry-zone AIR and no frame slot, so it runs before the fixed prefix
 ///    and leaves every frame-slot append contiguous through `finishFrameType`.
@@ -202,7 +202,7 @@ const StorageInput = struct {
     param_fact: *const ParamFact,
     /// The resolved user return type the ret-location decision analyzes.
     result_ty: Type,
-    child: ChildSlot,
+    child_slot_summary: ChildSlotSummary,
     /// The instruction writer and the body list the entry-zone allocas are appended to.
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -224,7 +224,7 @@ const Builder = struct {
     value_requests: *const ValueRequests,
     param_fact: *const ParamFact,
     result_ty: Type,
-    child: ChildSlot,
+    child_slot_summary: ChildSlotSummary,
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     storage: Storage = .{},
@@ -285,14 +285,14 @@ const Builder = struct {
         try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
-    /// Allocate the shared `StackParams` storage when `CallSites.StackParamsSummary` reports any
+    /// Allocate the shared `StackParams` storage when `CallSites.stackParamsSummary()` reports any
     /// zcall site with a non-empty stack tuple. The alloca is entry-zone material and is reissued
     /// on every drive. The per-site `params` argument is the merge label's block parameter, not a
     /// memory slot.
     fn placeZCallStackParams(self: *Builder) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
-        const summary = (try CallSites.StackParamsSummary.init(pt, self.call_sites)) orelse return;
+        const summary = self.call_sites.stackParamsSummary() orelse return;
         const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
         const storage_ptr_ty = try pt.ptrType(.{
             .child = array_ty.toIntern(),
@@ -531,10 +531,10 @@ const Builder = struct {
     fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         const zcu = self.pt.zcu;
-        const child = self.child;
-        if (child.ty) |child_slot_ty| {
+        const summary = self.child_slot_summary;
+        if (summary.ty) |child_slot_ty| {
             const slot = try self.storage.frame_layout.appendChildSlot(gpa, child_slot_ty.toIntern());
-            self.storage.frame_layout.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
+            self.storage.frame_layout.requireSlotAlign(slot, summary.alignment, child_slot_ty.abiAlignment(zcu));
         }
     }
 
@@ -665,7 +665,7 @@ pub fn init(
         .value_requests = input.value_requests,
         .param_fact = input.param_fact,
         .result_ty = input.result_ty,
-        .child = input.child,
+        .child_slot_summary = input.child_slot_summary,
         .writer = input.writer,
         .emitted_body = input.emitted_body,
     };

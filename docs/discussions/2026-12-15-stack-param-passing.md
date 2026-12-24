@@ -207,9 +207,9 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 zfn 的 entry zone 最多增加一个 per-drive alloca，仅在**至少一个 `zcall` 站点的 callee 有非空
 stack tuple** 时创建：
 
-1. **共享 `StackParams` 存储槽**：`CallSites.StackParamsSummary.init` 汇总所有非空站点 tuple
+1. **共享 `StackParams` 存储槽**：`CallSites.build` 汇总 `stack_params_summary`：对每个非空站点 tuple
    的 `abiSize` 最大值与 `abiAlignment` 最大值，**分别取最大**，因为最大的 tuple 不一定带最大
-   对齐（与 `CallSites.ChildSlot.init` 对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是
+   对齐（与 `child_slot_summary` 对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是
    搬到栈上）；`Storage.placeZCallStackParams` 据该 summary 分配一个字节数组型存储，其指针类型
    显式带上该最大对齐，避免只沿用最大 size tuple 的自然对齐；每个站点在 setup 处把地址
    bitcast 成自己的 `*StackParams` 写字段。

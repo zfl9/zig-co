@@ -145,7 +145,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   `*FrameTuple`。帧是匿名 tuple，字段按 slot 位置读：`0` 是 pc，`1..param_count` 是 `frame`
   档参数（`stack` 参数不在帧里），其后是 locals 与 child。当前只承诺 `p z_frame` 与
   `p (*z_frame)`／`p z_frame[0]`；不做 synthetic 具名 struct。
-- **child 是静态 max 视图**：child 字段的 DWARF 类型来自 `CallSites.ChildSlot.ty`，即所有 `zcall` 候选中
+- **child 是静态 max 视图**：child 字段的 DWARF 类型来自 `CallSites.ChildSlotSummary.ty`，即所有 `zcall` 候选中
   `abiSize` 最大的 frame 型，加上最严候选的 field align；它不随当前 active callee 或 pc 变化。
   没有运行时 tag 或按 pc 改写的 DWARF 变体；调试器要按已知 call site 自己重解释指针。
 - `z_result`：有运行时返回位时，操作数是 `result_ptr.ref`，即 entry 的 optional payload＋

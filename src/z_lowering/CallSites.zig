@@ -20,14 +20,15 @@ const TypeFacts = @import("./TypeFacts.zig");
 
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
 /// sites, zero-width calls, caller-result delegation, caller-side result requests, elided cancel
-/// guards, and the shared child-frame slot summary. `build` decodes the sites in the scope gate; `Storage.init` runs `collectCallResults` and
-/// then `collectCallTails`; the emitter and placement audit read the final policy.
+/// guards, and the shared child-frame and StackParams summaries. `build` decodes the sites in the
+/// scope gate; `Storage.init` runs `collectCallResults` and then `collectCallTails`; the emitter
+/// and placement audit read the final policy.
 ///
 /// The object survives a plan rebuild because its call sites do. The phase finality is:
 ///
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `zero_width_calls` | result and cancel policy |
+/// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `zero_width_calls`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
 /// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests` | the stack/frame slot choice (in `Storage`) |
 /// | `collectCallTails` | `Storage.init` (`Storage.Builder.build`) | `cancel_guard_elided` | none of the call-site policies |
 ///
@@ -68,6 +69,12 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Call sites whose result has no runtime bits; the callee receives a typed null result pointer
 /// and every reader names the type's one value.
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+// --- Call-site derived summaries ---
+/// The shared child-frame slot requirements summarized over all call sites in `build`.
+child_slot_summary: ChildSlotSummary = .{},
+/// The shared entry-zone `StackParams` storage shape summarized over all call sites in `build`;
+/// null when no site passes a stack tuple.
+stack_params_summary: ?StackParamsSummary = null,
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// incumbent so two same-size candidates cannot flip the chosen storage type mid-iteration. Alignment
@@ -83,14 +90,14 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 /// sites never overlap and a single slot serves them all. Its size is the largest child frame and
 /// its alignment the strictest among them; a leaf has no call site, so the slot is absent rather
 /// than empty. `Storage.Builder.appendChildSlot` turns this summary into the actual frame slot.
-pub const ChildSlot = struct {
+pub const ChildSlotSummary = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
 
     /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
-    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlot {
+    fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlotSummary {
         const zcu = pt.zcu;
-        var child: ChildSlot = .{};
+        var child: ChildSlotSummary = .{};
         var site_it = call_sites.siteValues();
         while (site_it.next()) |site| {
             child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
@@ -104,13 +111,13 @@ pub const ChildSlot = struct {
 /// non-empty stack tuple by `abiSize` and the strictest alignment by `abiAlignment`, taken as
 /// independent maxima. `null` means no site has stack parameters, so `Storage` allocates no
 /// shared storage. `Storage.placeZCallStackParams` turns this summary into the entry-zone alloca.
-pub const StackParamsSummary = struct {
+const StackParamsSummary = struct {
     /// Widest tuple size across the stack-parameter sites.
     size: u64,
     /// Strictest tuple alignment across those sites, floored to 1 for pointer flags.
     alignment: InternPool.Alignment,
 
-    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) Zcu.SemaError!?StackParamsSummary {
+    fn init(pt: Zcu.PerThread, call_sites: *const CallSites) Zcu.SemaError!?StackParamsSummary {
         var max_size: u64 = 0;
         var max_align: InternPool.Alignment = .none;
         var found = false;
@@ -168,6 +175,16 @@ pub fn stackParamMergeSites(self: *const CallSites) []const Air.Inst.Index {
     return self.stack_param_merge_sites.items;
 }
 
+/// The shared child-frame slot requirements summarized from all call sites.
+pub fn childSlotSummary(self: *const CallSites) ChildSlotSummary {
+    return self.child_slot_summary;
+}
+
+/// The shared entry-zone `StackParams` storage shape, or null when no site has stack parameters.
+pub fn stackParamsSummary(self: *const CallSites) ?StackParamsSummary {
+    return self.stack_params_summary;
+}
+
 /// Runtime-bit sites that still own a caller-side result slot.
 pub fn callResultRequests(self: *const CallSites) []const Air.Inst.Index {
     return self.call_result_requests.items;
@@ -203,19 +220,45 @@ pub fn isCancelGuardElided(self: *const CallSites, z_inst: Air.Inst.Index) bool 
 /// the type's one value. The question is about the decoded site only, so it stays separate from
 /// the body-member scan that collects containers.
 fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
-    var call_site_it = self.call_site_of.keyIterator();
-    while (call_site_it.next()) |z_inst| {
-        // The iterator walks this table's own keys, so a miss is iteration and storage disagreeing.
-        const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
-        if (site.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
-        try self.zero_width_calls.put(sema.gpa, z_inst.*, {});
+    var call_site_it = self.call_site_of.iterator();
+    while (call_site_it.next()) |entry| {
+        if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
+        try self.zero_width_calls.put(sema.gpa, entry.key_ptr.*, {});
     }
 }
 
-/// Decode every `z_call` body member and record the stack-parameter merge sites that need a
-/// synthetic block parameter. `CallSites.build` classifies zero-width results in a separate pass
-/// after this scan; runtime-bit sites are settled later by `collectCallResults` once the emission
-/// order's users index exists.
+/// Collect the `z_call` sites whose callee takes a non-empty stack tuple, in body-member order.
+/// The call-site table is final before this runs; reserve the exact site count first so no
+/// allocation failure can leave a partially built list.
+fn collectStackParamMergeSites(
+    self: *CallSites,
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    var merge_count: usize = 0;
+    var site_it = self.siteValues();
+    while (site_it.next()) |site| {
+        if (site.param_fact.hasStackParams()) merge_count += 1;
+    }
+    if (merge_count == 0) return;
+    try self.stack_param_merge_sites.ensureUnusedCapacity(gpa, merge_count);
+    for (body_tree.bodies.items, 0..) |_, body_id| {
+        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
+        var member_cursor = members.cursor();
+        while (member_cursor.next()) |inst| {
+            if (AirView.tagOf(sema, inst) != .z_call) continue;
+            const site = requirePresent(self.call_site_of.get(inst), "call-site key without a record: inst={d}", .{@intFromEnum(inst)});
+            if (!site.param_fact.hasStackParams()) continue;
+            self.stack_param_merge_sites.appendAssumeCapacity(inst);
+        }
+    }
+}
+
+/// Decode every `z_call` body member into the call-site table. Stack-parameter merge sites,
+/// zero-width results, and the shared storage summaries are collected by their own passes over
+/// the finished table; runtime-bit results are settled later by `collectCallResults` once the
+/// emission order's users index exists.
 fn collectSites(
     self: *CallSites,
     pt: Zcu.PerThread,
@@ -238,19 +281,15 @@ fn collectSites(
             if (AirView.tagOf(sema, inst) != .z_call) continue;
             // A body member belongs to one body only, so insertion must never replace a site: that
             // would orphan the previous decoded argument list and leave one body without a record.
-            // Reserve both destinations before the map takes ownership, so no fallible step
-            // remains after a successful insert.
+            // Capacity is reserved before the decode, so no fallible step remains after the map
+            // takes ownership of the site.
             if (self.call_site_of.contains(inst)) abortCompilation(
                 "a z_call belongs to more than one body: inst={d}",
                 .{@intFromEnum(inst)},
             );
-            var site = try CallSite.decode(pt, sema, inst, sink);
-            errdefer site.deinit(gpa);
-            const has_stack_params = site.param_fact.hasStackParams();
-            if (has_stack_params) try self.stack_param_merge_sites.ensureUnusedCapacity(gpa, 1);
             try self.call_site_of.ensureUnusedCapacity(gpa, 1);
+            const site = try CallSite.decode(pt, sema, inst, sink);
             self.call_site_of.putAssumeCapacityNoClobber(inst, site);
-            if (has_stack_params) self.stack_param_merge_sites.appendAssumeCapacity(inst);
         }
     }
 }
@@ -289,16 +328,17 @@ pub fn collectCallResults(
     const gpa = sema.gpa;
     const caller_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
     const caller_has_result = if (caller_resolved) |ty| ty.hasRuntimeBits(zcu) else false;
-    var call_site_it = self.call_site_of.keyIterator();
-    while (call_site_it.next()) |z_inst| {
-        const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
+    var call_site_it = self.call_site_of.iterator();
+    while (call_site_it.next()) |entry| {
+        const z_inst = entry.key_ptr.*;
+        const site_ptr = entry.value_ptr;
         // A result with no runtime bits took the value path and was marked by the zero-width
         // pass; it has no location to deliver and no slot to ask for.
-        if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
+        if (!site_ptr.callee_result_ty.hasRuntimeBits(zcu)) continue;
         var reader_count: u32 = 0;
         var last_reader: ?Air.Inst.Index = null;
         var single_reader_is_ret = false;
-        var user_cursor = emission_order.usersOf(z_inst.*);
+        var user_cursor = emission_order.usersOf(z_inst);
         while (user_cursor.next()) |user| {
             // A record the emitter drops is not a laid-down read (`readsNothing`); every other
             // user the index reports counts once, whatever its operand list repeats.
@@ -309,24 +349,24 @@ pub fn collectCallResults(
             single_reader_is_ret = (tag == .ret or tag == .ret_safe) and blk: {
                 const operand = InstView.dataAs(sema, user, .un_op);
                 const operand_inst = operand.toIndexAllowNone() orelse break :blk false;
-                break :blk operand_inst == z_inst.*;
+                break :blk operand_inst == z_inst;
             };
         }
         if (reader_count == 1 and single_reader_is_ret and caller_has_result) {
-            const reader = requirePresent(last_reader, "a delivery use without a reader: inst={d}", .{@intFromEnum(z_inst.*)});
-            if (readerFollowsCallInBody(sema, emission_order, z_inst.*, reader)) {
+            const reader = requirePresent(last_reader, "a delivery use without a reader: inst={d}", .{@intFromEnum(z_inst)});
+            if (readerFollowsCallInBody(sema, emission_order, z_inst, reader)) {
                 if (caller_resolved) |caller_ty| {
-                    const callee_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, site.callee_result_ty);
+                    const callee_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, site_ptr.callee_result_ty);
                     if (callee_resolved) |callee_ty| {
                         if (caller_ty.toIntern() == callee_ty.toIntern()) {
-                            try self.call_result_delegated.put(gpa, z_inst.*, {});
+                            try self.call_result_delegated.put(gpa, z_inst, {});
                             continue;
                         }
                     }
                 }
             }
         }
-        try self.call_result_requests.append(gpa, z_inst.*);
+        try self.call_result_requests.append(gpa, z_inst);
     }
 }
 
@@ -475,8 +515,9 @@ pub fn collectCallTails(
     }
 }
 
-/// Build the call-site table by decoding every `z_call` body member, then classifying the sites
-/// whose result has no runtime bits. A refusing collector records in the plan's sink and returns
+/// Build the call-site table by decoding every `z_call` body member, then collect the
+/// stack-parameter merge sites, zero-width results, and the shared child-slot and StackParams
+/// summaries. A refusing collector records in the plan's sink and returns
 /// `error.ZLoweringFail`, so the `errdefer` below releases the partial sites on that path as well
 /// as on an allocation error.
 pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
@@ -487,7 +528,10 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     var sites: CallSites = .{};
     errdefer sites.deinit(gpa);
     try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
+    try sites.collectStackParamMergeSites(sema, body_tree);
     try sites.collectZeroWidthCalls(pt, sema);
+    sites.child_slot_summary = ChildSlotSummary.init(pt, &sites);
+    sites.stack_params_summary = try StackParamsSummary.init(pt, &sites);
     return sites;
 }
 
