@@ -246,8 +246,9 @@ const StorageInput = struct {
 /// each helper states the precondition it consumes; the frozen `Storage` is the product, owned by
 /// the builder until `init` returns it by value, and this builder never escapes `init`. Every input
 /// and output sink lives on the builder, so each phase method is argument-free and the call list
-/// in `init` is the whole contract. The list inputs are slices here: `init` reads them but never
-/// owns or grows them.
+/// in `init` is the whole contract. Phase method definitions follow the same order as `build`
+/// calls them, so the file reads top-to-bottom as the dependency chain. The list inputs are slices
+/// here: `init` reads them but never owns or grows them.
 const Builder = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -309,34 +310,12 @@ const Builder = struct {
         try self.call_sites.collectCallResults(self.plan, self.result_ty);
     }
 
-    /// Append the program-counter slot as the frame's first field. `LabelTables.pc_ty` is a `Type`;
-    /// Storage's append family takes interned types, because a frame slot is storage and never a
-    /// query. Every later frame slot depends on this prefix.
-    fn appendPcSlot(self: *Builder) Zcu.SemaError!void {
-        try self.storage.frame_layout.appendPcSlot(self.sema.gpa, self.plan.label_tables.pc_ty.toIntern());
-    }
-
-    /// Append one `frame.params` slot per `frame`-passed parameter in declaration order. Must run
-    /// after `appendPcSlot` and before any locals or child slot; `stack` parameters travel in the
-    /// per-drive tuple and `none` parameters have no path, so neither takes a slot.
-    fn appendFrameParamSlots(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        const entries = self.param_fact.entries;
-        var frame_slot: u32 = 0;
-        for (entries) |entry| switch (entry.passing_mode) {
-            .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
-            .stack => {},
-            .frame => {
-                const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
-                    @intFromEnum(entry.arg_inst),
-                });
-                alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
-                    declared_slot, frame_slot,
-                });
-                try self.storage.frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(self.sema, entry.arg_inst).toIntern());
-                frame_slot += 1;
-            },
-        };
+    /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
+    /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
+    /// continuation, so it needs only the caller ret-location decision and runs before any slot
+    /// placement.
+    fn collectCallTails(self: *Builder) Zcu.SemaError!void {
+        try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
     /// Reserve the shared `StackParams` storage when any `zcall` site has a non-empty stack tuple.
@@ -369,6 +348,36 @@ const Builder = struct {
         try self.emitted_body.append(gpa, storage_alloc);
         self.storage.zcall_stack_params = .{
             .storage_alloc = storage_alloc,
+        };
+    }
+
+    /// Append the program-counter slot as the frame's first field. `LabelTables.pc_ty` is a `Type`;
+    /// Storage's append family takes interned types, because a frame slot is storage and never a
+    /// query. Every later frame slot depends on this prefix.
+    fn appendPcSlot(self: *Builder) Zcu.SemaError!void {
+        try self.storage.frame_layout.appendPcSlot(self.sema.gpa, self.plan.label_tables.pc_ty.toIntern());
+    }
+
+    /// Append one `frame.params` slot per `frame`-passed parameter in declaration order. Must run
+    /// after `appendPcSlot` and before any locals or child slot; `stack` parameters travel in the
+    /// per-drive tuple and `none` parameters have no path, so neither takes a slot.
+    fn appendFrameParamSlots(self: *Builder) Zcu.SemaError!void {
+        const gpa = self.sema.gpa;
+        const entries = self.param_fact.entries;
+        var frame_slot: u32 = 0;
+        for (entries) |entry| switch (entry.passing_mode) {
+            .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
+            .stack => {},
+            .frame => {
+                const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
+                    @intFromEnum(entry.arg_inst),
+                });
+                alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
+                    declared_slot, frame_slot,
+                });
+                try self.storage.frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(self.sema, entry.arg_inst).toIntern());
+                frame_slot += 1;
+            },
         };
     }
 
@@ -464,14 +473,6 @@ const Builder = struct {
             .ret_slot,
         );
         self.storage.ret_slot = slot;
-    }
-
-    /// Decide the cancel-guard elision once the call-result policy is final. The delegation table
-    /// and zero-width set were filled by `collectCallResults`; the remaining question is the body-tree
-    /// continuation, so it needs only the caller ret-location decision and runs before any slot
-    /// placement.
-    fn collectCallTails(self: *Builder) Zcu.SemaError!void {
-        try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
