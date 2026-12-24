@@ -208,7 +208,7 @@ zfn 的 entry zone 最多增加一个 per-drive alloca，仅在**至少一个 `z
 stack tuple** 时创建：
 
 1. **共享 `StackParams` 存储槽**：取所有站点非空 tuple 的 `abiSize` 最大值与 `abiAlignment`
-   最大值，**分别取最大**，因为最大的 tuple 不一定带最大对齐（与 `Storage.ChildSlot.init`
+   最大值，**分别取最大**，因为最大的 tuple 不一定带最大对齐（与 `CallSites.ChildSlot.init`
    对 child 槽“宽度选最大、对齐另取最大”的做法同构，只是搬到栈上）。分配一个字节数组型存储，
    其指针类型显式带上该最大对齐，避免只沿用最大 size tuple 的自然对齐；每个站点在 setup 处把
    地址 bitcast 成自己的 `*StackParams` 写字段。

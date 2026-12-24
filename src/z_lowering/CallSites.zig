@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -18,8 +19,8 @@ const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
-/// sites, zero-width calls, caller-result delegation, caller-side result requests, and elided cancel
-/// guards. `build` decodes the sites in the scope gate; `Storage.init` runs `collectCallResults` and
+/// sites, zero-width calls, caller-result delegation, caller-side result requests, elided cancel
+/// guards, and the shared child-frame slot summary. `build` decodes the sites in the scope gate; `Storage.init` runs `collectCallResults` and
 /// then `collectCallTails`; the emitter and placement audit read the final policy.
 ///
 /// The object survives a plan rebuild because its call sites do. The phase finality is:
@@ -67,6 +68,37 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Call sites whose result has no runtime bits; the callee receives a typed null result pointer
 /// and every reader names the type's one value.
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+/// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
+/// incumbent so two same-size candidates cannot flip the chosen storage type mid-iteration. Alignment
+/// is not decided here -- the slot declares the strictest alignment of its candidates, so a smaller
+/// frame asking for more is served by where the slot sits, not by a different storage type.
+fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
+    const ty = current orelse return candidate;
+    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
+    return ty;
+}
+
+/// The shared child-frame slot summary: one child is done before its parent proceeds, so call
+/// sites never overlap and a single slot serves them all. Its size is the largest child frame and
+/// its alignment the strictest among them; a leaf has no call site, so the slot is absent rather
+/// than empty. `Storage.Builder.appendChildSlot` turns this summary into the actual frame slot.
+pub const ChildSlot = struct {
+    ty: ?Type = null,
+    alignment: InternPool.Alignment = .none,
+
+    /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
+    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlot {
+        const zcu = pt.zcu;
+        var child: ChildSlot = .{};
+        var site_it = call_sites.siteValues();
+        while (site_it.next()) |site| {
+            child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
+            child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
+        }
+        return child;
+    }
+};
 
 pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();

@@ -23,6 +23,7 @@ const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
+const ChildSlot = CallSites.ChildSlot;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -194,36 +195,6 @@ pub const RetLocation = union(enum) {
 /// `z_label(T)`, so no pointer slot is allocated.
 pub const ZCallStackParams = struct {
     storage_alloc: Air.Inst.Index,
-};
-
-/// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
-/// incumbent so two same-size candidates cannot flip the chosen storage type mid-iteration. Alignment
-/// is not decided here -- the slot declares the strictest alignment of its candidates, so a smaller
-/// frame asking for more is served by where the slot sits, not by a different storage type.
-fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
-    const ty = current orelse return candidate;
-    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
-    return ty;
-}
-
-/// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
-/// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
-/// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
-pub const ChildSlot = struct {
-    ty: ?Type = null,
-    alignment: InternPool.Alignment = .none,
-
-    /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
-    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) ChildSlot {
-        const zcu = pt.zcu;
-        var child: ChildSlot = .{};
-        var site_it = call_sites.siteValues();
-        while (site_it.next()) |site| {
-            child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
-            child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
-        }
-        return child;
-    }
 };
 
 /// The inputs of `Storage.init`, named so the parameter list, the child summary and the two
