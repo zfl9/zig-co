@@ -62,6 +62,10 @@ const MatchInput = struct {
     /// The `.ret_ptr` placeholders collected before layout; spawn expansion emits no `.ret_ptr`
     /// instruction, so the pre-capture list stays complete for recomputing the decision.
     ret_ptr_insts: []const Air.Inst.Index,
+    /// The resolved user return type `Storage.init` analyzed; spawn expansion does not change it,
+    /// so the recomputation consumes the same type input instead of recovering it from the old
+    /// decision.
+    result_ty: Type,
     storage: *const Storage,
     rewritten_insts: []const Air.Inst.Index,
 };
@@ -167,7 +171,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     const rebuilt_ret_location = try Storage.RetLocation.decide(
         plan,
         input.ret_ptr_insts,
-        input.storage.ret_location.valueType(),
+        input.result_ty,
     );
     if (!Storage.RetLocation.eql(rebuilt_ret_location, self.ret_location)) {
         abortCompilation("spawn expansion changed the ret-location placement the published frame was sized for", .{});

@@ -164,19 +164,18 @@ pub const RetLocation = union(enum) {
     direct: Type,
     frame: Type,
 
-    /// Decide the function's merged `.ret_ptr` ret-location from the shared `PointerFlow` closure:
-    /// `.none` when no runtime-bit `ret_ptr` subject exists, `.direct` when every use stays in
-    /// the terminal segment with no escape, `.frame` otherwise. Shared with `FrameSignature` for
-    /// the spawn-rebuild proof.
+    /// Decide the function's merged `.ret_ptr` ret-location from the shared `PointerFlow` closure
+    /// and the resolved user return type: `.none` when no runtime-bit `ret_ptr` subject exists,
+    /// `.direct` when every use stays in the terminal segment with no escape, `.frame` otherwise.
+    /// Shared with `FrameSignature` for the spawn-rebuild proof.
     pub fn decide(
         plan: *Plan,
         ret_ptr_insts: []const Air.Inst.Index,
-        result_ty: ?Type,
+        result_ty: Type,
     ) Zcu.SemaError!RetLocation {
         const pt = plan.pt;
         const sema = plan.sema;
-        const ty = result_ty orelse return .none;
-        if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
+        if (!result_ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
         const gpa = sema.gpa;
         var spawn_first_calls = try plan.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
@@ -194,17 +193,8 @@ pub const RetLocation = union(enum) {
         });
         defer result.deinit(gpa);
         return switch (result.placement) {
-            .stack => .{ .direct = ty },
-            .frame => .{ .frame = ty },
-        };
-    }
-
-    /// The return value type carried by `.direct` and `.frame`; null for `.none`.
-    pub fn valueType(self: RetLocation) ?Type {
-        return switch (self) {
-            .none => null,
-            .direct => |ty| ty,
-            .frame => |ty| ty,
+            .stack => .{ .direct = result_ty },
+            .frame => .{ .frame = result_ty },
         };
     }
 

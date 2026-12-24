@@ -488,6 +488,7 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
         try signature.assertMatches(.{
             .plan = &self.plan,
             .ret_ptr_insts = self.value_requests.retPtrInsts(),
+            .result_ty = self.result_ty,
             .storage = &self.storage,
             .rewritten_insts = expansion.rewritten_insts.items,
         });

@@ -573,7 +573,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
   `rewritten_insts` 与新增指令的 off-frame operand crossing）；纯重算入口是
   `Storage.RetLocation.decide`。
-- 前提：重算 ret-location 复用捕获前的 `ValueRequests.ret_ptr_insts`（`MatchInput.ret_ptr_insts` 切片），因为 spawn 展开不产生 `.ret_ptr`；
+- 前提：重算 ret-location 复用捕获前的 `ValueRequests.ret_ptr_insts`（`MatchInput.ret_ptr_insts` 切片）与 Session 解析后的 `result_ty`（`MatchInput.result_ty`），因为 spawn 展开不产生 `.ret_ptr` 且不改变结果类型；
   新增该能力时必须先刷新根列表。
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。
 
