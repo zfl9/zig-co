@@ -215,8 +215,9 @@ pub fn zInstResultStaysInSegment(
     emission_order: *const EmissionOrder,
     z_inst: Air.Inst.Index,
 ) bool {
-    // Both callers hand in an instruction their own body-tree scans produced (`call_result_requests`
-    // and `resume_value_requests`), and a successful recording covers every member of every body it
+    // Both callers hand in an instruction their own body-tree scans produced (`CallSites` decodes
+    // `call_site_of` from the body tree and `ValueRequests` collects `resume_value_requests`),
+    // and a successful recording covers every member of every body it
     // collects. A miss is therefore the collection and the recording disagreeing, not a shape:
     // answering `false` would put the value in a frame slot the correct answer may not need, and
     // would leave the inconsistency that produced it silently in place.

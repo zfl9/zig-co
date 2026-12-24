@@ -71,19 +71,19 @@ const Placements = struct {
         alloc_inst: Air.Inst.Index,
         expected_size: u64,
         expected_alignment: InternPool.Alignment,
-        what: []const u8,
+        alloca_name: []const u8,
     ) void {
         const zcu = sema.pt.zcu;
         alwaysAssert(AirView.tagOf(sema, alloc_inst) == .alloc, "{s} is not an alloc: inst={d}", .{
-            what, @intFromEnum(alloc_inst),
+            alloca_name, @intFromEnum(alloc_inst),
         });
         const ptr_ty = InstView.dataAs(sema, alloc_inst, .ty);
         alwaysAssert(ptr_ty.zigTypeTag(zcu) == .pointer, "{s} is not a pointer allocation: inst={d}", .{
-            what, @intFromEnum(alloc_inst),
+            alloca_name, @intFromEnum(alloc_inst),
         });
         const pointee = ptr_ty.childType(zcu);
         alwaysAssert(pointee.zigTypeTag(zcu) == .array, "{s} pointee is not a byte array: inst={d}", .{
-            what, @intFromEnum(alloc_inst),
+            alloca_name, @intFromEnum(alloc_inst),
         });
         const actual_len = pointee.arrayLen(zcu);
         const actual_align = ptr_ty.ptrAlignment(zcu);
@@ -91,7 +91,7 @@ const Placements = struct {
             actual_len == expected_size and actual_align == expected_alignment,
             "{s} shape disagrees with summary: inst={d} len={d} align={d} expected_len={d} expected_align={d}",
             .{
-                what,
+                alloca_name,
                 @intFromEnum(alloc_inst),
                 actual_len,
                 actual_align.toByteUnits() orelse 0,

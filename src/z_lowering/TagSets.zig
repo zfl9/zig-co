@@ -177,7 +177,6 @@ comptime {
     // `kept_void_debug_arm` is the one mirror no `assertSubset` names, so its own uniqueness has
     // no other check. A repeat here would let the mirror agree with its table by accident.
     assertUnique("kept_void_debug_arm", &kept_void_debug_arm);
-    assertUnique("no_op_debug_arm", &no_op_debug_arm);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("body_container", &body_container, "body_host", &body_host);
     assertSubset("block_param_container", &block_param_container, "body_container", &body_container);
