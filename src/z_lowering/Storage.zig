@@ -23,12 +23,14 @@ const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
-/// plus the values that never need a frame slot at all: a call result whose reads all stay in the
-/// segment that produces it becomes an entry-zone alloca (all call-result `.stack` sites share one),
-/// and a yield resume value reads the driver's payload. A block parameter lives in its `z_label(T)`
-/// definition directly; only a crossing read gives it a frame slot through the spill record. The
-/// frame's reason to exist -- surviving a suspension -- does not apply to them. Deciding that and
-/// laying the frame out happen together, since the decision is what asks for the slots.
+/// plus the values that never need a frame slot at all: a yield resume value reads the driver's
+/// payload, and a call result whose reads all stay in the segment that produces it is classified by
+/// `CallSites.collectCallResults` and emitted into `FlatBody` as an entry-zone alloca by
+/// `BodyPrologue.emitEntryStorage`. A block parameter lives in its `z_label(T)` definition
+/// directly; only a crossing read gives it a frame slot through the spill record. The frame's
+/// reason to exist -- surviving a suspension -- does not apply to them. Deciding that and laying
+/// the frame out happen together in `Storage.init` (the call-site decision runs at its start), since
+/// the decision is what asks for the slots.
 ///
 /// The order `Builder.build` runs the decisions in is a dependency chain, not a sequence a caller
 /// may pick from. Every step `build` calls appears here in the same order; the ones with a

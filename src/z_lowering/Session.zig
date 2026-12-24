@@ -239,13 +239,16 @@ fn dropPublication(self: *const Session) void {
 ///                      a worker spawn its own type.
 ///   . expandSpawn    -- expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout.
-///   . placement audit -- reports placement counts and frame bytes after the final plan rebuild.
-///                      Frame maps are fixed by `layout` and proved unchanged by `FrameSignature`;
-///                      the spill record is re-derived by `expandSpawn`, so its register-value
-///                      denominator describes the body the emitter sees.
 ///   . prologue       -- the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
-///                      argument definitions and the frame access come first for that reason.
+///                      shared entry-zone storage comes first, then the argument definitions and the
+///                      frame access.
+///   . placement audit -- reports placement counts and frame bytes after the final plan rebuild and
+///                      the prologue's entry-zone emission. Frame maps are fixed by `layout` and
+///                      proved unchanged by `FrameSignature`; the spill record is re-derived by
+///                      `expandSpawn`, so its register-value denominator describes the body the
+///                      emitter sees. The call-result and StackParams alloca checks read the actual
+///                      emitted `FlatBody` handles rather than re-deriving them from decisions.
 ///   . emission       -- the walk lays down every plan body, then the two terminal tails: every
 ///                      body edge is an explicit branch, and the entry body's fall-through branches
 ///                      to the done label that opens the tail.
@@ -315,11 +318,15 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     // ---- Expansion ----
     try self.expandSpawn(counts.spawn_count);
 
+    // ---- Prologue ----
+    try self.prologue();
+
     // ---- Placement audit ----
     // One entry prints placement counts first, then the frame byte decomposition: the documented
     // per-body log order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both halves read
     // the layout fixed by `Storage.init` and proved unchanged by `FrameSignature`, while the spill
-    // denominators are the ones `Plan.rebuild` just re-derived.
+    // denominators are the ones `Plan.rebuild` just re-derived; the entry-zone alloca checks read
+    // the handles the prologue actually emitted into `FlatBody`.
     try PlacementAudit.report(
         self.pt,
         self.sema,
@@ -327,11 +334,11 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         &self.call_sites,
         &self.value_requests,
         &self.storage,
+        &self.flat_body,
         &self.plan.spill_record,
     );
 
-    // ---- Prologue, emission, and verification ----
-    try self.prologue();
+    // ---- Emission and verification ----
     try self.emit();
     try self.verify();
 }
@@ -494,10 +501,10 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     }
 }
 
-/// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
-/// result pointers, the parameter reads, the spill stores and the block-param/call/yield reads.
-/// It derives the ABI base refs first and runs after the expansion (it must describe the final
-/// bodies) and before any body is emitted, because the bodies use it.
+/// Lay down the shared material every body reads: the shared entry-zone storage, the user `.arg`
+/// placeholders, the frame and result pointers, the parameter reads, the spill stores and the
+/// block-param/call/yield reads. It derives the ABI base refs first and runs after the expansion
+/// (it must describe the final bodies) and before any body is emitted, because the bodies use it.
 fn prologue(self: *Session) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;

@@ -35,6 +35,9 @@ ret_slot_ptr: ?Air.Inst.Index = null,
 /// Shared entry-zone `StackParams` storage alloca emitted by the prologue; null when no call site
 /// passes a stack tuple.
 zcall_stack_params_alloc: ?Air.Inst.Index = null,
+/// Shared entry-zone call-result byte alloca emitted by the prologue; null when no stack-placed
+/// call-result site exists.
+call_result_stack_alloc: ?Air.Inst.Index = null,
 /// Typed call-result pointers into the shared entry-zone alloca, emitted by the prologue for the
 /// stack-placed `.z_call` sites and consumed by the emitter and reader loads.
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
@@ -78,6 +81,11 @@ pub fn zcallStackParamsAlloc(self: *const FlatBody) ?Air.Inst.Index {
     return self.zcall_stack_params_alloc;
 }
 
+/// Shared call-result byte alloca emitted by the prologue, or null when no site takes it.
+pub fn callResultStackAlloc(self: *const FlatBody) ?Air.Inst.Index {
+    return self.call_result_stack_alloc;
+}
+
 /// Reserve the map slots for every stack-placed call-result site before the prologue emits or
 /// records any of their typed pointers.
 pub fn reserveCallResultStackPtrs(self: *FlatBody, gpa: std.mem.Allocator, count: u32) std.mem.Allocator.Error!void {
@@ -92,4 +100,9 @@ pub fn addCallResultStackPtr(self: *FlatBody, z_inst: Air.Inst.Index, ptr: Air.I
 /// Typed pointer a stack-placed call-result site hands its callee and its readers load through.
 pub fn callResultStackPtr(self: *const FlatBody, z_inst: Air.Inst.Index) ?Air.Inst.Index {
     return self.call_result_stack.get(z_inst);
+}
+
+/// Number of stack-placed call-result sites whose typed pointer the prologue emitted.
+pub fn callResultStackPtrCount(self: *const FlatBody) usize {
+    return self.call_result_stack.count();
 }

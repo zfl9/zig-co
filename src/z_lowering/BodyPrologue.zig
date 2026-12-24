@@ -166,29 +166,30 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
 pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
     const pt = self.pt;
     const gpa = self.gpa;
-    if (self.call_sites.stackParamsSummary()) |summary| {
-        const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
+    if (self.call_sites.stackParamsSummary()) |stack_params_summary| {
+        const array_ty = try pt.arrayType(.{ .len = stack_params_summary.size, .child = .u8_type });
         const storage_ptr_ty = try pt.ptrType(.{
             .child = array_ty.toIntern(),
-            .flags = .{ .alignment = summary.alignment },
+            .flags = .{ .alignment = stack_params_summary.alignment },
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);
         self.flat_body.zcall_stack_params_alloc = storage_alloc;
     }
-    const summary = self.call_sites.callResultStackSummary() orelse return;
-    const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
+    const call_result_summary = self.call_sites.callResultStackSummary() orelse return;
+    const array_ty = try pt.arrayType(.{ .len = call_result_summary.size, .child = .u8_type });
     const storage_ptr_ty = try pt.ptrType(.{
         .child = array_ty.toIntern(),
-        .flags = .{ .alignment = summary.alignment },
+        .flags = .{ .alignment = call_result_summary.alignment },
     });
-    var stack_count: u32 = 0;
+    var call_result_stack_count: u32 = 0;
     for (self.call_sites.callResultRequests()) |z_inst| {
-        if (self.call_sites.isCallResultOnStack(z_inst)) stack_count += 1;
+        if (self.call_sites.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
     }
-    try self.flat_body.reserveCallResultStackPtrs(gpa, stack_count);
+    try self.flat_body.reserveCallResultStackPtrs(gpa, call_result_stack_count);
     const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
     try self.emitted_body.append(gpa, storage_alloc);
+    self.flat_body.call_result_stack_alloc = storage_alloc;
     for (self.call_sites.callResultRequests()) |z_inst| {
         if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
         const site: CallSite = requirePresent(

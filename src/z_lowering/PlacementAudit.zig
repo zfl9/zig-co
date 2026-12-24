@@ -6,6 +6,7 @@
 //! namespace structs, and the entry keeps that order for the documented per-body log tail.
 
 const std = @import("std");
+const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
@@ -15,6 +16,7 @@ const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
 const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const FlatBody = @import("./FlatBody.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Storage = @import("./Storage.zig");
 const SpillRecord = @import("./SpillRecord.zig");
@@ -38,9 +40,10 @@ pub fn report(
     call_sites: *const CallSites,
     value_requests: *const ValueRequests,
     storage: *const Storage,
+    flat_body: *const FlatBody,
     spill_record: *const SpillRecord,
 ) Zcu.SemaError!void {
-    try Placements.report(pt, sema, func_index, call_sites, value_requests, storage, spill_record);
+    try Placements.report(pt, sema, func_index, call_sites, value_requests, storage, flat_body, spill_record);
     try FrameBytes.report(pt, func_index, storage);
 }
 
@@ -60,6 +63,63 @@ const Placements = struct {
             self.bytes += other.bytes;
         }
     };
+
+    /// Verify an emitted entry-zone byte storage alloca against the summary that sized it: tag,
+    /// pointer child array length, and pointer alignment are all part of the emission contract.
+    fn assertByteStorageAlloca(
+        sema: *const Sema,
+        alloc_inst: Air.Inst.Index,
+        expected_size: u64,
+        expected_alignment: InternPool.Alignment,
+        what: []const u8,
+    ) void {
+        const zcu = sema.pt.zcu;
+        alwaysAssert(AirView.tagOf(sema, alloc_inst) == .alloc, "{s} is not an alloc: inst={d}", .{
+            what, @intFromEnum(alloc_inst),
+        });
+        const ptr_ty = InstView.dataAs(sema, alloc_inst, .ty);
+        alwaysAssert(ptr_ty.zigTypeTag(zcu) == .pointer, "{s} is not a pointer allocation: inst={d}", .{
+            what, @intFromEnum(alloc_inst),
+        });
+        const pointee = ptr_ty.childType(zcu);
+        alwaysAssert(pointee.zigTypeTag(zcu) == .array, "{s} pointee is not a byte array: inst={d}", .{
+            what, @intFromEnum(alloc_inst),
+        });
+        const actual_len = pointee.arrayLen(zcu);
+        const actual_align = ptr_ty.ptrAlignment(zcu);
+        alwaysAssert(
+            actual_len == expected_size and actual_align == expected_alignment,
+            "{s} shape disagrees with summary: inst={d} len={d} align={d} expected_len={d} expected_align={d}",
+            .{
+                what,
+                @intFromEnum(alloc_inst),
+                actual_len,
+                actual_align.toByteUnits() orelse 0,
+                expected_size,
+                expected_alignment.toByteUnits() orelse 0,
+            },
+        );
+    }
+
+    /// Verify the shared StackParams entry-zone storage emitted by the prologue against the
+    /// call-site summary that sized it.
+    fn assertStackParamsStorage(
+        sema: *const Sema,
+        call_sites: *const CallSites,
+        flat_body: *const FlatBody,
+    ) void {
+        const summary = call_sites.stackParamsSummary();
+        const stack_params_alloc = flat_body.zcallStackParamsAlloc();
+        alwaysAssert(
+            (summary != null) == (stack_params_alloc != null),
+            "StackParams summary and emitted alloca disagree: summary={d} alloca={d}",
+            .{ @intFromBool(summary != null), @intFromBool(stack_params_alloc != null) },
+        );
+        if (stack_params_alloc) |alloc_inst| {
+            const shared = requirePresent(summary, "StackParams alloca emitted without a summary", .{});
+            assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "StackParams storage alloca");
+        }
+    }
 
     /// One value family's counts by destination. A kind that cannot take a destination leaves its counter
     /// empty, so "which destinations can this kind reach" is a value rather than a convention the
@@ -136,11 +196,14 @@ const Placements = struct {
         /// hidden result location), `stack` is a typed pointer into the single shared entry-zone alloca,
         /// and `frame` is a locals slot. The per-site `stack_bytes`/`frame_bytes` count delivered result
         /// bytes; the trailing `alloca_*` fields count the one physical shared stack slot so union
-        /// reuse is observable and distinguishable from the per-site byte sum.
+        /// reuse is observable and distinguishable from the per-site byte sum. The emitted alloca and
+        /// its typed-site pointer count are read from `FlatBody`, not re-derived from the summary.
         fn callResult(
             pt: Zcu.PerThread,
+            sema: *const Sema,
             func_index: InternPool.Index,
             call_sites: *const CallSites,
+            flat_body: *const FlatBody,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
@@ -182,11 +245,22 @@ const Placements = struct {
                 .{ requested_bytes, call.direct.bytes + call.stack.bytes + call.frame.bytes },
             );
             const summary = call_sites.callResultStackSummary();
-            const alloca_count: usize = if (summary == null) 0 else 1;
+            const stack_alloca = flat_body.callResultStackAlloc();
+            const alloca_count: usize = if (stack_alloca == null) 0 else 1;
+            alwaysAssert(
+                (summary != null) == (stack_alloca != null),
+                "call-result stack summary and emitted alloca disagree: summary={d} alloca={d}",
+                .{ @intFromBool(summary != null), @intFromBool(stack_alloca != null) },
+            );
             alwaysAssert(
                 alloca_count == @intFromBool(call.stack.count != 0),
                 "call-result stack alloca presence disagrees with stack sites: allocas={d} stack_sites={d}",
                 .{ alloca_count, call.stack.count },
+            );
+            alwaysAssert(
+                flat_body.callResultStackPtrCount() == call.stack.count,
+                "call-result stack pointer count disagrees with stack sites: ptrs={d} stack_sites={d}",
+                .{ flat_body.callResultStackPtrCount(), call.stack.count },
             );
             if (summary) |shared| {
                 const expected_align: InternPool.Alignment = if (stack_max_align == .none) InternPool.Alignment.@"1" else stack_max_align;
@@ -200,6 +274,10 @@ const Placements = struct {
                         expected_align.toByteUnits() orelse 0,
                     },
                 );
+            }
+            if (stack_alloca) |alloc_inst| {
+                const shared = requirePresent(summary, "call-result stack alloca emitted without a summary", .{});
+                Placements.assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "call-result stack alloca");
             }
             if (total > 0) {
                 const alloca_bytes: u64 = if (summary) |shared| shared.size else 0;
@@ -496,9 +574,11 @@ const Placements = struct {
         call_sites: *const CallSites,
         value_requests: *const ValueRequests,
         storage: *const Storage,
+        flat_body: *const FlatBody,
         spill_record: *const SpillRecord,
     ) Zcu.SemaError!void {
         const frame_slot_counts = try FrameSlotCounts.init(pt, &storage.frame_layout);
+        Placements.assertStackParamsStorage(sema, call_sites, flat_body);
 
         const value_table = [_]struct {
             name: []const u8,
@@ -506,7 +586,7 @@ const Placements = struct {
             placement: PlacementCounts,
         }{
             .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, value_requests, storage) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, func_index, call_sites) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, sema, func_index, call_sites, flat_body) },
             .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, func_index, storage) },
             .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, value_requests, storage) },
             .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, spill_record) },
