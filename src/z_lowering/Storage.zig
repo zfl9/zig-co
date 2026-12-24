@@ -346,7 +346,6 @@ const Builder = struct {
         // same pass because the pointer flow reads the emission order and the graph, never the tables
         // this loop writes: no local's decision depends on an earlier local's slot.
         for (self.value_requests.allocInsts()) |inst| {
-            const roots = [_]Air.Inst.Index{inst};
             var result = try PointerFlow.analyze(.{
                 .sema = self.sema,
                 .body_tree = &self.plan.body_tree,
@@ -354,7 +353,7 @@ const Builder = struct {
                 .emission_order = &self.plan.emission_order,
                 .graph = &self.plan.graph,
                 .root_kind = .alloc,
-                .roots = &roots,
+                .roots = &.{inst},
             });
             defer result.deinit(gpa);
             for (result.events.items) |event| switch (event) {
