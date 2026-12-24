@@ -62,18 +62,20 @@ const log = FailureChannel.log;
 ///    declaration order; must follow `appendPcSlot` and precede any locals or child slot. `stack`
 ///    and `none` parameters own no `frame.params` slot.
 /// 7. `promoteAllocs`: the alloc promotion loop, which fills `alloc_frame`.
-/// 8. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
-///    `.frame`; this is a `frame.locals` slot with source `ret_slot`.
-/// 9. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
+/// 8. `placeCallResults`: the call-result stack/frame placement. A non-delegated site takes a frame
 ///    slot when a read crosses a suspension, and every other site joins the shared entry-zone stack
 ///    slot. A site with no laid-down reader still joins the stack slot so the callee always receives
 ///    a valid result pointer.
-/// 10. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
+/// 9. `placeResumeValues`: each yield resume value reads either the driver's payload (`resume_value_direct`)
 ///    or a frame slot the resume value save fills (`resume_value_frame`). It has no ordering constraint on
 ///    the steps above, and the prologue reads both tables, so it runs before `build` returns.
-/// 11. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
-///    value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
-///    the iteration order is part of the rebuild proof (`FrameSignature`).
+/// 10. `placeSpilledValues`: one locals slot per spilled definition (block parameter or register
+///     value), numbered in the analysis' order. The slot numbers are what a rebuild preserves, so
+///     the iteration order is part of the rebuild proof (`FrameSignature`).
+/// 11. `placeRetSlot`: the zfn's own `ret_ptr` result slot when the ret-location decision is
+///     `.frame`; this is a `frame.locals` slot with source `ret_slot`. It follows the spilled
+///     values so locals slots are appended in `FrameSlotSource` order (`alloc`, `call_result`,
+///     `resume_value`, `block_param`/`register_value`, `ret_slot`).
 /// 12. `appendChildSlot`: the single shared child-frame slot, sized by the call-site summary.
 /// 13. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
@@ -273,10 +275,10 @@ const Builder = struct {
         try self.appendPcSlot();
         try self.appendFrameParamSlots();
         try self.promoteAllocs();
-        try self.placeRetSlot();
         try self.placeCallResults();
         try self.placeResumeValues();
         try self.placeSpilledValues();
+        try self.placeRetSlot();
         try self.appendChildSlot();
         try self.finishFrameType();
     }
@@ -459,22 +461,6 @@ const Builder = struct {
         }
     }
 
-    /// Reserve the frame slot for the `.ret_ptr`/`.ret_load` mechanism when the ret-location
-    /// decision is `.frame`. The slot type is the resolved user result type; the prologue redirects
-    /// `ret_ptr` uses at its field pointer and the emitter copies it at terminal `ret_load`.
-    fn placeRetSlot(self: *Builder) Zcu.SemaError!void {
-        const ret_ty = switch (self.storage.ret_location) {
-            .frame => |ty| ty,
-            .none, .direct => return,
-        };
-        const slot = try self.storage.frame_layout.appendLocalSlot(
-            self.sema.gpa,
-            ret_ty.toIntern(),
-            .ret_slot,
-        );
-        self.storage.ret_slot = slot;
-    }
-
     /// Place call results in an entry-zone stack slot or the frame; caller-result delegation sites
     /// are not in the request list and own no storage here.
     fn placeCallResults(self: *Builder) Zcu.SemaError!void {
@@ -572,6 +558,23 @@ const Builder = struct {
             const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
             self.plan.spill_record.slot_of.putAssumeCapacityNoClobber(def, slot);
         }
+    }
+
+    /// Reserve the frame slot for the `.ret_ptr`/`.ret_load` mechanism when the ret-location
+    /// decision is `.frame`. The slot type is the resolved user result type; the prologue redirects
+    /// `ret_ptr` uses at its field pointer and the emitter copies it at terminal `ret_load`. It is
+    /// the last locals source so locals slots follow `FrameSlotSource` order.
+    fn placeRetSlot(self: *Builder) Zcu.SemaError!void {
+        const ret_ty = switch (self.storage.ret_location) {
+            .frame => |ty| ty,
+            .none, .direct => return,
+        };
+        const slot = try self.storage.frame_layout.appendLocalSlot(
+            self.sema.gpa,
+            ret_ty.toIntern(),
+            .ret_slot,
+        );
+        self.storage.ret_slot = slot;
     }
 
     /// Reserve the single shared child-frame slot, sized by the call-site summary.
