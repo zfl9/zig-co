@@ -51,7 +51,7 @@ pc_ty: Type,
 suspend_points: []Air.Inst.Index,
 spill_defs: []Air.Inst.Index,
 /// The `.ret_ptr`/`ret_load` ret-location decision the published frame was sized for; rebuild
-/// recomputes it through `Storage.decideRetLocation`.
+/// recomputes it through `Storage.RetLocation.decide`.
 ret_location: Storage.RetLocation,
 
 /// Named because `plan`, `spill_record`, `emission_order` and `graph` must all describe the rebuilt
@@ -164,7 +164,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill_record.defs.items)) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
-    const rebuilt_ret_location = try Storage.decideRetLocation(
+    const rebuilt_ret_location = try Storage.RetLocation.decide(
         plan,
         input.ret_ptr_insts,
         input.storage.ret_location.valueType(),

@@ -41,9 +41,9 @@ const log = FailureChannel.log;
 /// may pick from. Every step `build` calls appears here in the same order; the ones with a
 /// precondition state what would go wrong if they ran earlier:
 ///
-/// 1. `decideRetLocation`: analyze the function's `.ret_ptr` root through the shared
-///    `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before `placeRetSlot`
-///    and `collectCallTails`.
+/// 1. `decideRetLocation`: run `RetLocation.decide` over the function's `.ret_ptr` root through
+///    the shared `PointerFlow` closure and record `.none`/`.direct`/`.frame`; must run before
+///    `placeRetSlot` and `collectCallTails`.
 /// 2. `collectCallResults`: choose each runtime-bit call result's delivery policy (caller-result
 ///    delegation or a caller-side slot request) from the emission order's users index; writes
 ///    policy tables only and must run before `collectCallTails` and `placeCallResults`.
@@ -164,6 +164,41 @@ pub const RetLocation = union(enum) {
     direct: Type,
     frame: Type,
 
+    /// Decide the function's merged `.ret_ptr` ret-location from the shared `PointerFlow` closure:
+    /// `.none` when no runtime-bit `ret_ptr` subject exists, `.direct` when every use stays in
+    /// the terminal segment with no escape, `.frame` otherwise. Shared with `FrameSignature` for
+    /// the spawn-rebuild proof.
+    pub fn decide(
+        plan: *Plan,
+        ret_ptr_insts: []const Air.Inst.Index,
+        result_ty: ?Type,
+    ) Zcu.SemaError!RetLocation {
+        const pt = plan.pt;
+        const sema = plan.sema;
+        const ty = result_ty orelse return .none;
+        if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
+        const gpa = sema.gpa;
+        var spawn_first_calls = try plan.emission_order.collectSpawnFirstCalls();
+        defer spawn_first_calls.deinit(gpa);
+        var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
+        var result = try PointerFlow.analyze(.{
+            .sema = sema,
+            .body_tree = &plan.body_tree,
+            .block_params = &plan.block_params,
+            .emission_order = &plan.emission_order,
+            .graph = &plan.graph,
+            .spawn_first_calls = &spawn_first_calls,
+            .walker = &walker,
+            .root_kind = .ret_ptr,
+            .roots = ret_ptr_insts,
+        });
+        defer result.deinit(gpa);
+        return switch (result.placement) {
+            .stack => .{ .direct = ty },
+            .frame => .{ .frame = ty },
+        };
+    }
+
     /// The return value type carried by `.direct` and `.frame`; null for `.none`.
     pub fn valueType(self: RetLocation) ?Type {
         return switch (self) {
@@ -239,14 +274,14 @@ const Builder = struct {
     }
 
     /// Record the function's return-location decision: analyze the merged `.ret_ptr` root through
-    /// `Storage.decideRetLocation` and store `.none`, `.direct`, or `.frame`. The analysis runs
+    /// `RetLocation.decide` and store `.none`, `.direct`, or `.frame`. The analysis runs
     /// before `placeRetSlot` and before `rewriteStorage` mutates `ret_ptr` uses, over the raw Sema
     /// AIR: every access, observation, derivation, or pointer escape that can reach a suspension
     /// requires the callee's own frame result slot and terminal `.ret_load` copy. A body with no
     /// runtime-bit `ret_ptr` is `.none`; a runtime-bit body whose uses stay in the terminal segment
     /// with no escape is `.direct`.
     fn decideRetLocation(self: *Builder) Zcu.SemaError!void {
-        self.storage.ret_location = try Storage.decideRetLocation(
+        self.storage.ret_location = try RetLocation.decide(
             self.plan,
             self.value_requests.retPtrInsts(),
             self.result_ty,
@@ -684,40 +719,6 @@ pub fn deinit(self: *Storage, gpa: std.mem.Allocator) void {
     self.spawn_stack_allocs.deinit(gpa);
     self.resume_value_direct.deinit(gpa);
     self.resume_value_frame.deinit(gpa);
-}
-
-/// Pure recomputation entry shared with `FrameSignature`: rerun the same `.ret_ptr` flow over a
-/// rebuilt emission order and return the `ret_ptr`/`ret_load` ret-location it asks for. `null`
-/// means the body carries no runtime-bit `ret_ptr` subject.
-pub fn decideRetLocation(
-    plan: *Plan,
-    ret_ptr_insts: []const Air.Inst.Index,
-    result_ty: ?Type,
-) Zcu.SemaError!RetLocation {
-    const pt = plan.pt;
-    const sema = plan.sema;
-    const ty = result_ty orelse return .none;
-    if (!ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
-    const gpa = sema.gpa;
-    var spawn_first_calls = try plan.emission_order.collectSpawnFirstCalls();
-    defer spawn_first_calls.deinit(gpa);
-    var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
-    var result = try PointerFlow.analyze(.{
-        .sema = sema,
-        .body_tree = &plan.body_tree,
-        .block_params = &plan.block_params,
-        .emission_order = &plan.emission_order,
-        .graph = &plan.graph,
-        .spawn_first_calls = &spawn_first_calls,
-        .walker = &walker,
-        .root_kind = .ret_ptr,
-        .roots = ret_ptr_insts,
-    });
-    defer result.deinit(gpa);
-    return switch (result.placement) {
-        .stack => .{ .direct = ty },
-        .frame => .{ .frame = ty },
-    };
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store

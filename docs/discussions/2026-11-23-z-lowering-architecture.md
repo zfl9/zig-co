@@ -552,7 +552,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `collectCallResults` → `collectCallTails` → `placeZCallStackParams` → `appendPcSlot` → `appendFrameParamSlots` → `promoteAllocs` →
   `placeCallResults` → `placeResumeValues` → `placeSpilledValues` → `placeRetSlot` →
   `appendChildSlot` → `finishFrameType` → `assertFrameLayout`）由 `Builder.build` 声明；布局结果冻结，`spawn_stack_allocs` 由 `expandSpawn` 追加；
-  `decideRetLocation`/`allocAnchor`/`allocEmission`。
+  `RetLocation.decide`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`CallSites`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`call-result-load`、`resume-value-load`、`frame-bytes`。
@@ -572,7 +572,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `assertMatches`（比较重建后的 pc_ty/suspend_points/spill_defs/ret_location；扫描新增指令只允许
   `TaskSpawn.isExpansionInst` 或 `non-runtime` 块参数 label；`spawn_stack_allocs` 单独准入；重扫
   `rewritten_insts` 与新增指令的 off-frame operand crossing）；纯重算入口是
-  `Storage.decideRetLocation`。
+  `Storage.RetLocation.decide`。
 - 前提：重算 ret-location 复用捕获前的 `ValueRequests.ret_ptr_insts`（`MatchInput.ret_ptr_insts` 切片），因为 spawn 展开不产生 `.ret_ptr`；
   新增该能力时必须先刷新根列表。
 - 不做：修改 plan/storage；证明来自比较，失败即 `abortCompilation`。

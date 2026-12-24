@@ -62,7 +62,7 @@ resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// therefore means "this decision does not cover it" rather than "it stayed on the stack".
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
-/// return-result mechanism; `Storage.init` analyzes them through `decideRetLocation` before
+/// return-result mechanism; `Storage.init` analyzes them through `Storage.RetLocation.decide` before
 /// `rewriteStorage` redirects their uses.
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 
