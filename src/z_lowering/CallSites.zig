@@ -100,6 +100,36 @@ pub const ChildSlot = struct {
     }
 };
 
+/// The shared entry-zone `StackParams` storage shape summarized from the call sites: the widest
+/// non-empty stack tuple by `abiSize` and the strictest alignment by `abiAlignment`, taken as
+/// independent maxima. `null` means no site has stack parameters, so `Storage` allocates no
+/// shared storage. `Storage.placeZCallStackParams` turns this summary into the entry-zone alloca.
+pub const StackParamsSummary = struct {
+    /// Widest tuple size across the stack-parameter sites.
+    size: u64,
+    /// Strictest tuple alignment across those sites, floored to 1 for pointer flags.
+    alignment: InternPool.Alignment,
+
+    pub fn init(pt: Zcu.PerThread, call_sites: *const CallSites) Zcu.SemaError!?StackParamsSummary {
+        var max_size: u64 = 0;
+        var max_align: InternPool.Alignment = .none;
+        var found = false;
+        var site_it = call_sites.siteValues();
+        while (site_it.next()) |site| {
+            if (!site.param_fact.hasStackParams()) continue;
+            const tuple_ty = site.param_fact.stackParamsType();
+            found = true;
+            max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
+            max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));
+        }
+        if (!found) return null;
+        return .{
+            .size = max_size,
+            .alignment = if (max_align == .none) InternPool.Alignment.@"1" else max_align,
+        };
+    }
+};
+
 pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
     while (site_it.next()) |site| {
@@ -129,7 +159,7 @@ pub fn hasSite(self: *const CallSites, z_inst: Air.Inst.Index) bool {
 }
 
 /// Every admitted site's record; the map owns the records.
-pub fn siteValues(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite).ValueIterator {
+fn siteValues(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite).ValueIterator {
     return self.call_site_of.valueIterator();
 }
 

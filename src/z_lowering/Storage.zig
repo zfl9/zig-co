@@ -51,11 +51,11 @@ const log = FailureChannel.log;
 /// 3. `collectCallTails`: the cancel-guard elision reads the finalized result policy (the
 ///    caller-result delegation table and the zero-width set), the caller ret-location decision,
 ///    and the body-tree continuation; it writes policy tables and appends no slot or AIR material.
-/// 4. `placeZCallStackParams`: the shared entry-zone `StackParams` storage when any zcall site
-///    has a non-empty stack tuple. The `params` argument itself is a block parameter of the
-///    per-site merge label, so no pointer slot is allocated. It appends entry-zone AIR and no
-///    frame slot, so it runs before the fixed prefix and leaves every frame-slot append
-///    contiguous through `finishFrameType`.
+/// 4. `placeZCallStackParams`: allocate the shared entry-zone `StackParams` storage from
+///    `CallSites.StackParamsSummary` when any zcall site has a non-empty stack tuple. The `params`
+///    argument itself is a block parameter of the per-site merge label, so no pointer slot is
+///    allocated. It appends entry-zone AIR and no frame slot, so it runs before the fixed prefix
+///    and leaves every frame-slot append contiguous through `finishFrameType`.
 /// 5. `appendPcSlot`: the program-counter slot as the frame's first field, named by the
 ///    dispatch-width type `LabelTables.pc_ty`. Every later frame slot depends on this prefix, so
 ///    no other slot may be appended before it.
@@ -291,31 +291,18 @@ const Builder = struct {
         try self.call_sites.collectCallTails(self.sema, &self.plan.body_tree, self.storage.ret_location == .none);
     }
 
-    /// Reserve the shared `StackParams` storage when any `zcall` site has a non-empty stack tuple.
-    /// The storage's size and alignment are independent maxima over the site tuples: the largest
-    /// tuple need not carry the strictest alignment. The alloca is entry-zone material and is
-    /// reissued on every drive. The per-site `params` argument is the merge label's block parameter,
-    /// not a memory slot.
+    /// Allocate the shared `StackParams` storage when `CallSites.StackParamsSummary` reports any
+    /// zcall site with a non-empty stack tuple. The alloca is entry-zone material and is reissued
+    /// on every drive. The per-site `params` argument is the merge label's block parameter, not a
+    /// memory slot.
     fn placeZCallStackParams(self: *Builder) Zcu.SemaError!void {
         const pt = self.pt;
         const gpa = self.sema.gpa;
-        var max_size: u64 = 0;
-        var max_align: InternPool.Alignment = .none;
-        var found = false;
-        var site_it = self.call_sites.siteValues();
-        while (site_it.next()) |site| {
-            if (!site.param_fact.hasStackParams()) continue;
-            const tuple_ty = site.param_fact.stackParamsType();
-            found = true;
-            max_size = @max(max_size, try tuple_ty.abiSizeSema(pt));
-            max_align = max_align.max(try tuple_ty.abiAlignmentSema(pt));
-        }
-        if (!found) return;
-        const storage_align = if (max_align == .none) InternPool.Alignment.@"1" else max_align;
-        const array_ty = try pt.arrayType(.{ .len = max_size, .child = .u8_type });
+        const summary = (try CallSites.StackParamsSummary.init(pt, self.call_sites)) orelse return;
+        const array_ty = try pt.arrayType(.{ .len = summary.size, .child = .u8_type });
         const storage_ptr_ty = try pt.ptrType(.{
             .child = array_ty.toIntern(),
-            .flags = .{ .alignment = storage_align },
+            .flags = .{ .alignment = summary.alignment },
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.emitted_body.append(gpa, storage_alloc);

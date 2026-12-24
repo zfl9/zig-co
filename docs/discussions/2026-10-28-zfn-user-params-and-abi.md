@@ -137,8 +137,9 @@ slot_pos += 1
 `zcall` 的子帧在 `emitChildCall` 里做同一件事（写进父帧的 `child` 槽），
 并用同一个 `assertPrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 `frame` 参数 `store` 在 continuation label **之前**完成；有 `stack` 参数的站点把所有非空
-站点共享的 entry-zone tuple 存储（`Storage.placeZCallStackParams`：max `abiSize` 与 max
-`abiAlignment` 分别取最大）铺在 entry zone。setup 路径以 `z_br(merge, tuple_opt)`、resume 续体
+站点共享的 entry-zone tuple 存储（`CallSites.StackParamsSummary` 对非空站点 tuple 的 max
+`abiSize` 与 max `abiAlignment` 分别取最大，`Storage.placeZCallStackParams` 落 alloca）铺在
+entry zone。setup 路径以 `z_br(merge, tuple_opt)`、resume 续体
 路径以 `z_br(merge, null)` 进入 merge `z_label(?*const anyopaque)`，块参数值直接作为唯一一条
 call 的第四参（`CallSite.appendUserParamStores` 的 `.stack` 区段写 tuple 字段）；没有 `params`
 指针槽。没有非空 tuple 的站点直接传 typed null。

@@ -486,7 +486,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`CallSites.zig`**
 - 职责：`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`、
-  `cancel_guard_elided`、`zero_width_calls`、`ChildSlot`（跨站点汇总 child 槽的 max frame 类型与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/`siteValues`/
+  `cancel_guard_elided`、`zero_width_calls`、`ChildSlot`（跨站点汇总 child 槽的 max frame 类型与最严对齐）、
+  `StackParamsSummary`（跨站点汇总 stack tuple 的 max size 与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/
   `stackParamMergeSites`/`callResultRequests`/`callResultDelegatedCount`/
   `callResultDelegatedKeys`/`zeroWidthCallKeys`/`isCallResultDelegated`/`isCancelGuardElided`；
   `build`（解码站点、zero_width_calls 与 stack merge 站点）、

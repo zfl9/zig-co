@@ -50,11 +50,11 @@
 
 ### 2.3 `zcall` 的共享存储与单 `.call` 形状
 
-- `Storage.placeZCallStackParams` 在一个 zfn 的 entry zone 只放**一份** `StackParams` 字节存储，
-  且只在存在至少一个非空 zcall tuple 站点时创建；`params` 实参不再是内存槽，不另建 alloca。
-- 存储的 `abiSize` 取所有站点 tuple 最大值，`abiAlignment` **独立**取所有站点 tuple 最大值；
-  最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点。指针类型显式携带该最大
-  align，避免把低对齐 tuple 的指针当成高对齐。
+- `CallSites.StackParamsSummary` 汇总所有非空 zcall tuple 站点：`abiSize` 与 `abiAlignment`
+  分别取最大值（最大 size 的 tuple 不一定带最大 align，两个最大值可以来自不同站点）；没有非空
+  站点时 summary 为 `null`。`Storage.placeZCallStackParams` 消费该 summary，在一个 zfn 的 entry
+  zone 只放**一份** `StackParams` 字节存储，且只在 summary 非空时创建；`params` 实参不再是内存槽，不另建 alloca。
+- 指针类型显式携带 summary 的最大 align（无对齐要求时退到 1），避免把低对齐 tuple 的指针当成高对齐。
 - 每个站点 setup 路径写 tuple 字段并以 `z_br(merge, tuple_opt)` 跳到 merge label；resume 续体
   路径以 `z_br(merge, null_opt_const_anyopaque_ref)` 汇入同一 merge `z_label(?*const anyopaque)`；
   merge 的块参数值直接作为唯一一条 `.call` 的第四实参，只发一次 `DriveStatus` 比较。这样每个站点
