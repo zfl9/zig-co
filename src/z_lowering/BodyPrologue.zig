@@ -22,7 +22,6 @@ const ParamFact = @import("./ParamFact.zig");
 const Storage = @import("./Storage.zig");
 const SlotLoads = @import("./SlotLoads.zig");
 const SpliceTables = @import("./SpliceTables.zig");
-const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
@@ -96,10 +95,8 @@ flat_body: *FlatBody,
 call_sites: *const CallSites,
 /// Body-derived placement requests and zero-width yield classification.
 value_requests: *const ValueRequests,
-/// Finished storage placement deciding frame slots, stack placement, and resume-value placement.
-storage: *Storage,
-/// Cross-suspend spill record whose definitions the prologue parks and reloads.
-spill_record: *SpillRecord,
+/// Finished storage facade deciding frame slots, stack placement, and resume-value placement.
+storage: *const Storage,
 /// Body tree whose body ownership the load rules query.
 body_tree: *const BodyTree,
 /// Emission order and user index that prove dominance for preheader and anchored loads.
@@ -184,14 +181,14 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
     });
     var call_result_stack_count: u32 = 0;
     for (self.call_sites.callResultRequests()) |z_inst| {
-        if (self.call_sites.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
+        if (self.storage.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
     }
     try self.flat_body.reserveCallResultStackPtrs(gpa, call_result_stack_count);
     const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
     try self.emitted_body.append(gpa, storage_alloc);
     self.flat_body.call_result_stack_alloc = storage_alloc;
     for (self.call_sites.callResultRequests()) |z_inst| {
-        if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
+        if (!self.storage.isCallResultOnStack(z_inst)) continue;
         const site: CallSite = requirePresent(
             self.call_sites.siteOf(z_inst),
             "call-result stack site without a call-site record: inst={d}",
@@ -416,8 +413,8 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
-    if (self.storage.ret_slot) |slot| {
-        switch (self.storage.ret_location) {
+    if (self.storage.retSlot()) |slot| {
+        switch (self.storage.retLocation()) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
                     try TypeFacts.naturalPtrRef(self.pt, ty),
@@ -487,7 +484,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
         // rule leaves the whole local alone while any of its loads is spilled.
         var spilled_load = false;
         for (loads.items) |load| {
-            if (self.spill_record.ty_of.contains(load)) {
+            if (self.storage.isSpilled(load)) {
                 spilled_load = true;
                 break;
             }
@@ -841,12 +838,13 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
-    for (self.spill_record.defs.items) |def| {
+    for (0..self.storage.spilledDefinitionCount()) |spill_index| {
+        const def = self.storage.spilledDefinitionAt(spill_index);
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
-        // after proving it has runtime bits, and `Storage.init` reserves a slot for each. A miss
+        // after proving it has runtime bits, and `Storage.build` reserves a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
-        const def_ty: Type = requirePresent(self.spill_record.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-        const slot: u32 = requirePresent(self.spill_record.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
+        const def_ty: Type = requirePresent(self.storage.spillTypeOf(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        const slot: u32 = requirePresent(self.storage.spillSlotOf(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             try TypeFacts.naturalPtrRef(self.pt, def_ty),
             self.frame_ptr_inst.toRef(),
@@ -939,7 +937,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
-        const is_stack = self.call_sites.isCallResultOnStack(z_inst);
+        const is_stack = self.storage.isCallResultOnStack(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
             if (self.flat_body.callResultStackPtr(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
@@ -1095,11 +1093,11 @@ fn serveGroupedResumeValueReads(
             self.flat_body.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
         }
     }
-    // A framed yield always has a slot reader. `Storage` framed the value because some emitted
+    // A framed yield always has a slot reader. `ValueRequests` framed the value because some emitted
     // reader crosses a suspension (`SuspensionGraph.zInstResultStaysInSegment` asks `classifyCrossing`
     // with the yield's own path cut and its suspend bit masked), while this partition asks the
     // weaker `resumeSaveReachesReader` (`classifyFromStart`: no cut, the own bit counted), whose
-    // witnesses are a superset -- every reader that made `Storage` choose the frame gear is not a
+    // witnesses are a superset -- every reader that made `ValueRequests` choose the frame gear is not a
     // save reader here and lands in `slot_readers`. The two enumerations differ only by
     // `isEmittedRead`'s `br` target clause, which cannot name a yield's user: a `br` delivers into
     // a container, never into a yield. A new clause that can drop a yield's crossing reader would
@@ -1164,7 +1162,7 @@ fn serveDirectResumeValueReads(
     readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    switch (self.storage.ret_location) {
+    switch (self.storage.retLocation()) {
         .direct => {
             const summary = try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers);
             log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1205,12 +1203,12 @@ fn serveDirectResumeValueReads(
 /// the yield still parks.
 pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    var call_it = self.call_sites.zeroWidthCallKeys();
+    var call_it = self.call_sites.callResultZeroWidthKeys();
     while (call_it.next()) |inst| {
         const ty = AirView.typeOfIndex(self.sema, inst.*);
         try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
     }
-    var yield_it = self.value_requests.zeroWidthYieldKeys();
+    var yield_it = self.value_requests.resumeValueZeroWidthKeys();
     while (yield_it.next()) |inst| {
         const ty = AirView.typeOfIndex(self.sema, inst.*);
         try engine.serveReads(inst.*, ty, .{ .single = .z_inst });

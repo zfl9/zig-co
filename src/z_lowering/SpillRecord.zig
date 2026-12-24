@@ -11,8 +11,9 @@ const Type = @import("../Type.zig");
 /// path.
 ///
 /// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs`/`ty_of` and the
-/// totals, while `Storage.init` assigns `slot_of`. Keeping the record a leaf lets the frame,
-/// prologue, and counts share it without importing the placement pipeline.
+/// totals, while `Storage.build` assigns `slot_of` through the record's slot methods. Keeping the
+/// record a leaf lets the frame, prologue, and counts share it without importing the placement
+/// pipeline.
 const SpillRecord = @This();
 
 // --- Spilled definitions ---
@@ -46,8 +47,8 @@ block_param_bytes: u64 = 0,
 /// The type of each spilled definition, keyed by instruction; `PlacementAudit` reads it to account
 /// for frame bytes independently of the frame layout.
 ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
-/// The slot number `Storage.init` assigned. It survives `resetPreservingSlots` because the
-/// frame that reserved it is not rebuilt; every other field is re-derived.
+/// The slot number layout assigned. It survives `resetPreservingSlots` because the frame that
+/// reserved it is not rebuilt; every other field is re-derived.
 slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
 pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
@@ -56,6 +57,31 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.block_param_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
     self.slot_of.deinit(gpa);
+}
+
+/// The type carried by a spilled definition, or null when the analysis did not spill it.
+pub fn typeOf(self: *const SpillRecord, def: Air.Inst.Index) ?Type {
+    return self.ty_of.get(def);
+}
+
+/// The frame slot layout assigned to a spilled definition, or null before layout runs.
+pub fn slotOf(self: *const SpillRecord, def: Air.Inst.Index) ?u32 {
+    return self.slot_of.get(def);
+}
+
+/// Whether the analysis spilled this definition and therefore expects a frame slot.
+pub fn isSpilled(self: *const SpillRecord, def: Air.Inst.Index) bool {
+    return self.ty_of.contains(def);
+}
+
+/// Reserve capacity for one spilled definition's frame slot before layout writes the map.
+pub fn reserveSlot(self: *SpillRecord, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
+    try self.slot_of.ensureUnusedCapacity(gpa, 1);
+}
+
+/// Record a spilled definition's frame slot after the caller reserved capacity.
+pub fn putSlotAssumeCapacity(self: *SpillRecord, def: Air.Inst.Index, slot: u32) void {
+    self.slot_of.putAssumeCapacityNoClobber(def, slot);
 }
 
 /// Called by `SpillAnalysis.analyze` at the start of every derivation, including a rebuild.

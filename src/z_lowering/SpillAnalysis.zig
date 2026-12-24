@@ -84,7 +84,7 @@ comptime {
 /// Derive the spill set from the emission order and the suspension graph. The caller has built
 /// both: `users` and `pos_of` are complete, and the graph answers crossings over that same order.
 /// This step resets the record's derived fields and preserves the slot numbers the published frame
-/// reserved; it never assigns `slot_of` (`Storage.init` owns that). A refusal names a definition
+/// reserved; it never assigns `slot_of` (the layout phase fills that through `SpillRecord`). A refusal names a definition
 /// the frame slot cannot carry and is recorded in `sink` for the body boundary to report.
 pub fn analyze(
     pt: Zcu.PerThread,

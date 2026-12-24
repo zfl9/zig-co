@@ -10,13 +10,13 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
-const CallSites = @import("./CallSites.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
 const Plan = @import("./Plan.zig");
 const Storage = @import("./Storage.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
+const ValueRequests = @import("./ValueRequests.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
@@ -35,7 +35,7 @@ const FrameSignature = @This();
 /// it.
 ///
 /// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
-/// definition-to-slot map instead of re-deriving it, and `Storage.init` numbers slots by iterating
+/// definition-to-slot map instead of re-deriving it, and `Storage.build` numbers slots by iterating
 /// that same set in order over a frame that is not rebuilt, so an equal list means the carried
 /// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
 /// type, which the comparison does not read; that is safe because the expansion preserves the type
@@ -52,8 +52,8 @@ pc_ty: Type,
 suspend_points: []Air.Inst.Index,
 spill_defs: []Air.Inst.Index,
 /// The `.ret_ptr`/`ret_load` ret-location decision the published frame was sized for; rebuild
-/// recomputes it through `Storage.RetLocation.decide`.
-ret_location: Storage.RetLocation,
+/// recomputes it through `ValueRequests.RetLocation.decide`.
+ret_location: ValueRequests.RetLocation,
 
 /// Named because `plan`, `spill_record`, `emission_order` and `graph` must all describe the rebuilt
 /// body while `storage` describes the published frame; mixing one side would make the proof answer
@@ -63,12 +63,10 @@ const MatchInput = struct {
     /// The `.ret_ptr` placeholders collected before layout; spawn expansion emits no `.ret_ptr`
     /// instruction, so the pre-capture list stays complete for recomputing the decision.
     ret_ptr_insts: []const Air.Inst.Index,
-    /// The resolved user return type `Storage.init` analyzed; spawn expansion does not change it,
+    /// The resolved user return type layout analyzed; spawn expansion does not change it,
     /// so the recomputation consumes the same type input instead of recovering it from the old
     /// decision.
     result_ty: Type,
-    /// Call-site policies the off-frame operand check reads for stack-placed call results.
-    call_sites: *const CallSites,
     storage: *const Storage,
     rewritten_insts: []const Air.Inst.Index,
 };
@@ -79,7 +77,6 @@ const UseCheck = struct {
     sema: *const Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    call_sites: *const CallSites,
     storage: *const Storage,
     walker: ReadOnlyWalker,
     operands: std.ArrayListUnmanaged(Air.Inst.Index),
@@ -110,7 +107,7 @@ const UseCheck = struct {
         // says the operand is laid down at all, so a superseded index on either side is skipped.
         if (!self.emission_order.hasNode(inst)) return;
         for (self.operands.items) |operand| {
-            const outside_frame = self.call_sites.isCallResultOnStack(operand) or self.storage.isOutsideFrame(operand);
+            const outside_frame = self.storage.isOutsideFrame(operand);
             if (!outside_frame) continue;
             if (!self.emission_order.hasNode(operand)) continue;
             if (self.graph.crossesSuspend(&self.emission_order.pos_of, self.storage.allocAnchor(operand), inst)) {
@@ -132,7 +129,7 @@ pub fn capture(
         .pc_ty = plan.label_tables.pc_ty,
         .suspend_points = &.{},
         .spill_defs = &.{},
-        .ret_location = storage.ret_location,
+        .ret_location = storage.retLocation(),
     };
     errdefer signature.deinit(gpa);
     signature.suspend_points = try gpa.dupe(Air.Inst.Index, plan.label_tables.suspend_points.items);
@@ -172,12 +169,12 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill_record.defs.items)) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
-    const rebuilt_ret_location = try Storage.RetLocation.decide(
+    const rebuilt_ret_location = try ValueRequests.RetLocation.decide(
         plan,
         input.ret_ptr_insts,
         input.result_ty,
     );
-    if (!Storage.RetLocation.eql(rebuilt_ret_location, self.ret_location)) {
+    if (!ValueRequests.RetLocation.eql(rebuilt_ret_location, self.ret_location)) {
         abortCompilation("spawn expansion changed the ret-location placement the published frame was sized for", .{});
     }
 
@@ -189,7 +186,6 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         .sema = sema,
         .emission_order = emission_order,
         .graph = &plan.graph,
-        .call_sites = input.call_sites,
         .storage = input.storage,
         .walker = .{ .sema = sema },
         .operands = .empty,

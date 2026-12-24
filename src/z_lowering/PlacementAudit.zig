@@ -31,7 +31,7 @@ const log = FailureChannel.log;
 /// the frame layout's locals-group record, then report each frame group's bytes and cross-group
 /// padding. The entry owns the documented per-body log order (`locals-placement:` -> `frame-bytes:`
 /// -> `frame-padding:`) instead of leaving callers to preserve two calls. The frame layout is fixed
-/// by `Storage.init` and proved unchanged by `FrameSignature`; the placement denominators come from
+/// by `Storage.build` and proved unchanged by `FrameSignature`; the placement denominators come from
 /// the spill record after `Plan.rebuild`.
 pub fn report(
     pt: Zcu.PerThread,
@@ -203,6 +203,7 @@ const Placements = struct {
             sema: *const Sema,
             func_index: InternPool.Index,
             call_sites: *const CallSites,
+            storage: *const Storage,
             flat_body: *const FlatBody,
         ) Zcu.SemaError!PlacementCounts {
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
@@ -224,7 +225,7 @@ const Placements = struct {
                 const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
-                if (call_sites.isCallResultOnStack(z_inst)) {
+                if (storage.isCallResultOnStack(z_inst)) {
                     stack_max_bytes = @max(stack_max_bytes, result_bytes);
                     stack_max_align = stack_max_align.max(try site.callee_result_ty.abiAlignmentSema(pt));
                     call.stack.count += 1;
@@ -313,7 +314,7 @@ const Placements = struct {
             storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
             var counts: PlacementCounts = .{};
-            const total: usize = switch (storage.ret_location) {
+            const total: usize = switch (storage.retLocation()) {
                 .none => 0,
                 .direct => |ty| blk: {
                     counts.direct = .{ .count = 1, .bytes = try ty.abiSizeSema(pt) };
@@ -559,8 +560,8 @@ const Placements = struct {
     ///
     /// Each value family computes its counts from the decisions that placed the values; its frame
     /// counter is then compared against the frame layout's own record (`FrameSlotCounts`). A value the
-    /// placement decisions put in the frame but Storage holds no slot for -- or a slot Storage holds
-    /// that no placement claims -- fails here instead of showing up as a body whose value families do
+    /// placement decisions put in the frame but the owner holds no slot for -- or a slot no placement
+    /// claims -- fails here instead of showing up as a body whose value families do
     /// not add up.
     ///
     /// Call after the final plan rebuild following spawn expansion. The frame maps are fixed during
@@ -577,7 +578,7 @@ const Placements = struct {
         flat_body: *const FlatBody,
         spill_record: *const SpillRecord,
     ) Zcu.SemaError!void {
-        const frame_slot_counts = try FrameSlotCounts.init(pt, &storage.frame_layout);
+        const frame_slot_counts = try FrameSlotCounts.init(pt, storage.frameLayout());
         Placements.assertStackParamsStorage(sema, call_sites, flat_body);
 
         const value_table = [_]struct {
@@ -586,7 +587,7 @@ const Placements = struct {
             placement: PlacementCounts,
         }{
             .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, value_requests, storage) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, sema, func_index, call_sites, flat_body) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, sema, func_index, call_sites, storage, flat_body) },
             .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, func_index, storage) },
             .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, value_requests, storage) },
             .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, spill_record) },
@@ -689,8 +690,8 @@ const FrameBytes = struct {
         func_index: InternPool.Index,
         storage: *const Storage,
     ) Zcu.SemaError!void {
-        const frame_layout = &storage.frame_layout;
-        const frame_ty = storage.frame_ty;
+        const frame_layout = storage.frameLayout();
+        const frame_ty = storage.frameType();
         const param_base = FrameLayout.paramSlotFieldAt(0);
         var reported: Groups = .{
             .pc = .{ .window = .{ .start = FrameLayout.pc, .end = param_base } },

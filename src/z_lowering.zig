@@ -39,6 +39,7 @@ test {
     _ = @import("z_lowering/Plan.zig");
     _ = @import("z_lowering/Storage.zig");
     _ = @import("z_lowering/SlotLoads.zig");
+    _ = @import("z_lowering/SpawnAllocs.zig");
     _ = @import("z_lowering/SpliceTables.zig");
     _ = @import("z_lowering/SpillAnalysis.zig");
     _ = @import("z_lowering/SpillRecord.zig");

@@ -955,7 +955,7 @@ fn emitSpawnResultOperand(
 /// (block parameter), `.z_yield` (resume slot), `.ret_ptr` (result location), `.z_call` (call-site
 /// table) -- would ask for storage the frame does not have. The one
 /// `.alloc` a spawn may append is its per-site `StackParams` tuple, and `FrameSignature` admits that
-/// tag only when the instruction is registered in `Storage.spawn_stack_allocs`. Adding a tag here
+/// tag only when the instruction is registered in `SpawnAllocs`. Adding a tag here
 /// is therefore a promise that it feeds no frame input, and it is a maintenance face rather than a
 /// closed list: when a new expansion starts appending a tag, add it here and let the frame-signature
 /// case go red first: no gate reads this table, so the red case is the check.

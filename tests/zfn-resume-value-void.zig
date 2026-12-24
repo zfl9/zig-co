@@ -1,4 +1,4 @@
-// `ResumeArg = void` keeps the yield's result in `zero_width_yields`: the yield still parks as
+// `ResumeArg = void` keeps the yield's result in `resume_value_zero_width`: the yield still parks as
 // usual, but no `.resuming` payload load, state/payload pointer, frame slot or placement entry
 // exists for it. The `resume-value-load` gate reads this shape's pre-opt IR and requires no task
 // field pointer or payload pointer in the worker body.

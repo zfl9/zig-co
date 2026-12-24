@@ -22,6 +22,7 @@ const ParamFact = @import("./ParamFact.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const Plan = @import("./Plan.zig");
 const FlatBody = @import("./FlatBody.zig");
+const SpawnAllocs = @import("./SpawnAllocs.zig");
 const Storage = @import("./Storage.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TaskDrive = @import("./TaskDrive.zig");
@@ -116,19 +117,27 @@ result_ty: Type = undefined,
 plan: Plan,
 /// Decoded call sites and call-site policies; survives a plan rebuild.
 call_sites: CallSites = .{},
-/// Body-derived placement requests and zero-width yield classification; collected once before layout.
+/// Body-derived placement requests and their decisions; collected before growth and classified
+/// after the emission tables exist.
 value_requests: ValueRequests = .{},
+/// `.alloc` instructions spawn expansion appended for per-site `StackParams` tuples.
+spawn_allocs: SpawnAllocs = .{},
 /// Parameter passing facts and the published StackParams tuple.
 param_fact: ParamFact = .{},
-/// Frame layout and storage placement result; frozen after publish.
+/// Frame slot columns, group boundaries, and the finished frame tuple type. Owned by the session;
+/// `storage` borrows it for storage queries.
+frame_layout: FrameLayout = .{},
+/// Read-only storage facade over the owners' placement answers and `frame_layout`. Constructed in
+/// `runPipeline` after the owner tables exist; it borrows stable fields of this session and owns
+/// nothing, so `deinit` releases the owners instead.
 storage: Storage = .{},
 /// Flat output state built by the prologue and emitter.
 flat_body: FlatBody,
 
 /// Construct a session by value and capture the AIR snapshot before any mutation can happen: the
 /// snapshot is the transaction's rollback copy, so a session is never live without it. The
-/// context and domain children own only their own storage; no child holds a pointer into the
-/// session or another child's fields.
+/// context and domain children own only their own storage; the borrowed storage view is built
+/// later, inside `runPipeline`, once the session sits at its final address.
 fn init(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -152,8 +161,9 @@ fn init(
 fn deinit(self: *Session) void {
     self.snapshot.release(self.sema);
     self.flat_body.deinit(self.gpa);
-    self.storage.deinit(self.gpa);
+    self.frame_layout.deinit(self.gpa);
     self.param_fact.deinit(self.gpa);
+    self.spawn_allocs.deinit(self.gpa);
     self.value_requests.deinit(self.gpa);
     self.call_sites.deinit(self.gpa);
     self.plan.deinit();
@@ -230,10 +240,13 @@ fn dropPublication(self: *const Session) void {
 ///                      labels at its start (the second growth) and then derives the emission
 ///                      order, graph and spill; both growths must exist before the order walks
 ///                      the body, and AIR views taken earlier are stale afterward.
-///   . layout         -- `Storage.init` asks the emission order for its evidence (the segment a value
-///                      lives in, derived from emission position) and takes its spill slots from
-///                      `plan.spill_record`, so both have to be complete; the slot maps it fills are
-///                      what the prologue rewrites through.
+///   . storage decisions -- each value-family owner settles its own placement from the emission
+///                      order and graph before layout: ret-location, call results/tails, alloc
+///                      promotion, and resume-value crossing. Layout only assigns slots.
+///   . layout         -- `Storage.build` fills `frame_layout` and the owners' slot maps from the
+///                      already-settled decisions and the spill record; both the decisions and the
+///                      spill analysis have to be complete, and the slot maps are what the
+///                      prologue rewrites through.
 ///   . publish        -- the storage frame is registered before the spawn sites expand, because a site sizes
 ///                      the spawned task's allocation from the target frame, and that is also what lets
 ///                      a worker spawn its own type.
@@ -301,15 +314,23 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         &self.plan.graph,
     );
 
+    // ---- Storage decisions ----
+    try self.value_requests.decideRetLocation(&self.plan, self.result_ty);
+    try self.call_sites.collectCallResults(&self.plan, self.result_ty);
+    try self.call_sites.collectCallTails(sema, &self.plan.body_tree, self.value_requests.retLocation() == .none);
+    try self.value_requests.classifyAllocs(&self.plan);
+    try self.value_requests.classifyResumeValues(&self.plan);
+
     // ---- Storage, frame layout ----
-    self.storage = try Storage.init(.{
+    self.storage = try Storage.build(.{
+        .frame_layout = &self.frame_layout,
         .pt = self.pt,
         .sema = self.sema,
         .plan = &self.plan,
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
-        .result_ty = self.result_ty,
+        .spawn_allocs = &self.spawn_allocs,
     });
 
     // ---- Publish ----
@@ -324,7 +345,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     // ---- Placement audit ----
     // One entry prints placement counts first, then the frame byte decomposition: the documented
     // per-body log order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both halves read
-    // the layout fixed by `Storage.init` and proved unchanged by `FrameSignature`, while the spill
+    // the layout fixed by `Storage.build` and proved unchanged by `FrameSignature`, while the spill
     // denominators are the ones `Plan.rebuild` just re-derived; the entry-zone alloca checks read
     // the handles the prologue actually emitted into `FlatBody`.
     try PlacementAudit.report(
@@ -468,7 +489,7 @@ fn publish(self: *Session) FailureChannel.Error!void {
     try zcu.zfn_frame_types.ensureUnusedCapacity(self.gpa, 1);
     try zcu.zfn_param_facts.ensureUnusedCapacity(self.gpa, 1);
     try self.param_fact.publishLocked(zcu, self.func_index);
-    zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.storage.frame_ty.toIntern());
+    zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.storage.frameType().toIntern());
     self.published = true;
 }
 
@@ -486,7 +507,7 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     defer expansion.deinit(self.gpa);
     try TaskSpawn.expand(self.pt, self.sema, &expansion, self.failure_sink);
     for (expansion.stack_allocs.items) |alloc_inst| {
-        try self.storage.addSpawnStackAlloc(self.gpa, alloc_inst);
+        try self.spawn_allocs.add(self.gpa, alloc_inst);
     }
     if (expansion.count != 0) {
         try self.plan.rebuild();
@@ -494,7 +515,6 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
             .plan = &self.plan,
             .ret_ptr_insts = self.value_requests.retPtrInsts(),
             .result_ty = self.result_ty,
-            .call_sites = &self.call_sites,
             .storage = &self.storage,
             .rewritten_insts = expansion.rewritten_insts.items,
         });
@@ -512,7 +532,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    const frame_ty = self.storage.frame_ty;
+    const frame_ty = self.storage.frameType();
     const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);
     const frame_access = try FrameLayout.emitFrameAccess(
         &self.flat_body.writer,
@@ -543,7 +563,6 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,
         .storage = &self.storage,
-        .spill_record = &self.plan.spill_record,
         .body_tree = &self.plan.body_tree,
         .emission_order = &self.plan.emission_order,
         .graph = &self.plan.graph,
@@ -556,7 +575,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .failure_sink = self.failure_sink,
     };
     defer body_prologue.deinit();
-    // The shared entry-zone storage is emitted first, matching the old Storage layout order;
+    // The shared entry-zone storage is emitted first, before frame access and argument reads;
     // the prefix material follows before the body walk lays down any continuation.
     try body_prologue.emitEntryStorage();
     // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
@@ -591,7 +610,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
 /// body tree's count after the emitter's own lists are released.
 fn emit(self: *Session) FailureChannel.Error!void {
     const gpa = self.gpa;
-    const frame_layout = &self.storage.frame_layout;
+    const frame_layout = self.storage.frameLayout();
     // A leaf body has no child zone: it is asked for its slot only where a call site names it.
     const child_slot = if (frame_layout.window(.child).len() == 0) 0 else frame_layout.childSlot();
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
@@ -648,7 +667,6 @@ fn emit(self: *Session) FailureChannel.Error!void {
         .yield_label = self.plan.label_tables.yieldLabel(),
         .next_label = self.plan.block_params.firstFreeLabel(),
         .call_sites = &self.call_sites,
-        .value_requests = &self.value_requests,
         .storage = &self.storage,
         .flat_body = &self.flat_body,
         .emitted_body = &self.flat_body.emitted_body,
@@ -670,7 +688,7 @@ fn emit(self: *Session) FailureChannel.Error!void {
 fn verify(self: *Session) FailureChannel.Error!void {
     const sema = self.sema;
     const gpa = self.gpa;
-    const frame_ty = self.storage.frame_ty;
+    const frame_ty = self.storage.frameType();
     try EmittedBody.check(.{
         .sema = sema,
         .body = self.flat_body.emitted_body.items,

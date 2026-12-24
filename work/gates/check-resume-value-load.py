@@ -36,7 +36,7 @@ plus the `resume-value-load` lines of their compile logs. The six direct cases:
 
 The two no-reader controls are `zfn-resume-value-no-reader` (runtime-bit `_ = @yield()`, counted
 `direct` by `resume-value-placement` with no frame slot or bytes) and `zfn-resume-value-void`
-(`ResumeArg = void`, kept in `zero_width_yields` and absent from `resume-value-placement`). Neither
+(`ResumeArg = void`, kept in `resume_value_zero_width` and absent from `resume-value-placement`). Neither
 prints a `resume-value-load` line, and both bodies must carry no task-field pointer (the state
 access) and no `.resuming` payload pointer at all.
 

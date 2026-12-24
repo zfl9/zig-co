@@ -28,8 +28,10 @@ const log = FailureChannel.log;
 ///
 /// Every step reads the same context and the same derived tables, so passing one plan keeps the
 /// borrow graph explicit and gives a spawn rebuild one place to preserve identity. Each layer's
-/// derived tables live here and are reset by the step that re-derives them; the frame, together
-/// with the spill slot numbers it reserves, belongs to `Storage`.
+/// derived tables live here and are reset by the step that re-derives them; the frame layout and
+/// its slot answers belong to `FrameLayout` and the value-family owners, while `Storage` only
+/// queries them. Spawn-added stack allocs live in their own `SpawnAllocs` child because they are
+/// expansion output rather than plan derivation.
 ///
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
 /// suspend crossing against it), while one `Plan` covers one function and contains every segment of it.

@@ -12,7 +12,7 @@
 // Three placements have to stay silent for this shape, and each for its own reason:
 //
 //   * `call-result-placement` does not count it -- `analyzeCallSites` diverts a result with no
-//     runtime bits to `zero_width_calls` before any placement is decided, so the value is neither
+//     runtime bits to `call_result_zero_width` before any placement is decided, so the value is neither
 //     direct nor stack nor frame;
 //   * `register-value-placement` does not count it either -- its denominator is
 //     `SpillRecord.register_count`, which counts only definitions with runtime bits;

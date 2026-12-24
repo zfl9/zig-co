@@ -20,26 +20,27 @@ const TypeFacts = @import("./TypeFacts.zig");
 
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
 /// sites, zero-width calls, caller-result delegation, caller-side result requests, elided cancel
-/// guards, and the shared child-frame and StackParams summaries. `build` decodes the sites in the
-/// scope gate; `Storage.init` runs `collectCallResults` and then `collectCallTails`; the emitter
-/// and placement audit read the final policy.
+/// guards, the shared child-frame and StackParams summaries, and the call-result frame slot table.
+/// `build` decodes the sites in the scope gate; the post-emission policy phase runs
+/// `collectCallResults` and then `collectCallTails`; the emitter and placement audit read the
+/// final policy.
 ///
 /// The object survives a plan rebuild because its call sites do. The phase finality is:
 ///
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
-/// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `zero_width_calls`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
-/// | `collectCallResults` | `Storage.init` (`Storage.Builder.build`) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_stack_summary` | the frame slots and emitted entry storage (in `Storage`/`BodyPrologue`) |
-/// | `collectCallTails` | `Storage.init` (`Storage.Builder.build`) | `cancel_guard_elided` | none of the call-site policies |
+/// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `call_result_zero_width`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
+/// | `collectCallResults` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_stack_summary` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
+/// | `collectCallTails` | `CallSites` (post-emission policy phase) | `cancel_guard_elided` | the frame slot assignment and emitted entry storage |
 ///
 /// The checkable invariants:
-///   * `zero_width_calls` and `call_result_requests` are disjoint: a result with no runtime
+///   * `call_result_zero_width` and `call_result_requests` are disjoint: a result with no runtime
 ///     bits takes the value path and never asks for a slot.
 ///   * `call_result_delegated` and `call_result_requests` are disjoint: a delegated result
 ///     writes the caller's hidden result location and owns no caller-side slot; every other
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_stack_sites` is a subset of `call_result_requests`; each request ends in
-///     either the shared stack alloca (`call_result_stack_sites`) or `Storage.call_result_frame`.
+///     either the shared stack alloca (`call_result_stack_sites`) or `call_result_frame`.
 ///   * `call_result_stack_summary` is present exactly when `call_result_stack_sites` is non-empty
 ///     and carries the independent maxima of its sites' result `abiSize` and alignment.
 const CallSites = @This();
@@ -59,13 +60,16 @@ stack_param_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Runtime-bit call sites that still own a caller-side result slot (the shared `.stack` alloca
-/// when the site is in `call_result_stack_sites`, otherwise `Storage.call_result_frame`).
+/// when the site is in `call_result_stack_sites`, otherwise `call_result_frame`).
 /// No-reader sites are included so the callee always receives a valid result pointer.
 call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Runtime-bit request sites whose result stays in the producing segment and therefore takes a
 /// typed pointer into the shared entry-zone call-result alloca. A subset of
-/// `call_result_requests`; the rest take a `Storage.call_result_frame` slot.
+/// `call_result_requests`; the rest take a `call_result_frame` slot.
 call_result_stack_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Frame slot a non-stack call-result request lands in. Layout assigns the slot; the emitter
+/// addresses it and the prologue serves its readers through the slot load engine.
+call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Shared entry-zone call-result alloca shape summarized over `call_result_stack_sites`: the
 /// widest result size and strictest alignment as independent maxima; null when no request took
 /// the stack path. `BodyPrologue.emitEntryStorage` turns this summary into the shared alloca.
@@ -78,7 +82,7 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Zero-width call results ---
 /// Call sites whose result has no runtime bits; the callee receives a typed null result pointer
 /// and every reader names the type's one value.
-zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+call_result_zero_width: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 // --- Call-site derived summaries ---
 /// The shared child-frame slot requirements summarized over all call sites in `build`; null
 /// when the body has no call sites.
@@ -128,8 +132,9 @@ pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     self.call_result_delegated.deinit(gpa);
     self.call_result_requests.deinit(gpa);
     self.call_result_stack_sites.deinit(gpa);
+    self.call_result_frame.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
-    self.zero_width_calls.deinit(gpa);
+    self.call_result_zero_width.deinit(gpa);
 }
 
 /// The decoded site for one `z_call` instruction, or null before the collector admitted it.
@@ -177,6 +182,21 @@ pub fn isCallResultOnStack(self: *const CallSites, z_inst: Air.Inst.Index) bool 
     return self.call_result_stack_sites.contains(z_inst);
 }
 
+/// Frame slot a non-stack call-result request landed in, if layout assigned one.
+pub fn callResultFrameSlot(self: *const CallSites, z_inst: Air.Inst.Index) ?u32 {
+    return self.call_result_frame.get(z_inst);
+}
+
+/// Reserve capacity for one call-result request's frame slot before layout writes the map.
+pub fn reserveCallResultFrameSlot(self: *CallSites, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
+    try self.call_result_frame.ensureUnusedCapacity(gpa, 1);
+}
+
+/// Record a non-stack call-result request's frame slot after the caller reserved capacity.
+pub fn putCallResultFrameSlotAssumeCapacity(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
+    self.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
+}
+
 /// The shared entry-zone call-result alloca shape, or null when no request stays in segment.
 pub fn callResultStackSummary(self: *const CallSites) ?CallResultStackSummary {
     return self.call_result_stack_summary;
@@ -193,8 +213,8 @@ pub fn callResultDelegatedKeys(self: *const CallSites) std.AutoHashMapUnmanaged(
 }
 
 /// Call sites whose callee result has no runtime bits.
-pub fn zeroWidthCallKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
-    return self.zero_width_calls.keyIterator();
+pub fn callResultZeroWidthKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
+    return self.call_result_zero_width.keyIterator();
 }
 
 /// Whether this call site's delivery is delegated to the caller's hidden result location.
@@ -211,15 +231,15 @@ pub fn isCancelGuardElided(self: *const CallSites, z_inst: Air.Inst.Index) bool 
 /// lays their value down: the emitter hands the child no result pointer and every reader names
 /// the type's one value. The question is about the decoded site only, so it stays separate from
 /// the body-member scan that collects containers.
-fn collectZeroWidthCalls(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
+fn collectCallResultZeroWidth(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // Reserve the whole site count before publishing any classification, so a failed allocation
     // leaves the map exactly as it was instead of half-filled.
-    try self.zero_width_calls.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
+    try self.call_result_zero_width.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
-        self.zero_width_calls.putAssumeCapacityNoClobber(entry.key_ptr.*, {});
+        self.call_result_zero_width.putAssumeCapacityNoClobber(entry.key_ptr.*, {});
     }
 }
 
@@ -347,10 +367,10 @@ const CallResultDecision = union(enum) {
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
 /// caller-side slot; the runtime readers are `EmissionOrder.readersOf(z_inst)` (debug records do
 /// not compete), and `SuspensionGraph.zInstResultStaysInSegment` splits each request into the
-/// shared `.stack` alloca or a `Storage.call_result_frame` slot. The question is about laid-down
-/// reads, so it runs inside `Storage.init` after `prepareEmission` and reads its readers index;
-/// the result tables are empty until this point. `Storage.Builder.build` calls it before
-/// `collectCallTails` and `placeCallResults`.
+/// shared `.stack` alloca or a `call_result_frame` slot. The question is about laid-down reads,
+/// so the post-emission policy phase runs it after `prepareEmission` and reads its readers
+/// index; the result tables are empty until this point. `collectCallTails` follows it, and
+/// layout assigns the frame slots afterwards.
 ///
 /// The execution-point requirement is what keeps the callee's terminal write and the skipped caller
 /// store in the same instance at the same time. A single-read count only says no other reader
@@ -495,7 +515,7 @@ const CallTailShape = union(enum) {
 /// no result pointer to deliver, so it is named by its own table; a runtime-bit site has a pure
 /// tail only when `call_result_delegated` admitted the caller-result delegation.
 fn callTailShape(sites: *const CallSites, z_inst: Air.Inst.Index) ?CallTailShape {
-    if (sites.zero_width_calls.contains(z_inst)) return .zero_width_direct_return;
+    if (sites.call_result_zero_width.contains(z_inst)) return .zero_width_direct_return;
     if (sites.call_result_delegated.contains(z_inst)) return .delegated_direct_return;
     return null;
 }
@@ -617,7 +637,7 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
     errdefer sites.deinit(gpa);
     try sites.collectSites(pt, sema, body_tree, plan.failure_sink);
     try sites.collectStackParamMergeSites(sema, body_tree);
-    try sites.collectZeroWidthCalls(pt, sema);
+    try sites.collectCallResultZeroWidth(pt, sema);
     try sites.collectChildSlotSummary(pt);
     try sites.collectStackParamsSummary(pt);
     return sites;
@@ -636,7 +656,7 @@ test "call tail shape follows the delegation and zero-width markers" {
     try std.testing.expectEqual(CallTailShape.delegated_direct_return, std.meta.activeTag(direct));
 
     const zero_width_inst: Air.Inst.Index = @enumFromInt(13);
-    try sites.zero_width_calls.put(gpa, zero_width_inst, {});
+    try sites.call_result_zero_width.put(gpa, zero_width_inst, {});
     const zero_width = callTailShape(&sites, zero_width_inst).?;
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 

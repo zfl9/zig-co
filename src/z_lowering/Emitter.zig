@@ -24,7 +24,6 @@ const SpliceTables = @import("./SpliceTables.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const ValueRequests = @import("./ValueRequests.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
@@ -81,10 +80,8 @@ base_refs: ZFnAbi.BaseRefs,
 frame_access: FrameAccess,
 /// Decoded call sites and call-site policies the emitter reads.
 call_sites: *const CallSites,
-/// Body-derived placement requests and zero-width yield classification.
-value_requests: *const ValueRequests,
-/// The finished storage placement: which slots exist, and the two placements that keep a delivered
-/// value out of a frame slot (its consumer's own location, an entry-zone alloca).
+/// The finished storage facade: which slots exist, and the placements that keep a delivered value
+/// out of a frame slot (its consumer's own location, an entry-zone alloca, direct payload read).
 storage: *const Storage,
 /// Emission state owning the prologue-to-emitter maps this walk reads.
 flat_body: *const FlatBody,
@@ -1272,7 +1269,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
     const has_slot = self.storage.hasResumeValuePlacement(inst);
-    if (!has_slot and !self.value_requests.isZeroWidthYield(inst)) {
+    if (!has_slot and !self.storage.isResumeValueZeroWidth(inst)) {
         return self.failure_sink.fail(.decodeAir("body-walk-yield-value"));
     }
     const suspend_ordinal = self.label_tables.suspendOrdinal(inst) orelse
@@ -1368,7 +1365,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         // location, because all `ret_ptr` writes stopped at that slot. When the analysis kept
         // direct delivery, the writes through `ret_ptr` already targeted the caller's hidden
         // result location and the terminal copy is skipped.
-        .ret_load => switch (self.storage.ret_location) {
+        .ret_load => switch (self.storage.retLocation()) {
             .frame => |ty| {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));

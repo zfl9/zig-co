@@ -93,6 +93,9 @@ start_of: [@typeInfo(Group).@"enum".fields.len]?u32 = @splat(null),
 param_count: u32 = 0,
 /// Highest group in the append order, so a later append cannot move backwards (see `AppendRank`).
 append_rank: AppendRank = .pc,
+/// The tuple type built over the final slot list; published to call sites and proved by
+/// `FrameSignature` across a spawn rebuild. Set by the layout finish phase.
+frame_ty: Type = undefined,
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and
