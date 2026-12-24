@@ -80,6 +80,8 @@ const log = FailureChannel.log;
 /// 13. `finishFrameType`: build the frame tuple over the final slot list and record `frame_ty`,
 ///     the type published to call sites and the one `FrameSignature` proves a rebuild still
 ///     asks for.
+/// 14. `assertFrameLayout`: verify the finished layout's slot groups against the slot columns after
+///     the final tuple is built.
 ///
 /// `spawn_stack_allocs` is filled by `Session.expandSpawn` after `init`, when spawn sites add
 /// their per-site `StackParams` allocas; the flat emitter lays those allocas at their body
@@ -243,6 +245,7 @@ const Builder = struct {
         try self.placeRetSlot();
         try self.appendChildSlot();
         try self.finishFrameType();
+        self.assertFrameLayout();
     }
 
     /// Release every resource the builder holds after a refused phase. `storage` is the only
@@ -540,6 +543,11 @@ const Builder = struct {
         self.storage.frame_ty = try self.storage.frame_layout.tupleType(self.sema.gpa, self.pt);
     }
 
+    /// Assert the finished frame layout's slot groups are internally consistent.
+    fn assertFrameLayout(self: *Builder) void {
+        self.storage.frame_layout.assertLayout();
+    }
+
     /// Where a value path puts a value it has to place. The two value paths return it -- call result
     /// and resume value -- so "two maps, who contains whom" becomes one expression at the call site.
     /// An `alloc` instruction answers the same question through `PointerFlow.Placement`: that one also
@@ -785,11 +793,6 @@ pub fn isOutsideFrame(self: *const Storage, inst: Air.Inst.Index) bool {
         self.call_result_stack.contains(inst) or
         self.spawn_stack_allocs.contains(inst) or
         self.resume_value_direct.contains(inst);
-}
-
-/// Assert the frame layout's slot groups are internally consistent.
-pub fn assertLayout(self: *const Storage) void {
-    self.frame_layout.assertLayout();
 }
 
 /// Where the AIR `.alloc` definition is laid down. Frame locals own no `.alloc` instruction.

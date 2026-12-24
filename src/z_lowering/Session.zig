@@ -299,7 +299,15 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     );
 
     // ---- Storage, frame layout ----
-    try self.initStorage();
+    self.storage = try Storage.init(self.pt, self.sema, .{
+        .plan = &self.plan,
+        .call_sites = &self.call_sites,
+        .value_requests = &self.value_requests,
+        .param_fact = &self.param_fact,
+        .result_ty = self.result_ty,
+        .writer = &self.flat_body.writer,
+        .emitted_body = &self.flat_body.emitted_body,
+    });
 
     // ---- Publish ----
     try self.publish();
@@ -310,7 +318,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     // ---- Placement audit ----
     // One entry prints placement counts first, then the frame byte decomposition: the documented
     // per-body log order ends with `locals` -> `frame-bytes` -> `frame-padding`. Both halves read
-    // the layout fixed by `initStorage` and proved unchanged by `FrameSignature`, while the spill
+    // the layout fixed by `Storage.init` and proved unchanged by `FrameSignature`, while the spill
     // denominators are the ones `Plan.rebuild` just re-derived.
     try PlacementAudit.report(
         self.pt,
@@ -429,25 +437,6 @@ fn lowerZTaskInst(self: *const Session) Zcu.SemaError!void {
         InstWriter.setTag(sema, inst, .bitcast);
         InstWriter.setData(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
     }
-}
-
-/// Initialize `Storage` and lay out the frame from the plan's placement inputs. This is the mutation
-/// point: the allocas `Storage.init` issues are the first instructions the emission appends, and
-/// every read after them goes by index.
-fn initStorage(self: *Session) FailureChannel.Error!void {
-    self.storage = try Storage.init(self.pt, self.sema, .{
-        .plan = &self.plan,
-        .call_sites = &self.call_sites,
-        .value_requests = &self.value_requests,
-        .param_fact = &self.param_fact,
-        .result_ty = self.result_ty,
-        .writer = &self.flat_body.writer,
-        .emitted_body = &self.flat_body.emitted_body,
-    });
-    // The placement report slices every group window for frame bytes and the locals group for
-    // placement counts. Check them against the slot list here, so a mis-offset fails before
-    // publication or the report derives counts from it.
-    self.storage.assertLayout();
 }
 
 /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

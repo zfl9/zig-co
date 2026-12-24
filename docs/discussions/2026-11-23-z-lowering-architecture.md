@@ -118,7 +118,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 3. first growth | `LoweredTry.lower` | try 替身先于块参数物化与发射表；它们必须被后续走查看见 | try 替身缺节点 |
 | 4. emission tables | `Plan.prepareEmission`（**写 AIR**：开头 `BlockParams.materialize` → `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是首次增长的另一半，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
-| 6. layout | `Storage.init`（`Builder.build`：`decideRetLocation` → `collectCallResults` → 固定相位顺序）→ `assertLayout` | 帧版式输入（发射序、图、spill、请求表、call-result 政策与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
+| 6. layout | `Storage.init`（`Builder.build`：`decideRetLocation` → `collectCallResults` → 固定相位顺序 → `assertFrameLayout`） | 帧版式输入（发射序、图、spill、请求表、call-result 政策与 ret-location 决策）齐了才能分配槽 | 半套证据定尺寸，帧与发射体不符 |
 | 7. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 8. expandSpawn | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `spawn_stack_allocs` → `Plan.rebuild` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
 | 9. placement audit | `PlacementAudit.report`（先 placement 计数，再 frame 字节） | register-value/block-param 分母取重建后的 spill；帧槽表由签名证明未变，frame bytes 与 placement 同入口按序打印 | 审计数字描述展开前的体 |
@@ -547,11 +547,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `resume_value_direct`/`resume_value_frame`、`ret_location`/`RetLocation`、`ret_slot`；查询接口
   `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`isCallResultOnStack`/`callResultStackPtr`/
   `callResultFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
-  `isSpawnStackAlloc`/`addSpawnStackAlloc`/`isOutsideFrame`/`assertLayout`；`Storage.init`
+  `isSpawnStackAlloc`/`addSpawnStackAlloc`/`isOutsideFrame`；`Storage.init`
   构造文件内私有的本次构建器 `Builder` 并调用其 `build` 入口，相位序（`decideRetLocation` →
   `collectCallResults` → `collectCallTails` → `placeZCallStackParams` → `appendPcSlot` → `appendFrameParamSlots` → `promoteAllocs` →
   `placeCallResults` → `placeResumeValues` → `placeSpilledValues` → `placeRetSlot` →
-  `appendChildSlot` → `finishFrameType`）由 `Builder.build` 声明；布局结果冻结，`spawn_stack_allocs` 由 `expandSpawn` 追加；
+  `appendChildSlot` → `finishFrameType` → `assertFrameLayout`）由 `Builder.build` 声明；布局结果冻结，`spawn_stack_allocs` 由 `expandSpawn` 追加；
   `decideRetLocation`/`allocAnchor`/`allocEmission`。
 - 不做：决定哪些值跨挂起（`SpillAnalysis`）、call-result 委托（`CallSites`）；它把判决变成槽位、
   entry-zone 材料与 `ret_slot`/`ret_location` 状态。
@@ -655,10 +655,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`Session.zig`**
 - 职责：`AirSnapshot`、`Session` 字段、`init`/`deinit`、`lowerZFnBody`（`errdefer rollback`）/`rollback`/
   `dropPublication`、`runPipeline`（阶段表）、`resolveResultType`/`captureMainBody`/`initParamInsts`/
-  `proveTaskHead`/`assertNoAirGrowth`/`initStorage`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`
+  `proveTaskHead`/`assertNoAirGrowth`/`publish`/`expandSpawn`/`prologue`/`emit`/`verify`
   （含末步 `AirChecks.checkLoweredAir`）。
 - 不做：具体布局与发射（都在被调方）；它拥有事务边界与顺序。
-- 第一处：`runPipeline` 阶段表与 `initStorage`/`prologue`。
+- 第一处：`runPipeline` 阶段表与 `prologue`。
 
 **`AirChecks.zig`**
 - 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）、
