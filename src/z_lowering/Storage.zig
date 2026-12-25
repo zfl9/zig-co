@@ -200,6 +200,21 @@ pub fn frameType(self: *const Storage) Type {
     return self.frame_layout.frame_ty;
 }
 
+/// Borrowed value-request owner for audit denominators.
+pub fn valueRequests(self: *const Storage) *const ValueRequests {
+    return self.value_requests;
+}
+
+/// Borrowed call-site owner for audit denominators.
+pub fn callSites(self: *const Storage) *const CallSites {
+    return self.call_sites;
+}
+
+/// Borrowed spill-record owner for audit denominators.
+pub fn spillRecord(self: *const Storage) *const SpillRecord {
+    return self.spill_record;
+}
+
 /// The return-location decision for this body.
 pub fn retLocation(self: *const Storage) ValueRequests.RetLocation {
     return self.value_requests.retLocation();

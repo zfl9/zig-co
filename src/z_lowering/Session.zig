@@ -351,11 +351,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         self.pt,
         self.sema,
         self.func_index,
-        &self.call_sites,
-        &self.value_requests,
         &self.storage,
         &self.flat_body,
-        &self.plan.spill_record,
     );
 
     // ---- Emission and verification ----

@@ -37,13 +37,10 @@ pub fn report(
     pt: Zcu.PerThread,
     sema: *const Sema,
     func_index: InternPool.Index,
-    call_sites: *const CallSites,
-    value_requests: *const ValueRequests,
     storage: *const Storage,
     flat_body: *const FlatBody,
-    spill_record: *const SpillRecord,
 ) Zcu.SemaError!void {
-    try Placements.report(pt, sema, func_index, call_sites, value_requests, storage, flat_body, spill_record);
+    try Placements.report(pt, sema, func_index, storage, flat_body);
     try FrameBytes.report(pt, func_index, storage);
 }
 
@@ -572,12 +569,12 @@ const Placements = struct {
         pt: Zcu.PerThread,
         sema: *const Sema,
         func_index: InternPool.Index,
-        call_sites: *const CallSites,
-        value_requests: *const ValueRequests,
         storage: *const Storage,
         flat_body: *const FlatBody,
-        spill_record: *const SpillRecord,
     ) Zcu.SemaError!void {
+        const call_sites = storage.callSites();
+        const value_requests = storage.valueRequests();
+        const spill_record = storage.spillRecord();
         const frame_slot_counts = try FrameSlotCounts.init(pt, storage.frameLayout());
         Placements.assertStackParamsStorage(sema, call_sites, flat_body);
 

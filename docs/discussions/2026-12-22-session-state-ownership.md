@@ -86,7 +86,8 @@ Session
   查询、spill 查询、`frameLayout`/`frameType`/`retLocation`/`retFrameSlot` 都从这里进入；
 - `FrameSignature.UseCheck` 因此只问 `storage.isOutsideFrame(operand)`，不再知道 call-result
   stack 属于 `CallSites`；`BodyPrologue`/`Emitter`/`EmittedBody`/`PlacementAudit` 的存储查询也
-  统一走该视图；`PlacementAudit` 仍保留各源分母指针用于对账。
+  统一走该视图；`PlacementAudit.report` 只接收 `Storage` 与 `FlatBody`，各源分母通过 Storage 的
+  只读 owner 访问器取得。
 
 ### 2.2 借用视图的生命周期
 
@@ -181,8 +182,8 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 ## 6. 需要过目的点
 
 - `SpawnAllocs` 独立叶子的边界是否合意（替代放进 `Plan` 或 `ValueRequests`）。
-- `Storage` 视图的查询面是否足够收敛；`PlacementAudit` 仍显式接收 `call_sites`/`value_requests`/
-  `spill_record` 作为对账分母，是否需要进一步收进视图。
+- `Storage` 视图的查询面是否足够收敛；`PlacementAudit.report` 已只接收 `Storage` 与 `FlatBody`，
+  各源分母经 Storage 的只读 owner 访问器取得。
 - `ValueRequests` 同时持有请求、判决和槽表；后续是否值得再拆“请求 vs 判决”两个对象，或保持
   当前按值族聚合。
 - `BodyPrologue`/`Emitter` 仍通过多个指针字段借用 Plan/FlatBody/owner 子表；后续是否进一步收成
