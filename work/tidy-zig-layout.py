@@ -17,8 +17,9 @@ indentation or counts braces. It makes three independent layout decisions:
     declaration's directly attached `///` or `//` comment block;
   * a declaration after the file root's field block is separated from that block;
   * a container's self-reference (`const T = @This();`) is separated from its field block by one
-    blank line, so the alias reads as the container's header; declarations between the alias and
-    the field block are reported by the layout check and left for manual reordering;
+    blank line, so the alias reads as the container's header; the file root also follows the order
+    import/alias block, then `@This()` and its field block when present, then other declarations,
+    and declarations between the alias and the field block are reported for manual reordering;
   * inside a container, functions get the same one-line separation from their preceding field,
     member or function, while field groups stay dense; a returned anonymous struct counts as a
     container for the methods written directly in it;
@@ -74,9 +75,11 @@ declarations: it reports the declarations still spelled with a typed literal and
 only the rewrites the apply mode would perform, never the ones it declines for a stated reason.
 `work/gates.sh` runs it as the `literal-types` gate, so the spelling stays enforced instead of
 resting on whoever remembers to run the rewriter; `source-layout` runs `--check` the same way for
-the blank-line and test-order rules. A declaration placed between a `@This()` self-reference and
-its field block is also reported as a layout failure, never reordered: moving the declaration is a
-manual ordering decision.
+the blank-line and test-order rules. It also enforces the root layout order: the import/alias
+block first, then a `@This()` self-reference and its field block when present, then the remaining
+declarations; files without the self-reference have no self-reference/field segment. Order
+violations (including a declaration between the alias and its fields) are reported, never
+reordered: moving a declaration is a manual ordering decision.
 
 Exit status is 0 on a successful dry run, apply or check, 1 when a detection mode finds something,
 2 on an index or layout error.
@@ -163,12 +166,11 @@ class RootDeclaration:
 
 
 @dataclass(frozen=True)
-class SelfRefGapFinding:
-    """One declaration sitting between a `@This()` alias and its field block."""
+class LayoutOrderFinding:
+    """One declaration or field violating the root/container layout order."""
 
     line: int
-    alias: str
-    declaration: str
+    message: str
 
 
 @dataclass
@@ -938,55 +940,115 @@ def plan_self_ref_field_blank_lines(
     return edits, skipped
 
 
-def find_self_ref_gap_declarations(
+def find_layout_order_findings(
     raw: bytes, record: dict[str, Any]
-) -> list[SelfRefGapFinding]:
-    """Return declarations between a container's `@This()` alias and its field block.
+) -> list[LayoutOrderFinding]:
+    """Return root/container layout-order violations without rewriting the source.
 
-    The index supplies the alias and field spans for the file root and every named container; no
-    line window guesses which declarations are in the way. The shape is detection-only because
-    choosing a declaration's new order is a manual source decision.
+    A file root orders its dense import and import-alias block first, then a `@This()`
+    self-reference and its field block when present, then all other declarations. Files without
+    the self-reference have no self-reference/field segment. Named containers with a
+    self-reference keep the alias-then-field-block shape. The source index supplies every span;
+    detection only, because moving a declaration is a manual ordering decision.
     """
-    findings: list[SelfRefGapFinding] = []
+    findings: list[LayoutOrderFinding] = []
 
-    def inspect(
-        decls: list[dict[str, Any]],
-        fields: list[dict[str, Any]],
-        scope: str,
-    ) -> None:
-        ordered_fields = sorted(fields, key=lambda field: field["span"]["start"])
-        for decl in decls:
-            span = decl["span"]
+    def add(offset: int, message: str) -> None:
+        findings.append(LayoutOrderFinding(raw.count(b"\n", 0, offset) + 1, message))
+
+    decls = declarations(record, raw)
+    import_names = import_block_names(raw, decls)
+    non_test = [item for item in decls if item.kind != "test"]
+
+    first_non_import: Declaration | None = None
+    for item in non_test:
+        if item.name in import_names:
+            if first_non_import is not None:
+                add(
+                    item.start,
+                    f"import or alias {item.name} appears after {first_non_import.name}; imports "
+                    "and import aliases must form the leading block",
+                )
+        elif first_non_import is None:
+            first_non_import = item
+
+    self_refs = [
+        item
+        for item in non_test
+        if SELF_REF.match(raw[item.start : item.end].strip()) is not None
+    ]
+    if self_refs:
+        ref = self_refs[0]
+        alias = ref.name
+        for item in non_test:
+            if item is ref or item.name in import_names or item.start >= ref.start:
+                continue
+            add(
+                item.start,
+                f"declaration {item.name} appears before the {alias} @This() alias; the alias and "
+                "its field block must follow the import/alias block",
+            )
+        fields = sorted(record.get("root_fields", ()), key=lambda field: field["span"]["start"])
+        for field in fields:
+            start = field["span"]["start"]
+            if start < ref.end:
+                field_name = field.get("name")
+                name = field_name if isinstance(field_name, str) else "<anonymous>"
+                add(
+                    start,
+                    f"root field {name} appears before the {alias} @This() alias; fields must "
+                    "follow the self-reference",
+                )
+        after_ref = [field for field in fields if field["span"]["start"] > ref.end]
+        if after_ref:
+            first_field_start = after_ref[0]["span"]["start"]
+            last_field_end = after_ref[-1]["span"]["end"]
+            for item in non_test:
+                if item is ref or item.start <= ref.end or item.name in import_names:
+                    continue
+                if item.start < first_field_start:
+                    add(
+                        item.start,
+                        f"declaration {item.name} sits between the @This() alias of {alias} and "
+                        "its field block; move it after the fields",
+                    )
+                elif item.start < last_field_end:
+                    add(
+                        item.start,
+                        f"declaration {item.name} appears between the root fields of {alias}; "
+                        "move it after the fields",
+                    )
+
+    for container in record["containers"]:
+        members = members_for_container(record, container)
+        fields = sorted(
+            fields_for_container(record, container),
+            key=lambda field: field["span"]["start"],
+        )
+        for ref in members:
+            span = ref["span"]
             if SELF_REF.match(raw[span["start"] : span["end"]].strip()) is None:
                 continue
             next_field = next(
-                (field for field in ordered_fields if field["span"]["start"] > span["end"]),
+                (field for field in fields if field["span"]["start"] > span["end"]),
                 None,
             )
             if next_field is None:
                 continue
             field_start = next_field["span"]["start"]
-            alias = decl.get("name")
-            alias_name = alias if isinstance(alias, str) else scope
-            for member in decls:
+            alias = ref.get("name")
+            alias_name = alias if isinstance(alias, str) else container["name"]
+            for member in members:
                 start = member["span"]["start"]
                 if span["end"] <= start < field_start:
                     name = member.get("name")
-                    findings.append(
-                        SelfRefGapFinding(
-                            line=raw.count(b"\n", 0, start) + 1,
-                            alias=alias_name,
-                            declaration=name if isinstance(name, str) else "<anonymous>",
-                        )
+                    declaration = name if isinstance(name, str) else "<anonymous>"
+                    add(
+                        start,
+                        f"declaration {declaration} sits between the @This() alias of {alias_name} "
+                        "and its field block; move it after the fields",
                     )
 
-    inspect(record["root_declarations"], record.get("root_fields", ()), "file root")
-    for container in record["containers"]:
-        inspect(
-            members_for_container(record, container),
-            fields_for_container(record, container),
-            container["name"],
-        )
     findings.sort(key=lambda finding: finding.line)
     return findings
 
@@ -1739,21 +1801,17 @@ def main(argv: list[str]) -> int:
     try:
         paths = source_paths(args.root)
         records = load_files([str(path) for path in paths])
-        gap_findings: list[tuple[pathlib.Path, SelfRefGapFinding]] = []
+        order_findings: list[tuple[pathlib.Path, LayoutOrderFinding]] = []
         for path in paths:
             raw = path.read_bytes()
-            for finding in find_self_ref_gap_declarations(raw, records[str(path)]):
-                gap_findings.append((path, finding))
-        for path, finding in gap_findings:
+            for finding in find_layout_order_findings(raw, records[str(path)]):
+                order_findings.append((path, finding))
+        for path, finding in order_findings:
+            print(f"{display_path(path)}:{finding.line}: {finding.message}")
+        if order_findings:
             print(
-                f"{display_path(path)}:{finding.line}: declaration {finding.declaration} sits "
-                f"between the @This() alias of {finding.alias} and its field block; move it "
-                "before the self-reference or after the fields"
-            )
-        if gap_findings:
-            print(
-                f"tidy-zig-layout: {len(gap_findings)} declaration(s) between a @This() alias and "
-                "its field block; reorder them manually"
+                f"tidy-zig-layout: {len(order_findings)} root layout order finding(s); "
+                "reorder them manually"
             )
             return 1
         plans = plan_files(

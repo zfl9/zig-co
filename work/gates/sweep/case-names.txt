@@ -68,6 +68,8 @@ literal_keep
 source_layout
 source_layout_clean
 source_layout_self_ref_gap
+source_layout_import_order
+source_layout_before_self_ref
 module_doc_header
 module_doc_header_missing
 module_doc_header_ordinary_comment

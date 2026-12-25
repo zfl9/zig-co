@@ -389,7 +389,31 @@ def source_layout_self_ref_gap(ctx: Fixtures):
     )
     return ExpectRed(
         r"probe.zig:3: declaration Between sits between the @This\(\) alias of T and its field "
-        "block",
+        r"block; move it after the fields",
+        _tidy(ctx, "--check", path),
+    )
+
+
+@case
+def source_layout_import_order(ctx: Fixtures):
+    path = ctx.write(
+        "probe.zig",
+        "const T = @This();\n\nfield: u32 = 0,\n\nconst Late = @import(\"std\");\n",
+    )
+    return ExpectRed(
+        r"probe.zig:5: import or alias Late appears after T",
+        _tidy(ctx, "--check", path),
+    )
+
+
+@case
+def source_layout_before_self_ref(ctx: Fixtures):
+    path = ctx.write(
+        "probe.zig",
+        "const Before = u32;\n\nconst T = @This();\n\nfield: u32 = 0,\n",
+    )
+    return ExpectRed(
+        r"probe.zig:1: declaration Before appears before the T @This\(\) alias",
         _tidy(ctx, "--check", path),
     )
 
