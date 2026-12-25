@@ -1,6 +1,6 @@
 // A zero-width zcall result used in a field initializer of a runtime-bit composite return:
 // the field pointer chain makes the caller's result location framed, so the continuation ends in
-// a terminal ret_load that copies ret_slot to the hidden result. That copy belongs to the normal
+// a terminal ret_load that copies ret_frame_slot to the hidden result. That copy belongs to the normal
 // done path, so the cancel guard must stay: a cancel cuts before it.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

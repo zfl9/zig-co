@@ -1,5 +1,5 @@
 // A struct-literal field initialized directly with `@yield()`: the return's ret_ptr field chain
-// reaches the suspension, so the leaf's result location is `frame` (its own ret_slot, copied to
+// reaches the suspension, so the leaf's result location is `frame` (its own ret_frame_slot, copied to
 // the hidden result at terminal ret_load) while the resume value itself stays direct. The outer
 // worker still delegates its call result to the root's hidden result location. Expect Pair{42, 20}.
 const std = @import("std");

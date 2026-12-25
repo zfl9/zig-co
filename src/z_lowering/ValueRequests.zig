@@ -103,21 +103,21 @@ alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `decideRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
-/// that type and reserves its slot in `ret_slot` (whose prologue-built pointer lives in
-/// `FlatBody.ret_slot_ptr`), and `.none` carries nothing.
+/// that type and reserves its slot in `ret_frame_slot` (whose prologue-built pointer lives in
+/// `FlatBody.ret_frame_slot_ptr`), and `.none` carries nothing.
 ret_location: RetLocation = .none,
 /// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_location` is `.frame`;
 /// null when all `ret_ptr` uses redirect straight to the hidden result location (or the result has
 /// no runtime bits).
-ret_slot: ?u32 = null,
+ret_frame_slot: ?u32 = null,
 
 /// The function's own `.ret_ptr`/`.ret_load` ret-location decision:
 ///   * `.none` means the body has no runtime-bit composite `ret_ptr` placeholder to place;
 ///   * `.direct: Type` redirects every `ret_ptr` use to the caller-supplied hidden result location,
 ///     carrying the resolved return value type used for byte accounting;
-///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through `ret_slot`
+///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through `ret_frame_slot`
 ///     and copies it to the hidden location at terminal `.ret_load`; `rewriteStorage` builds the
-///     slot pointer into `FlatBody.ret_slot_ptr` and the emitter loads through it in `emitRet`.
+///     slot pointer into `FlatBody.ret_frame_slot_ptr` and the emitter loads through it in `emitRet`.
 pub const RetLocation = union(enum) {
     none,
     direct: Type,
@@ -275,7 +275,7 @@ pub fn retLocation(self: *const ValueRequests) RetLocation {
 
 /// The resolved result type when the ret-location decision asks for a frame slot, or null when
 /// `.none`/`.direct` needs no slot.
-pub fn retSlotRequest(self: *const ValueRequests) ?Type {
+pub fn retFrameSlotRequest(self: *const ValueRequests) ?Type {
     return switch (self.ret_location) {
         .frame => |ty| ty,
         .none, .direct => null,
@@ -283,13 +283,13 @@ pub fn retSlotRequest(self: *const ValueRequests) ?Type {
 }
 
 /// The frame slot reserved for `.frame` return delivery, or null in the other arms.
-pub fn retSlot(self: *const ValueRequests) ?u32 {
-    return self.ret_slot;
+pub fn retFrameSlot(self: *const ValueRequests) ?u32 {
+    return self.ret_frame_slot;
 }
 
 /// Record the frame slot layout reserved for `.frame` return delivery.
-pub fn setRetSlot(self: *ValueRequests, slot: u32) void {
-    self.ret_slot = slot;
+pub fn setRetFrameSlot(self: *ValueRequests, slot: u32) void {
+    self.ret_frame_slot = slot;
 }
 
 /// Settle the function's ret-location decision from the collected `.ret_ptr` roots and the

@@ -413,7 +413,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
-    if (self.storage.retSlot()) |slot| {
+    if (self.storage.retFrameSlot()) |slot| {
         switch (self.storage.retLocation()) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
@@ -422,7 +422,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                     slot,
                 );
                 try self.emitted_body.append(self.gpa, slot_ptr);
-                self.flat_body.ret_slot_ptr = slot_ptr;
+                self.flat_body.ret_frame_slot_ptr = slot_ptr;
                 for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }

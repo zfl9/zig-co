@@ -29,9 +29,9 @@ member_marks: std.ArrayListUnmanaged(OriginMarks.Mark) = .empty,
 frame_access: FrameLayout.FrameAccess = undefined,
 /// Caller result pointer material for this body; null when the result has no runtime bits.
 result_ptr: ?ResultPointer = null,
-/// Prologue-built field pointer for a framed `ret_slot`; the emitter loads through it at terminal
+/// Prologue-built field pointer for a framed `ret_frame_slot`; the emitter loads through it at terminal
 /// `ret_load`. Null until the prologue builds it.
-ret_slot_ptr: ?Air.Inst.Index = null,
+ret_frame_slot_ptr: ?Air.Inst.Index = null,
 /// Shared entry-zone `StackParams` storage alloca emitted by the prologue; null when no call site
 /// passes a stack tuple.
 zcall_stack_params_alloc: ?Air.Inst.Index = null,

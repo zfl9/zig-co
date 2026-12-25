@@ -21,12 +21,12 @@
 1. **`.caller_result`（日志 `direct`）**：唯一 laid-down reader 是紧跟站点的
    `.ret`/`.ret_safe`、两侧 UserRet 经 `TypeFacts.resolveInferredErrorSetUnion` 解析后精确相同、
    caller 有运行期隐藏结果位置。callee 自己的 `RetLocation` 决定保证结果指针写只发生在终态
-   （`.direct`），或早写落在自己的 `ret_slot` 槽并在终态 `ret_load` 复制（`.frame`）；callee
+   （`.direct`），或早写落在自己的 `ret_frame_slot` 槽并在终态 `ret_load` 复制（`.frame`）；callee
    终态写 caller 的隐藏结果位置，caller 不建槽、不发射 load/store。它不是独立放置挡位。
 2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内，且 callee 按自己的
    `RetLocation` 契约在终态写结果指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
 3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数
-   `ret_slot` 槽与终态复制处理，不再改变调用站点档位。
+   `ret_frame_slot` 槽与终态复制处理，不再改变调用站点档位。
 
 `.store`/`.store_safe` 目的地、`.value_container`（`br` 进入容器）与 `.switch_dispatch`
 （loop-switch 操作数槽）三种 direct 投递全部删除；源 AIR 的 store/ret/br 都是普通 reader。
@@ -182,7 +182,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 - **终态契约已由用户裁定（2026-12-18）迁移到 root 方案并实施。** 本文件 §1.2 的
   `resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
   `CallSite.callee_result_writes_terminal` 已删除；现行方案由 `PointerFlow` 共享指针派生闭包
-  判定 `ret_ptr` 的跨挂起访问/逃逸，`ret_slot` 槽 + 终态复制统一 spawn/resume/cancel/zcall
+  判定 `ret_ptr` 的跨挂起访问/逃逸，`ret_frame_slot` 槽 + 终态复制统一 spawn/resume/cancel/zcall
   的结果交付。
 - **终态 taint 的两个漏判形状已由新方案和回归牙齿消除。** 旧检查在 `rewriteStorage` 之后读 live
   操作数，会漏掉直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生字段指针；新方案在 prologue 前

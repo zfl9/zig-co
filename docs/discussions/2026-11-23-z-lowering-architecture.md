@@ -77,7 +77,7 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 布局 | `FrameSignature` | spawn 展开后的帧重证明 |
 | 发射 | `BodyPrologue` | `emitEntryStorage`（共享 entry-zone 栈材料）、参数/alloc/ret_ptr 重写、spill、call-result、resume-value、零宽、debug |
 | 发射 | `Emitter` | 平坦体递归走查（容器、调用点、开关、try、yield、出口） |
-| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表、prologue→emitter 映射、`ret_slot_ptr`、`zcall_stack_params_alloc`、`call_result_stack_alloc` 与 `call_result_stack` |
+| 发射 | `FlatBody` | 发射态：writer、输出体、marks、frame/result 指针、splice 表、prologue→emitter 映射、`ret_frame_slot_ptr`、`zcall_stack_params_alloc`、`call_result_stack_alloc` 与 `call_result_stack` |
 | 装配 | `EmittedBody` | 提交前自检：成员/支配/槽对齐/出口对/图边/隐藏区间 |
 | 装配 | `PlacementAudit` | 六个值族放置事件与 `locals-placement` 两半对账 |
 | 装配 | `InstLoc` | 任意 AIR 指令定位与原位改写（含 drive/spawn 展开搜索） |
@@ -185,7 +185,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `PointerFlow` + `ValueRequests.classifyAllocs` / `decideRetLocation` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | alloc 的 `Placement`/`Result.anchor`/事件、`RetLocation` | `ValueRequests`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_slot`） |
+| `PointerFlow` + `ValueRequests.classifyAllocs` / `decideRetLocation` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | alloc 的 `Placement`/`Result.anchor`/事件、`RetLocation` | `ValueRequests`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_frame_slot`） |
 | `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `SpillRecord.slot_of` 与 `FrameLayout` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
 | `SuspensionGraph.zInstResultStaysInSegment` + `CallSites.collectCallResults` | 非委托 call result 的读者段判据 | `call_result_stack_sites`/`call_result_stack_summary` 与 `call_result_requests` | `CallSites.call_result_frame` 槽 / `FlatBody.call_result_stack`（共享 entry-zone alloca 指针） |
 | `ValueRequests.classifyResumeValues` | resume value 的读者段判据 | `resume_value_direct` 与帧请求 | `.resuming` payload 直读（`resume_value_direct`）/ `ValueRequests.resume_value_frame` 帧槽 |
@@ -242,7 +242,7 @@ store/load 与 debug 记录。`Storage.allocEmission` 决定 `.alloc` 的 AIR �
 ### 4.3 发射态与 splice
 
 `FlatBody` 保存发射材料：`base_refs`、`writer`、`emitted_body`、`member_marks`、
-`frame_access`、`result_ptr`、`ret_slot_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`、
+`frame_access`、`result_ptr`、`ret_frame_slot_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`、
 `zcall_stack_params_alloc`、`call_result_stack_alloc` 与 `call_result_stack`。
 `SpliceTables.LoadsBefore`（anchor → 指令列表）与 `StoreByDef`（def → store）由 `BodyPrologue`
 写入、`Emitter` 铺下；`Emitter.assertSplicesLaid` 对账总数。`OriginMarks` 把发射位置映射到
@@ -508,10 +508,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`ValueRequests.zig`**
 - 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`resume_value_zero_width`；
   `decideRetLocation`/`RetLocation`、`classifyAllocs`、`classifyResumeValues` 的判决与槽表
-  （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`、`ret_location`/`ret_slot`）；查询接口
+  （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`、`ret_location`/`ret_frame_slot`）；查询接口
   `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthKeys`/
   `allocAnchor`/`isAllocOnStack`/`allocFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
-  `retLocation`/`retSlot` 及槽表预留/写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；
+  `retLocation`/`retFrameSlot` 及槽表预留/写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；
   spawn 展开新增的 `.alloc` 归 `SpawnAllocs`。
 - 不做：帧槽号生成（`Storage.build`）；站点解码（`CallSites`）；它只决定值族放置类别并持有槽表。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
@@ -566,7 +566,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `isCallResultOnStack`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isResumeValueZeroWidth`/`isSpawnStackAlloc`/`spillSlotOf`/`spillTypeOf`/`isSpilled`/
   `spilledDefinitionCount`/`spilledDefinitionAt`/`isOutsideFrame`/`allocEmission` 及 `frameLayout`/`frameType`/
-  `retLocation`/`retSlot`。`Storage.build` 构造文件内私有的本次布局构建器 `Builder`，只按固定相位序
+  `retLocation`/`retFrameSlot`。`Storage.build` 构造文件内私有的本次布局构建器 `Builder`，只按固定相位序
   （`appendPcSlot` → `appendFrameParamSlots` → `placeAllocFrames` → `placeCallResults` →
   `placeResumeValues` → `placeSpilledValues` → `placeRetSlot` → `appendChildSlot` → `finishFrameType` →
   `assertFrameLayout`）把已定判决落成槽号并完成 `FrameLayout`，再返回借用 owner 的视图。

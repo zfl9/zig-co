@@ -7,7 +7,7 @@ writes the caller's hidden result location; no slot, load or store is allocated 
 is a locals slot for a read crossing a suspension. Every runtime-bit non-delegated site is counted,
 including a site with no laid-down reader (it still owns a stack/frame result pointer). The callee's
 own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redirects every
-use to the hidden result location, `frame` reserves one `ret_slot` locals slot and copies it
+use to the hidden result location, `frame` reserves one `ret_frame_slot` locals slot and copies it
 at terminal `ret_load`.
 
 A block parameter - a materialized container join, a synthetic loop-switch head, or a
@@ -238,7 +238,7 @@ RET_LOCATION_SHAPES = (
     ("ret-location-mixed-ret", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("ret-location-cancel-before-copy", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     # A field-initializer `@yield()` keeps the result location framed: its ret_ptr field chain
-    # reaches the suspension, so the terminal ret_load copies from ret_slot.
+    # reaches the suspension, so the terminal ret_load copies from ret_frame_slot.
     ("ret-location-yield-field-frame", {"direct": 0, "frame": 1, "direct_bytes": 0, "frame_bytes": 8}),
     ("ret-location-direct-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),
     ("ret-location-delegated-resume-snapshot", {"direct": 1, "frame": 0, "direct_bytes": 8, "frame_bytes": 0}),

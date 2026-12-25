@@ -50,7 +50,7 @@ const requirePresent = FailureChannel.requirePresent;
 /// 6. spilled-value frame slots: one `frame.locals` slot per `SpillRecord.frameRequestAt` entry,
 ///    in `defs` order with the source the analysis recorded. The slot numbers are what a rebuild
 ///    preserves, so the iteration order is part of the rebuild proof (`FrameSignature`).
-/// 7. ret slot: the `.ret_ptr`/`.ret_load` frame slot when `ValueRequests.retSlotRequest()` names
+/// 7. ret slot: the `.ret_ptr`/`.ret_load` frame slot when `ValueRequests.retFrameSlotRequest()` names
 ///    one; this follows spills so locals slots are appended in `FrameSlotSource` order (`alloc`,
 ///    `call_result`, `resume_value`, `block_param`/`register_value`, `ret_slot`).
 /// 8. child slot: the single shared child-frame slot, sized by the call-site summary.
@@ -158,9 +158,9 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
 
     // 7. `.ret_ptr`/`.ret_load` frame slot when the owner's decision requests one; it follows
     // spills so locals slots are appended in FrameSlotSource order.
-    if (value_requests.retSlotRequest()) |ret_ty| {
+    if (value_requests.retFrameSlotRequest()) |ret_ty| {
         const slot = try frame_layout.appendLocalSlot(gpa, ret_ty.toIntern(), .ret_slot);
-        value_requests.setRetSlot(slot);
+        value_requests.setRetFrameSlot(slot);
     }
 
     // 8. Single shared child-frame slot, sized by the call-site summary.
@@ -200,8 +200,8 @@ pub fn retLocation(self: *const Storage) ValueRequests.RetLocation {
 }
 
 /// The frame slot reserved for `.frame` return delivery, or null in the other arms.
-pub fn retSlot(self: *const Storage) ?u32 {
-    return self.value_requests.retSlot();
+pub fn retFrameSlot(self: *const Storage) ?u32 {
+    return self.value_requests.retFrameSlot();
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store

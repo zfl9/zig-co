@@ -1370,7 +1370,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
                 const result_ptr = self.result_ptr orelse
                     return self.failure_sink.fail(.decodeAir("body-walk-ret-result"));
                 const slot_ptr = requirePresent(
-                    self.flat_body.ret_slot_ptr,
+                    self.flat_body.ret_frame_slot_ptr,
                     "a framed ret location has no slot pointer",
                     .{},
                 );

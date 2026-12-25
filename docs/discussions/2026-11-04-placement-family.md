@@ -39,7 +39,7 @@
 |---|---|---|---|
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：caller-result 委托（写 caller 隐藏结果位置，不建槽）；`stack`：共享 entry-zone alloca 中的站点指针；`frame`：`locals` 槽 |
-| `ret-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `ret_slot` 槽，终态 `ret_load` 复制到隐藏结果 |
+| `ret-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `ret_frame_slot` 槽，终态 `ret_load` 复制到隐藏结果 |
 | `block-param-placement` | 所有有运行期位的物化 `z_label(T)` 块参数（源容器 join 与合成 loop-switch head） | `direct` / `frame` | `direct`：块参数值/phi；`frame`：跨挂起 spill 的 `locals` 槽；loop-switch head 无源读者，恒为 `direct` |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
 | `locals-placement` | 六个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
@@ -457,7 +457,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
   / `CallSites.call_result_delegated`：仅 `.ret`/`.ret_safe` 唯一 immediate reader、解析后 UserRet 精确相同
   且 caller 有运行期结果位置时委托；其余站点由 `CallSites.collectCallResults` 根据 `SuspensionGraph.zInstResultStaysInSegment` 选共享 `.stack` 槽或
   `.frame` 槽（无 reader 仍建槽）；callee 自己的 `ret_ptr` 由 `PointerFlow` 判定并走
-  `ret_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
+  `ret_frame_slot` 槽 + 终态复制，`ret-location-placement` 报告其 direct/frame 决定；
   `PlacementAudit.Placements.PlacementCounts.callResult` 报告逐站点字节和与共享槽 `alloca_*`。
 - `ValueRequests.classifyAllocs` / `PointerFlow.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SpillAnalysis.analyze`（块参数 label 分支，走 `crossesSuspend`） / `SuspensionGraph.zInstResultStaysInSegment`（call result、resume value，走 `liveAcrossSuspend`）：块参数、call result、resume value 的

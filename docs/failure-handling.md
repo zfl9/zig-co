@@ -512,7 +512,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （0/1）、`alloca_bytes`、`alloca_align` 描述那一个物理共享槽，与逐站点字节和
   `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`ret-location-placement` 记一个
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
-  `frame` 是 `frame.locals` 的 `ret_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
+  `frame` 是 `frame.locals` 的 `ret_frame_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
   `ret_ptr` 的体不进入该事件。`block-param-placement` 的分母覆盖 `BlockParams` 物化的全部有
   运行期位标签：源容器 join、合成 loop-switch head 与 stack 参数 merge；后两者没有源读者，
   必为 `direct`，不产生 `block-param-load` 或帧槽。
