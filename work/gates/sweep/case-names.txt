@@ -67,6 +67,7 @@ literal_types
 literal_keep
 source_layout
 source_layout_clean
+source_layout_self_ref_gap
 module_doc_header
 module_doc_header_missing
 module_doc_header_ordinary_comment

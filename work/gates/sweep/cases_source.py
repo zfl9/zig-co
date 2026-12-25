@@ -381,6 +381,19 @@ def source_layout_clean(ctx: Fixtures):
     return ExpectGreen(_tidy(ctx, "--check", root / "z_lowering"))
 
 
+@case
+def source_layout_self_ref_gap(ctx: Fixtures):
+    path = ctx.write(
+        "probe.zig",
+        "const T = @This();\n\nconst Between = u32;\n\nfield: u32 = 0,\n",
+    )
+    return ExpectRed(
+        r"probe.zig:3: declaration Between sits between the @This\(\) alias of T and its field "
+        "block",
+        _tidy(ctx, "--check", path),
+    )
+
+
 MODULE_DOCS = {
     "module_doc_header": "//! Module doc.\n\nconst std = @import(\"std\");\n",
     "module_doc_header_missing": "//! Module doc.\nconst std = @import(\"std\");\n",

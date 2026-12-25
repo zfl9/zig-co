@@ -17,7 +17,8 @@ indentation or counts braces. It makes three independent layout decisions:
     declaration's directly attached `///` or `//` comment block;
   * a declaration after the file root's field block is separated from that block;
   * a container's self-reference (`const T = @This();`) is separated from its field block by one
-    blank line, so the alias reads as the container's header;
+    blank line, so the alias reads as the container's header; declarations between the alias and
+    the field block are reported by the layout check and left for manual reordering;
   * inside a container, functions get the same one-line separation from their preceding field,
     member or function, while field groups stay dense; a returned anonymous struct counts as a
     container for the methods written directly in it;
@@ -73,7 +74,9 @@ declarations: it reports the declarations still spelled with a typed literal and
 only the rewrites the apply mode would perform, never the ones it declines for a stated reason.
 `work/gates.sh` runs it as the `literal-types` gate, so the spelling stays enforced instead of
 resting on whoever remembers to run the rewriter; `source-layout` runs `--check` the same way for
-the blank-line and test-order rules.
+the blank-line and test-order rules. A declaration placed between a `@This()` self-reference and
+its field block is also reported as a layout failure, never reordered: moving the declaration is a
+manual ordering decision.
 
 Exit status is 0 on a successful dry run, apply or check, 1 when a detection mode finds something,
 2 on an index or layout error.
@@ -159,6 +162,15 @@ class RootDeclaration:
     is_import: bool
 
 
+@dataclass(frozen=True)
+class SelfRefGapFinding:
+    """One declaration sitting between a `@This()` alias and its field block."""
+
+    line: int
+    alias: str
+    declaration: str
+
+
 @dataclass
 class FilePlan:
     path: pathlib.Path
@@ -193,7 +205,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="report pending layout rewrites and exit 1 without writing",
+        help="report pending layout rewrites and layout-shape violations and exit 1 without writing",
     )
     parser.add_argument(
         "--tests-to-end",
@@ -924,6 +936,59 @@ def plan_self_ref_field_blank_lines(
             container["name"],
         )
     return edits, skipped
+
+
+def find_self_ref_gap_declarations(
+    raw: bytes, record: dict[str, Any]
+) -> list[SelfRefGapFinding]:
+    """Return declarations between a container's `@This()` alias and its field block.
+
+    The index supplies the alias and field spans for the file root and every named container; no
+    line window guesses which declarations are in the way. The shape is detection-only because
+    choosing a declaration's new order is a manual source decision.
+    """
+    findings: list[SelfRefGapFinding] = []
+
+    def inspect(
+        decls: list[dict[str, Any]],
+        fields: list[dict[str, Any]],
+        scope: str,
+    ) -> None:
+        ordered_fields = sorted(fields, key=lambda field: field["span"]["start"])
+        for decl in decls:
+            span = decl["span"]
+            if SELF_REF.match(raw[span["start"] : span["end"]].strip()) is None:
+                continue
+            next_field = next(
+                (field for field in ordered_fields if field["span"]["start"] > span["end"]),
+                None,
+            )
+            if next_field is None:
+                continue
+            field_start = next_field["span"]["start"]
+            alias = decl.get("name")
+            alias_name = alias if isinstance(alias, str) else scope
+            for member in decls:
+                start = member["span"]["start"]
+                if span["end"] <= start < field_start:
+                    name = member.get("name")
+                    findings.append(
+                        SelfRefGapFinding(
+                            line=raw.count(b"\n", 0, start) + 1,
+                            alias=alias_name,
+                            declaration=name if isinstance(name, str) else "<anonymous>",
+                        )
+                    )
+
+    inspect(record["root_declarations"], record.get("root_fields", ()), "file root")
+    for container in record["containers"]:
+        inspect(
+            members_for_container(record, container),
+            fields_for_container(record, container),
+            container["name"],
+        )
+    findings.sort(key=lambda finding: finding.line)
+    return findings
 
 
 def plan_container_blank_lines(
@@ -1674,6 +1739,23 @@ def main(argv: list[str]) -> int:
     try:
         paths = source_paths(args.root)
         records = load_files([str(path) for path in paths])
+        gap_findings: list[tuple[pathlib.Path, SelfRefGapFinding]] = []
+        for path in paths:
+            raw = path.read_bytes()
+            for finding in find_self_ref_gap_declarations(raw, records[str(path)]):
+                gap_findings.append((path, finding))
+        for path, finding in gap_findings:
+            print(
+                f"{display_path(path)}:{finding.line}: declaration {finding.declaration} sits "
+                f"between the @This() alias of {finding.alias} and its field block; move it "
+                "before the self-reference or after the fields"
+            )
+        if gap_findings:
+            print(
+                f"tidy-zig-layout: {len(gap_findings)} declaration(s) between a @This() alias and "
+                "its field block; reorder them manually"
+            )
+            return 1
         plans = plan_files(
             paths,
             records,
