@@ -815,6 +815,14 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **失败账本参数（`sink` / `failure_sink`）排在最后**：函数接收 `*FailureChannel.FailureSink` 时，把它作为参数列表的最后一个参数，业务输入与输出参数在前（例如 `LoweredTry.lower(sema, body_tree, lowered_try_of, failure_sink)`、`TaskSpawn.expand(pt, sema, out, sink)`）。这样以后插入或重排业务参数不会把账本指针夹在中间，调用点也能一致地把它读作“这次调用从哪里报错”。结构体里持有账本指针的字段与 `FailureSink.fail`/`absorb` 的接收者 `self` 不属于此条。
 
+**owner 对象的字段访问与 API 边界**：这里的 owner 指持有可变状态、容器/表、阶段结果或内存所有权的对象（`Session` 的各域子对象、`Plan` 的各规划子 owner，以及 `FrameLayout`、`FlatBody`、`SpillRecord`、`ParamFact`、`CallSites`、`ValueRequests` 等）。状态由 owner 封装，调用点不必知道其内部容器形态、键类型和写入时机，也不会因字段改名把修改扩散到外部；判定看“这个字段属于谁、访问是否依赖它维护的不变量”，不按对象的字段数量或调用点的点号数量机械判定，也不要求为每个字段强配 getter/setter。
+
+1. **组合根或父对象保留子对象引用直读。** `session.plan`、`plan.body_tree`、`plan.spill_record`、`session.flat_body` 这类从父对象取出子 owner 的字段可以直接访问，不添加 `plan.bodyTree()`／`session.flatBody()` 这类只做转发的包装；拿到子 owner 后，它的内部状态使用该子 owner 自己的 API。父对象也不转发子 owner 已有的能力，只提供自己拥有的跨 owner 组合动作或对账入口（如 `CallSites.childSlotSummary`、`PlacementAudit.report`）。
+2. **叶子 owner 的状态经由 owner API 访问。** owner 自己持有的容器（list/map/索引表）、阶段结果、跨阶段写入的槽或句柄，以及带跨字段不变量、容量、所有权或借用约定的字段，在其他文件中只通过该 owner 的方法读取、写入或迭代。调用点不得直接操作 `owner.map.get/put`、`owner.list.items.append`、`owner.state = ...`，也不得把底层容器形态、键类型、空值约定或写入时机当作跨模块接口；查询本身就是遍历时，由 owner 完成遍历或提供明确的只读迭代入口。已有 `CallSites.siteOf`／`hasSite`、`Storage.callResultFrameSlot`、`SpillRecord.putSlot`、`FrameLayout.appendLocalSlot` 是这一形态；例如在 owner 外直接操作 `spill_record.defs`、`flat_body.alloc_forwarded_loads`、`param_fact.entries` 属于接口缺口，应由对应 owner 提供具名查询或动作方法，并在方法内守住相关不变量。
+3. **纯数据记录和上下文句柄不属于封装缺口。** 只承载值、没有生命周期/时序/跨字段不变量的数据记录、输入结构、选项和纯值容器，其字段是调用双方的数据契约，可以直接读取（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`ResultPointer.insts`、`ZFnAbi.BaseRefs`／`ParamInsts`、`ZFnParamFact`、`FrameRequest` 等）；`pt`、`sema`、`gpa`、`failure_sink`、`func_index`、`pt.zcu`、`param_insts.task` 等编译上下文或身份值同样直接读取，不为它们造 `plan.perThread()`／`plan.sema()` 一类包装。一旦访问要操作其中的容器、建立句柄、依赖空值/容量/借用/所有权约定，或调用对象行为，就不再是纯数据读取，按 owner 规则走 API。
+4. **API 归真正拥有状态的叶子 owner，公开面按跨文件需求决定。** 跨文件消费者需要的能力加在持有该状态的 owner 上；只在调用点“顺手多包一层”不构成 API 归口。只有另一个文件确实需要显式调用或命名的方法才写 `pub`；只在本文件内部使用的 helper、只为整理本文件步骤的辅助函数保持普通 `fn`，不要成批导出看起来整齐的字段 getter/setter，也不要为测试或布局方便新增只在本文件使用的 `pub` helper。
+5. **短访问器允许 `pub inline fn`，但只限真正短的操作。** 单字段读取/设置、返回切片/布尔/指针的简单 getter、简单 setter 或纯转发可以写成 `pub inline fn`；这是允许的表达方式，不是必须套用的格式。不要为了风格批量把现有普通 getter 转成 `inline`；包含循环、解码、分配、失败处理、遍历或多个状态判断的方法保持普通 `pub fn` 或 `fn`。
+
 **接口归口与链式访问（调用链 / 字段链）**：调用点是接口的使用者，不是补全目标模块内部形状的地方。出现以下任一形态，判为接口缺口，必须把能力收进拥有该状态或事实的模块：
 
 1. **容器状态穿透**：经另一个模块或类型的字段操作其内部容器来回答语义问题（`owner.map.get`/`contains`/`put`，在 `owner.list.items` 上查询、追加或判定，集合、索引表、阶段状态表同理）。拥有者提供具名查询或动作接口（如 `CallSites.siteOf`/`hasSite`、`Storage.callResultFrameSlot`、`LabelTables.continuationLabel`），调用点不需要知道键类型、空值约定、成员存在性或写入时机。遍历本身就是能力时（按发射序遍历、整表对账、批量登记），由拥有者在内部完成，或提供明确的只读迭代入口；不把底层容器形态作为跨模块接口。
@@ -830,10 +838,12 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **不判为接口缺口的形态**：
 
-- 直接读取明确承载值的公开字段或上下文依赖字段（`site.frame_ty`、`value_requests.ret_location`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是数据，不发生容器查询、派生或生命周期中转；
+- 直接读取纯数据记录的字段或上下文/身份字段（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`FrameRequest.def`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是值数据，不发生容器查询、派生或生命周期中转；
+- 组合根或父对象读取直接子 owner 的对象字段并交给该子 owner 的方法（`session.plan`、`plan.body_tree`、`plan.spill_record`、`session.flat_body`）：这是对象图导航，不是字段封装缺口；子 owner 的内部状态仍按上面的 owner 规则经其 API 访问，不能把子对象的内部容器或阶段状态当作共享数据契约；
 - typed 解码层按公开契约返回记录后的单次字段读取（`InstView.dataAs(...).field`），以及拥有者自身文件内对自身字段的读写；
-- 作为算法参数整体传递的只读索引表（如 `&emission_order.pos_of`），以及只为缩短本文件内重复路径、没有跨所有权边界的局部别名；
-- 流水线拥有者读取直接子域的公开发射或结果材料，且该字段在子域声明处已写明是双方共享的数据契约。
+- 作为算法参数整体传递的只读索引表（如 `&emission_order.pos_of`）：仅限整表交给分析函数的参数，不把按 key 查询、遍历或修改内部表当成合法用法；一旦出现后两种用法，仍按 owner API 收口；
+- 只为缩短本文件内重复路径、没有跨所有权边界的局部别名；
+- 子 owner 通过自己的公开 API 返回的只读切片/句柄：其借用约束由该接口声明，调用点不因拿到返回值而获得直写 owner 内部字段的许可。
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
