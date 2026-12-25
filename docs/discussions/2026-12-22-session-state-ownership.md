@@ -92,9 +92,11 @@ Session
 
 `storage` 字段在 `Session.runPipeline` 中、owner 表就绪后由 `Storage.build` 构造，内部保存
 `&self.frame_layout`、`&self.value_requests`、`&self.call_sites`、`&self.plan.spill_record`、
-`&self.spawn_allocs` 等指针。`Session.init` 已按值返回并赋给 `lowerZFnBody` 的局部变量，此时
-`session` 在栈上的地址已经稳定；`runPipeline` 接收 `*Session`，在之后的生命周期内不再移动或拷贝
-`Session`，字段内容变更也不改变字段地址，因此这些借用指针有效。约束是：
+`&self.spawn_allocs` 等指针。`spawn_allocs` 在 `Storage.build` 期间为空：布局发生在 publish 与
+`expandSpawn` 之前，`Session.expandSpawn` 随后就地填充同一个 Session 字段，返回的视图通过同一
+借用指针在重建证明、序言、发射与审计中看到这些条目。`Session.init` 已按值返回并赋给
+`lowerZFnBody` 的局部变量，此时 `session` 在栈上的地址已经稳定；`runPipeline` 接收 `*Session`，
+在之后的生命周期内不再移动或拷贝 `Session`，字段内容变更也不改变字段地址，因此这些借用指针有效。约束是：
 
 - 不要在 `Session.init` 的返回值字面量里提前建立指向自身字段的指针；
 - 视图建立后不得按值返回/拷贝/搬移整个 `Session`；

@@ -68,6 +68,9 @@ call_sites: *const CallSites = undefined,
 /// Borrowed spill record owner; holds spilled definitions and their frame slots.
 spill_record: *const SpillRecord = undefined,
 /// Borrowed spawn-allocation owner; contributes expansion-added stack allocs to storage queries.
+/// It is empty while `Storage.build` runs (layout precedes publish and `Session.expandSpawn`);
+/// `Session.expandSpawn` fills the same Session field afterwards, so queries made after the
+/// expansion observe its entries through this pointer.
 spawn_allocs: *const SpawnAllocs = undefined,
 
 /// The inputs of `Storage.build`: the frame layout owner to fill plus the owners whose explicit
@@ -81,6 +84,9 @@ const BuildInput = struct {
     value_requests: *ValueRequests,
     call_sites: *CallSites,
     spill_record: *SpillRecord,
+    /// Borrowed Session spawn-allocation owner. It is empty throughout `Storage.build`:
+    /// `Session.expandSpawn` runs after publish and fills the same Session field, which the
+    /// returned view borrows for its later queries.
     spawn_allocs: *const SpawnAllocs,
     frame_layout: *FrameLayout,
 };

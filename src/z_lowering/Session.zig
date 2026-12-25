@@ -507,6 +507,8 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     var expansion: TaskSpawn.Expansion = .{};
     defer expansion.deinit(self.gpa);
     try TaskSpawn.expand(self.pt, self.sema, &expansion, self.failure_sink);
+    // The Storage view already borrows `self.spawn_allocs`; fill it before the plan rebuild and
+    // prologue so the rebuild proof, prologue, and emitter observe the expansion's stack allocs.
     for (expansion.stack_allocs.items) |alloc_inst| {
         try self.spawn_allocs.add(self.gpa, alloc_inst);
     }
