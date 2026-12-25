@@ -2149,7 +2149,7 @@ test "a body whose entry the tables never recorded is a read failure" {
         .ty = void_ty,
         .payload = 0,
     } } });
-    try writer.setBlockBody(container, &.{});
+    try AirWriter.setBlockBody(&sema, container, &.{});
     try writer.setMainBody(&.{container});
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
@@ -2180,13 +2180,13 @@ test "a repeat whose loop body has no entry is not a legal back edge" {
         .ty = void_ty,
         .payload = 0,
     } } });
-    try writer.setBlockBody(empty_loop, &.{});
+    try AirWriter.setBlockBody(&sema, empty_loop, &.{});
     const body_member = try writer.appendZLabel(0, void_ty);
     const nonempty_loop = try writer.appendInst(.{ .tag = .loop, .data = .{ .ty_pl = .{
         .ty = void_ty,
         .payload = 0,
     } } });
-    try writer.setBlockBody(nonempty_loop, &.{body_member});
+    try AirWriter.setBlockBody(&sema, nonempty_loop, &.{body_member});
     try writer.setMainBody(&.{ empty_loop, nonempty_loop });
 
     var body_tree: BodyTree = .{};

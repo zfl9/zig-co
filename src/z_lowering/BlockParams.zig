@@ -288,7 +288,7 @@ test "label ids refresh from the label tables and keep synthetic ids unique" {
                 .ty = void_ty,
                 .payload = if (malformed_container) std.math.maxInt(u32) else 0,
             } } });
-            if (!malformed_container) try writer.setBlockBody(container, &.{});
+            if (!malformed_container) try AirWriter.setBlockBody(&sema, container, &.{});
             var members: [6]Air.Inst.Index = undefined;
             for (0..yield_count) |index| {
                 members[index] = try writer.appendInst(.{ .tag = .z_yield, .data = .{ .ty_op = .{

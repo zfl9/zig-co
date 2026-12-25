@@ -829,13 +829,13 @@ test "a body entry answers only what the recording filled" {
         .ty = void_ty,
         .payload = 0,
     } } });
-    try writer.setBlockBody(empty_block, &.{});
+    try AirWriter.setBlockBody(&sema, empty_block, &.{});
     const member = try writer.appendZLabel(0, void_ty);
     const filled_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = void_ty,
         .payload = 0,
     } } });
-    try writer.setBlockBody(filled_block, &.{member});
+    try AirWriter.setBlockBody(&sema, filled_block, &.{member});
     try writer.setMainBody(&.{ empty_block, filled_block });
 
     var body_tree: BodyTree = .{};
