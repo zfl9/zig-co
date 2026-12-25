@@ -28,6 +28,16 @@ pub const ParamInsts = struct {
     pub fn deinit(self: *ParamInsts, gpa: std.mem.Allocator) void {
         self.user_param_insts.deinit(gpa);
     }
+
+    /// Record the next user `.arg` instruction in declaration order.
+    pub fn appendUserParam(self: *ParamInsts, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+        try self.user_param_insts.append(gpa, inst);
+    }
+
+    /// The user `.arg` instructions in declaration order.
+    pub fn userParamInsts(self: *const ParamInsts) []const Air.Inst.Index {
+        return self.user_param_insts.items;
+    }
 };
 
 /// The erased type a hidden zfn parameter carries, by role: the task/frame pointer pair, the

@@ -57,7 +57,6 @@ published: bool = false,
 main_body: []const Air.Inst.Index = &.{},
 /// Split hidden and user `.arg` instruction indices for the lowered zfn.
 param_insts: ZFnAbi.ParamInsts = .{
-    .user_param_insts = .empty,
     .task = undefined,
     .frame = undefined,
     .result = undefined,
@@ -310,7 +309,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         pt,
         sema,
         self.func_index,
-        self.param_insts.user_param_insts.items,
+        self.param_insts.userParamInsts(),
         &self.plan.emission_order,
         &self.plan.graph,
     );
@@ -423,7 +422,7 @@ fn initParamInsts(self: *Session) FailureChannel.Error!void {
         if (AirView.tagOf(sema, inst) != .arg) continue;
         seen += 1;
         if (seen <= user_param_count) {
-            try self.param_insts.user_param_insts.append(gpa, inst);
+            try self.param_insts.appendUserParam(gpa, inst);
         } else {
             const hidden_index = seen - user_param_count - 1;
             const role = std.enums.values(ZFnAbi.ZHiddenParam)[hidden_index];
@@ -435,7 +434,7 @@ fn initParamInsts(self: *Session) FailureChannel.Error!void {
             }
         }
     }
-    try ParamFact.assertArgSequence(self.pt, sema, self.func_index, self.param_insts.user_param_insts.items);
+    try ParamFact.assertArgSequence(self.pt, sema, self.func_index, self.param_insts.userParamInsts());
 }
 
 /// Prove the plan layer and scope gate left both AIR tables at their entry lengths before the
