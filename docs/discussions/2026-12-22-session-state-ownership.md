@@ -114,7 +114,7 @@ owner、`spawn_allocs`、`plan` 和 `flat_body`。
 
 - `ValueRequests.resume_value_zero_width`，访问器 `isResumeValueZeroWidth` /
   `resumeValueZeroWidthKeys`；
-- `CallSites.call_result_zero_width`，访问器 `callResultZeroWidthKeys` /
+- `CallSites.call_result_zero_width`，访问器 `callResultZeroWidthSites` /
   `collectCallResultZeroWidth`。
 
 `CallTailShape` 的枚举值保留 `.delegated_direct_return` / `.zero_width_direct_return`，保持尾形名的

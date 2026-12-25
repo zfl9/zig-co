@@ -1195,10 +1195,10 @@ fn serveDirectResumeValueReads(
 /// the yield still parks.
 pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    var call_it = self.call_sites.callResultZeroWidthKeys();
+    var call_it = self.call_sites.callResultZeroWidthSites();
     while (call_it.next()) |inst| {
-        const ty = AirView.typeOfIndex(self.sema, inst.*);
-        try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
+        const ty = AirView.typeOfIndex(self.sema, inst);
+        try engine.serveReads(inst, ty, .{ .single = .z_inst });
     }
     var yield_it = self.value_requests.resumeValueZeroWidthKeys();
     while (yield_it.next()) |inst| {

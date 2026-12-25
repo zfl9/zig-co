@@ -126,6 +126,17 @@ const CallResultStackSummary = struct {
     alignment: InternPool.Alignment,
 };
 
+/// Cursor over a call-result site set: yields the site instruction itself, so callers do not
+/// need the set's hash-map key pointer representation.
+const SiteSetCursor = struct {
+    keys: std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator,
+
+    pub fn next(self: *SiteSetCursor) ?Air.Inst.Index {
+        const key = self.keys.next() orelse return null;
+        return key.*;
+    }
+};
+
 pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
     while (site_it.next()) |site| {
@@ -212,14 +223,14 @@ pub fn callResultDelegatedCount(self: *const CallSites) usize {
     return self.call_result_delegated.count();
 }
 
-/// Delegated call sites; the map is a set and owns no values.
-pub fn callResultDelegatedKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
-    return self.call_result_delegated.keyIterator();
+/// Iterate delegated call sites in hash-map order; the set owns no values.
+pub fn callResultDelegatedSites(self: *const CallSites) SiteSetCursor {
+    return .{ .keys = self.call_result_delegated.keyIterator() };
 }
 
-/// Call sites whose callee result has no runtime bits.
-pub fn callResultZeroWidthKeys(self: *const CallSites) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
-    return self.call_result_zero_width.keyIterator();
+/// Iterate call sites whose callee result has no runtime bits in hash-map order.
+pub fn callResultZeroWidthSites(self: *const CallSites) SiteSetCursor {
+    return .{ .keys = self.call_result_zero_width.keyIterator() };
 }
 
 /// Whether this call site's delivery is delegated to the caller's hidden result location.
@@ -493,12 +504,12 @@ const CallTailShape = union(enum) {
 };
 
 /// The way a call site's result reaches the function exit without the caller running any code,
-/// or null when the site is not one of the admitted pure-return shapes. The zero-width case owns
-/// no result pointer to deliver, so it is named by its own table; a runtime-bit site has a pure
-/// tail only when `call_result_delegated` admitted the caller-result delegation.
-fn callTailShape(sites: *const CallSites, z_inst: Air.Inst.Index) ?CallTailShape {
-    if (sites.call_result_zero_width.contains(z_inst)) return .zero_width_direct_return;
-    if (sites.call_result_delegated.contains(z_inst)) return .delegated_direct_return;
+/// or null when the site is not one of the admitted pure-return shapes. A zero-width result owns
+/// no result pointer to deliver; a runtime-bit site has a pure tail only when caller-result
+/// delegation admitted it.
+fn callTailShape(zero_width: bool, delegated: bool) ?CallTailShape {
+    if (zero_width) return .zero_width_direct_return;
+    if (delegated) return .delegated_direct_return;
     return null;
 }
 
@@ -597,7 +608,10 @@ fn collectCallTails(
         if (body_tree.childBodyId(z_inst, .cleanup_body, .none)) |cleanup_id| {
             if (cleanupBodyHasRuntimeEffect(sema, body_tree, cleanup_id)) continue;
         }
-        const shape = callTailShape(self, z_inst) orelse continue;
+        const shape = callTailShape(
+            self.call_result_zero_width.contains(z_inst),
+            self.call_result_delegated.contains(z_inst),
+        ) orelse continue;
         if (!callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
         try self.cancel_guard_elided.putNoClobber(gpa, z_inst, {});
     }
@@ -624,25 +638,15 @@ pub fn build(plan: *Plan) FailureChannel.Error!CallSites {
 }
 
 test "call tail shape follows the delegation and zero-width markers" {
-    const gpa = std.testing.allocator;
-    var sites: CallSites = .{};
-    defer sites.deinit(gpa);
-    const z_inst: Air.Inst.Index = @enumFromInt(7);
+    try std.testing.expect(callTailShape(false, false) == null);
 
-    try std.testing.expect(callTailShape(&sites, z_inst) == null);
-
-    try sites.call_result_delegated.put(gpa, z_inst, {});
-    const direct = callTailShape(&sites, z_inst).?;
+    const direct = callTailShape(false, true).?;
     try std.testing.expectEqual(CallTailShape.delegated_direct_return, std.meta.activeTag(direct));
 
-    const zero_width_inst: Air.Inst.Index = @enumFromInt(13);
-    try sites.call_result_zero_width.put(gpa, zero_width_inst, {});
-    const zero_width = callTailShape(&sites, zero_width_inst).?;
+    const zero_width = callTailShape(true, false).?;
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 
     // A runtime-bit site that was not delegated owns a slot and is not a pure tail, even when
     // its only source reader is a `.ret`; the guard stays.
-    const requested_inst: Air.Inst.Index = @enumFromInt(9);
-    try sites.call_result_requests.append(gpa, requested_inst);
-    try std.testing.expect(callTailShape(&sites, requested_inst) == null);
+    try std.testing.expect(callTailShape(false, false) == null);
 }

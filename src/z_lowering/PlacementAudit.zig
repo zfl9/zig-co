@@ -205,11 +205,11 @@ const Placements = struct {
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
-            var delegated_it = call_sites.callResultDelegatedKeys();
+            var delegated_it = call_sites.callResultDelegatedSites();
             while (delegated_it.next()) |z_inst| {
                 // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
                 // reading disagreeing; the size is the site's own delivered type.
-                const site: CallSite = requirePresent(call_sites.siteOf(z_inst.*), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst.*)});
+                const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 call.direct.count += 1;

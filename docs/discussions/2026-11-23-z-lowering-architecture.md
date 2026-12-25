@@ -497,7 +497,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `call_result_stack_sites`/`call_result_stack_summary`、`call_result_zero_width`/`call_result_frame_requests`/`call_result_frame_slots`、`cancel_guard_elided`、`child_slot_summary`（无站点时 `null`；跨站点汇总 child 槽的 max frame 类型与最严对齐）、
   `stack_params_summary`（无非空 stack tuple 站点时 `null`；跨站点汇总 stack tuple 的 max size 与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/
   `childSlotSummary`/`stackParamsSummary`/`stackParamMergeSites`/`callResultRequests`/`callResultStackSummary`/
-  `isCallResultOnStack`/`callResultFrameSlot`/`callResultDelegatedCount`/`callResultDelegatedKeys`/`callResultZeroWidthKeys`/
+  `isCallResultOnStack`/`callResultFrameSlot`/`callResultDelegatedCount`/`callResultDelegatedSites`/`callResultZeroWidthSites`/
   `isCallResultDelegated`/`isCancelGuardElided`；`build`（解码站点、收集 stack merge 站点/`call_result_zero_width` 与各 summary）、
   `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary；直接写入事务私有策略表，失败由 `Session.deinit` 释放）、`collectCallTails`、
   `callResultFrameRequests`/`putCallResultFrameSlot`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。跨 `Plan.rebuild` 存活。
