@@ -182,14 +182,14 @@ fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) 
     return @intCast(self.types.items.len - 1);
 }
 
-/// Open a group, or answer where it already starts. Idempotent because a group is opened by every
-/// append into it: only the first call records the start, and the rest must agree with it, so no
-/// append can move an existing group forward. A group is at that index because this stored it,
-/// which is the only path that writes the field.
-fn openGroup(self: *FrameLayout, group: Group) u32 {
+/// Open a group at the field index of its first slot, or answer where it already starts.
+/// Idempotent because every append into a group calls this: only the first call records the
+/// start, and the rest return it unchanged, so no append can move an existing group forward.
+/// The caller passes the slot returned by `appendSlot`; using the column length after the append
+/// would record the next field index and shift the whole group window by one.
+fn openGroup(self: *FrameLayout, group: Group, start: u32) u32 {
     const rank: usize = @intFromEnum(group);
-    if (self.start_of[rank]) |start| return start;
-    const start: u32 = @intCast(self.types.items.len);
+    if (self.start_of[rank]) |existing| return existing;
     self.start_of[rank] = start;
     return start;
 }
@@ -256,7 +256,7 @@ pub fn appendLocalSlot(
     try self.local_sources.append(gpa, source);
     const slot = try self.appendSlot(gpa, ty);
     self.advance(.locals);
-    _ = self.openGroup(.locals);
+    _ = self.openGroup(.locals, slot);
     return slot;
 }
 
@@ -264,7 +264,7 @@ pub fn appendLocalSlot(
 pub fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
     const slot = try self.appendSlot(gpa, ty);
     self.advance(.child);
-    _ = self.openGroup(.child);
+    _ = self.openGroup(.child, slot);
     return slot;
 }
 
@@ -327,11 +327,17 @@ fn assertLayout(self: *const FrameLayout) void {
         "frame layout has {d} slots, not even the pc slot and the parameter base",
         .{len},
     );
+    alwaysAssert(
+        self.values.items.len == self.types.items.len and self.aligns.items.len == self.types.items.len,
+        "frame layout slot columns disagree: types={d} values={d} aligns={d}",
+        .{ self.types.items.len, self.values.items.len, self.aligns.items.len },
+    );
     const after_params = param_base + self.param_count;
     alwaysAssert(after_params <= len, "frame layout boundaries run past the slots", .{});
-    // Groups may be skipped, never reordered: every recorded start is at or after the one before
-    // it, so the slot list is the groups concatenated in rank order.
-    var previous_start: u32 = 0;
+    // Groups may be skipped, never reordered or started inside the pc+params prefix: the first
+    // recorded start is at or after the parameter boundary, and every later one is at or after the
+    // group before it, so the slot list is the groups concatenated in rank order.
+    var previous_start: u32 = @intCast(after_params);
     inline for (@typeInfo(Group).@"enum".fields, 0..) |field, rank| {
         const group = @field(Group, field.name);
         if (self.start_of[rank]) |start| {
