@@ -508,7 +508,7 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
     try TaskSpawn.expand(self.pt, self.sema, &expansion, self.failure_sink);
     // The Storage view already borrows `self.spawn_allocs`; fill it before the plan rebuild and
     // prologue so the rebuild proof, prologue, and emitter observe the expansion's stack allocs.
-    for (expansion.stack_allocs.items) |alloc_inst| {
+    for (expansion.stackAllocs()) |alloc_inst| {
         try self.spawn_allocs.add(self.gpa, alloc_inst);
     }
     if (expansion.count != 0) {
@@ -518,7 +518,7 @@ fn expandSpawn(self: *Session, spawn_count: u32) FailureChannel.Error!void {
             .ret_ptr_insts = self.value_requests.retPtrInsts(),
             .result_ty = self.result_ty,
             .storage = &self.storage,
-            .rewritten_insts = expansion.rewritten_insts.items,
+            .rewritten_insts = expansion.rewrittenInsts(),
         });
     }
 }
