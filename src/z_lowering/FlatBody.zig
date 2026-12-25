@@ -86,15 +86,9 @@ pub fn callResultStackAlloc(self: *const FlatBody) ?Air.Inst.Index {
     return self.call_result_stack_alloc;
 }
 
-/// Reserve the map slots for every stack-placed call-result site before the prologue emits or
-/// records any of their typed pointers.
-pub fn reserveCallResultStackPtrs(self: *FlatBody, gpa: std.mem.Allocator, count: u32) std.mem.Allocator.Error!void {
-    try self.call_result_stack.ensureUnusedCapacity(gpa, count);
-}
-
-/// Record one stack-placed call-result site's typed pointer; capacity was reserved by the caller.
-pub fn addCallResultStackPtr(self: *FlatBody, z_inst: Air.Inst.Index, ptr: Air.Inst.Index) void {
-    self.call_result_stack.putAssumeCapacityNoClobber(z_inst, ptr);
+/// Record one stack-placed call-result site's typed pointer.
+pub fn addCallResultStackPtr(self: *FlatBody, gpa: std.mem.Allocator, z_inst: Air.Inst.Index, ptr: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.call_result_stack.putNoClobber(gpa, z_inst, ptr);
 }
 
 /// Typed pointer a stack-placed call-result site hands its callee and its readers load through.

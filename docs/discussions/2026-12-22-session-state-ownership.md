@@ -71,7 +71,7 @@ Session
 | `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame_slots`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`settle` 在 post-emission storage-decision 相位分发 `collectCallResults`/`collectCallTails` |
 | `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`settle` 入口在 emission 表之后分发三个分类步骤 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
-| `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出带 `DefSource` 的请求，布局遍历 `frameRequests()` 并用 `reserveSlot`/`putSlot` 填槽 |
+| `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出带 `DefSource` 的请求，布局遍历 `frameRequests()` 并用 `putSlot` 填槽 |
 | 帧槽列、组边界、`frame_ty` | `FrameLayout` | `FrameLayout.finish` 写入 `frame_ty` 并校验槽组 |
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_frame_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`/`param_stack_load_sites`/`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，由 `BodyPrologue.deinit` 释放 |
@@ -158,7 +158,9 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
   也不属于 `FrameLayout` 输出；放进 `Plan` 会把 expansion 产物混进规划派生表。独立叶子最窄，
   `Plan.rebuild` 不需要保留它的特例字段，`Storage` 视图只借用查询。
 - **槽表归值族 owner**：`ValueRequests` 持 `alloc_frame_slots`/`resume_value_frame_slots`/`ret_frame_slot`，
-  `CallSites` 持 `call_result_frame_slots`，`SpillRecord` 持 `slot_of`；各 owner 在判决阶段预留槽表容量并产出显式 frame 请求列表，布局只做 `appendLocalSlot` + `putAllocFrameSlot`/`putResumeValueFrameSlot`/`putCallResultFrameSlot`/`putSlot`（`SpillRecord` 在布局阶段逐项 `reserveSlot`/`putSlot`，其 `defs`/`slot_of` 由 `resetPreservingSlots` 跨 `Plan.rebuild` 保留），保留失败顺序。
+  `CallSites` 持 `call_result_frame_slots`，`SpillRecord` 持 `slot_of`；各 owner 产出显式 frame 请求列表，
+  布局只做 `appendLocalSlot` + `putAllocFrameSlot`/`putResumeValueFrameSlot`/`putCallResultFrameSlot`/`putSlot`；
+  写入失败后的半填槽表随 `Session.deinit` 释放、AIR 由 `Session.rollback` 回滚（`SpillRecord.defs`/`slot_of` 由 `resetPreservingSlots` 跨 `Plan.rebuild` 保留）。
 - **保留 `Plan` 不摊平**：它是下层模块共享规划上下文的依赖边界；`Plan` 只持有规划派生表与
   `spill_record`，不再挂 expansion 追加的 `.alloc` 集合。
 - **未采纳**：

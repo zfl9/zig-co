@@ -182,22 +182,13 @@ pub fn analyze(
         if (!isFrameSlotType(def_ty.zigTypeTag(zcu))) {
             return sink.fail(.decodeAir("spill-type"));
         }
-        // Reserve every destination before publishing this definition, so an allocation failure
-        // cannot leave defs, the type map, and class lists disagreeing about a member.
         const source: SpillRecord.DefSource = if (is_block_param) .block_param else .register_value;
-        try spill_record.ty_of.ensureUnusedCapacity(gpa, 1);
-        try spill_record.defs.ensureUnusedCapacity(gpa, 1);
+        try spill_record.ty_of.putNoClobber(gpa, def, def_ty);
+        try spill_record.defs.append(gpa, .{ .def = def, .source = source });
         if (is_block_param) {
-            try spill_record.block_param_defs.ensureUnusedCapacity(gpa, 1);
+            try spill_record.block_param_defs.append(gpa, def);
         } else {
-            try spill_record.register_defs.ensureUnusedCapacity(gpa, 1);
-        }
-        spill_record.ty_of.putAssumeCapacityNoClobber(def, def_ty);
-        spill_record.defs.appendAssumeCapacity(.{ .def = def, .source = source });
-        if (is_block_param) {
-            spill_record.block_param_defs.appendAssumeCapacity(def);
-        } else {
-            spill_record.register_defs.appendAssumeCapacity(def);
+            try spill_record.register_defs.append(gpa, def);
         }
     }
     spill_record.register_count = register_count;

@@ -179,11 +179,6 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
         .child = array_ty.toIntern(),
         .flags = .{ .alignment = call_result_summary.alignment },
     });
-    var call_result_stack_count: u32 = 0;
-    for (self.call_sites.callResultRequests()) |z_inst| {
-        if (self.call_sites.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
-    }
-    try self.flat_body.reserveCallResultStackPtrs(gpa, call_result_stack_count);
     const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
     try self.emitted_body.append(gpa, storage_alloc);
     self.flat_body.call_result_stack_alloc = storage_alloc;
@@ -197,7 +192,7 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
         const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
         const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
         try self.emitted_body.append(gpa, site_ptr);
-        self.flat_body.addCallResultStackPtr(z_inst, site_ptr);
+        try self.flat_body.addCallResultStackPtr(gpa, z_inst, site_ptr);
     }
 }
 
@@ -841,7 +836,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     for (0..self.storage.spilledDefinitionCount()) |spill_index| {
         const def = self.storage.spilledDefinitionAt(spill_index);
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
-        // after proving it has runtime bits, and `Storage.build` reserves a slot for each. A miss
+        // after proving it has runtime bits, and `Storage.build` assigns a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
         const def_ty: Type = requirePresent(self.storage.spillTypeOf(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
         const slot: u32 = requirePresent(self.storage.spillSlotOf(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});

@@ -499,7 +499,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `childSlotSummary`/`stackParamsSummary`/`stackParamMergeSites`/`callResultRequests`/`callResultStackSummary`/
   `isCallResultOnStack`/`callResultFrameSlot`/`callResultDelegatedCount`/`callResultDelegatedKeys`/`callResultZeroWidthKeys`/
   `isCallResultDelegated`/`isCancelGuardElided`；`build`（解码站点、收集 stack merge 站点/`call_result_zero_width` 与各 summary）、
-  `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary；先完成全部失败点与容量预留，再 AssumeCapacity 发布策略表）、`collectCallTails`、
+  `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary；直接写入事务私有策略表，失败由 `Session.deinit` 释放）、`collectCallTails`、
   `callResultFrameRequests`/`putCallResultFrameSlot`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；帧槽分配（`Storage.build`）；发射 load/store（`BodyPrologue`/`Emitter`）。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
@@ -511,7 +511,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`、`ret_location`/`ret_frame_slot`）；查询接口
   `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthKeys`/
   `allocAnchor`/`isAllocOnStack`/`allocFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
-  `retLocation`/`retFrameSlot` 及槽表预留/写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；
+  `retLocation`/`retFrameSlot` 及槽表写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；
   spawn 展开新增的 `.alloc` 归 `SpawnAllocs`。
 - 不做：帧槽号生成（`Storage.build`）；站点解码（`CallSites`）；它只决定值族放置类别并持有槽表。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
@@ -629,7 +629,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`FlatBody.zig`**
 - 职责：发射态 pack：`base_refs`、`writer`、`emitted_body`、`member_marks`、
   `frame_access`、`result_ptr`、`loads_before`、`store_by_def`、`cleanup_bodies_emitted`、`zcall_stack_params_alloc`、
-  `call_result_stack`、`call_result_stack_alloc` 与查询/登记接口（`zcallStackParamsAlloc`/`callResultStackAlloc`/`callResultStackPtrCount`/`reserveCallResultStackPtrs`/`addCallResultStackPtr`/`callResultStackPtr`）；`init`/`deinit`。
+  `call_result_stack`、`call_result_stack_alloc` 与查询/登记接口（`zcallStackParamsAlloc`/`callResultStackAlloc`/`callResultStackPtrCount`/`addCallResultStackPtr`/`callResultStackPtr`）；`init`/`deinit`。
 - 不做：阶段顺序与决策；由 `Session` 在序言/发射前填充。
 
 ### 7.6 装配与验证层

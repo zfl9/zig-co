@@ -243,9 +243,9 @@ pub fn allocFrameSlot(self: *const ValueRequests, inst: Air.Inst.Index) ?u32 {
     return self.alloc_frame_slots.get(inst);
 }
 
-/// Record a promoted alloc's frame slot after classification reserved the map capacity.
-pub fn putAllocFrameSlot(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
-    self.alloc_frame_slots.putAssumeCapacityNoClobber(inst, slot);
+/// Record a promoted alloc's frame slot.
+pub fn putAllocFrameSlot(self: *ValueRequests, gpa: std.mem.Allocator, inst: Air.Inst.Index, slot: u32) std.mem.Allocator.Error!void {
+    try self.alloc_frame_slots.putNoClobber(gpa, inst, slot);
 }
 
 /// Whether a yield resume value reads the driver's payload directly.
@@ -263,9 +263,9 @@ pub fn hasResumeValuePlacement(self: *const ValueRequests, inst: Air.Inst.Index)
     return self.resume_value_direct.contains(inst) or self.resume_value_frame_slots.contains(inst);
 }
 
-/// Record a framed resume value's slot after classification reserved the map capacity.
-pub fn putResumeValueFrameSlot(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
-    self.resume_value_frame_slots.putAssumeCapacityNoClobber(inst, slot);
+/// Record a framed resume value's slot.
+pub fn putResumeValueFrameSlot(self: *ValueRequests, gpa: std.mem.Allocator, inst: Air.Inst.Index, slot: u32) std.mem.Allocator.Error!void {
+    try self.resume_value_frame_slots.putNoClobber(gpa, inst, slot);
 }
 
 /// The return-location decision for this body.
@@ -314,16 +314,13 @@ fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.Sem
 /// slot. Runs after the emission order and graph exist.
 fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const gpa = plan.sema.gpa;
-    try self.resume_value_direct.ensureUnusedCapacity(gpa, @intCast(self.resume_value_requests.items.len));
-    try self.resume_value_frame_requests.ensureUnusedCapacity(gpa, self.resume_value_requests.items.len);
     for (self.resume_value_requests.items) |inst| {
         if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, inst)) {
-            self.resume_value_direct.putAssumeCapacityNoClobber(inst, {});
+            try self.resume_value_direct.putNoClobber(gpa, inst, {});
         } else {
-            self.resume_value_frame_requests.appendAssumeCapacity(inst);
+            try self.resume_value_frame_requests.append(gpa, inst);
         }
     }
-    try self.resume_value_frame_slots.ensureUnusedCapacity(gpa, @intCast(self.resume_value_frame_requests.items.len));
 }
 
 /// Decide each source `.alloc`'s placement through the shared `PointerFlow` closure and publish
@@ -358,10 +355,8 @@ fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
         };
         switch (result.placement) {
             .stack => {
-                if (result.anchor != inst) try self.alloc_anchor.ensureUnusedCapacity(gpa, 1);
-                try self.alloc_stack.ensureUnusedCapacity(gpa, 1);
-                if (result.anchor != inst) self.alloc_anchor.putAssumeCapacityNoClobber(inst, result.anchor);
-                self.alloc_stack.putAssumeCapacityNoClobber(inst, {});
+                if (result.anchor != inst) try self.alloc_anchor.putNoClobber(gpa, inst, result.anchor);
+                try self.alloc_stack.putNoClobber(gpa, inst, {});
             },
             .frame => |reason| {
                 try self.alloc_frame_requests.append(gpa, inst);
@@ -378,7 +373,6 @@ fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
             },
         }
     }
-    try self.alloc_frame_slots.ensureUnusedCapacity(gpa, @intCast(self.alloc_frame_requests.items.len));
 }
 
 /// What the prologue has to rewire: locals and the return pointer are function-level storage, so

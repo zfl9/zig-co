@@ -197,10 +197,9 @@ pub fn callResultFrameSlot(self: *const CallSites, z_inst: Air.Inst.Index) ?u32 
     return self.call_result_frame_slots.get(z_inst);
 }
 
-/// Record a frame-placed call-result request's slot after classification reserved the map
-/// capacity.
-pub fn putCallResultFrameSlot(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
-    self.call_result_frame_slots.putAssumeCapacityNoClobber(z_inst, slot);
+/// Record a frame-placed call-result request's slot.
+pub fn putCallResultFrameSlot(self: *CallSites, gpa: std.mem.Allocator, z_inst: Air.Inst.Index, slot: u32) std.mem.Allocator.Error!void {
+    try self.call_result_frame_slots.putNoClobber(gpa, z_inst, slot);
 }
 
 /// The shared entry-zone call-result alloca shape, or null when no request stays in segment.
@@ -239,32 +238,21 @@ pub fn isCancelGuardElided(self: *const CallSites, z_inst: Air.Inst.Index) bool 
 /// the body-member scan that collects containers.
 fn collectCallResultZeroWidth(self: *CallSites, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    // Reserve the whole site count before publishing any classification, so a failed allocation
-    // leaves the map exactly as it was instead of half-filled.
-    try self.call_result_zero_width.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
-        self.call_result_zero_width.putAssumeCapacityNoClobber(entry.key_ptr.*, {});
+        try self.call_result_zero_width.putNoClobber(gpa, entry.key_ptr.*, {});
     }
 }
 
 /// Collect the `z_call` sites whose callee takes a non-empty stack tuple, in body-member order.
-/// The call-site table is final before this runs; reserve the exact site count first so no
-/// allocation failure can leave a partially built list.
+/// The call-site table is final before this runs.
 fn collectStackParamMergeSites(
     self: *CallSites,
     sema: *const Sema,
     body_tree: *const BodyTree,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    var merge_count: usize = 0;
-    var site_it = self.siteValues();
-    while (site_it.next()) |site| {
-        if (site.param_fact.hasStackParams()) merge_count += 1;
-    }
-    if (merge_count == 0) return;
-    try self.stack_param_merge_sites.ensureUnusedCapacity(gpa, merge_count);
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var member_cursor = members.cursor();
@@ -272,7 +260,7 @@ fn collectStackParamMergeSites(
             if (AirView.tagOf(sema, inst) != .z_call) continue;
             const site = requirePresent(self.call_site_of.get(inst), "call-site key without a record: inst={d}", .{@intFromEnum(inst)});
             if (!site.param_fact.hasStackParams()) continue;
-            self.stack_param_merge_sites.appendAssumeCapacity(inst);
+            try self.stack_param_merge_sites.append(gpa, inst);
         }
     }
 }
@@ -361,13 +349,6 @@ fn collectSites(
     }
 }
 
-/// One runtime-bit site's admitted delivery choice, staged before the policy tables publish.
-const CallResultDecision = union(enum) {
-    delegated: Air.Inst.Index,
-    stack: Air.Inst.Index,
-    frame: Air.Inst.Index,
-};
-
 /// Settle this owner's post-emission policies: call-result delivery and frame requests first,
 /// then cancel-guard elision, which consumes the finalized delegation/zero-width tables and the
 /// caller ret-location decision.
@@ -416,16 +397,10 @@ fn collectCallResults(
     const gpa = sema.gpa;
     const caller_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
     const caller_has_result = if (caller_resolved) |ty| ty.hasRuntimeBits(zcu) else false;
-    // Decide every site and compute the shared-alloca summary first: all fallible classification
-    // (callee type resolution, size measurement) and capacity reservation happen before the policy
-    // tables publish anything, so an error leaves CallSites in its prior stable state.
-    var decisions: std.ArrayListUnmanaged(CallResultDecision) = .empty;
-    defer decisions.deinit(gpa);
+    // Each site writes directly into this transaction-private owner's policy tables. A failed
+    // allocation or type resolution leaves only partial entries that Session.deinit releases with
+    // CallSites, so no staging list or whole-table capacity pass is required.
     var stack_summary: ?CallResultStackSummary = null;
-    var delegated_count: usize = 0;
-    var stack_count: usize = 0;
-    var frame_count: usize = 0;
-    try decisions.ensureTotalCapacity(gpa, self.call_site_of.count());
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
         const z_inst = entry.key_ptr.*;
@@ -454,8 +429,7 @@ fn collectCallResults(
                     const callee_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, site_ptr.callee_result_ty);
                     if (callee_resolved) |callee_ty| {
                         if (caller_ty.toIntern() == callee_ty.toIntern()) {
-                            decisions.appendAssumeCapacity(.{ .delegated = z_inst });
-                            delegated_count += 1;
+                            try self.call_result_delegated.putNoClobber(gpa, z_inst, {});
                             continue;
                         }
                     }
@@ -471,29 +445,13 @@ fn collectCallResults(
             } else {
                 stack_summary = .{ .size = size, .alignment = alignment };
             }
-            decisions.appendAssumeCapacity(.{ .stack = z_inst });
-            stack_count += 1;
+            try self.call_result_requests.append(gpa, z_inst);
+            try self.call_result_stack_sites.putNoClobber(gpa, z_inst, {});
         } else {
-            decisions.appendAssumeCapacity(.{ .frame = z_inst });
-            frame_count += 1;
+            try self.call_result_requests.append(gpa, z_inst);
+            try self.call_result_frame_requests.append(gpa, z_inst);
         }
     }
-    try self.call_result_delegated.ensureUnusedCapacity(gpa, @intCast(delegated_count));
-    try self.call_result_requests.ensureUnusedCapacity(gpa, @intCast(stack_count + frame_count));
-    try self.call_result_stack_sites.ensureUnusedCapacity(gpa, @intCast(stack_count));
-    try self.call_result_frame_requests.ensureUnusedCapacity(gpa, @intCast(frame_count));
-    try self.call_result_frame_slots.ensureUnusedCapacity(gpa, @intCast(frame_count));
-    for (decisions.items) |decision| switch (decision) {
-        .delegated => |z_inst| self.call_result_delegated.putAssumeCapacityNoClobber(z_inst, {}),
-        .stack => |z_inst| {
-            self.call_result_requests.appendAssumeCapacity(z_inst);
-            self.call_result_stack_sites.putAssumeCapacityNoClobber(z_inst, {});
-        },
-        .frame => |z_inst| {
-            self.call_result_requests.appendAssumeCapacity(z_inst);
-            self.call_result_frame_requests.appendAssumeCapacity(z_inst);
-        },
-    };
     self.call_result_stack_summary = if (stack_summary) |current| .{
         .size = current.size,
         .alignment = if (current.alignment == .none) InternPool.Alignment.@"1" else current.alignment,
@@ -633,8 +591,6 @@ fn collectCallTails(
     caller_ret_location_is_none: bool,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    // Reserve the worst case before publishing; the eligibility checks themselves are pure.
-    try self.cancel_guard_elided.ensureUnusedCapacity(gpa, @intCast(self.call_site_of.count()));
     var z_inst_it = self.call_site_of.keyIterator();
     while (z_inst_it.next()) |z_inst_ptr| {
         const z_inst = z_inst_ptr.*;
@@ -643,7 +599,7 @@ fn collectCallTails(
         }
         const shape = callTailShape(self, z_inst) orelse continue;
         if (!callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
-        self.cancel_guard_elided.putAssumeCapacityNoClobber(z_inst, {});
+        try self.cancel_guard_elided.putNoClobber(gpa, z_inst, {});
     }
 }
 

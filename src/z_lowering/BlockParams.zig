@@ -165,12 +165,11 @@ pub fn materialize(
                 if (InstView.containerIsNoreturn(sema, inst)) continue;
                 if (self.label_of_owner.contains(inst)) continue;
                 const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
-                try added.ensureUnusedCapacity(gpa, 1);
                 try self.reserveEntry(gpa);
                 const label_inst = try writer.appendZLabel(0, ty_pl.ty);
                 const entry: Entry = .{ .owner = inst, .label = label_inst, .kind = .container };
                 self.addEntryAssumeCapacity(entry);
-                added.appendAssumeCapacity(entry);
+                try added.append(gpa, entry);
             }
         }
     }

@@ -129,14 +129,9 @@ pub fn isSpilled(self: *const SpillRecord, def: Air.Inst.Index) bool {
     return self.ty_of.contains(def);
 }
 
-/// Reserve capacity for one spilled definition's frame slot before layout writes the map.
-pub fn reserveSlot(self: *SpillRecord, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
-    try self.slot_of.ensureUnusedCapacity(gpa, 1);
-}
-
-/// Record a spilled definition's frame slot after the caller reserved capacity.
-pub fn putSlot(self: *SpillRecord, def: Air.Inst.Index, slot: u32) void {
-    self.slot_of.putAssumeCapacityNoClobber(def, slot);
+/// Record a spilled definition's frame slot.
+pub fn putSlot(self: *SpillRecord, gpa: std.mem.Allocator, def: Air.Inst.Index, slot: u32) std.mem.Allocator.Error!void {
+    try self.slot_of.putNoClobber(gpa, def, slot);
 }
 
 /// Called by `SpillAnalysis.analyze` at the start of every derivation, including a rebuild.
