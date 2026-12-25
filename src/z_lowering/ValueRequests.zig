@@ -333,7 +333,6 @@ fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
 fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const sema = plan.sema;
     const gpa = sema.gpa;
-    try self.alloc_frame_requests.ensureUnusedCapacity(gpa, self.alloc_insts.items.len);
     for (self.alloc_insts.items) |inst| {
         var result = try PointerFlow.analyze(.{
             .sema = sema,
@@ -365,7 +364,7 @@ fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
                 self.alloc_stack.putAssumeCapacityNoClobber(inst, {});
             },
             .frame => |reason| {
-                self.alloc_frame_requests.appendAssumeCapacity(inst);
+                try self.alloc_frame_requests.append(gpa, inst);
                 log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
                     @intFromEnum(plan.func_index), @intFromEnum(inst), @tagName(reason),
                 });
