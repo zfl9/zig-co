@@ -47,7 +47,7 @@ const requirePresent = FailureChannel.requirePresent;
 ///    and their shared entry-zone storage is emitted by `BodyPrologue.emitEntryStorage`.
 /// 5. resume-value frame slots: one `frame.locals` slot per request from
 ///    `ValueRequests.resumeValueFrameRequests()`; direct payload readers own no request.
-/// 6. spilled-value frame slots: one `frame.locals` slot per `SpillRecord.frameRequestAt` entry,
+/// 6. spilled-value frame slots: one `frame.locals` slot per `SpillRecord.frameRequests()` entry,
 ///    in `defs` order with the source the analysis recorded. The slot numbers are what a rebuild
 ///    preserves, so the iteration order is part of the rebuild proof (`FrameSignature`).
 /// 7. ret slot: the `.ret_ptr`/`.ret_load` frame slot when `ValueRequests.retFrameSlotRequest()` names
@@ -153,8 +153,7 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     // `SpillAnalysis.analyze` admits one only after proving both, so this loop reserves a slot
     // for each and `emitSpills` can read the slot back. A miss is the analysis and this
     // reservation disagreeing.
-    for (0..spill_record.frameRequestCount()) |index| {
-        const request = spill_record.frameRequestAt(index);
+    for (spill_record.frameRequests()) |request| {
         const def_ty: Type = requirePresent(spill_record.typeOf(request.def), "a spilled definition without a type: inst={d}", .{@intFromEnum(request.def)});
         const source: FrameSlotSource = switch (request.source) {
             .block_param => .block_param,
@@ -300,12 +299,12 @@ pub fn isSpilled(self: *const Storage, def: Air.Inst.Index) bool {
 
 /// Number of definitions the spill analysis placed in frame slots.
 pub fn spilledDefinitionCount(self: *const Storage) usize {
-    return self.spill_record.frameRequestCount();
+    return self.spill_record.frameRequests().len;
 }
 
 /// The spilled definition at `index`, in slot-assignment order.
 pub fn spilledDefinitionAt(self: *const Storage, index: usize) Air.Inst.Index {
-    return self.spill_record.frameRequestAt(index).def;
+    return self.spill_record.frameRequests()[index].def;
 }
 
 /// Whether a value stays outside the frame (stack alloca, spawn stack alloc, direct resume

@@ -297,7 +297,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
 - `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
   `SpillAnalysis` 在 `SpillRecord.defs` 的每个 `FrameRequest` 中记录 `block_param`/`register_value` 来源，
-  `Storage.build` 的 spill 布局段只消费 `SpillRecord.frameRequestAt` 的请求（`block_param` 走 `appendLocalSlot(..., .block_param)`，
+  `Storage.build` 的 spill 布局段只遍历 `SpillRecord.frameRequests()` 的请求（`block_param` 走 `appendLocalSlot(..., .block_param)`，
   其余走 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
   direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中

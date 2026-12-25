@@ -152,7 +152,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 
 投放判决在 `ParamFact.init` 之后的 storage-decision 相位由各值族 owner 的单一入口完成：
 `ValueRequests.settle` 内部依次跑 ret-location/alloc/resume，再由 `CallSites.settle` 消费已定
-ret-location 并内部依次跑 call-result 策略与 cancel tail。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequestAt` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
+ret-location 并内部依次跑 call-result 策略与 cancel tail。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequests()` 的每个 `FrameRequest` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
 ---
 

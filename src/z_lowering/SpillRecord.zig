@@ -33,7 +33,7 @@ const FrameRequest = struct {
 // --- Spilled definitions ---
 /// Every spilled definition in slot-assignment order, register values and block parameters
 /// together, paired with the source the analysis classified. The emitter iterates it to lay one
-/// store/load splice per definition; layout reads the source through `frameRequestAt`.
+/// store/load splice per definition; layout iterates `frameRequests()` for the source.
 defs: std.ArrayListUnmanaged(FrameRequest) = .empty,
 /// The register-value subset of `defs`, in the same order; `register-value-placement` and
 /// `register-value-load` measure this class.
@@ -74,19 +74,9 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.slot_of.deinit(gpa);
 }
 
-/// Number of spilled definitions that request a frame slot, in slot-assignment order.
-pub fn frameRequestCount(self: *const SpillRecord) usize {
-    return self.defs.items.len;
-}
-
 /// All spilled-definition frame requests, in slot-assignment order.
 pub fn frameRequests(self: *const SpillRecord) []const FrameRequest {
     return self.defs.items;
-}
-
-/// The frame-slot request at `index`, in `defs` order.
-pub fn frameRequestAt(self: *const SpillRecord, index: usize) FrameRequest {
-    return self.defs.items[index];
 }
 
 /// The type carried by a spilled definition, or null when the analysis did not spill it.
