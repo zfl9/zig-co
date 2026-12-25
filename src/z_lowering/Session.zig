@@ -323,7 +323,6 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
 
     // ---- Storage, frame layout ----
     self.storage = try Storage.build(.{
-        .frame_layout = &self.frame_layout,
         .pt = self.pt,
         .sema = self.sema,
         .plan = &self.plan,
@@ -331,6 +330,7 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         .value_requests = &self.value_requests,
         .param_fact = &self.param_fact,
         .spawn_allocs = &self.spawn_allocs,
+        .frame_layout = &self.frame_layout,
     });
 
     // ---- Publish ----

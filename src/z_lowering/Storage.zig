@@ -74,7 +74,6 @@ spawn_allocs: *const SpawnAllocs = undefined,
 /// frame-slot requests the layout orders and consumes. `Session.runPipeline` supplies pointers to
 /// its stable fields.
 const BuildInput = struct {
-    frame_layout: *FrameLayout,
     pt: Zcu.PerThread,
     sema: *Sema,
     plan: *Plan,
@@ -82,6 +81,7 @@ const BuildInput = struct {
     value_requests: *ValueRequests,
     param_fact: *const ParamFact,
     spawn_allocs: *const SpawnAllocs,
+    frame_layout: *FrameLayout,
 };
 
 /// Run the layout phases into `input.frame_layout` and the owners' slot tables, then return the
