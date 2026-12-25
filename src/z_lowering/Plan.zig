@@ -17,8 +17,6 @@ const Operands = @import("./Operands.zig");
 const SpillAnalysis = @import("./SpillAnalysis.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const Failure = FailureChannel.Failure;
-const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
 /// One function's planning state: the body tree, label tables, block parameters, emission order,
@@ -166,20 +164,12 @@ pub fn build(plan: *Plan) FailureChannel.Error!void {
     const body_tree = &plan.body_tree;
     const label_tables = &plan.label_tables;
     try body_tree.scanBodies(sema, plan.func_index, AirView.mainBodyRef(sema).get());
-    if (!body_tree.complete) {
-        // An audit outranks a shape: a body range that did not fit also makes bodies look
-        // unvisited, so the shape reason would blame a construct the program did not write.
-        if (body_tree.audit != .none) {
-            return plan.failure_sink.fail(.{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } });
-        } else {
-            const shape: Failure.Shape = switch (body_tree.reason) {
-                // The reason and the user-facing shape name the same fact; the switch stays exhaustive
-                // so a second reason cannot reach the report without a mapping.
-                .nesting_limit => .nesting_limit,
-                .none => abortCompilation("body-tree walk failed without a recorded failure", .{}),
-            };
-            return plan.failure_sink.fail(.{ .shape = shape });
-        }
+    // An audit outranks a shape: a body range that did not fit also makes bodies look
+    // unvisited, so the shape reason would blame a construct the program did not write.
+    switch (body_tree.verdict()) {
+        .complete => {},
+        .nesting_limit => return plan.failure_sink.fail(.{ .shape = .nesting_limit }),
+        .audit => |token| return plan.failure_sink.fail(.{ .internal = .{ .check = .{ .body_tree_audit = token } } }),
     }
     label_tables.* = try LabelTables.build(sema, body_tree);
     plan.missed_refs = try Operands.scanMissedRefs(sema, gpa);
@@ -240,7 +230,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
     const sema: *const Sema = plan.sema;
     const label_tables = &plan.label_tables;
     const body_tree = &plan.body_tree;
-    if (label_tables.body_label_of.items.len != body_tree.bodies.items.len) return "body label count mismatch";
+    if (label_tables.body_label_of.items.len != body_tree.bodyCount()) return "body label count mismatch";
     if (label_tables.continuation_label_of.count() != label_tables.suspend_points.items.len) return "continuation label count mismatch";
     if (label_tables.suspend_ordinal_of.count() != label_tables.suspend_points.items.len) return "continuation ordinal count mismatch";
     for (label_tables.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
@@ -257,23 +247,24 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
         return "label cursor does not match the issued labels";
     }
     for (label_tables.suspend_points.items) |suspend_point| {
-        if (!body_tree.body_of.contains(suspend_point)) return "suspend point outside every tabled body";
+        if (body_tree.bodyIdOf(suspend_point) == null) return "suspend point outside every tabled body";
     }
-    for (body_tree.yield_sites.items) |yield_site| {
-        if (!label_tables.continuation_label_of.contains(yield_site.inst)) return "body-tree yield without a continuation label";
+    for (body_tree.yieldSites()) |yield_inst| {
+        if (!label_tables.continuation_label_of.contains(yield_inst)) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
     // jumps back to, and a child body that falls through needs both its owner and that join.
     // The main body has neither; a loop body falls to its own `repeat` tail; a cleanup has an
     // owner but no join. Those three follow their own rules below.
     const tags = sema.air_instructions.items(.tag);
-    for (body_tree.bodies.items, 0..) |body_info, body_id| {
+    for (0..body_tree.bodyCount()) |body_id| {
+        const body_kind = body_tree.bodyKind(@intCast(body_id));
         // Owner and fall-through come first so they are checked before the member walk below;
         // each reported reason then names the actual gap.
-        switch (body_info.body_kind) {
+        switch (body_kind) {
             .main, .loop_body, .cleanup_body => {},
             .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {
-                const owner = body_info.owner orelse return "child body without an owner container";
+                const owner = body_tree.ownerOf(@intCast(body_id)) orelse return "child body without an owner container";
                 if (!label_tables.join_label_of.contains(owner)) return "body fall-through without a join label";
             },
         }
@@ -287,7 +278,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
         // and the expansions substitute members without dropping the tail. Checking the tail here
         // makes that shape a mechanism: anything else is refused instead of turning a fall-through
         // into a back edge.
-        if (body_info.body_kind == .loop_body) {
+        if (body_kind == .loop_body) {
             if (members.len == 0) return "loop body without a tail";
             const tail_tag = tags[@intFromEnum(members[members.len - 1])];
             if (tail_tag != .repeat) return "loop body without a repeat tail";

@@ -35,8 +35,8 @@ bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
 /// stood when the walk started.
 body_of: InstTable = .{},
-/// Flat `z_yield` sites recorded during the walk, paired with their owning body id.
-yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
+/// Flat `z_yield` instructions recorded during the walk, in walk order.
+yield_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 // --- Walk result ---
 /// Whether the walk finished without a downgrade; false when `reason` or `audit` records one.
 complete: bool = true,
@@ -114,8 +114,6 @@ const BodyInfo = struct {
     key: BodyKey,
 };
 
-const YieldSite = struct { inst: Air.Inst.Index, body: u32 };
-
 const Reason = enum { none, nesting_limit };
 
 /// One member per table the body tree reads back, plus the flat yield count. Named after the table and
@@ -152,6 +150,41 @@ pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.bodies.deinit(gpa);
     self.body_of.deinit(gpa);
     self.yield_sites.deinit(gpa);
+}
+
+/// Number of bodies the walk tabled, including the function body.
+pub fn bodyCount(self: *const BodyTree) usize {
+    return self.bodies.items.len;
+}
+
+/// The body that contains `inst`, or null when the walk did not visit it.
+pub fn bodyIdOf(self: *const BodyTree, inst: Air.Inst.Index) ?u32 {
+    return self.body_of.get(inst);
+}
+
+/// The walk's final classification: complete, a shape downgrade, or a check of the walk's own
+/// tables with its stable note token.
+const Verdict = union(enum) {
+    complete,
+    nesting_limit,
+    audit: []const u8,
+};
+
+/// The walk's verdict, mapping the internal reason/audit tokens to their diagnostic families. An
+/// incomplete walk with neither recorded is the walk's own bookkeeping disagreeing, so it aborts
+/// instead of inventing a shape to report.
+pub fn verdict(self: *const BodyTree) Verdict {
+    if (self.complete) return .complete;
+    if (self.audit != .none) return .{ .audit = self.audit.token() };
+    return switch (self.reason) {
+        .nesting_limit => .nesting_limit,
+        .none => abortCompilation("body-tree walk failed without a recorded reason or audit", .{}),
+    };
+}
+
+/// The flat `z_yield` instructions recorded during the walk, in walk order.
+pub fn yieldSites(self: *const BodyTree) []const Air.Inst.Index {
+    return self.yield_sites.items;
 }
 
 /// Downgrade on a shape (the first downgrade reason stays sticky, and the downgrade is loud).
@@ -205,8 +238,10 @@ fn resetForScan(self: *BodyTree, gpa: std.mem.Allocator, inst_count: u32) Zcu.Se
 /// It drives no lowering decision; in-arm suspends and loops as ancestors are both handled by the
 /// emission order and placement rules, not by a loop-specific refusal.
 fn suspendInLoopBody(self: *const BodyTree) bool {
-    for (self.yield_sites.items) |yield_site| {
-        if (self.bodies.items[yield_site.body].body_kind == .loop_body) return true;
+    for (self.yield_sites.items) |yield_inst| {
+        const body_id = self.body_of.get(yield_inst) orelse
+            abortCompilation("a tabled yield has no body member entry: inst={d}", .{@intFromEnum(yield_inst)});
+        if (self.bodyKind(body_id) == .loop_body) return true;
     }
     return false;
 }
@@ -283,8 +318,8 @@ pub fn scanBodies(
             if (tag != .z_yield) continue;
             const yield_inst: Air.Inst.Index = @enumFromInt(i);
             var seen = false;
-            for (self.yield_sites.items) |yield_site| {
-                if (yield_site.inst == yield_inst) {
+            for (self.yield_sites.items) |tabled_yield| {
+                if (tabled_yield == yield_inst) {
                     seen = true;
                     break;
                 }
@@ -348,10 +383,7 @@ fn walkBody(
         self.body_of.setOnce(inst, body_id, "body_of");
         const tag = tags[@intFromEnum(inst)];
         switch (tag) {
-            .z_yield => try self.yield_sites.append(gpa, .{
-                .inst = inst,
-                .body = body_id,
-            }),
+            .z_yield => try self.yield_sites.append(gpa, inst),
             .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .dbg_inline_block, .z_call => {
                 switch (InstView.childBodies(sema, inst)) {
                     .none => {},
@@ -556,7 +588,7 @@ test "resetForScan clears every scan-owned field" {
     var tree: BodyTree = .{};
     defer tree.deinit(gpa);
     try tree.bodies.append(gpa, .{ .owner = null, .body_kind = .main, .key = .none });
-    try tree.yield_sites.append(gpa, .{ .inst = @enumFromInt(0), .body = 0 });
+    try tree.yield_sites.append(gpa, @enumFromInt(0));
     try tree.body_of.reset(gpa, 1);
     tree.body_of.set(@enumFromInt(0), 0, "body_of");
     tree.complete = false;

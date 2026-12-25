@@ -97,7 +97,7 @@ first_of: std.ArrayListUnmanaged(u32) = .empty,
 next_in_body: InstTable = .{},
 // --- Body provenance ---
 /// The body each node was recorded under. The lowered-try stand-ins are laid down inside a body
-/// but are not its members, so `body_tree.body_of` answers nothing for them and the graph needs
+/// but are not its members, so `BodyTree.bodyIdOf` answers nothing for them and the graph needs
 /// its own record.
 body_of_node: std.ArrayListUnmanaged(u32) = .empty,
 /// The same answer keyed by the stand-in instruction itself. The graph asks by node id; the
@@ -228,7 +228,7 @@ pub fn bodyEntry(self: *const EmissionOrder, body_id: u32) ?u32 {
 /// the emitter skips, so every remaining reader is one of these two; a miss means the body tree,
 /// the emission order and the index disagree.
 pub fn bodyOfInst(self: *const EmissionOrder, body_tree: *const BodyTree, user: Air.Inst.Index) u32 {
-    if (body_tree.body_of.get(user)) |body_id| return body_id;
+    if (body_tree.bodyIdOf(user)) |body_id| return body_id;
     return self.stand_in_body_of.get(user) orelse
         abortCompilation("a reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
             @intFromEnum(user),
@@ -239,7 +239,7 @@ pub fn bodyOfInst(self: *const EmissionOrder, body_tree: *const BodyTree, user: 
 /// and bounded by `BodyTree.max_body_nesting`, but the walk still counts its steps: a cycle is a
 /// body-tree/emission-order disagreement, not an answer this predicate may spin on.
 fn bodyDepth(body_tree: *const BodyTree, body_id: u32) u32 {
-    const limit = body_tree.bodies.items.len;
+    const limit = body_tree.bodyCount();
     var depth: u32 = 0;
     var current = body_id;
     while (body_tree.parentBody(current)) |parent| {
@@ -314,7 +314,7 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, body_tree: *const BodyT
         r = body_tree.parentBody(r) orelse
             abortCompilation("body owner chain ended before a common ancestor: body={d}", .{reader_body});
         steps += 1;
-        if (steps > body_tree.bodies.items.len) {
+        if (steps > body_tree.bodyCount()) {
             abortCompilation("body owner chains do not meet: anchor={d} reader={d}", .{
                 anchor_body, reader_body,
             });
@@ -323,9 +323,9 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, body_tree: *const BodyT
     if (child_a == null) return true;
     var current = anchor_body;
     while (current != a) {
-        const info = body_tree.bodies.items[current];
-        if (info.body_kind != .block_body and info.body_kind != .inline_body) return false;
-        const owner = info.owner orelse
+        const body_kind = body_tree.bodyKind(current);
+        if (body_kind != .block_body and body_kind != .inline_body) return false;
+        const owner = body_tree.ownerOf(current) orelse
             abortCompilation("a single-entry body has no owner: body={d}", .{current});
         if (self.branches_of.get(owner)) |branches| {
             for (branches.items) |branch| {
@@ -416,19 +416,18 @@ pub fn cycleContainer(self: *const EmissionOrder, body_tree: *const BodyTree, us
     var cycle_container: ?Air.Inst.Index = null;
     var steps: usize = 0;
     while (true) {
-        if (@as(usize, current) >= body_tree.bodies.items.len) {
+        if (@as(usize, current) >= body_tree.bodyCount()) {
             abortCompilation("body owner chain left the body table: body={d}", .{current});
         }
-        if (steps > body_tree.bodies.items.len) {
+        if (steps > body_tree.bodyCount()) {
             abortCompilation("body owner chain does not terminate: inst={d}", .{@intFromEnum(user)});
         }
-        const info = body_tree.bodies.items[current];
-        const owner = info.owner orelse break;
+        const owner = body_tree.ownerOf(current) orelse break;
         switch (AirView.tagOf(self.sema, owner)) {
             .loop, .loop_switch_br => cycle_container = owner,
             else => {},
         }
-        current = body_tree.body_of.get(owner) orelse
+        current = body_tree.bodyIdOf(owner) orelse
             abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
                 current, @intFromEnum(owner),
             });
@@ -517,9 +516,9 @@ fn prepare(self: *EmissionOrder, body_tree: *const BodyTree) Zcu.SemaError!void 
     try self.next_in_body.reset(gpa, inst_count);
     try self.stand_in_body_of.reset(gpa, inst_count);
     self.body_of_node.clearRetainingCapacity();
-    try self.first_of.resize(gpa, body_tree.bodies.items.len);
+    try self.first_of.resize(gpa, body_tree.bodyCount());
     @memset(self.first_of.items, no_node);
-    try self.entered_bodies.resize(gpa, body_tree.bodies.items.len);
+    try self.entered_bodies.resize(gpa, body_tree.bodyCount());
     @memset(self.entered_bodies.items, false);
 }
 
@@ -723,7 +722,7 @@ fn recordBody(
 }
 
 /// Map each lowered-try stand-in to the body that owns the original try. The body tree was built
-/// before `LoweredTry.lower` appended the stand-ins, so `body_tree.body_of` cannot answer for them; the
+/// before `LoweredTry.lower` appended the stand-ins, so `BodyTree.bodyIdOf` cannot answer for them; the
 /// try pair names the original instruction, whose body is already known. Filling the table once
 /// lets the prologue ask a direct question instead of walking every try for every reader.
 fn recordStandInBodies(
@@ -734,7 +733,7 @@ fn recordStandInBodies(
 ) void {
     var try_it = lowered_try_of.iterator();
     while (try_it.next()) |entry| {
-        const body_id = body_tree.body_of.get(entry.key_ptr.*) orelse
+        const body_id = body_tree.bodyIdOf(entry.key_ptr.*) orelse
             abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
             self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
@@ -747,7 +746,7 @@ fn recordStandInBodies(
         for (0..params.entryCount()) |index| {
             const owner = params.ownerAt(index);
             const label = params.labelAt(index);
-            const body_id = body_tree.body_of.get(owner) orelse
+            const body_id = body_tree.bodyIdOf(owner) orelse
                 abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(owner)});
             self.stand_in_body_of.setOnce(label, body_id, "stand_in_body_of");
         }

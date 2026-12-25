@@ -148,7 +148,7 @@ pub fn materialize(
     var added: std.ArrayListUnmanaged(Entry) = .empty;
     defer added.deinit(gpa);
     var writer: AirWriter = .{ .sema = sema };
-    for (body_tree.bodies.items, 0..) |_, body_id| {
+    for (0..body_tree.bodyCount()) |body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {

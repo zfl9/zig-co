@@ -46,7 +46,7 @@ pub fn lower(
     // No appends while a body slice is borrowed, so the tries are collected first.
     var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer tries.deinit(gpa);
-    for (body_tree.bodies.items, 0..) |_, body_id| {
+    for (0..body_tree.bodyCount()) |body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
             return failure_sink.fail(.decodeAir("try-lower"));
         var cursor = members.cursor();

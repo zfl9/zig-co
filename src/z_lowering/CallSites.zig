@@ -253,7 +253,7 @@ fn collectStackParamMergeSites(
     body_tree: *const BodyTree,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    for (body_tree.bodies.items, 0..) |_, body_id| {
+    for (0..body_tree.bodyCount()) |body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
@@ -327,7 +327,7 @@ fn collectSites(
     // the function's -- a `zcall` may deliver a type the caller's result does not carry
     // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
     // value lands rather than assuming one location for every call site.
-    for (body_tree.bodies.items, 0..) |_, body_id| {
+    for (0..body_tree.bodyCount()) |body_id| {
         // `checkPlan` already read every tabled body's members before this collector ran, so a miss
         // here is its own audit disagreeing with its consumer, not a program shape to report.
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
@@ -519,7 +519,7 @@ fn callContinuationIsPureReturn(
     shape: CallTailShape,
     caller_ret_location_is_none: bool,
 ) bool {
-    const body_id = body_tree.body_of.get(z_inst) orelse return false;
+    const body_id = body_tree.bodyIdOf(z_inst) orelse return false;
     const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
     var cursor = body.cursor();
     var found = false;

@@ -891,15 +891,15 @@ fn fallOffBody(
     body_id: u32,
 ) ?u32 {
     if (body_id == EmissionOrder.no_body) return EmissionOrder.no_node;
-    if (body_id >= body_tree.bodies.items.len) return null;
-    const info = body_tree.bodies.items[body_id];
-    switch (info.body_kind) {
+    if (body_id >= body_tree.bodyCount()) return null;
+    const body_kind = body_tree.bodyKind(body_id);
+    switch (body_kind) {
         .loop_body => return emission_order.bodyEntry(body_id),
         .main, .cleanup_body => return EmissionOrder.no_node,
         .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {},
     }
-    const owner = info.owner orelse return null;
-    if (info.body_kind == .block_body or info.body_kind == .inline_body) {
+    const owner = body_tree.ownerOf(body_id) orelse return null;
+    if (body_kind == .block_body or body_kind == .inline_body) {
         if (InstView.containerIsNoreturn(sema, owner)) return EmissionOrder.no_node;
     }
     return bodyContainerContinuation(sema, body_tree, emission_order, lowered_try_of, owner);

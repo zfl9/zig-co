@@ -741,8 +741,8 @@ fn verify(self: *Session, cleanup_bodies_emitted: u32) FailureChannel.Error!void
     // laid down. A site whose guard was elided still lays down its runtime-free cleanup as an
     // unreachable terminated block, so the count covers both reachable and unreachable cleanups.
     var cleanup_body_count: u32 = 0;
-    for (self.plan.body_tree.bodies.items) |info| {
-        if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
+    for (0..self.plan.body_tree.bodyCount()) |body_id| {
+        if (self.plan.body_tree.bodyKind(@intCast(body_id)) == .cleanup_body) cleanup_body_count += 1;
     }
     if (cleanup_bodies_emitted != cleanup_body_count) abortCompilation(
         "cancel cleanup bodies emitted={d} tabled={d}",
