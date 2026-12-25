@@ -56,6 +56,8 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
 /// payload load when it lays the save. Every other reader stays in the slot-load groups.
 resume_value_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+/// Cancel cleanup bodies laid down by the emitter; `verify` compares the count with the body tree's total.
+cleanup_bodies_emitted: u32 = 0,
 
 pub fn init(sema: *Sema) FlatBody {
     return .{ .writer = .{ .sema = sema } };
@@ -201,4 +203,14 @@ pub fn addResumeValueSaveReaders(self: *FlatBody, gpa: std.mem.Allocator, inst: 
 pub fn resumeValueSaveReaders(self: *const FlatBody, inst: Air.Inst.Index) ?[]const Air.Inst.Index {
     const readers = self.resume_value_save_readers.get(inst) orelse return null;
     return readers.items;
+}
+
+/// Record the number of cancel cleanup bodies this emission laid down.
+pub fn setCleanupBodiesEmitted(self: *FlatBody, count: u32) void {
+    self.cleanup_bodies_emitted = count;
+}
+
+/// Number of cancel cleanup bodies this emission laid down.
+pub fn cleanupBodiesEmitted(self: *const FlatBody) u32 {
+    return self.cleanup_bodies_emitted;
 }

@@ -360,8 +360,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     });
 
     // ---- Emission and verification ----
-    const cleanup_bodies_emitted = try self.emit();
-    try self.verify(cleanup_bodies_emitted);
+    try self.emit();
+    try self.verify();
 }
 
 /// Prove the compilation-wide Task head layout first in the scope gate, before any other scope
@@ -607,9 +607,9 @@ fn prologue(self: *Session) FailureChannel.Error!void {
 }
 
 /// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The
-/// emitter is a local; only its cleanup count survives as the return value, because `verify`
-/// compares it with the body tree's count after the emitter's own lists are released.
-fn emit(self: *Session) FailureChannel.Error!u32 {
+/// emitter is a local; its cleanup count is recorded on the flat body for `verify` to compare
+/// with the body tree's count after the emitter's own lists are released.
+fn emit(self: *Session) FailureChannel.Error!void {
     const gpa = self.gpa;
     const frame_layout = &self.frame_layout;
     // A leaf body has no child zone: it is asked for its slot only where a call site names it.
@@ -678,13 +678,13 @@ fn emit(self: *Session) FailureChannel.Error!u32 {
     // The walk is the only place a registered load or store can be laid down, so the totals
     // are the proof that every registration found its instruction.
     emitter.assertSplicesLaid();
-    return emitter.cleanupBodiesEmitted();
+    self.flat_body.setCleanupBodiesEmitted(emitter.cleanupBodiesEmitted());
 }
 
 /// Check the finished body before the pass commits, so a structural mistake fails and names
 /// itself instead of reaching the backend as a broken module. The cleanup count is the one
-/// piece the local emitter handed back for the cancel-cleanup wiring contract.
-fn verify(self: *Session, cleanup_bodies_emitted: u32) FailureChannel.Error!void {
+/// piece the local emitter left on the flat body for the cancel-cleanup wiring contract.
+fn verify(self: *Session) FailureChannel.Error!void {
     const sema = self.sema;
     const gpa = self.gpa;
     const frame_ty = self.frame_layout.frameType();
@@ -741,12 +741,12 @@ fn verify(self: *Session, cleanup_bodies_emitted: u32) FailureChannel.Error!void
     // laid down. A site whose guard was elided still lays down its runtime-free cleanup as an
     // unreachable terminated block, so the count covers both reachable and unreachable cleanups.
     var cleanup_body_count: u32 = 0;
-    for (0..self.plan.body_tree.bodyCount()) |body_id| {
-        if (self.plan.body_tree.bodyKind(@intCast(body_id)) == .cleanup_body) cleanup_body_count += 1;
+    for (self.plan.body_tree.bodyInfos()) |info| {
+        if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
     }
-    if (cleanup_bodies_emitted != cleanup_body_count) abortCompilation(
+    if (self.flat_body.cleanupBodiesEmitted() != cleanup_body_count) abortCompilation(
         "cancel cleanup bodies emitted={d} tabled={d}",
-        .{ cleanup_bodies_emitted, cleanup_body_count },
+        .{ self.flat_body.cleanupBodiesEmitted(), cleanup_body_count },
     );
     // The finished AIR must still describe itself: every reachable body names live definitions,
     // no frontend z instruction survived, and the emission order is acyclic and ordered. This is
