@@ -14,13 +14,10 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
-const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatBody = @import("./FlatBody.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Storage = @import("./Storage.zig");
-const SpillRecord = @import("./SpillRecord.zig");
-const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -102,10 +99,10 @@ const Placements = struct {
     /// call-site summary that sized it.
     fn assertStackParamsStorage(
         sema: *const Sema,
-        call_sites: *const CallSites,
+        storage: *const Storage,
         flat_body: *const FlatBody,
     ) void {
-        const summary = call_sites.stackParamsSummary();
+        const summary = storage.callSites().stackParamsSummary();
         const stack_params_alloc = flat_body.zcallStackParamsAlloc();
         alwaysAssert(
             (summary != null) == (stack_params_alloc != null),
@@ -156,9 +153,9 @@ const Placements = struct {
             pt: Zcu.PerThread,
             sema: *const Sema,
             func_index: InternPool.Index,
-            value_requests: *const ValueRequests,
             storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
+            const value_requests = storage.valueRequests();
             const total: usize = value_requests.allocInsts().len;
             var counts: PlacementCounts = .{ .total = total };
             for (value_requests.allocInsts()) |inst| {
@@ -199,10 +196,10 @@ const Placements = struct {
             pt: Zcu.PerThread,
             sema: *const Sema,
             func_index: InternPool.Index,
-            call_sites: *const CallSites,
             storage: *const Storage,
             flat_body: *const FlatBody,
         ) Zcu.SemaError!PlacementCounts {
+            const call_sites = storage.callSites();
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
@@ -348,9 +345,9 @@ const Placements = struct {
             pt: Zcu.PerThread,
             sema: *const Sema,
             func_index: InternPool.Index,
-            value_requests: *const ValueRequests,
             storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
+            const value_requests = storage.valueRequests();
             const total: usize = value_requests.resumeValueRequests().len;
             var counts: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
@@ -398,8 +395,9 @@ const Placements = struct {
         fn blockParam(
             pt: Zcu.PerThread,
             func_index: InternPool.Index,
-            spill_record: *const SpillRecord,
+            storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
+            const spill_record = storage.spillRecord();
             const total: usize = spill_record.block_param_count;
             var counts: PlacementCounts = .{ .total = total };
             counts.frame.count = spill_record.block_param_defs.items.len;
@@ -457,8 +455,9 @@ const Placements = struct {
         fn registerValue(
             pt: Zcu.PerThread,
             func_index: InternPool.Index,
-            spill_record: *const SpillRecord,
+            storage: *const Storage,
         ) Zcu.SemaError!PlacementCounts {
+            const spill_record = storage.spillRecord();
             const total: usize = spill_record.register_count;
             var counts: PlacementCounts = .{ .total = total };
             counts.frame.count = spill_record.register_defs.items.len;
@@ -572,23 +571,20 @@ const Placements = struct {
         storage: *const Storage,
         flat_body: *const FlatBody,
     ) Zcu.SemaError!void {
-        const call_sites = storage.callSites();
-        const value_requests = storage.valueRequests();
-        const spill_record = storage.spillRecord();
         const frame_slot_counts = try FrameSlotCounts.init(pt, storage.frameLayout());
-        Placements.assertStackParamsStorage(sema, call_sites, flat_body);
+        Placements.assertStackParamsStorage(sema, storage, flat_body);
 
         const value_table = [_]struct {
             name: []const u8,
             source: FrameSlotSource,
             placement: PlacementCounts,
         }{
-            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, value_requests, storage) },
-            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, sema, func_index, call_sites, storage, flat_body) },
+            .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(pt, sema, func_index, storage) },
+            .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(pt, sema, func_index, storage, flat_body) },
             .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(pt, func_index, storage) },
-            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, value_requests, storage) },
-            .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, spill_record) },
-            .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, func_index, spill_record) },
+            .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(pt, sema, func_index, storage) },
+            .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(pt, func_index, storage) },
+            .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(pt, func_index, storage) },
         };
 
         var locals_placement: PlacementCounts = .{};
