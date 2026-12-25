@@ -9,8 +9,8 @@ const InstView = @import("./InstView.zig");
 const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const LabelTables = @import("./LabelTables.zig");
 const ParamFact = @import("./ParamFact.zig");
-const Plan = @import("./Plan.zig");
 const SpawnAllocs = @import("./SpawnAllocs.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const ValueRequests = @import("./ValueRequests.zig");
@@ -76,9 +76,10 @@ spawn_allocs: *const SpawnAllocs = undefined,
 const BuildInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
-    plan: *Plan,
+    label_tables: *const LabelTables,
     call_sites: *CallSites,
     value_requests: *ValueRequests,
+    spill_record: *SpillRecord,
     param_fact: *const ParamFact,
     spawn_allocs: *const SpawnAllocs,
     frame_layout: *FrameLayout,
@@ -96,10 +97,10 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     const frame_layout = input.frame_layout;
     const call_sites = input.call_sites;
     const value_requests = input.value_requests;
-    const spill_record = &input.plan.spill_record;
+    const spill_record = input.spill_record;
 
     // 1. Program-counter slot.
-    try frame_layout.appendPcSlot(gpa, input.plan.label_tables.pc_ty.toIntern());
+    try frame_layout.appendPcSlot(gpa, input.label_tables.pc_ty.toIntern());
 
     // 2. Frame-passed parameters, in declaration order.
     var frame_params = input.param_fact.frameParams();

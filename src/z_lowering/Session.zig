@@ -325,9 +325,10 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     self.storage = try Storage.build(.{
         .pt = self.pt,
         .sema = self.sema,
-        .plan = &self.plan,
+        .label_tables = &self.plan.label_tables,
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,
+        .spill_record = &self.plan.spill_record,
         .param_fact = &self.param_fact,
         .spawn_allocs = &self.spawn_allocs,
         .frame_layout = &self.frame_layout,
