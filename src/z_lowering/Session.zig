@@ -360,8 +360,8 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     });
 
     // ---- Emission and verification ----
-    try self.emit();
-    try self.verify();
+    const cleanup_bodies_emitted = try self.emit();
+    try self.verify(cleanup_bodies_emitted);
 }
 
 /// Prove the compilation-wide Task head layout first in the scope gate, before any other scope
@@ -560,7 +560,6 @@ fn prologue(self: *Session) FailureChannel.Error!void {
         .sema = sema,
         .gpa = gpa,
         .writer = &self.flat_body.writer,
-        .emitted_body = &self.flat_body.emitted_body,
         .flat_body = &self.flat_body,
         .call_sites = &self.call_sites,
         .value_requests = &self.value_requests,
@@ -585,10 +584,10 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     // answers `undef` for the leading user ones. Dropping them would shift the hidden quadruple onto
     // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
     for (self.main_body) |inst| {
-        if (AirView.tagOf(sema, inst) == .arg) try self.flat_body.emitted_body.append(gpa, inst);
+        if (AirView.tagOf(sema, inst) == .arg) try self.flat_body.appendEmitted(gpa, inst);
     }
-    try self.flat_body.emitted_body.appendSlice(gpa, &.{ frame_access.frame_ptr_inst, frame_access.pc_ptr_inst });
-    if (result_ptr) |ptr| try self.flat_body.emitted_body.appendSlice(gpa, &ptr.insts);
+    try self.flat_body.appendEmittedSlice(gpa, &.{ frame_access.frame_ptr_inst, frame_access.pc_ptr_inst });
+    if (result_ptr) |ptr| try self.flat_body.appendEmittedSlice(gpa, &ptr.insts);
     try body_prologue.rewriteStorage();
     try body_prologue.emitSpills();
     try body_prologue.serveCallResultReads();
@@ -608,9 +607,9 @@ fn prologue(self: *Session) FailureChannel.Error!void {
 }
 
 /// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The
-/// emitter is a local: only its cleanup count survives, because `verify` compares it with the
-/// body tree's count after the emitter's own lists are released.
-fn emit(self: *Session) FailureChannel.Error!void {
+/// emitter is a local; only its cleanup count survives as the return value, because `verify`
+/// compares it with the body tree's count after the emitter's own lists are released.
+fn emit(self: *Session) FailureChannel.Error!u32 {
     const gpa = self.gpa;
     const frame_layout = &self.frame_layout;
     // A leaf body has no child zone: it is asked for its slot only where a call site names it.
@@ -640,13 +639,13 @@ fn emit(self: *Session) FailureChannel.Error!void {
         dispatch_labels.items,
         miss_label,
     );
-    try self.flat_body.emitted_body.appendSlice(gpa, &.{
+    try self.flat_body.appendEmittedSlice(gpa, &.{
         entry.pc_load_inst,
         entry.dispatch_inst,
         entry.miss_label_inst,
         entry.miss_unreach_inst,
     });
-    try self.flat_body.emitted_body.append(gpa, try self.flat_body.writer.appendZLabel(entry_label, .void_type));
+    try self.flat_body.appendEmitted(gpa, try self.flat_body.writer.appendZLabel(entry_label, .void_type));
     // Recursive emission: the prologue has laid down the shared material, and the walk lays
     // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
     // anywhere leaves the AIR as it was.
@@ -671,8 +670,6 @@ fn emit(self: *Session) FailureChannel.Error!void {
         .call_sites = &self.call_sites,
         .storage = &self.storage,
         .flat_body = &self.flat_body,
-        .emitted_body = &self.flat_body.emitted_body,
-        .marks = &self.flat_body.member_marks,
         .store_by_def = &self.flat_body.store_by_def,
         .loads_before = &self.flat_body.loads_before,
     };
@@ -681,19 +678,19 @@ fn emit(self: *Session) FailureChannel.Error!void {
     // The walk is the only place a registered load or store can be laid down, so the totals
     // are the proof that every registration found its instruction.
     emitter.assertSplicesLaid();
-    self.flat_body.cleanup_bodies_emitted = emitter.cleanupBodiesEmitted();
+    return emitter.cleanupBodiesEmitted();
 }
 
 /// Check the finished body before the pass commits, so a structural mistake fails and names
 /// itself instead of reaching the backend as a broken module. The cleanup count is the one
-/// piece the local emitter left behind for the cancel-cleanup wiring contract.
-fn verify(self: *Session) FailureChannel.Error!void {
+/// piece the local emitter handed back for the cancel-cleanup wiring contract.
+fn verify(self: *Session, cleanup_bodies_emitted: u32) FailureChannel.Error!void {
     const sema = self.sema;
     const gpa = self.gpa;
     const frame_ty = self.frame_layout.frameType();
     try EmittedBody.check(.{
         .sema = sema,
-        .body = self.flat_body.emitted_body.items,
+        .body = self.flat_body.emittedBodySlice(),
         .frame_base_inst = self.flat_body.frame_access.frame_ptr_inst,
         .result_ptr_inst = if (self.flat_body.result_ptr) |rp| rp.resultPtrInst() else null,
         .done_label = self.plan.label_tables.doneLabel(),
@@ -703,13 +700,13 @@ fn verify(self: *Session) FailureChannel.Error!void {
         .gpa = gpa,
         .failure_sink = self.failure_sink,
     });
-    EmittedBody.assertZFnFlatControl(sema, self.flat_body.emitted_body.items);
+    EmittedBody.assertZFnFlatControl(sema, self.flat_body.emittedBodySlice());
     // The placement was decided before the spawn prologue and the emitter's appends existed; this
     // is the same invariant asserted again on the body the backend will see. `try` belongs to the
     // operand walk's allocation failure, not to the assertion.
     try EmittedBody.assertAllocPlacements(
         sema,
-        self.flat_body.emitted_body.items,
+        self.flat_body.emittedBodySlice(),
         &self.storage,
         &self.plan.emission_order,
         &self.plan.graph,
@@ -718,21 +715,21 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emitted_body.items, frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emittedBodySlice(), frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing
     // edge there leaves a value in a register across a suspension.
     try EmittedBody.assertGraphEdges(
         sema,
-        self.flat_body.emitted_body.items,
-        self.flat_body.member_marks.items,
+        self.flat_body.emittedBodySlice(),
+        self.flat_body.memberMarks(),
         &self.plan.emission_order,
         &self.plan.body_tree,
         &self.plan.graph,
         gpa,
     );
-    try self.flat_body.writer.setMainBody(self.flat_body.emitted_body.items);
+    try self.flat_body.writer.setMainBody(self.flat_body.emittedBodySlice());
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(self.func_index), self.plan.label_tables.bodyLabelCount(), self.plan.label_tables.suspendPoints().len,
     });
@@ -747,9 +744,9 @@ fn verify(self: *Session) FailureChannel.Error!void {
     for (self.plan.body_tree.bodies.items) |info| {
         if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
     }
-    if (self.flat_body.cleanup_bodies_emitted != cleanup_body_count) abortCompilation(
+    if (cleanup_bodies_emitted != cleanup_body_count) abortCompilation(
         "cancel cleanup bodies emitted={d} tabled={d}",
-        .{ self.flat_body.cleanup_bodies_emitted, cleanup_body_count },
+        .{ cleanup_bodies_emitted, cleanup_body_count },
     );
     // The finished AIR must still describe itself: every reachable body names live definitions,
     // no frontend z instruction survived, and the emission order is acyclic and ordered. This is

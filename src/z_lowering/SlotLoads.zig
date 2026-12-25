@@ -42,6 +42,7 @@ const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const FlatBody = @import("./FlatBody.zig");
 const InstTable = @import("./InstTable.zig");
 const Operands = @import("./Operands.zig");
 const SpliceTables = @import("./SpliceTables.zig");
@@ -70,8 +71,8 @@ failure_sink: *FailureChannel.FailureSink,
 // --- Body emission ---
 /// Writer that appends loads and the field and bitcast material they read.
 writer: *AirWriter,
-/// Emitted body under construction; entry loads are appended here directly.
-emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+/// Emission state whose emitted body receives entry loads.
+flat_body: *FlatBody,
 // --- Plan inputs ---
 /// Body tree whose body ownership the load grouping queries.
 body_tree: *const BodyTree,
@@ -1036,7 +1037,7 @@ pub fn installGroupedLoads(
         switch (group.anchor) {
             .entry => {
                 alwaysAssert(entry_load == null, "a slot placed two entry loads: inst={d}", .{@intFromEnum(def)});
-                try self.emitted_body.append(self.gpa, load);
+                try self.flat_body.appendEmitted(self.gpa, load);
                 entry_load = load;
             },
             .inst => |anchor| try self.loads_before.add(self.gpa, anchor, load),

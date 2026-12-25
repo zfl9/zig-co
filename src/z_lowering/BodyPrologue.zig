@@ -87,9 +87,7 @@ failure_sink: *FailureChannel.FailureSink,
 // --- Plan and emission inputs ---
 /// Writer that appends slot pointers, parameter field pointers, and loads.
 writer: *AirWriter,
-/// Emitted body under construction; the prologue appends shared material here.
-emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
-/// Emission state owning the prologue-to-emitter maps this worker fills.
+/// Emission state owning the prologue-to-emitter maps and the emitted body this worker fills.
 flat_body: *FlatBody,
 /// Decoded call sites and call-site policies the prologue reads while rewriting the body.
 call_sites: *const CallSites,
@@ -148,7 +146,7 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
         .gpa = self.gpa,
         .failure_sink = self.failure_sink,
         .writer = self.writer,
-        .emitted_body = self.emitted_body,
+        .flat_body = self.flat_body,
         .body_tree = self.body_tree,
         .emission_order = self.emission_order,
         .graph = self.graph,
@@ -170,8 +168,8 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
             .flags = .{ .alignment = stack_params_summary.alignment },
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
-        try self.emitted_body.append(gpa, storage_alloc);
-        self.flat_body.zcall_stack_params_alloc = storage_alloc;
+        try self.flat_body.appendEmitted(gpa, storage_alloc);
+        self.flat_body.setZcallStackParamsAlloc(storage_alloc);
     }
     const call_result_summary = self.call_sites.callResultStackSummary() orelse return;
     const array_ty = try pt.arrayType(.{ .len = call_result_summary.size, .child = .u8_type });
@@ -180,8 +178,8 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
         .flags = .{ .alignment = call_result_summary.alignment },
     });
     const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
-    try self.emitted_body.append(gpa, storage_alloc);
-    self.flat_body.call_result_stack_alloc = storage_alloc;
+    try self.flat_body.appendEmitted(gpa, storage_alloc);
+    self.flat_body.setCallResultStackAlloc(storage_alloc);
     for (self.call_sites.callResultRequests()) |z_inst| {
         if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
         const site: CallSite = requirePresent(
@@ -191,7 +189,7 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
         );
         const ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, site.callee_result_ty);
         const site_ptr = try self.writer.appendBitcast(ptr_ty_ref, storage_alloc.toRef());
-        try self.emitted_body.append(gpa, site_ptr);
+        try self.flat_body.appendEmitted(gpa, site_ptr);
         try self.flat_body.addCallResultStackPtr(gpa, z_inst, site_ptr);
     }
 }
@@ -256,7 +254,7 @@ fn rewriteParamReaders(
     const field = FrameLayout.paramSlotFieldAt(frame_slot);
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
-    try self.emitted_body.append(self.gpa, field_ptr);
+    try self.flat_body.appendEmitted(self.gpa, field_ptr);
     try self.param_frame_field_ptr.put(self.gpa, arg_inst, field_ptr);
     const arg_ty = AirView.typeOfIndex(self.sema, arg_inst);
     const outcome = try engine.insertSlotLoads(.{
@@ -384,7 +382,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         // the frame-slot rewrite below.
         switch (self.storage.allocEmission(alloc_inst)) {
             .prologue => {
-                try self.emitted_body.append(self.gpa, alloc_inst);
+                try self.flat_body.appendEmitted(self.gpa, alloc_inst);
                 continue;
             },
             .member => continue,
@@ -402,7 +400,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                 .{@intFromEnum(alloc_inst)},
             ),
         );
-        try self.emitted_body.append(self.gpa, slot_ptr);
+        try self.flat_body.appendEmitted(self.gpa, slot_ptr);
         try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), .alloc_rewrite);
     }
     // A return pointer names the caller's result location. When the pre-layout analysis found an
@@ -423,8 +421,8 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                     self.frame_ptr_inst.toRef(),
                     slot,
                 );
-                try self.emitted_body.append(self.gpa, slot_ptr);
-                self.flat_body.ret_frame_slot_ptr = slot_ptr;
+                try self.flat_body.appendEmitted(self.gpa, slot_ptr);
+                self.flat_body.setRetFrameSlotPtr(slot_ptr);
                 for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
                     try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
                 }
@@ -438,7 +436,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     } else {
         for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
             const scratch = try self.writer.appendAlloc(InstView.dataAs(self.sema, ret_ptr_inst, .ty));
-            try self.emitted_body.append(self.gpa, scratch);
+            try self.flat_body.appendEmitted(self.gpa, scratch);
             try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
         }
     }
@@ -466,7 +464,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 /// iteration.
 ///
 /// The surviving load is the first load after the store. Every later load is redirected to it and
-/// recorded in `FlatBody.alloc_forwarded_loads`, which is what makes the emitter drop the old
+/// recorded in `FlatBody` through `markAllocLoadForwarded`, which is what makes the emitter drop the old
 /// instruction instead of leaving a dead load in the pre-optimization IR. The preheader form moves
 /// the surviving load instead: `LoadsBefore` lays it down in front of the container and the same
 /// table skips it where it stood.
@@ -524,7 +522,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
             });
             for (loads.items[1..]) |load| {
                 try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-                try self.flat_body.alloc_forwarded_loads.put(gpa, load, {});
+                try self.flat_body.markAllocLoadForwarded(gpa, load);
             }
         }
     }
@@ -548,7 +546,7 @@ fn countAllocLoadReaders(self: *BodyPrologue, loads: []const Air.Inst.Index) std
 /// Move the surviving load to the container's preheader and point every later user load at it.
 ///
 /// The load is an AIR member with an emission node, so moving it needs no new instruction: the
-/// emitter's `.load` arm skips it where it stood (the same `alloc_forwarded_loads` entry a dropped
+/// emitter's `.load` arm skips it where it stood (the same `isAllocLoadForwarded` entry a dropped
 /// load takes), and `LoadsBefore` lays it down in front of the container. Keeping the node matters
 /// to `EmittedBody.assertAllocPlacements`: a pass-appended instruction has no node, and the one
 /// access that verifier allows it to name a stack local with is a store of the address value. A
@@ -572,10 +570,10 @@ fn hoistAllocLoad(
         reader_count,
         @as(u32, 1),
     });
-    try self.flat_body.alloc_forwarded_loads.put(gpa, source, {});
+    try self.flat_body.markAllocLoadForwarded(gpa, source);
     for (loads[1..]) |load| {
         try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-        try self.flat_body.alloc_forwarded_loads.put(gpa, load, {});
+        try self.flat_body.markAllocLoadForwarded(gpa, load);
     }
 }
 
@@ -785,7 +783,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
-            return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+            return self.failure_sink.fail(.emittedBodySlice(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
             }));
         }
@@ -811,7 +809,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (outcome.found) {
-            return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
+            return self.failure_sink.fail(.emittedBodySlice(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old),
             }));
         }
@@ -853,7 +851,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             self.frame_ptr_inst.toRef(),
             slot,
         );
-        try self.emitted_body.append(self.gpa, slot_ptr);
+        try self.flat_body.appendEmitted(self.gpa, slot_ptr);
         try self.spill_slot_ptr.put(self.gpa, def, slot_ptr);
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         try self.store_by_def.set(self.gpa, def, store);
@@ -951,7 +949,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
                     .{@intFromEnum(z_inst)},
                 ),
             );
-            try self.emitted_body.append(self.gpa, field_ptr);
+            try self.flat_body.appendEmitted(self.gpa, field_ptr);
             break :blk field_ptr;
         };
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -1030,7 +1028,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
                 ),
                 yield_ptr_ty_ref,
             );
-            try self.emitted_body.append(self.gpa, payload_ptr);
+            try self.flat_body.appendEmitted(self.gpa, payload_ptr);
             break :payload_slot payload_ptr;
         } else frame_slot: {
             const field_ptr = try self.writer.appendStructFieldPtr(
@@ -1042,7 +1040,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
                     .{@intFromEnum(inst)},
                 ),
             );
-            try self.emitted_body.append(self.gpa, field_ptr);
+            try self.flat_body.appendEmitted(self.gpa, field_ptr);
             break :frame_slot field_ptr;
         };
         if (is_direct) {
@@ -1085,15 +1083,7 @@ fn serveGroupedResumeValueReads(
         }
     }
     if (save_readers.items.len != 0) {
-        if (self.flat_body.resume_value_save_readers.getPtr(inst)) |save_reader_list| {
-            try save_reader_list.appendSlice(self.gpa, save_readers.items);
-        } else {
-            try self.flat_body.resume_value_save_readers.ensureUnusedCapacity(self.gpa, 1);
-            var owned_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            errdefer owned_readers.deinit(self.gpa);
-            try owned_readers.appendSlice(self.gpa, save_readers.items);
-            self.flat_body.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
-        }
+        try self.flat_body.addResumeValueSaveReaders(self.gpa, inst, save_readers.items);
     }
     // A framed yield always has a slot reader. `ValueRequests` framed the value because some emitted
     // reader crosses a suspension (`SuspensionGraph.zInstResultStaysInSegment` asks `classifyCrossing`
@@ -1233,7 +1223,7 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
         task_ty,
         task_arg.toRef(),
     );
-    try self.emitted_body.appendSlice(self.gpa, &access.insts());
+    try self.flat_body.appendEmittedSlice(self.gpa, &access.insts());
     return access.state_ptr_inst;
 }
 
@@ -1295,7 +1285,7 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
                     continue;
                 };
                 const record = try self.buildParamPtrRecord(arg_inst, field_ptr) orelse continue;
-                try self.emitted_body.append(self.gpa, record);
+                try self.flat_body.appendEmitted(self.gpa, record);
             },
             .stack => {
                 const sites = self.param_stack_load_sites.get(arg_inst) orelse {
@@ -1360,7 +1350,7 @@ fn appendHiddenDebugRecord(
         .payload = @intFromEnum(name_nts),
         .operand = operand,
     } } });
-    try self.emitted_body.append(self.gpa, record);
+    try self.flat_body.appendEmitted(self.gpa, record);
 }
 
 /// Pick the smallest common suffix length whose participating names are all absent from the source
@@ -1400,7 +1390,7 @@ fn hiddenNameExists(self: *BodyPrologue, base: []const u8, suffix_len: usize) Fa
 /// The collision set is the emitted source records, not every source name: a local whose home was
 /// dropped has no DWARF record, and an inline argument is deliberately never emitted.
 fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
-    for (self.emitted_body.items) |inst| {
+    for (self.flat_body.emittedBodySlice()) |inst| {
         switch (AirView.tagOf(self.sema, inst)) {
             .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr => {
                 if (std.mem.eql(u8, self.debugRecordName(inst), name)) return true;
@@ -1515,7 +1505,7 @@ fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.E
 }
 
 fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8) FailureChannel.Error!void {
-    try self.flat_body.debug_dropped.put(self.gpa, inst, {});
+    try self.flat_body.markDebugDropped(self.gpa, inst);
     log.debug("debug-drop: func={d} inst={d} name={s} reason={s}", .{
         @intFromEnum(self.func_index), @intFromEnum(inst), self.debugRecordName(inst), reason,
     });
@@ -1523,7 +1513,7 @@ fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8
 
 fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
     if (self.emission_order.hasNode(operand)) return false;
-    return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null;
+    return self.flat_body.emittedContains(operand);
 }
 
 /// Move a record whose home is function-level prologue material to the prologue. The address is
@@ -1532,15 +1522,15 @@ fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
 /// lose a frame-slot local right after the first `@yield`. The record remains the same AIR
 /// instruction; the emitter skips it where it stood and the prologue copy keeps its position.
 fn hoistDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {
-    try self.flat_body.debug_dropped.put(self.gpa, inst, {});
-    try self.emitted_body.append(self.gpa, inst);
+    try self.flat_body.markDebugDropped(self.gpa, inst);
+    try self.flat_body.appendEmitted(self.gpa, inst);
 }
 
 fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.Index) bool {
     if (self.emission_order.hasNode(operand)) return self.anchorDominates(operand, record);
     // Material this phase's predecessors appended (a frame field pointer, a spill slot pointer)
     // is laid down before the body walk, so it dominates every body member by construction.
-    if (std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null) return true;
+    if (self.flat_body.emittedContains(operand)) return true;
     // A stack parameter's field pointer lives in a splice list at the reader anchor, so its
     // dominance is the anchor's domination of the record.
     if (self.loads_before.anchorOf(operand)) |anchor| return self.anchorDominates(anchor, record);
@@ -1561,7 +1551,7 @@ fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     if (tag == .arg) return self.isHiddenParam(inst);
     if (tag == .alloc) return self.value_requests.isAllocOnStack(inst);
     if (!self.emission_order.hasNode(inst)) return false;
-    if (tag == .load) return !self.flat_body.alloc_forwarded_loads.contains(inst);
+    if (tag == .load) return !self.flat_body.isAllocLoadForwarded(inst);
     return TagSets.isRegisterValue(tag);
 }
 

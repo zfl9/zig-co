@@ -40,7 +40,7 @@
 不是一份文件清单；新增文件还要在门面 `test` 块里加一行 `@import`，否则它的 inline test 不进 `test-unit`
 （`test-registration` 门守这条），而源码读取门按目录自动发现整个集合，不需要另行登记。
 
-依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`，由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`，`PlacementAudit` 经显式 `ReportInput` 从各 owner／`FrameLayout` 取得独立对账来源；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
+依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig` 与发射态 `FlatBody.zig`（entry load 追加），由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`，`PlacementAudit` 经显式 `ReportInput` 从各 owner／`FrameLayout` 取得独立对账来源；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstSchema.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，

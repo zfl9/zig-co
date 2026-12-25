@@ -55,8 +55,8 @@ resume_value_frame_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty
 ///
 /// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after the body
 /// scan runs, and the shared entry-zone storage material is emitted by `BodyPrologue.emitEntryStorage`
-/// under `FlatBody`: a call-result stack alloca and its typed site pointers (`FlatBody.call_result_stack`),
-/// and the shared `StackParams` alloca (`FlatBody.zcall_stack_params_alloc`).
+/// under `FlatBody`: a call-result stack alloca and its typed site pointers (`FlatBody.callResultStackPtr`),
+/// and the shared `StackParams` alloca (`FlatBody.zcallStackParamsAlloc`).
 /// Loop-switch heads and stack-params merges use synthetic block parameters and own no slot. The
 /// `ret_ptr` scratch the prologue issues when the result has no runtime bits is recorded in no map
 /// at all: its only reference is the redirect that sends the `ret_ptr`'s uses at the scratch
@@ -104,7 +104,7 @@ ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Decision for this zfn's `.ret_ptr`/`.ret_load` mechanism, final after `decideRetLocation` and
 /// not rewritten after layout. `.direct` carries the resolved return value type, `.frame` carries
 /// that type and reserves its slot in `ret_frame_slot` (whose prologue-built pointer lives in
-/// `FlatBody.ret_frame_slot_ptr`), and `.none` carries nothing.
+/// `FlatBody.retFrameSlotPtr`), and `.none` carries nothing.
 ret_location: RetLocation = .none,
 /// Locals-group slot for the `.ret_ptr`/`.ret_load` mechanism when `ret_location` is `.frame`;
 /// null when all `ret_ptr` uses redirect straight to the hidden result location (or the result has
@@ -117,7 +117,7 @@ ret_frame_slot: ?u32 = null,
 ///     carrying the resolved return value type used for byte accounting;
 ///   * `.frame: Type` reserves one `frame.locals` slot of the payload's type through `ret_frame_slot`
 ///     and copies it to the hidden location at terminal `.ret_load`; `rewriteStorage` builds the
-///     slot pointer into `FlatBody.ret_frame_slot_ptr` and the emitter loads through it in `emitRet`.
+///     slot pointer into `FlatBody.retFrameSlotPtr` and the emitter loads through it in `emitRet`.
 pub const RetLocation = union(enum) {
     none,
     direct: Type,

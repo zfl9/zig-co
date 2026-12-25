@@ -56,8 +56,6 @@ debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
 /// payload load when it lays the save. Every other reader stays in the slot-load groups.
 resume_value_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
-/// Cancel cleanup bodies laid down by the emitter; `verify` compares the count with the body tree's total.
-cleanup_bodies_emitted: u32 = 0,
 
 pub fn init(sema: *Sema) FlatBody {
     return .{ .writer = .{ .sema = sema } };
@@ -76,9 +74,71 @@ pub fn deinit(self: *FlatBody, gpa: std.mem.Allocator) void {
     self.member_marks.deinit(gpa);
 }
 
+/// Append one instruction to the emitted body in output order.
+pub fn appendEmitted(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.emitted_body.append(gpa, inst);
+}
+
+/// Append several instructions to the emitted body in output order.
+pub fn appendEmittedSlice(self: *FlatBody, gpa: std.mem.Allocator, insts: []const Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.emitted_body.appendSlice(gpa, insts);
+}
+
+/// Emitted instructions laid down so far, in output order.
+pub fn emittedBodySlice(self: *const FlatBody) []const Air.Inst.Index {
+    return self.emitted_body.items;
+}
+
+/// Number of instructions laid down in the emitted body so far.
+pub fn emittedBodyLen(self: *const FlatBody) usize {
+    return self.emitted_body.items.len;
+}
+
+/// Whether this instruction is already laid down in the emitted body.
+pub fn emittedContains(self: *const FlatBody, inst: Air.Inst.Index) bool {
+    return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, inst) != null;
+}
+
+/// The last instruction laid down in the emitted body, or null while it is empty.
+pub fn lastEmitted(self: *const FlatBody) ?Air.Inst.Index {
+    const items = self.emitted_body.items;
+    if (items.len == 0) return null;
+    return items[items.len - 1];
+}
+
+/// Open an origin run at the current output position for `inst`.
+pub fn markEmitted(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.member_marks.append(gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = inst });
+}
+
+/// Origin marks recorded over the emitted body, in output order.
+pub fn memberMarks(self: *const FlatBody) []const OriginMarks.Mark {
+    return self.member_marks.items;
+}
+
+/// Record the prologue's field pointer for a framed `ret_frame_slot`.
+pub fn setRetFrameSlotPtr(self: *FlatBody, inst: Air.Inst.Index) void {
+    self.ret_frame_slot_ptr = inst;
+}
+
+/// Prologue-built field pointer for a framed `ret_frame_slot`, or null before the prologue builds it.
+pub fn retFrameSlotPtr(self: *const FlatBody) ?Air.Inst.Index {
+    return self.ret_frame_slot_ptr;
+}
+
+/// Record the shared entry-zone `StackParams` alloca emitted by the prologue.
+pub fn setZcallStackParamsAlloc(self: *FlatBody, inst: Air.Inst.Index) void {
+    self.zcall_stack_params_alloc = inst;
+}
+
 /// Shared `StackParams` alloca emitted by the prologue, or null when no call site takes one.
 pub fn zcallStackParamsAlloc(self: *const FlatBody) ?Air.Inst.Index {
     return self.zcall_stack_params_alloc;
+}
+
+/// Record the shared entry-zone call-result byte alloca emitted by the prologue.
+pub fn setCallResultStackAlloc(self: *FlatBody, inst: Air.Inst.Index) void {
+    self.call_result_stack_alloc = inst;
 }
 
 /// Shared call-result byte alloca emitted by the prologue, or null when no site takes it.
@@ -99,4 +159,64 @@ pub fn callResultStackPtr(self: *const FlatBody, z_inst: Air.Inst.Index) ?Air.In
 /// Number of stack-placed call-result sites whose typed pointer the prologue emitted.
 pub fn callResultStackPtrCount(self: *const FlatBody) usize {
     return self.call_result_stack.count();
+}
+
+/// Record that a user load was forwarded to an earlier load of the same `alloc`.
+pub fn markAllocLoadForwarded(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.alloc_forwarded_loads.put(gpa, inst, {});
+}
+
+/// Whether the prologue forwarded this user load to an earlier load of the same `alloc`.
+pub fn isAllocLoadForwarded(self: *const FlatBody, inst: Air.Inst.Index) bool {
+    return self.alloc_forwarded_loads.contains(inst);
+}
+
+/// Record that the prologue dropped this debug record from its emitted position.
+pub fn markDebugDropped(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+    try self.debug_dropped.put(gpa, inst, {});
+}
+
+/// Whether the prologue dropped this debug record from its emitted position.
+pub fn isDebugDropped(self: *const FlatBody, inst: Air.Inst.Index) bool {
+    return self.debug_dropped.contains(inst);
+}
+
+/// Register the readers of a framed resume value that the save's payload load serves directly.
+/// The entry reserves the map slot before creating the owned reader list, so an allocation
+/// failure leaves the map untouched and the transferred list is released on the error path.
+pub fn addResumeValueSaveReaders(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index, readers: []const Air.Inst.Index) std.mem.Allocator.Error!void {
+    if (readers.len == 0) return;
+    if (self.resume_value_save_readers.getPtr(inst)) |existing| {
+        try existing.appendSlice(gpa, readers);
+        return;
+    }
+    try self.resume_value_save_readers.ensureUnusedCapacity(gpa, 1);
+    var owned_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer owned_readers.deinit(gpa);
+    try owned_readers.appendSlice(gpa, readers);
+    self.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
+}
+
+/// Iterate the readers registered for one framed resume value's save payload load.
+const SaveReaderIterator = struct {
+    body: *const FlatBody,
+    inst: Air.Inst.Index,
+    index: usize = 0,
+
+    pub fn next(self: *SaveReaderIterator) ?Air.Inst.Index {
+        const reader = self.body.resumeValueSaveReaderAt(self.inst, self.index) orelse return null;
+        self.index += 1;
+        return reader;
+    }
+};
+
+fn resumeValueSaveReaderAt(self: *const FlatBody, inst: Air.Inst.Index, index: usize) ?Air.Inst.Index {
+    const readers = self.resume_value_save_readers.get(inst) orelse return null;
+    if (index >= readers.items.len) return null;
+    return readers.items[index];
+}
+
+/// Iterate the readers registered for `inst`'s save payload load.
+pub fn resumeValueSaveReaders(self: *const FlatBody, inst: Air.Inst.Index) SaveReaderIterator {
+    return .{ .body = self, .inst = inst };
 }
