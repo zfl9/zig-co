@@ -168,22 +168,17 @@ fn advance(self: *FrameLayout, rank: AppendRank) void {
     self.append_rank = rank;
 }
 
-/// Reserve the three parallel lists for one slot. Every public append runs this before it writes
-/// any layout metadata, so a failed reservation leaves the layout exactly as it was.
-fn ensureSlotCapacity(self: *FrameLayout, gpa: std.mem.Allocator) !void {
-    try self.types.ensureUnusedCapacity(gpa, 1);
-    try self.values.ensureUnusedCapacity(gpa, 1);
-    try self.aligns.ensureUnusedCapacity(gpa, 1);
-}
-
-/// Append one slot column entry and return its frame field index: the slot's 0-based position in
-/// the frame tuple, which is the field index `struct_field_ptr` and every owner slot table use.
-fn appendSlotAssumeCapacity(self: *FrameLayout, ty: InternPool.Index) u32 {
-    self.types.appendAssumeCapacity(ty);
+/// Append one slot to the three aligned columns and return its frame field index: the slot's
+/// 0-based position in the frame tuple, which is the field index `struct_field_ptr` and every
+/// owner slot table use. The columns are transaction-private staging: a failed allocation may
+/// leave one column ahead of another, and the transaction's owner cleanup (`Session.deinit`)
+/// releases all of them, so no per-call rollback is required.
+fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+    try self.types.append(gpa, ty);
     // Every slot is a runtime field, so `tupleType` hands the intern pool an all-`.none` value
     // list and the frame carries no comptime fields.
-    self.values.appendAssumeCapacity(.none);
-    self.aligns.appendAssumeCapacity(.none);
+    try self.values.append(gpa, .none);
+    try self.aligns.append(gpa, .none);
     return @intCast(self.types.items.len - 1);
 }
 
@@ -228,18 +223,16 @@ pub fn requireSlotAlign(
 
 pub fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: InternPool.Index) !void {
     alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list", .{});
-    try self.ensureSlotCapacity(gpa);
+    _ = try self.appendSlot(gpa, pc_ty);
     self.advance(.pc);
-    _ = self.appendSlotAssumeCapacity(pc_ty);
 }
 
 /// Append one parameter slot in declaration order. Parameter fields are the fixed prefix after
 /// the pc, so consumers derive a parameter's field through `paramSlotFieldAt(slot_pos)`; the
 /// layout only records `param_count` and returns no per-parameter field index.
 pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
-    try self.ensureSlotCapacity(gpa);
+    _ = try self.appendSlot(gpa, ty);
     self.advance(.params);
-    _ = self.appendSlotAssumeCapacity(ty);
     self.param_count += 1;
 }
 
@@ -260,20 +253,19 @@ pub fn appendLocalSlot(
     ty: InternPool.Index,
     source: FrameSlotSource,
 ) !u32 {
-    try self.local_sources.ensureUnusedCapacity(gpa, 1);
-    try self.ensureSlotCapacity(gpa);
+    try self.local_sources.append(gpa, source);
+    const slot = try self.appendSlot(gpa, ty);
     self.advance(.locals);
     _ = self.openGroup(.locals);
-    self.local_sources.appendAssumeCapacity(source);
-    return self.appendSlotAssumeCapacity(ty);
+    return slot;
 }
 
 /// Append the single shared child slot and return its frame field index.
 pub fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-    try self.ensureSlotCapacity(gpa);
+    const slot = try self.appendSlot(gpa, ty);
     self.advance(.child);
     _ = self.openGroup(.child);
-    return self.appendSlotAssumeCapacity(ty);
+    return slot;
 }
 
 /// One group's slot window in the frame tuple. Both halves are what every consumer slices with:
@@ -855,73 +847,6 @@ test "a slot records a declared alignment only when it exceeds its type's own" {
     // A weaker later request cannot lower what a stronger one already claimed.
     layout.requireSlotAlign(slot, .@"8", natural);
     try std.testing.expectEqual(Alignment.@"16", layout.aligns.items[slot]);
-}
-
-test "a failed slot reservation leaves layout metadata unchanged" {
-    const Case = struct {
-        const Snapshot = struct {
-            types: usize,
-            values: usize,
-            aligns: usize,
-            sources: usize,
-            param_count: u32,
-            append_rank: AppendRank,
-            locals_start: ?u32,
-            child_start: ?u32,
-        };
-
-        fn snapshot(layout: *const FrameLayout) Snapshot {
-            return .{
-                .types = layout.types.items.len,
-                .values = layout.values.items.len,
-                .aligns = layout.aligns.items.len,
-                .sources = layout.local_sources.items.len,
-                .param_count = layout.param_count,
-                .append_rank = layout.append_rank,
-                .locals_start = layout.start_of[@intFromEnum(Group.locals)],
-                .child_start = layout.start_of[@intFromEnum(Group.child)],
-            };
-        }
-
-        fn expectSame(layout: *const FrameLayout, before: Snapshot) !void {
-            const after = snapshot(layout);
-            try std.testing.expectEqual(before.types, after.types);
-            try std.testing.expectEqual(before.values, after.values);
-            try std.testing.expectEqual(before.aligns, after.aligns);
-            try std.testing.expectEqual(before.sources, after.sources);
-            try std.testing.expectEqual(before.param_count, after.param_count);
-            try std.testing.expectEqual(before.append_rank, after.append_rank);
-            try std.testing.expectEqual(before.locals_start, after.locals_start);
-            try std.testing.expectEqual(before.child_start, after.child_start);
-        }
-
-        fn run(gpa: std.mem.Allocator) !void {
-            var layout: FrameLayout = .{};
-            defer layout.deinit(gpa);
-            const empty = snapshot(&layout);
-            layout.appendPcSlot(gpa, .u32_type) catch |err| {
-                try expectSame(&layout, empty);
-                return err;
-            };
-            const with_pc = snapshot(&layout);
-            layout.appendParamSlot(gpa, .u32_type) catch |err| {
-                try expectSame(&layout, with_pc);
-                return err;
-            };
-            const with_params = snapshot(&layout);
-            _ = layout.appendLocalSlot(gpa, .u32_type, .alloc) catch |err| {
-                try expectSame(&layout, with_params);
-                return err;
-            };
-            const with_locals = snapshot(&layout);
-            _ = layout.appendChildSlot(gpa, .u32_type) catch |err| {
-                try expectSame(&layout, with_locals);
-                return err;
-            };
-            layout.assertLayout();
-        }
-    };
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
 }
 
 test "frame layout keeps a repeated rank and the first group start where it was" {
