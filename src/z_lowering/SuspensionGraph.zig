@@ -1130,24 +1130,24 @@ pub fn build(
         // miss is the body collection and the recording disagreeing, not a shape. Leaving the node or
         // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
-        const flag_node = emission_order.nodeOf(entry.value_ptr.flag_inst) orelse
-            return sink.fail(.decodeAirFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        const payload_node = emission_order.nodeOf(entry.value_ptr.payload_inst) orelse
-            return sink.fail(.decodeAirFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
-            return sink.fail(.decodeAirFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
+        const flag_node = emission_order.nodeOf(entry.flag_inst) orelse
+            return sink.fail(.decodeAirFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.try_inst)}));
+        const payload_node = emission_order.nodeOf(entry.payload_inst) orelse
+            return sink.fail(.decodeAirFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.try_inst)}));
+        const try_body = body_tree.childBodyId(entry.try_inst, .try_body, .none) orelse
+            return sink.fail(.decodeAirFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.try_inst)}));
         // A second claimant would overwrite one try's edges with another's. The stand-ins are
         // pass-owned, so a duplicate is an internal invariant, not a user shape.
         const flag = try try_stand_ins.getOrPut(gpa, flag_node);
         alwaysAssert(!flag.found_existing, "two lowered tries claim one flag node: inst={d} node={d}", .{
-            @intFromEnum(entry.key_ptr.*), flag_node,
+            @intFromEnum(entry.try_inst), flag_node,
         });
-        flag.value_ptr.* = .{ .flag = .{ .try_inst = entry.key_ptr.*, .payload = payload_node, .error_body = try_body } };
+        flag.value_ptr.* = .{ .flag = .{ .try_inst = entry.try_inst, .payload = payload_node, .error_body = try_body } };
         const payload = try try_stand_ins.getOrPut(gpa, payload_node);
         alwaysAssert(!payload.found_existing, "two lowered tries claim one payload node: inst={d} node={d}", .{
-            @intFromEnum(entry.key_ptr.*), payload_node,
+            @intFromEnum(entry.try_inst), payload_node,
         });
-        payload.value_ptr.* = .{ .payload = entry.key_ptr.* };
+        payload.value_ptr.* = .{ .payload = entry.try_inst };
     }
 
     var edges: std.ArrayListUnmanaged(u32) = .empty;
@@ -2156,7 +2156,7 @@ test "a body whose entry the tables never recorded is a read failure" {
     try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
     var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
     defer order.deinit();
-    var lowered_try_of: LoweredTry.Table = .empty;
+    var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
     // Body 1 is the empty block child. The order never recorded it, so neither a member node nor a
     // lowered-try stand-in names its continuation: `null` is returned, while `no_node` would read
@@ -2192,7 +2192,7 @@ test "a repeat whose loop body has no entry is not a legal back edge" {
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
     try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
-    var lowered_try_of: LoweredTry.Table = .empty;
+    var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
     var sink: FailureChannel.FailureSink = .{};
     var order: EmissionOrder = EmissionOrder.init(&sema, gpa);

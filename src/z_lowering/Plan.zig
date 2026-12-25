@@ -65,10 +65,16 @@ spill_record: SpillRecord,
 graph: SuspensionGraph,
 /// Stand-ins a lowered try was given, keyed by the try instruction. Populated once by
 /// `LoweredTry.lower` and preserved across a spawn rebuild because the stand-ins stay in the AIR.
-lowered_try_of: LoweredTry.Table = .empty,
+lowered_try_of: LoweredTry.Table = .{},
 /// Per-instruction record of operand-walk blind spots in the AIR as it stood when `build` ran.
 /// Re-derived on every build; only instructions appended after the plan lie past its end.
 missed_refs: []?Operands.MissedRef = &.{},
+
+/// The per-instruction operand-walk audit recorded by `build`, as a read-only table the
+/// downstream emission and verification checks pass whole to their analysis entry points.
+pub fn missedRefs(self: *const Plan) []const ?Operands.MissedRef {
+    return self.missed_refs;
+}
 
 /// Construct a plan by value. Every field is named here, so one added later is a compile error
 /// rather than memory `deinit` reads blind.
@@ -89,7 +95,7 @@ pub fn init(
         .emission_order = EmissionOrder.init(sema, pt.zcu.gpa),
         .spill_record = .{},
         .graph = SuspensionGraph.init(pt.zcu.gpa, func_index),
-        .lowered_try_of = .empty,
+        .lowered_try_of = .{},
         .missed_refs = &.{},
     };
 }
@@ -210,7 +216,7 @@ pub fn prepareEmission(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.I
         .body_tree = body_tree,
         .lowered_try_of = &plan.lowered_try_of,
         .block_params = &plan.block_params,
-        .missed_refs = plan.missed_refs,
+        .missed_refs = plan.missedRefs(),
         .failure_sink = plan.failure_sink,
     };
     try emission_order.build(build_input);

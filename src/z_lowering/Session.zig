@@ -696,7 +696,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
         .done_label = self.plan.label_tables.doneLabel(),
         .yield_label = self.plan.label_tables.yieldLabel(),
         .block_params = &self.plan.block_params,
-        .missed_refs = self.plan.missed_refs,
+        .missed_refs = self.plan.missedRefs(),
         .gpa = gpa,
         .failure_sink = self.failure_sink,
     });

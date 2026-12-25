@@ -743,9 +743,9 @@ fn recordStandInBodies(
 ) void {
     var try_it = lowered_try_of.iterator();
     while (try_it.next()) |entry| {
-        const body_id = body_tree.bodyIdOf(entry.key_ptr.*) orelse
-            abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
-        for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
+        const body_id = body_tree.bodyIdOf(entry.try_inst) orelse
+            abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.try_inst)});
+        for ([_]Air.Inst.Index{ entry.flag_inst, entry.payload_inst }) |stand_in| {
             self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
         }
     }
@@ -843,7 +843,7 @@ test "a body entry answers only what the recording filled" {
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
     try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
-    var lowered_try_of: LoweredTry.Table = .empty;
+    var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
     var order: EmissionOrder = EmissionOrder.init(&sema, gpa);
     defer order.deinit();

@@ -26,7 +26,48 @@ const StandIn = struct {
     payload_inst: Air.Inst.Index,
 };
 
-pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);
+pub const Table = struct {
+    entries: std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn) = .empty,
+
+    pub fn deinit(self: *Table, gpa: std.mem.Allocator) void {
+        self.entries.deinit(gpa);
+    }
+
+    pub fn get(self: *const Table, try_inst: Air.Inst.Index) ?StandIn {
+        return self.entries.get(try_inst);
+    }
+
+    pub fn contains(self: *const Table, try_inst: Air.Inst.Index) bool {
+        return self.entries.contains(try_inst);
+    }
+
+    const Entry = struct {
+        try_inst: Air.Inst.Index,
+        flag_inst: Air.Inst.Index,
+        payload_inst: Air.Inst.Index,
+    };
+
+    const Iterator = struct {
+        inner: std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn).Iterator,
+
+        pub fn next(self: *Iterator) ?Entry {
+            const entry = self.inner.next() orelse return null;
+            return .{
+                .try_inst = entry.key_ptr.*,
+                .flag_inst = entry.value_ptr.flag_inst,
+                .payload_inst = entry.value_ptr.payload_inst,
+            };
+        }
+    };
+
+    pub fn iterator(self: *const Table) Iterator {
+        return .{ .inner = self.entries.iterator() };
+    }
+
+    fn put(self: *Table, gpa: std.mem.Allocator, try_inst: Air.Inst.Index, stand_in: StandIn) std.mem.Allocator.Error!void {
+        try self.entries.put(gpa, try_inst, stand_in);
+    }
+};
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error path that always returns; the backend would lay that
