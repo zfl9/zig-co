@@ -134,6 +134,38 @@ pub fn putSlot(self: *SpillRecord, gpa: std.mem.Allocator, def: Air.Inst.Index, 
     try self.slot_of.putNoClobber(gpa, def, slot);
 }
 
+/// Record one spilled definition under its own source class, filling the type map, the shared
+/// request order, and the matching source subset together. The transaction owns the partially
+/// filled record after an allocation failure, so `resetPreservingSlots` and `deinit` release it.
+pub fn addDefinition(
+    self: *SpillRecord,
+    gpa: std.mem.Allocator,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    source: DefSource,
+) std.mem.Allocator.Error!void {
+    try self.ty_of.putNoClobber(gpa, def, def_ty);
+    try self.defs.append(gpa, .{ .def = def, .source = source });
+    switch (source) {
+        .block_param => try self.block_param_defs.append(gpa, def),
+        .register_value => try self.register_defs.append(gpa, def),
+    }
+}
+
+/// Record the register-value placement denominator: runtime-bit register-value candidates and
+/// their total byte size.
+pub fn setRegisterTotals(self: *SpillRecord, count: u32, bytes: u64) void {
+    self.register_count = count;
+    self.register_bytes = bytes;
+}
+
+/// Record the block-parameter placement denominator: runtime-bit materialized labels and their
+/// total byte size.
+pub fn setBlockParamTotals(self: *SpillRecord, count: u32, bytes: u64) void {
+    self.block_param_count = count;
+    self.block_param_bytes = bytes;
+}
+
 /// Called by `SpillAnalysis.analyze` at the start of every derivation, including a rebuild.
 /// Reset the derived data while keeping the slot numbering. The frame reserved those slots, and a
 /// rebuild only re-decides which definitions need one; `FrameSignature` proves the set is
@@ -153,17 +185,15 @@ test "resetPreservingSlots keeps slot numbers and clears derived data" {
     var record: SpillRecord = .{};
     defer record.deinit(gpa);
     const def: Air.Inst.Index = @enumFromInt(1);
-    try record.defs.append(gpa, .{ .def = def, .source = .register_value });
-    try record.ty_of.put(gpa, def, Type.fromInterned(.u32_type));
-    try record.slot_of.put(gpa, def, 7);
-    record.register_count = 1;
-    record.register_bytes = 4;
+    try record.addDefinition(gpa, def, Type.fromInterned(.u32_type), .register_value);
+    try record.putSlot(gpa, def, 7);
+    record.setRegisterTotals(1, 4);
 
     record.resetPreservingSlots(gpa);
 
-    try std.testing.expectEqual(@as(usize, 0), record.defs.items.len);
-    try std.testing.expectEqual(@as(usize, 0), record.ty_of.count());
-    try std.testing.expectEqual(@as(u32, 0), record.register_count);
-    try std.testing.expectEqual(@as(u64, 0), record.register_bytes);
-    try std.testing.expectEqual(@as(u32, 7), record.slot_of.get(def).?);
+    try std.testing.expectEqual(@as(usize, 0), record.frameRequests().len);
+    try std.testing.expect(record.typeOf(def) == null);
+    try std.testing.expectEqual(@as(u32, 0), record.registerCount());
+    try std.testing.expectEqual(@as(u64, 0), record.registerBytes());
+    try std.testing.expectEqual(@as(?u32, 7), record.slotOf(def));
 }

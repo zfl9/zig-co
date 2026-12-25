@@ -115,8 +115,7 @@ pub fn analyze(
         block_param_count += 1;
         block_param_bytes += try label_ty.abiSizeSema(pt);
     }
-    spill_record.block_param_count = block_param_count;
-    spill_record.block_param_bytes = block_param_bytes;
+    spill_record.setBlockParamTotals(block_param_count, block_param_bytes);
     if (emission_order.suspendPoints().len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
@@ -183,14 +182,7 @@ pub fn analyze(
             return sink.fail(.decodeAir("spill-type"));
         }
         const source: SpillRecord.DefSource = if (is_block_param) .block_param else .register_value;
-        try spill_record.ty_of.putNoClobber(gpa, def, def_ty);
-        try spill_record.defs.append(gpa, .{ .def = def, .source = source });
-        if (is_block_param) {
-            try spill_record.block_param_defs.append(gpa, def);
-        } else {
-            try spill_record.register_defs.append(gpa, def);
-        }
+        try spill_record.addDefinition(gpa, def, def_ty, source);
     }
-    spill_record.register_count = register_count;
-    spill_record.register_bytes = register_bytes;
+    spill_record.setRegisterTotals(register_count, register_bytes);
 }
