@@ -315,11 +315,13 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     );
 
     // ---- Storage decisions ----
+    // ValueRequests settles its three families first; CallSites then consumes the finalized
+    // ret-location decision for call results and cancel tails.
     try self.value_requests.decideRetLocation(&self.plan, self.result_ty);
-    try self.call_sites.collectCallResults(&self.plan, self.result_ty);
-    try self.call_sites.collectCallTails(sema, &self.plan.body_tree, self.value_requests.retLocation() == .none);
     try self.value_requests.classifyAllocs(&self.plan);
     try self.value_requests.classifyResumeValues(&self.plan);
+    try self.call_sites.collectCallResults(&self.plan, self.result_ty);
+    try self.call_sites.collectCallTails(sema, &self.plan.body_tree, self.value_requests.retLocation() == .none);
 
     // ---- Storage, frame layout ----
     self.storage = try Storage.build(.{

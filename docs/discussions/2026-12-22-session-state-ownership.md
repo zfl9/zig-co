@@ -132,10 +132,10 @@ parameter facts:
   ParamFact.init
 storage decisions:
   value_requests.decideRetLocation(plan, result_ty)
-  call_sites.collectCallResults(plan, result_ty)
-  call_sites.collectCallTails(sema, body_tree, value_requests.retLocation() == .none)
   value_requests.classifyAllocs(plan)
   value_requests.classifyResumeValues(plan)
+  call_sites.collectCallResults(plan, result_ty)
+  call_sites.collectCallTails(sema, body_tree, value_requests.retLocation() == .none)
 layout:
   Storage.build(frame_layout, owners...)  // pure slot allocation; returns Storage view
 publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit -> emit -> verify
@@ -143,7 +143,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 
 `CallSites.build` 必须在 `LoweredTry.lower` 前（站点解码先于 try 替身）且在 `prepareEmission` 前
 （提供 stack-param merge 站点）；`ValueRequests.build` 保持在首次增长前，收集源 body 请求；
-`decideRetLocation`/`collectCallResults`/`collectCallTails`/`classifyAllocs`/`classifyResumeValues`
+`decideRetLocation`/`classifyAllocs`/`classifyResumeValues`/`collectCallResults`/`collectCallTails`
 必须在 `prepareEmission` 后（需要 `EmissionOrder.readersOf`、`SuspensionGraph`、`PointerFlow`）且在
 `Storage.build` 前（布局只消费已定判决）。
 
