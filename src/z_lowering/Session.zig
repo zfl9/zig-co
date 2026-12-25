@@ -315,9 +315,9 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     );
 
     // ---- Storage decisions ----
-    // Each owner settles its own placement/policy family through a single decision entry.
-    try self.value_requests.decide(&self.plan, self.result_ty);
-    try self.call_sites.decide(&self.plan, self.result_ty, self.value_requests.retLocation() == .none);
+    // Each owner settles its own placement/policy family through a single settle entry.
+    try self.value_requests.settle(&self.plan, self.result_ty);
+    try self.call_sites.settle(&self.plan, self.result_ty, self.value_requests.retLocation() == .none);
 
     // ---- Storage, frame layout ----
     self.storage = try Storage.build(.{

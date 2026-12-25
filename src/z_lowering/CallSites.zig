@@ -21,7 +21,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
 /// sites, zero-width calls, caller-result delegation, caller-side result requests, elided cancel
 /// guards, the shared child-frame and StackParams summaries, and the call-result frame slot table.
-/// `build` decodes the sites in the scope gate; the post-emission policy phase's `decide` entry
+/// `build` decodes the sites in the scope gate; the post-emission policy phase's `settle` entry
 /// runs `collectCallResults` and then `collectCallTails`; the emitter and placement audit read
 /// the final policy.
 ///
@@ -30,7 +30,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `call_result_zero_width`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
-/// | `decide` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_frame_requests`, `call_result_stack_summary`, `cancel_guard_elided` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
+/// | `settle` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_frame_requests`, `call_result_stack_summary`, `cancel_guard_elided` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
 ///
 /// The checkable invariants:
 ///   * `call_result_zero_width` and `call_result_requests` are disjoint: a result with no runtime
@@ -394,7 +394,7 @@ const CallResultDecision = union(enum) {
 /// Settle this owner's post-emission policies: call-result delivery and frame requests first,
 /// then cancel-guard elision, which consumes the finalized delegation/zero-width tables and the
 /// caller ret-location decision.
-pub fn decide(
+pub fn settle(
     self: *CallSites,
     plan: *Plan,
     result_ty: Type,

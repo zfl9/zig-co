@@ -16,7 +16,7 @@ const log = FailureChannel.log;
 /// Body-derived placement subjects and the decisions that settle them. `build` scans the planned
 /// body members before the first AIR growth and collects source `.alloc` locals, the function's
 /// `.ret_ptr` placeholders, valued yield resume requests, and the zero-width yield classification.
-/// The post-emission `decide` entry runs after `Plan.prepareEmission` has built the emission
+/// The post-emission `settle` entry runs after `Plan.prepareEmission` has built the emission
 /// order and suspension graph and dispatches the ret-location, alloc, and resume-value decisions
 /// over those tables. Spawn
 /// expansion adds allocs after layout; those belong to `SpawnAllocs`, not to
@@ -295,7 +295,7 @@ pub fn setRetFrameSlot(self: *ValueRequests, slot: u32) void {
 /// Settle this owner's placement decisions: ret-location first, then alloc promotion and
 /// resume-value crossing. Runs after the emission order and graph exist and before `CallSites`
 /// consumes the finalized ret-location decision.
-pub fn decide(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
+pub fn settle(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
     try self.decideRetLocation(plan, result_ty);
     try self.classifyAllocs(plan);
     try self.classifyResumeValues(plan);
@@ -303,7 +303,7 @@ pub fn decide(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!
 
 /// Settle the function's ret-location decision from the collected `.ret_ptr` roots and the
 /// resolved user return type. Runs after the emission order and graph exist and before
-/// `CallSites.decide` consumes the `.none` answer.
+/// `CallSites.settle` consumes the `.none` answer.
 fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
     self.ret_location = try RetLocation.decide(plan, self.ret_ptr_insts.items, result_ty);
 }
