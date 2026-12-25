@@ -127,7 +127,7 @@ pub fn retFrameSlotPtr(self: *const FlatBody) ?Air.Inst.Index {
 }
 
 /// Record the shared entry-zone `StackParams` alloca emitted by the prologue.
-pub fn setZcallStackParamsAlloc(self: *FlatBody, inst: Air.Inst.Index) void {
+pub fn setZCallStackParamsAlloc(self: *FlatBody, inst: Air.Inst.Index) void {
     self.zcall_stack_params_alloc = inst;
 }
 

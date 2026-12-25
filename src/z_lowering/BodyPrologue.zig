@@ -169,7 +169,7 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
         });
         const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
         try self.flat_body.appendEmitted(gpa, storage_alloc);
-        self.flat_body.setZcallStackParamsAlloc(storage_alloc);
+        self.flat_body.setZCallStackParamsAlloc(storage_alloc);
     }
     const call_result_summary = self.call_sites.callResultStackSummary() orelse return;
     const array_ty = try pt.arrayType(.{ .len = call_result_summary.size, .child = .u8_type });
