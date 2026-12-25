@@ -58,43 +58,6 @@ const Placements = struct {
         }
     };
 
-    /// Verify an emitted entry-zone byte storage alloca against the summary that sized it: tag,
-    /// pointer child array length, and pointer alignment are all part of the emission contract.
-    fn assertByteStorageAlloca(
-        sema: *const Sema,
-        alloc_inst: Air.Inst.Index,
-        expected_size: u64,
-        expected_alignment: InternPool.Alignment,
-        alloca_name: []const u8,
-    ) void {
-        const zcu = sema.pt.zcu;
-        alwaysAssert(AirView.tagOf(sema, alloc_inst) == .alloc, "{s} is not an alloc: inst={d}", .{
-            alloca_name, @intFromEnum(alloc_inst),
-        });
-        const ptr_ty = InstView.dataAs(sema, alloc_inst, .ty);
-        alwaysAssert(ptr_ty.zigTypeTag(zcu) == .pointer, "{s} is not a pointer allocation: inst={d}", .{
-            alloca_name, @intFromEnum(alloc_inst),
-        });
-        const pointee = ptr_ty.childType(zcu);
-        alwaysAssert(pointee.zigTypeTag(zcu) == .array, "{s} pointee is not a byte array: inst={d}", .{
-            alloca_name, @intFromEnum(alloc_inst),
-        });
-        const actual_len = pointee.arrayLen(zcu);
-        const actual_align = ptr_ty.ptrAlignment(zcu);
-        alwaysAssert(
-            actual_len == expected_size and actual_align == expected_alignment,
-            "{s} shape disagrees with summary: inst={d} len={d} align={d} expected_len={d} expected_align={d}",
-            .{
-                alloca_name,
-                @intFromEnum(alloc_inst),
-                actual_len,
-                actual_align.toByteUnits() orelse 0,
-                expected_size,
-                expected_alignment.toByteUnits() orelse 0,
-            },
-        );
-    }
-
     /// One value family's counts by destination. A kind that cannot take a destination leaves its counter
     /// empty, so "which destinations can this kind reach" is a value rather than a convention the
     /// reporter has to remember: the aggregate reads the three slots and the partition assertion
@@ -166,6 +129,43 @@ const Placements = struct {
             return counts;
         }
 
+        /// Verify an emitted entry-zone byte storage alloca against the summary that sized it: tag,
+        /// pointer child array length, and pointer alignment are all part of the emission contract.
+        fn assertByteStorageAlloca(
+            sema: *const Sema,
+            alloc_inst: Air.Inst.Index,
+            expected_size: u64,
+            expected_alignment: InternPool.Alignment,
+            alloca_name: []const u8,
+        ) void {
+            const zcu = sema.pt.zcu;
+            alwaysAssert(AirView.tagOf(sema, alloc_inst) == .alloc, "{s} is not an alloc: inst={d}", .{
+                alloca_name, @intFromEnum(alloc_inst),
+            });
+            const ptr_ty = InstView.dataAs(sema, alloc_inst, .ty);
+            alwaysAssert(ptr_ty.zigTypeTag(zcu) == .pointer, "{s} is not a pointer allocation: inst={d}", .{
+                alloca_name, @intFromEnum(alloc_inst),
+            });
+            const pointee = ptr_ty.childType(zcu);
+            alwaysAssert(pointee.zigTypeTag(zcu) == .array, "{s} pointee is not a byte array: inst={d}", .{
+                alloca_name, @intFromEnum(alloc_inst),
+            });
+            const actual_len = pointee.arrayLen(zcu);
+            const actual_align = ptr_ty.ptrAlignment(zcu);
+            alwaysAssert(
+                actual_len == expected_size and actual_align == expected_alignment,
+                "{s} shape disagrees with summary: inst={d} len={d} align={d} expected_len={d} expected_align={d}",
+                .{
+                    alloca_name,
+                    @intFromEnum(alloc_inst),
+                    actual_len,
+                    actual_align.toByteUnits() orelse 0,
+                    expected_size,
+                    expected_alignment.toByteUnits() orelse 0,
+                },
+            );
+        }
+
         /// Call-result placement: `direct` is caller-result delegation (the callee writes the caller's
         /// hidden result location), `stack` is a typed pointer into the single shared entry-zone alloca,
         /// and `frame` is a locals slot. The per-site `stack_bytes`/`frame_bytes` count delivered result
@@ -191,7 +191,7 @@ const Placements = struct {
             );
             if (stack_params_alloc) |alloc_inst| {
                 const shared = requirePresent(stack_params_summary, "StackParams alloca emitted without a summary", .{});
-                Placements.assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "StackParams storage alloca");
+                assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "StackParams storage alloca");
             }
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
@@ -265,7 +265,7 @@ const Placements = struct {
             }
             if (stack_alloca) |alloc_inst| {
                 const shared = requirePresent(summary, "call-result stack alloca emitted without a summary", .{});
-                Placements.assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "call-result stack alloca");
+                assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "call-result stack alloca");
             }
             if (total > 0) {
                 const alloca_bytes: u64 = if (summary) |shared| shared.size else 0;
