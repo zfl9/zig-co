@@ -1258,7 +1258,6 @@ pub fn assertGraphEdges(
         .body = body,
         .blocks = &scan.blocks,
         .block_edges = &block_edges,
-        .pos_of = &emission_order.pos_of,
         .emission_order = emission_order,
         .body_tree = body_tree,
         .graph = graph,
@@ -1314,7 +1313,6 @@ const EdgeCheck = struct {
     body: []const Air.Inst.Index,
     blocks: *const Blocks,
     block_edges: *const BlockEdges,
-    pos_of: *const InstTable,
     emission_order: *const EmissionOrder,
     body_tree: *const BodyTree,
     graph: *const SuspensionGraph,
@@ -1355,7 +1353,7 @@ const EdgeCheck = struct {
 
     /// The run that ends inside `block`: the instruction whose arm laid its terminator down.
     fn sourceNode(self: *const EdgeCheck, block: u32) u32 {
-        return self.pos_of.get(self.origins.at(@intCast(self.blockEnd(block) - 1))) orelse EmissionOrder.no_node;
+        return self.emission_order.nodeOf(self.origins.at(@intCast(self.blockEnd(block) - 1))) orelse EmissionOrder.no_node;
     }
 
     /// The run a block starts in: the first position of it whose origin is a node.
@@ -1378,7 +1376,7 @@ const EdgeCheck = struct {
             var pos = self.blocks.starts.items[current];
             const end = self.blockEnd(current);
             while (pos < end) : (pos += 1) {
-                if (self.pos_of.get(self.origins.at(@intCast(pos)))) |node| return node;
+                if (self.emission_order.nodeOf(self.origins.at(@intCast(pos)))) |node| return node;
             }
             const targets = self.blockTargets(current);
             if (targets.len != 1) return EmissionOrder.no_node;
@@ -1398,7 +1396,7 @@ const EdgeCheck = struct {
             var pos = self.blocks.starts.items[current];
             const end = self.blockEnd(current);
             while (pos < end) : (pos += 1) {
-                if (self.pos_of.get(self.body[pos])) |node| return node;
+                if (self.emission_order.nodeOf(self.body[pos])) |node| return node;
             }
             const targets = self.blockTargets(current);
             if (targets.len != 1) return EmissionOrder.no_node;
@@ -1421,8 +1419,8 @@ const EdgeCheck = struct {
             while (pos < end) : (pos += 1) {
                 const origin = self.origins.at(@intCast(pos));
                 if (origin == previous) continue;
-                if (self.pos_of.get(previous)) |from| {
-                    if (self.pos_of.get(origin)) |to| try self.expect(from, to);
+                if (self.emission_order.nodeOf(previous)) |from| {
+                    if (self.emission_order.nodeOf(origin)) |to| try self.expect(from, to);
                 }
                 previous = origin;
             }
