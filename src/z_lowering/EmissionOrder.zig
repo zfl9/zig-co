@@ -753,12 +753,10 @@ fn recordStandInBodies(
     // `body_of` has no entry for it. Map it here so `bodyOfInst` answers its owner's body for the
     // label; this covers source container joins, loop-switch heads and stack-merge labels alike.
     if (block_params) |params| {
-        for (0..params.entryCount()) |index| {
-            const owner = params.ownerAt(index);
-            const label = params.labelAt(index);
-            const body_id = body_tree.bodyIdOf(owner) orelse
-                abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(owner)});
-            self.stand_in_body_of.setOnce(label, body_id, "stand_in_body_of");
+        for (params.materializedEntries()) |entry| {
+            const body_id = body_tree.bodyIdOf(entry.owner) orelse
+                abortCompilation("a block-parameter owner has no owning body: inst={d}", .{@intFromEnum(entry.owner)});
+            self.stand_in_body_of.setOnce(entry.label, body_id, "stand_in_body_of");
         }
     }
 }

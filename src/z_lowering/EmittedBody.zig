@@ -576,8 +576,8 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
             else => {},
         }
     }
-    for (0..self.block_params.entryCount()) |index| {
-        const label = self.block_params.labelAt(index);
+    for (self.block_params.materializedEntries()) |entry| {
+        const label = entry.label;
         const id = InstView.payloadAs(sema, label, .ty_pl_z_label).id;
         const found = label_types.get(id) orelse abortCompilation(
             "materialized z_label id {d} is absent from the flat body: inst={d}",

@@ -475,7 +475,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`Entry{owner,label,kind}`（`container`/`loop_switch`/`call_merge`）、`entries`/
   `label_of_owner`/`kind_of_label`/`label_by_id`/`first_free_label`；
   `materialize`（由 `Plan.prepareEmission` 开头调用：按 body 扫描追加 `z_label(T)`、重指源容器值读者、刷新 id、计算 `firstFreeLabel`）、
-  `fallthroughArg`（void/零宽/运行期位不同答案）、`labelOf`/`ownerAt`/`labelAt`/`kindAt`/`isLabel`/
+  `fallthroughArg`（void/零宽/运行期位不同答案）、`labelOf`/`materializedEntries`/`isLabel`/
   `isJoinLabel`。
 - 不做：发射 label（`Emitter` 在 child body 后或 owner run 内铺下）；不分配帧槽（由 `SpillAnalysis`
   决定跨挂起后 `Storage` 给槽）。

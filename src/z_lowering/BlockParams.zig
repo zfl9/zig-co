@@ -70,20 +70,14 @@ pub fn labelOf(self: *const BlockParams, owner: Air.Inst.Index) ?Air.Inst.Index 
     return self.label_of_owner.get(owner);
 }
 
-pub fn entryCount(self: *const BlockParams) usize {
-    return self.entries.items.len;
+/// Every materialized block parameter, in materialization order. The entries are final data
+/// records; callers walk the table through this slice instead of indexed owner accessors.
+pub fn materializedEntries(self: *const BlockParams) []const Entry {
+    return self.entries.items;
 }
 
-pub fn ownerAt(self: *const BlockParams, index: usize) Air.Inst.Index {
-    return self.entries.items[index].owner;
-}
-
-pub fn labelAt(self: *const BlockParams, index: usize) Air.Inst.Index {
-    return self.entries.items[index].label;
-}
-
-fn kindAt(self: *const BlockParams, index: usize) EntryKind {
-    return self.entries.items[index].kind;
+fn labelById(self: *const BlockParams, label_id: u32) ?Air.Inst.Index {
+    return self.label_by_id.get(label_id);
 }
 
 /// Whether `inst` is a materialized block-parameter label instruction.
@@ -114,7 +108,7 @@ pub fn fallthroughArg(
     sema: *Sema,
     label_id: u32,
 ) FailureChannel.Error!?Air.Inst.Ref {
-    const label_inst = self.label_by_id.get(label_id) orelse abortCompilation(
+    const label_inst = self.labelById(label_id) orelse abortCompilation(
         "fallthrough targets a label without a materialized block parameter: label={d}",
         .{label_id},
     );
@@ -261,7 +255,7 @@ fn replaceRefs(
 test "a fresh block-parameter table has no entries" {
     var params: BlockParams = .{};
     defer params.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 0), params.entryCount());
+    try std.testing.expectEqual(@as(usize, 0), params.materializedEntries().len);
     try std.testing.expectEqual(@as(u32, 0), params.firstFreeLabel());
 }
 
@@ -344,7 +338,7 @@ test "label ids refresh from the label tables and keep synthetic ids unique" {
     try std.testing.expectEqual(@as(u32, 9), InstView.payloadAs(&first.sema, first.merge_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 10), params.firstFreeLabel());
     try std.testing.expectEqual(first.container_label, params.labelOf(first.container).?);
-    try std.testing.expectEqual(.call_merge, params.kindAt(2));
+    try std.testing.expectEqual(.call_merge, params.materializedEntries()[2].kind);
     try std.testing.expect(params.isLabel(first.merge_label));
     try std.testing.expect(!params.isJoinLabel(first.merge_label));
     try std.testing.expect(params.isJoinLabel(first.container_label));
@@ -360,8 +354,8 @@ test "label ids refresh from the label tables and keep synthetic ids unique" {
     try std.testing.expectEqual(@as(u32, 10), InstView.payloadAs(&second.sema, first.loop_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 11), InstView.payloadAs(&second.sema, first.merge_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 12), params.firstFreeLabel());
-    try std.testing.expect(params.label_by_id.get(10) == first.loop_label);
-    try std.testing.expect(params.label_by_id.get(9) == null);
+    try std.testing.expect(params.labelById(10) == first.loop_label);
+    try std.testing.expect(params.labelById(9) == null);
     try std.testing.expect(params.isLabel(first.loop_label));
     try std.testing.expect(params.isLabel(first.merge_label));
 }

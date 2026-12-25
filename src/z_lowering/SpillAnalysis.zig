@@ -109,8 +109,8 @@ pub fn analyze(
     // labels have no source readers, so only laid-down source labels reach the spill loop below.
     var block_param_count: u32 = 0;
     var block_param_bytes: u64 = 0;
-    for (0..block_params.entryCount()) |index| {
-        const label_ty = AirView.typeOfIndex(sema, block_params.labelAt(index));
+    for (block_params.materializedEntries()) |entry| {
+        const label_ty = AirView.typeOfIndex(sema, entry.label);
         if (!try label_ty.hasRuntimeBitsSema(pt)) continue;
         block_param_count += 1;
         block_param_bytes += try label_ty.abiSizeSema(pt);
