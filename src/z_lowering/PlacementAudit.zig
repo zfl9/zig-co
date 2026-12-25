@@ -572,7 +572,7 @@ const Placements = struct {
         flat_body: *const FlatBody,
     ) Zcu.SemaError!void {
         const frame_slot_counts = try FrameSlotCounts.init(pt, storage.frameLayout());
-        Placements.assertStackParamsStorage(sema, storage, flat_body);
+        assertStackParamsStorage(sema, storage, flat_body);
 
         const value_table = [_]struct {
             name: []const u8,
