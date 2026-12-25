@@ -538,12 +538,12 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`FrameLayout.zig`**
 - 职责：槽列（`types`/`values`/`aligns`/`local_sources`）、`Group{locals,child}`、
   `FrameSlotSource` 六来源、`AppendRank` 组秩、`appendPcSlot`/`appendParamSlot`/`appendLocalSlot`/
-  `appendChildSlot`、`requireSlotAlign`/`assertLayout`/`tupleType`/`window`/`childSlot`；
+  `appendChildSlot`、`requireSlotAlign`/`assertLayout`/`tupleType`/`finish`/`window`/`childSlot`；
   序言发射原语：`emitFrameAccess`/`emitParamFieldPtr`/`emitResultPointer`/`emitEntryDispatch`/
   `assertPrologueSlotsWritten`/`assertStackParamFieldsWritten`/`findPrologueStoreTarget`。
 - 不做：决定哪个值占哪个槽（各值族 owner 的显式 frame 请求与 `Storage.build` 的全局顺序）；它拥有槽列与 `frame_ty`。
 - 牵动：`frame-bytes`/`placement-reach`/`param-load`/`param-stack`/`borrows`。
-- 第一处：`appendLocalSlot` 的 `FrameSlotSource` 与 `assertLayout`。
+- 第一处：`appendLocalSlot` 的 `FrameSlotSource` 与 `finish`/`assertLayout`。
 
 **`CallSite.zig`**
 - 职责：`CallSite{user_args,frame_ty,param_fact,callee_result_ty}`、
@@ -566,10 +566,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `isCallResultOnStack`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isResumeValueZeroWidth`/`isSpawnStackAlloc`/`spillSlotOf`/`spillTypeOf`/`isSpilled`/
   `spilledDefinitionCount`/`spilledDefinitionAt`/`isOutsideFrame`/`allocEmission` 及 `frameLayout`/`frameType`/
-  `retLocation`/`retFrameSlot`。`Storage.build` 构造文件内私有的本次布局构建器 `Builder`，只按固定相位序
-  （`appendPcSlot` → `appendFrameParamSlots` → `placeAllocFrames` → `placeCallResults` →
-  `placeResumeValues` → `placeSpilledValues` → `placeRetSlot` → `appendChildSlot` → `finishFrameType` →
-  `assertFrameLayout`）把已定判决落成槽号并完成 `FrameLayout`，再返回借用 owner 的视图。
+  `retLocation`/`retFrameSlot`。`Storage.build` 直接按固定脚本消费各 owner 的显式 frame 请求
+  （pc → frame 参数 → alloc → call-result → resume-value → spill → ret → child → `FrameLayout.finish`），
+  把槽号写回对应 owner 并完成 `FrameLayout`，再返回借用 owner 的视图。
 - 不做：跨挂起/策略判决（`ValueRequests`/`CallSites`/`SpillAnalysis`/`ParamFact`）、帧数据所有权、AIR 发射；
   不拥有集合、无 `deinit`。视图指针指向 `Session` 的稳定字段，在 `runPipeline` 中 owner 就绪后构造，
   `Session` 此后不得整体搬移。

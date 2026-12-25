@@ -72,16 +72,15 @@ Session
 | `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decideRetLocation`/`classifyAllocs`/`classifyResumeValues` 在 emission 表之后 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
 | `SpillRecord.defs`/`def_sources`/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出集合与 `DefSource`，布局通过 `frameRequestAt` 消费并用 `reserveSlot`/`putSlot` 填槽 |
-| 帧槽列、组边界、`frame_ty` | `FrameLayout` | `Storage.build` 的 frame-tuple 步骤写入 `frame_ty` |
+| 帧槽列、组边界、`frame_ty` | `FrameLayout` | `FrameLayout.finish` 写入 `frame_ty` 并校验槽组 |
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_frame_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`/`param_stack_load_sites`/`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，由 `BodyPrologue.deinit` 释放 |
 
 `Storage` 是**只读查询门面**，不拥有集合、无 `deinit`：
 
-- `Storage.build` 由私有 `Builder` 执行纯布局相位
-  `appendPcSlot` → `appendFrameParamSlots` → `placeAllocFrames` → `placeCallResults` →
-  `placeResumeValues` → `placeSpilledValues` → `placeRetSlot` → `appendChildSlot` →
-  `finishFrameType` → `assertFrameLayout`，把槽号写回对应 owner 后返回借用视图；
+- `Storage.build` 按固定脚本消费各 owner 的显式 frame 请求：pc → frame 参数 → alloc →
+  call-result → resume-value → spill → ret → child → `FrameLayout.finish`，把槽号写回对应
+  owner 后返回借用视图；
 - 查询 API 统一回答“值在哪”：`isOutsideFrame` 合并 `alloc_stack`、`spawn_allocs`、
   `resume_value_direct`、`call_result_stack_sites`；`allocEmission`、`allocAnchor`、各 frame slot
   查询、spill 查询、`frameLayout`/`frameType`/`retLocation`/`retFrameSlot` 都从这里进入；

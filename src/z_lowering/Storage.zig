@@ -54,10 +54,9 @@ const requirePresent = FailureChannel.requirePresent;
 ///    one; this follows spills so locals slots are appended in `FrameSlotSource` order (`alloc`,
 ///    `call_result`, `resume_value`, `block_param`/`register_value`, `ret_slot`).
 /// 8. child slot: the single shared child-frame slot, sized by the call-site summary.
-/// 9. frame tuple: builds the frame tuple over the final slot list and records it on
-///    `FrameLayout.frame_ty`.
-/// 10. layout assertion: verifies the finished layout's slot groups against the slot columns
-///     after the final tuple is built.
+/// 9. layout finish: `FrameLayout.finish` builds the frame tuple over the final slot list,
+///    records it on `FrameLayout.frame_ty`, and verifies the slot groups against the slot
+///    columns.
 const Storage = @This();
 
 /// Borrowed frame layout owner; holds slot columns, group boundaries, and the finished frame type.
@@ -169,11 +168,8 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
         frame_layout.requireSlotAlign(slot, summary.alignment, try summary.ty.abiAlignmentSema(pt));
     }
 
-    // 9. Frame tuple over the final slot list.
-    frame_layout.frame_ty = try frame_layout.tupleType(gpa, pt);
-
-    // 10. Verify the finished layout's slot groups against the slot columns.
-    frame_layout.assertLayout();
+    // 9. Close the layout into the frame tuple and verify its slot groups.
+    try frame_layout.finish(gpa, pt);
 
     return .{
         .frame_layout = frame_layout,

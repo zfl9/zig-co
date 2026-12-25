@@ -318,7 +318,7 @@ pub fn childSlot(self: *const FrameLayout) u32 {
 /// describes. Every frame field index the body reads is derived from these numbers, and the
 /// frame-byte instrument slices the slot list by them, so a boundary that disagrees with the list is
 /// a silent mis-offset rather than a visible failure -- an always-on check, not a debug one.
-pub fn assertLayout(self: *const FrameLayout) void {
+fn assertLayout(self: *const FrameLayout) void {
     const len: u32 = @intCast(self.types.items.len);
     // `pc` is the one field index the layout hands out as a constant rather than derives, and
     // `param_base` is the constant that follows it. Nothing else ties the pair to the list: a
@@ -384,7 +384,7 @@ pub fn assertLayout(self: *const FrameLayout) void {
 }
 
 /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
-pub fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !Type {
+fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !Type {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     return .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
@@ -392,6 +392,13 @@ pub fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerTh
         .values = self.values.items,
         .field_aligns = self.aligns.items,
     }));
+}
+
+/// Close the layout into the finished frame: build the frame tuple over the slot list and verify
+/// the slot groups against the slot columns. Field indices stay valid afterwards.
+pub fn finish(self: *FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !void {
+    self.frame_ty = try self.tupleType(gpa, pt);
+    self.assertLayout();
 }
 
 /// The frame field that holds user parameter `slot_pos`'s slot. The parameter frame order and the
