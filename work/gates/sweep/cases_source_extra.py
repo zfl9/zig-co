@@ -316,9 +316,9 @@ def log_schema_promotion(ctx: Fixtures):
 @case
 def log_schema_operand_kind(ctx: Fixtures):
     root = ctx.clone_pass()
-    ctx.replace_once(root / "z_lowering/Operands.zig",
+    ctx.replace_once(root / "z_lowering/BodyPrologue.zig",
                      "payload_kind={s} payload_offset={d}", "payload_region={s} payload_offset={d}")
-    return ExpectRed("unknown field key",
+    return ExpectRed("unknown helper field key `payload_region`",
                      ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
 
 
@@ -382,8 +382,9 @@ def graph_arm_helper(ctx: Fixtures):
 @case
 def graph_arm_table(ctx: Fixtures):
     root = ctx.clone_pass()
-    ctx.replace_once(root / "z_lowering/TagSets.zig", "    .loop_switch_br, .dbg_inline_block,",
-                     "    .loop_switch_br,")
+    ctx.replace_once(root / "z_lowering/TagSets.zig",
+                     "    .loop_switch_br, .dbg_inline_block,\n};",
+                     "    .loop_switch_br,\n};")
     return ExpectRed("TagSets.body_container and upstream",
                      ctx.gate("check-suspension-graph-arms.py", "--file", root / "z_lowering.zig"))
 

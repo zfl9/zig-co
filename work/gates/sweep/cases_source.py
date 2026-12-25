@@ -417,9 +417,9 @@ def literal_keep(ctx: Fixtures):
 @case
 def source_layout(ctx: Fixtures):
     root = _lowered_replace(ctx, "z_lowering/AirWriter.zig",
-                            "const log = FailureChannel.log;\n",
-                            "const log = FailureChannel.log;\nconst layout_probe = 1;\n")
-    return ExpectRed("AirWriter.zig: .*layout edit", _tidy(ctx, "--check", root / "z_lowering"))
+                            "const alwaysAssert = FailureChannel.alwaysAssert;\n",
+                            "const alwaysAssert = FailureChannel.alwaysAssert;\nconst layout_probe = 1;\n")
+    return ExpectRed(r"layout_probe appears before the AirWriter @This\(\) alias", _tidy(ctx, "--check", root / "z_lowering"))
 
 
 @case
@@ -651,12 +651,12 @@ AIR_DATA_REPLACES = {
                                    "        AirWriter.setExtraWord(sema, size_arg, @intFromEnum(total_ref));\n"
                                    "        // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into\n"
                                    "        // the Sema placeholder like the total.\n"
-                                   "        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());\n"
+                                   "        const alloc_align_ref = try pt.intRef(usize_ty, site.alloc_align);\n"
                                    "        AirWriter.setExtraWord(sema, align_arg, @intFromEnum(alloc_align_ref));",
                                    "        _ = size_arg;\n"
                                    "        // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into\n"
                                    "        // the Sema placeholder like the total.\n"
-                                   "        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());\n"
+                                   "        const alloc_align_ref = try pt.intRef(usize_ty, site.alloc_align);\n"
                                    "        _ = align_arg;",
                                    "no longer writes an extra word"),
 }
@@ -712,38 +712,29 @@ def body(ctx: Fixtures):
     root = _lowered_replace(ctx, "z_lowering/TagSets.zig",
                             "    .loop_switch_br, .dbg_inline_block,\n};",
                             "    .loop_switch_br,\n};")
-    return ExpectRed("TagSets.body_container is missing",
+    return ExpectRed("TagSets.body_host adds more than the z_call cleanup host: dbg_inline_block",
                      ctx.gate("check-body-container-lockstep.py", "--file", root / "z_lowering.zig"))
 
 
 @case
 def instloc(ctx: Fixtures):
     root = ctx.clone_pass()
-    path = root / "z_lowering/InstLoc.zig"
-    text = path.read_text()
-    old = "        } else if (inst_tag == .z_call) {"
-    if text.count(old) != 2:
-        raise RuntimeError(f"{path}: expected two InstLoc cleanup-host anchors")
-    path.write_text(text.replace(old, "        } else if (inst_tag == .z_task) {"))
-    return ExpectRed("locateNextExpansionRec.*z_",
+    ctx.replace_once(root / "z_lowering/InstLoc.zig",
+                     "        .z_call => {\n            const body = InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup orelse return null;",
+                     "        .z_task => {\n            const body = InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup orelse return null;")
+    return ExpectRed("locateNextExpansionRec does not reach: z_call",
                      ctx.gate("check-body-container-lockstep.py", "--file", root / "z_lowering.zig"))
 
 
 @case
 def order_recording(ctx: Fixtures):
-    old = """            .block => {
-                try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{
-                    .body_id = body_id,
-                    .inst = inst,
-                    .reason = .child_body,
-                };
-                if (try self.recordBody(child)) |failure| return failure;
-            },"""
+    old = """            .block, .dbg_inline_block, .loop => {
+                // Every source container with a block-parameter join has the same shape here: the"""
     new = """            .block => {
                 try self.recordMember(body_id, inst, &previous);
-                _ = self.body_tree.childBodyId(inst, .block_body, .none);
-            },"""
+            },
+            .dbg_inline_block, .loop => {
+                // Every source container with a block-parameter join has the same shape here: the"""
     root = _lowered_replace(ctx, "z_lowering/EmissionOrder.zig", old, new)
     return ExpectRed("recordBody does not descend into: block",
                      ctx.gate("check-body-container-lockstep.py", "--file", root / "z_lowering.zig"))

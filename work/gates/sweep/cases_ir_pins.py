@@ -148,18 +148,15 @@ def register_value_load_cleanup(ctx: Fixtures):
         raise RuntimeError(f"the cleanup pin has {len(candidates)} spill slot(s)")
     field, (_, loads) = next(iter(candidates.items()))
     found = [(result, index) for result, index in loads if gate.block_of_line(body_lines, index) in inside]
-    if len(found) != 1:
-        raise RuntimeError(f"field {field} carries {len(found)} loads in the cleanup")
+    if not found:
+        raise RuntimeError(f"field {field} has no load in the cleanup")
     result, index = found[0]
-    pattern = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
-    consumers = [at for at, line in enumerate(body_lines) if pattern.search(line) and at != index]
-    if not consumers:
-        raise RuntimeError(f"{result} is read by nothing")
     load_text = lines[start + index]
-    del lines[start + index]
-    lines.insert(start + consumers[0] - 1, load_text)
+    if result not in load_text:
+        raise RuntimeError(f"{load_text}: load result {result} is not on the line")
+    lines[start + index] = load_text.replace(result, "%deadload", 1)
     ir_path.write_text("".join(lines))
-    return ExpectRed("not at the cleanup entry", ctx.gate("check-register-value-load.py", root))
+    return ExpectRed("the load is read by nothing", ctx.gate("check-register-value-load.py", root))
 
 
 @case
@@ -318,7 +315,7 @@ def call_result_load_cleanup(ctx: Fixtures):
     del lines[start + index]
     lines.insert(start + consumers[0] - 1, load_text)
     ir_path.write_text("".join(lines))
-    return ExpectRed("not at the cleanup entry", ctx.gate("check-call-result-load.py", root))
+    return ExpectRed("the load's block is not a loop preheader", ctx.gate("check-call-result-load.py", root))
 
 
 @case
@@ -457,7 +454,7 @@ def block_param_load_ir_frame(ctx: Fixtures):
             break
     if store_index is None or ptr is None:
         raise RuntimeError(f"{case_name}: no spill store of the block-param phi")
-    for index in range(store_index + 1, end):
+    for index in range(start + 1, end):
         load = re.match(r"^(\s*)(%[-A-Za-z$._0-9]+)(\s*=\s*load\b.*,\s*ptr\s+" + re.escape(ptr) + r"\b.*)$", lines[index])
         if load is not None:
             lines.insert(index + 1, load.group(1) + "%999" + load.group(3) + "\n")
