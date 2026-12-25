@@ -92,18 +92,21 @@ const BuildInput = struct {
 pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     const pt = input.pt;
     const sema = input.sema;
-    const gpa = sema.gpa;
-    const zcu = pt.zcu;
-    const frame_layout = input.frame_layout;
+    const label_tables = input.label_tables;
     const call_sites = input.call_sites;
     const value_requests = input.value_requests;
     const spill_record = input.spill_record;
+    const param_fact = input.param_fact;
+    const spawn_allocs = input.spawn_allocs;
+    const frame_layout = input.frame_layout;
+    const gpa = sema.gpa;
+    const zcu = pt.zcu;
 
     // 1. Program-counter slot.
-    try frame_layout.appendPcSlot(gpa, input.label_tables.pc_ty.toIntern());
+    try frame_layout.appendPcSlot(gpa, label_tables.pc_ty.toIntern());
 
     // 2. Frame-passed parameters, in declaration order.
-    var frame_params = input.param_fact.frameParams();
+    var frame_params = param_fact.frameParams();
     var frame_slot: u32 = 0;
     while (frame_params.next()) |param| {
         alwaysAssert(param.frame_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
@@ -177,7 +180,7 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
         .value_requests = value_requests,
         .call_sites = call_sites,
         .spill_record = spill_record,
-        .spawn_allocs = input.spawn_allocs,
+        .spawn_allocs = spawn_allocs,
     };
 }
 
