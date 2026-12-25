@@ -562,11 +562,11 @@ fn groupByBody(
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
     // index reports readers in instruction order, which is not emission order once a container's
     // bodies are laid between its members.
-    std.mem.sort(Air.Inst.Index, readers, pos_of, struct {
-        fn lessThan(table: *const InstTable, a: Air.Inst.Index, b: Air.Inst.Index) bool {
-            const a_node = table.get(a) orelse
+    std.mem.sort(Air.Inst.Index, readers, self.emission_order, struct {
+        fn lessThan(order: *const EmissionOrder, a: Air.Inst.Index, b: Air.Inst.Index) bool {
+            const a_node = order.nodeOf(a) orelse
                 abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(a)});
-            const b_node = table.get(b) orelse
+            const b_node = order.nodeOf(b) orelse
                 abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(b)});
             return a_node < b_node;
         }
@@ -626,14 +626,13 @@ fn groupByBody(
 /// follows the readers, and the preheader step may move a later group's anchor behind an earlier
 /// group's.
 fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.Error!void {
-    const pos_of = &self.emission_order.pos_of;
     var merged = true;
     while (merged) {
         merged = false;
         for (groups.groups.items, 0..) |*group, index| {
             if (group.absorbed) continue;
             const anchor = group.anchor.instOrNull() orelse continue;
-            const anchor_node = pos_of.get(anchor) orelse
+            const anchor_node = self.emission_order.nodeOf(anchor) orelse
                 abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
             var target: ?usize = null;
             var target_node: u32 = 0;
@@ -641,7 +640,7 @@ fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.
                 if (earlier_index == index) continue;
                 if (earlier.absorbed) continue;
                 const earlier_anchor = earlier.anchor.instOrNull() orelse continue;
-                const earlier_node = pos_of.get(earlier_anchor) orelse
+                const earlier_node = self.emission_order.nodeOf(earlier_anchor) orelse
                     abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(earlier_anchor)});
                 if (earlier_node >= anchor_node) continue;
                 if (target != null and earlier_node < target_node) continue;
@@ -666,10 +665,10 @@ fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.
 /// before its candidate keeps its load instead of failing the run.
 fn anchorCoversGroup(self: SlotLoads, anchor: Air.Inst.Index, group: *const ReaderGroup) bool {
     const pos_of = &self.emission_order.pos_of;
-    const anchor_node = pos_of.get(anchor) orelse
+    const anchor_node = self.emission_order.nodeOf(anchor) orelse
         abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
     for (group.members.items) |member| {
-        const member_node = pos_of.get(member) orelse
+        const member_node = self.emission_order.nodeOf(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (anchor_node >= member_node) return false;
         if (!self.emission_order.anchorDominatesReader(self.body_tree, anchor, member)) return false;
@@ -692,10 +691,9 @@ fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool 
         .before_body => return true,
         .at => |inst| inst,
     };
-    const pos_of = &self.emission_order.pos_of;
-    const inst_node = pos_of.get(inst) orelse
+    const inst_node = self.emission_order.nodeOf(inst) orelse
         abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)});
-    const anchor_node = pos_of.get(anchor) orelse
+    const anchor_node = self.emission_order.nodeOf(anchor) orelse
         abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
     if (inst_node >= anchor_node) return false;
     return self.emission_order.anchorDominatesReader(self.body_tree, inst, anchor);
@@ -723,10 +721,10 @@ fn groupsReadTwice(self: SlotLoads, groups: *const ReaderGroups, moves: []const 
         for (moves[first_position + 1 ..]) |second_index| {
             const second = &groups.groups.items[second_index];
             for (first.members.items) |before| {
-                const before_node = pos_of.get(before) orelse
+                const before_node = self.emission_order.nodeOf(before) orelse
                     abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(before)});
                 for (second.members.items) |after| {
-                    const after_node = pos_of.get(after) orelse
+                    const after_node = self.emission_order.nodeOf(after) orelse
                         abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(after)});
                     if (before_node >= after_node) continue;
                     if (self.graph.anchorReachesInSegment(pos_of, before, after)) return true;
@@ -812,14 +810,13 @@ fn branchMergeAt(
     branch: Air.Inst.Index,
     write: SlotWrite,
 ) FailureChannel.Error!bool {
-    const pos_of = &self.emission_order.pos_of;
-    const branch_node = pos_of.get(branch) orelse
+    const branch_node = self.emission_order.nodeOf(branch) orelse
         abortCompilation("a conditional branch is not in the emission order: inst={d}", .{@intFromEnum(branch)});
     if (!writeReaches(self, write, branch)) return false;
     // The seed is the group whose anchor stands in the arm; it has to move earlier like every other
     // group, so its own anchor has to be behind the branch.
     const seed_anchor = groups.groups.items[seed].anchor.instOf();
-    const seed_node = pos_of.get(seed_anchor) orelse
+    const seed_node = self.emission_order.nodeOf(seed_anchor) orelse
         abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(seed_anchor)});
     if (seed_node <= branch_node) return false;
 
@@ -830,7 +827,7 @@ fn branchMergeAt(
         // An entry group is never absorbed: its load runs once per drive and a branch load would
         // run on every path through the branch instead.
         const anchor = group.anchor.instOrNull() orelse continue;
-        const anchor_node = pos_of.get(anchor) orelse
+        const anchor_node = self.emission_order.nodeOf(anchor) orelse
             abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
         if (anchor_node <= branch_node) continue;
         if (!self.anchorCoversGroup(branch, group)) continue;
@@ -891,10 +888,9 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
     };
     if (!TagSets.isSuspendPoint(AirView.tagOf(self.sema, site))) return;
     const point = self.deliveryPoint(site) orelse return;
-    const pos_of = &self.emission_order.pos_of;
-    const point_node = pos_of.get(point) orelse
+    const point_node = self.emission_order.nodeOf(point) orelse
         abortCompilation("a delivery point is not in the emission order: inst={d}", .{@intFromEnum(point)});
-    const site_node = pos_of.get(site) orelse
+    const site_node = self.emission_order.nodeOf(site) orelse
         abortCompilation("a suspend point is not in the emission order: inst={d}", .{@intFromEnum(site)});
     if (point_node <= site_node) return;
     if (!self.emission_order.anchorDominatesReader(self.body_tree, site, point)) return;
@@ -904,7 +900,7 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
     for (groups.groups.items, 0..) |*group, index| {
         if (group.absorbed) continue;
         const anchor = group.anchor.instOrNull() orelse continue;
-        const anchor_node = pos_of.get(anchor) orelse
+        const anchor_node = self.emission_order.nodeOf(anchor) orelse
             abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
         if (anchor_node <= point_node) continue;
         if (!self.anchorCoversGroup(point, group)) continue;
@@ -953,7 +949,7 @@ fn preheaderAdmissible(
 ) PreheaderVerdict {
     if (member == cycle_container) return .admissible;
     const pos_of = &self.emission_order.pos_of;
-    const cycle_container_node = pos_of.get(cycle_container) orelse
+    const cycle_container_node = self.emission_order.nodeOf(cycle_container) orelse
         abortCompilation("a cycle container is not in the emission order: inst={d}", .{
             @intFromEnum(cycle_container),
         });
@@ -978,10 +974,9 @@ fn preheaderAdmissible(
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
 /// iteration, and the write that fills the slot runs at least as often.
 fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
-    const pos_of = &self.emission_order.pos_of;
     var cycle_container: ?Air.Inst.Index = null;
     for (group.members.items) |member| {
-        const node = pos_of.get(member) orelse
+        const node = self.emission_order.nodeOf(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (!self.graph.inCycle(node)) return .ineligible;
         const found = self.emission_order.cycleContainer(self.body_tree, member);
@@ -992,14 +987,14 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
         }
     }
     const found = cycle_container orelse return .ineligible;
-    const cycle_container_node = pos_of.get(found) orelse
+    const cycle_container_node = self.emission_order.nodeOf(found) orelse
         abortCompilation("a cycle container is not in the emission order: inst={d}", .{@intFromEnum(found)});
     // The load runs in front of the container instruction, so the write that fills the slot has to
     // be behind that point. A definition inside the container body is laid after the container
     // (AIR indices follow emission order for the pair), which is why the comparison rejects it.
     const write_after_container = switch (write) {
         .before_body => false,
-        .at => |inst| (pos_of.get(inst) orelse
+        .at => |inst| (self.emission_order.nodeOf(inst) orelse
             abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= cycle_container_node,
     };
     if (write_after_container) return .ineligible;
@@ -1087,9 +1082,9 @@ pub fn installContinuationSnapshot(
         "a direct resume-value snapshot has no continuation instruction: inst={d}",
         .{@intFromEnum(def)},
     );
-    const site_node = pos_of.get(def) orelse
+    const site_node = self.emission_order.nodeOf(def) orelse
         abortCompilation("a continuation snapshot suspend point is not in the emission order: inst={d}", .{@intFromEnum(def)});
-    const anchor_node = pos_of.get(anchor) orelse
+    const anchor_node = self.emission_order.nodeOf(anchor) orelse
         abortCompilation("a continuation snapshot anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
     if (anchor_node <= site_node) abortCompilation(
         "a continuation snapshot anchor is not ahead of its suspend point: inst={d} anchor={d}",
@@ -1103,7 +1098,7 @@ pub fn installContinuationSnapshot(
     const load = try self.writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
     try self.loads_before.add(self.gpa, anchor, load);
     for (readers) |reader| {
-        const reader_node = pos_of.get(reader) orelse
+        const reader_node = self.emission_order.nodeOf(reader) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
         if (anchor_node > reader_node) abortCompilation(
             "a continuation snapshot anchor is after its reader: anchor={d} reader={d}",

@@ -153,6 +153,10 @@ pub const SpawnFirstCalls = struct {
     pub fn contains(self: *const SpawnFirstCalls, inst: Air.Inst.Index) bool {
         return self.calls.contains(inst);
     }
+
+    fn add(self: *SpawnFirstCalls, gpa: std.mem.Allocator, inst: Air.Inst.Index) std.mem.Allocator.Error!void {
+        try self.calls.put(gpa, inst, {});
+    }
 };
 
 /// Decode the spawn payloads the order walked into the order's spawn-first-call set. A spawn
@@ -166,7 +170,7 @@ fn buildSpawnFirstCalls(self: *EmissionOrder) Zcu.SemaError!void {
         if (tags[@intFromEnum(inst)] != .z_spawn) continue;
         const first_call = InstView.payloadAs(self.sema, inst, .ty_pl_z_spawn).first_call;
         const call_inst = first_call.toIndexAllowNone() orelse continue;
-        try set.calls.put(self.gpa, call_inst, {});
+        try set.add(self.gpa, call_inst);
     }
     self.spawn_first_calls = set;
 }
@@ -348,6 +352,11 @@ pub fn nodeOf(self: *const EmissionOrder, inst: Air.Inst.Index) ?u32 {
 /// Whether the walk recorded a node for one instruction.
 pub fn hasNode(self: *const EmissionOrder, inst: Air.Inst.Index) bool {
     return self.pos_of.contains(inst);
+}
+
+/// The next member of the same body after `inst`, or null at the body's end.
+pub fn nextInBody(self: *const EmissionOrder, inst: Air.Inst.Index) ?u32 {
+    return self.next_in_body.get(inst);
 }
 
 /// Whether `node` names an emitted instruction in both node-keyed tables.

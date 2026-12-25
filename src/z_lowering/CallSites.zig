@@ -470,12 +470,12 @@ fn readerFollowsCallInBody(
     z_inst: Air.Inst.Index,
     reader: Air.Inst.Index,
 ) bool {
-    var next_node = emission_order.next_in_body.get(z_inst);
+    var next_node = emission_order.nextInBody(z_inst);
     while (next_node) |node| {
         const member = emission_order.instAt(node);
         if (member == reader) return true;
         if (!TagSets.laysNoRuntimeInstruction(AirView.tagOf(sema, member))) return false;
-        next_node = emission_order.next_in_body.get(member);
+        next_node = emission_order.nextInBody(member);
     }
     return false;
 }

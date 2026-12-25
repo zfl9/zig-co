@@ -623,9 +623,9 @@ fn allocForwardShape(
     loads: []const Air.Inst.Index,
 ) bool {
     const pos_of = &self.emission_order.pos_of;
-    const store_node = pos_of.get(store) orelse return false;
+    const store_node = self.emission_order.nodeOf(store) orelse return false;
     const source = loads[0];
-    const source_node = pos_of.get(source) orelse return false;
+    const source_node = self.emission_order.nodeOf(source) orelse return false;
     if (source_node <= store_node) return false;
     if (!self.emission_order.anchorDominatesReader(self.body_tree, store, source)) return false;
     if (!self.graph.anchorReachesInSegment(pos_of, store, source)) return false;
@@ -633,7 +633,7 @@ fn allocForwardShape(
     // above have already proven every later load stands after the store.
     var last_node = source_node;
     for (loads) |load| {
-        const node = pos_of.get(load) orelse return false;
+        const node = self.emission_order.nodeOf(load) orelse return false;
         if (load != source) {
             if (!self.emission_order.anchorDominatesReader(self.body_tree, source, load)) return false;
             if (!self.graph.anchorReachesInSegment(pos_of, source, load)) return false;
@@ -693,11 +693,11 @@ fn allocPreheaderShape(
     entry_root: u32,
 ) ?Air.Inst.Index {
     const pos_of = &self.emission_order.pos_of;
-    const store_node = pos_of.get(store) orelse return null;
+    const store_node = self.emission_order.nodeOf(store) orelse return null;
     var container: ?Air.Inst.Index = null;
     var last_node = store_node;
     for (loads) |load| {
-        const node = pos_of.get(load) orelse return null;
+        const node = self.emission_order.nodeOf(load) orelse return null;
         if (node <= store_node) return null;
         if (node > last_node) last_node = node;
         if (!self.graph.inCycle(node)) return null;
@@ -709,7 +709,7 @@ fn allocPreheaderShape(
         }
     }
     const found = container orelse return null;
-    const container_node = pos_of.get(found) orelse return null;
+    const container_node = self.emission_order.nodeOf(found) orelse return null;
     if (container_node <= store_node) return null;
     if (!self.emission_order.anchorDominatesReader(self.body_tree, store, found)) return null;
     if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;

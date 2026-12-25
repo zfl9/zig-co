@@ -872,7 +872,7 @@ fn fallThrough(
     if (node == EmissionOrder.no_node) return EmissionOrder.no_node;
     if (!emission_order.hasNodes(node)) return null;
     const inst = emission_order.instAt(node);
-    if (emission_order.next_in_body.get(inst)) |next| return next;
+    if (emission_order.nextInBody(inst)) |next| return next;
     return fallOffBody(sema, body_tree, emission_order, lowered_try_of, emission_order.bodyOfNode(node));
 }
 
@@ -938,7 +938,7 @@ fn bodyContainerEntry(
 ) ?u32 {
     const entry = emission_order.bodyEntry(body_id) orelse return null;
     if (entry != EmissionOrder.no_node) return entry;
-    const container = emission_order.order.items[node];
+    const container = emission_order.instAt(node);
     const tag = AirView.tagOf(sema, container);
     if ((tag == .block or tag == .dbg_inline_block) and InstView.containerIsNoreturn(sema, container)) {
         return EmissionOrder.no_node;
