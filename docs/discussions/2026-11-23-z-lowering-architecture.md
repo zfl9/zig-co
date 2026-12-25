@@ -144,7 +144,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 ### 2.2 `SpillAnalysis` 与 `Storage.build` 的阶段分工
 
 `SpillAnalysis.analyze` 是 `prepareEmission` 里的**纯派生**：输入是 `EmissionOrder.users`、
-`pos_of`、`SuspensionGraph`、`BlockParams`，输出是 `SpillRecord.defs`/`def_sources`/`ty_of` 以及
+`pos_of`、`SuspensionGraph`、`BlockParams`，输出是 `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of` 以及
 `register_count`/`block_param_count` 等分母；它不分配槽（`slot_of` 由 `Storage.build` 通过
 `SpillRecord` 的方法填写），也不重定位或重发值。它和 `SuspensionGraph` 同批重建，这样
 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的 spill 集合，而帧槽号由
@@ -199,7 +199,7 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 `FrameLayout` 拥有槽列（`types`/`values`/`aligns`/`local_sources`）、组起点、`frame_ty` 与
 `append*Slot` 家族、`assertLayout` 及序言发射原语（`emitFrameAccess`/`emitParamFieldPtr`/
 `emitResultPointer`/`emitEntryDispatch`/`assertPrologueSlotsWritten`/`findPrologueStoreTarget` 等）。
-`Storage.build` 按固定顺序调用布局 helper，把槽号写回 `ValueRequests`/`CallSites`/`SpillRecord`
+`Storage.build` 按固定顺序执行布局脚本，把槽号写回 `ValueRequests`/`CallSites`/`SpillRecord`
 并完成 `FrameLayout`；返回的 `Storage` 是只读查询门面（`isOutsideFrame`/槽号/`allocEmission` 等），
 由 `Session.runPipeline` 在各 owner 生命周期稳定后构造。`BodyPrologue` 在发射前重写操作数、铺
 store/load 与 debug 记录。`Storage.allocEmission` 决定 `.alloc` 的 AIR 定义放在 prologue entry 区
@@ -362,7 +362,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 不做：它由 `EmissionOrder.buildUsersIndex` 填充；查询只答"谁读"，不答"读在哪个执行点"。
 
 **`SpillRecord.zig`**
-- 职责：`defs`/`register_defs`/`block_param_defs`、`register_count`/`bytes`、
+- 职责：`defs`（`FrameRequest` 列表）/`register_defs`/`block_param_defs`、`register_count`/`bytes`、
   `block_param_count`/`bytes`、`ty_of`、`slot_of`；`resetPreservingSlots` 保留槽号、清派生字段。
 - 不做：分析（`SpillAnalysis`）、槽分配（`Storage`）。
 
@@ -740,7 +740,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
    - `Session.zig`：`runPipeline` 阶段表与 `AirSnapshot`；
    - `EmissionOrder.zig`：`recordBody` 的 switch 与 `buildUsersIndex`；
    - `SuspensionGraph.zig`：模块 doc、四态分类、`build` 的边臂；
-   - `Storage.zig`：`Storage.build` 的 helper 调用序与查询门面；
+   - `Storage.zig`：`Storage.build` 的布局脚本顺序与查询门面；
    - `BodyPrologue.zig`：阶段表与 `rewriteStorage`/`emitSpills`；
    - `Emitter.zig`：`emitBody` 成员循环与 `emitChildCall`；
    - `EmittedBody.zig`：`check`、`assertGraphEdges`；
@@ -754,7 +754,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - **单测只钉纯逻辑与边界形状**：运行期语义与发射面由语料与公开门负责；不要为"分支没有单测"
   强加不存在的运行期单测。
 - **`Storage.build` 是布局相位入口脚本**：调用序就是契约，函数内按固定顺序消费各 owner 的显式
-  frame 请求并返回借用 owner 的只读视图；没有独立 Builder 结构。判决在 storage-decision 相位由
+  frame 请求并返回借用 owner 的只读视图。判决在 storage-decision 相位由
   `ValueRequests`/`CallSites`/`ParamFact`/`SpillAnalysis` 完成，布局只做 `appendPcSlot`/
   `appendParamSlot`/`appendLocalSlot`/`appendChildSlot` 与槽号写回。
 - **构造与分类用穷尽 switch 或单点表**：`TagSets`/`InstSchema`/`FrameSlotSource`/`Placement` 的

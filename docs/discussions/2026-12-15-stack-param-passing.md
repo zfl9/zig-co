@@ -342,7 +342,7 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `Storage.build` 只消费 `ParamFact.frameParams()` 的显式 frame 参数请求，按声明序追加
+- `Storage.build` 只消费 `ParamFact.frameParamRequests()` 的显式 frame 参数请求，按声明序追加
   `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
   字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的

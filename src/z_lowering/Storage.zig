@@ -38,7 +38,7 @@ const requirePresent = FailureChannel.requirePresent;
 ///
 /// 1. pc slot: the program-counter slot as the frame's first field, named by
 ///    `LabelTables.pc_ty`. Every later frame slot depends on this prefix.
-/// 2. frame parameter slots: one `frame.params` slot per request from `ParamFact.frameParams()`
+/// 2. frame parameter slots: one `frame.params` slot per request from `ParamFact.frameParamRequests()`
 ///    in declaration order; follows the pc slot and precedes any locals or child slot.
 /// 3. alloc frame slots: one `frame.locals` slot per request from
 ///    `ValueRequests.allocFrameRequests()` in source order; stack-placed locals own no request.
@@ -112,7 +112,7 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     try frame_layout.appendPcSlot(gpa, label_tables.pc_ty.toIntern());
 
     // 2. Frame-passed parameters, in declaration order.
-    var frame_params = param_fact.frameParams();
+    var frame_params = param_fact.frameParamRequests();
     var frame_slot: u32 = 0;
     while (frame_params.next()) |param| {
         alwaysAssert(param.frame_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
@@ -300,12 +300,12 @@ pub fn isSpilled(self: *const Storage, def: Air.Inst.Index) bool {
 
 /// Number of definitions the spill analysis placed in frame slots.
 pub fn spilledDefinitionCount(self: *const Storage) usize {
-    return self.spill_record.defs.items.len;
+    return self.spill_record.frameRequestCount();
 }
 
 /// The spilled definition at `index`, in slot-assignment order.
 pub fn spilledDefinitionAt(self: *const Storage, index: usize) Air.Inst.Index {
-    return self.spill_record.defs.items[index];
+    return self.spill_record.frameRequestAt(index).def;
 }
 
 /// Whether a value stays outside the frame (stack alloca, spawn stack alloc, direct resume

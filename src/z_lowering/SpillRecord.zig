@@ -10,13 +10,15 @@ const Type = @import("../Type.zig");
 /// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
 /// path.
 ///
-/// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs`/`def_sources`/
-/// `ty_of` and the totals, while `Storage.build` assigns `slot_of` through the record's slot
-/// methods. Keeping the record a leaf lets the frame, prologue, and counts share it without
-/// importing the placement pipeline.
+/// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs` (each entry a
+/// `FrameRequest` carrying its `DefSource`) and `ty_of` and the totals, while `Storage.build`
+/// assigns `slot_of` through the record's slot methods. Keeping the record a leaf lets the frame,
+/// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
-/// Which slot source a spilled definition is parked as.
+/// Which slot source a spilled definition is parked as. This is the narrow subset of
+/// `FrameSlotSource` a spilled definition can produce; keeping it local lets `SpillRecord` stay a
+/// leaf and keeps the four non-spill slot sources out of this list.
 pub const DefSource = enum {
     register_value,
     block_param,
@@ -30,11 +32,9 @@ const FrameRequest = struct {
 
 // --- Spilled definitions ---
 /// Every spilled definition in slot-assignment order, register values and block parameters
-/// together. The emitter iterates it to lay one store/load splice per definition.
-defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The source family of each entry in `defs`, in the same order; layout reads it through
-/// `frameRequestAt` instead of re-reading the AIR tag.
-def_sources: std.ArrayListUnmanaged(DefSource) = .empty,
+/// together, paired with the source the analysis classified. The emitter iterates it to lay one
+/// store/load splice per definition; layout reads the source through `frameRequestAt`.
+defs: std.ArrayListUnmanaged(FrameRequest) = .empty,
 /// The register-value subset of `defs`, in the same order; `register-value-placement` and
 /// `register-value-load` measure this class.
 register_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -68,7 +68,6 @@ slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
 pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
-    self.def_sources.deinit(gpa);
     self.register_defs.deinit(gpa);
     self.block_param_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
@@ -80,9 +79,14 @@ pub fn frameRequestCount(self: *const SpillRecord) usize {
     return self.defs.items.len;
 }
 
+/// All spilled-definition frame requests, in slot-assignment order.
+pub fn frameRequests(self: *const SpillRecord) []const FrameRequest {
+    return self.defs.items;
+}
+
 /// The frame-slot request at `index`, in `defs` order.
 pub fn frameRequestAt(self: *const SpillRecord, index: usize) FrameRequest {
-    return .{ .def = self.defs.items[index], .source = self.def_sources.items[index] };
+    return self.defs.items[index];
 }
 
 /// The type carried by a spilled definition, or null when the analysis did not spill it.
@@ -117,7 +121,6 @@ pub fn putSlot(self: *SpillRecord, def: Air.Inst.Index, slot: u32) void {
 /// default instead of retaining stale data.
 pub fn resetPreservingSlots(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);
-    self.def_sources.deinit(gpa);
     self.register_defs.deinit(gpa);
     self.block_param_defs.deinit(gpa);
     self.ty_of.deinit(gpa);
@@ -130,8 +133,7 @@ test "resetPreservingSlots keeps slot numbers and clears derived data" {
     var record: SpillRecord = .{};
     defer record.deinit(gpa);
     const def: Air.Inst.Index = @enumFromInt(1);
-    try record.defs.append(gpa, def);
-    try record.def_sources.append(gpa, .register_value);
+    try record.defs.append(gpa, .{ .def = def, .source = .register_value });
     try record.ty_of.put(gpa, def, Type.fromInterned(.u32_type));
     try record.slot_of.put(gpa, def, 7);
     record.register_count = 1;
@@ -140,7 +142,6 @@ test "resetPreservingSlots keeps slot numbers and clears derived data" {
     record.resetPreservingSlots(gpa);
 
     try std.testing.expectEqual(@as(usize, 0), record.defs.items.len);
-    try std.testing.expectEqual(@as(usize, 0), record.def_sources.items.len);
     try std.testing.expectEqual(@as(usize, 0), record.ty_of.count());
     try std.testing.expectEqual(@as(u32, 0), record.register_count);
     try std.testing.expectEqual(@as(u64, 0), record.register_bytes);

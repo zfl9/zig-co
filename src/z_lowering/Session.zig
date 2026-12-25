@@ -240,9 +240,10 @@ fn dropPublication(self: *const Session) void {
 ///                      labels at its start (the second growth) and then derives the emission
 ///                      order, graph and spill; both growths must exist before the order walks
 ///                      the body, and AIR views taken earlier are stale afterward.
-///   . storage decisions -- each value-family owner settles its own placement from the emission
-///                      order and graph before layout: ret-location, call results/tails, alloc
-///                      promotion, and resume-value crossing. Layout only assigns slots.
+///   . storage decisions -- `ValueRequests.settle` settles ret-location, alloc promotion, and
+///                      resume-value crossing from the emission order and graph; `CallSites.settle`
+///                      then settles call results/tails using the finalized ret-location. Layout
+///                      only assigns slots.
 ///   . layout         -- `Storage.build` fills `frame_layout` and the owners' slot maps from the
 ///                      already-settled decisions and the spill record; both the decisions and the
 ///                      spill analysis have to be complete, and the slot maps are what the

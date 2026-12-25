@@ -228,7 +228,7 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 `.canceled` 使其不可达）。
 
 **残留风险**：前提 1 依赖两件事——`ret` 处不插 coercion（第 ⑤ 条已把这一条做成准入条件），以及
-`placeCallResults` 当前的目标选择（`.caller_result` 委托、共享 `.stack` 槽或 `.frame` 槽）。若将来为某类结果引入新的来源，使该站点不再落
+`CallSites.collectCallResults` 当前的目标选择（`.caller_result` 委托、共享 `.stack` 槽或 `.frame` 槽）。若将来为某类结果引入新的来源，使该站点不再落
 `.caller_result`，pass 会给这条站点发 guard，而内联后没有站点可发——论证即失效。§9 的 UserRet 变体钉子钉住
 这些前提；判据写进 spec 时把这两项依赖一并写明。
 

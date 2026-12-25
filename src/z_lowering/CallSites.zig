@@ -368,6 +368,19 @@ const CallResultDecision = union(enum) {
     frame: Air.Inst.Index,
 };
 
+/// Settle this owner's post-emission policies: call-result delivery and frame requests first,
+/// then cancel-guard elision, which consumes the finalized delegation/zero-width tables and the
+/// caller ret-location decision.
+pub fn settle(
+    self: *CallSites,
+    plan: *Plan,
+    result_ty: Type,
+    caller_ret_location_is_none: bool,
+) Zcu.SemaError!void {
+    try self.collectCallResults(plan, result_ty);
+    try self.collectCallTails(plan.sema, &plan.body_tree, caller_ret_location_is_none);
+}
+
 /// Settle each call result's delivery policy: only a `.ret`/`.ret_safe` that reads the site
 /// immediately in the same body and names the same resolved result type delegates delivery to the
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
@@ -391,19 +404,6 @@ const CallResultDecision = union(enum) {
 /// caller's concrete one. A callee's own `ret_ptr` slot and terminal copy keep the hidden result
 /// pointer written only at the terminal return, so call-site placement no longer asks whether the
 /// callee writes early.
-/// Settle this owner's post-emission policies: call-result delivery and frame requests first,
-/// then cancel-guard elision, which consumes the finalized delegation/zero-width tables and the
-/// caller ret-location decision.
-pub fn settle(
-    self: *CallSites,
-    plan: *Plan,
-    result_ty: Type,
-    caller_ret_location_is_none: bool,
-) Zcu.SemaError!void {
-    try self.collectCallResults(plan, result_ty);
-    try self.collectCallTails(plan.sema, &plan.body_tree, caller_ret_location_is_none);
-}
-
 fn collectCallResults(
     self: *CallSites,
     plan: *Plan,

@@ -38,18 +38,18 @@ stack_params_ty: InternPool.Index = .empty_tuple_type,
 owns_passing_modes: bool = true,
 
 /// One frame-passed parameter's slot request, in declaration order.
-const FrameParam = struct {
+const FrameParamRequest = struct {
     arg_inst: Air.Inst.Index,
     frame_slot: u32,
 };
 
 /// Iterate the `frame` entries of `entries` in declaration order, exposing only the slot request
 /// fields layout needs. `ParamFact.init` already validated that no entry carries `.none`.
-const FrameParamIterator = struct {
+const FrameParamRequestIterator = struct {
     fact: *const ParamFact,
     index: usize = 0,
 
-    pub fn next(self: *FrameParamIterator) ?FrameParam {
+    pub fn next(self: *FrameParamRequestIterator) ?FrameParamRequest {
         while (self.index < self.fact.entries.len) {
             const entry = self.fact.entries[self.index];
             self.index += 1;
@@ -202,7 +202,7 @@ pub fn stackParamsType(self: *const ParamFact) Type {
 }
 
 /// Iterate this body's frame-passed parameter slot requests in declaration order.
-pub fn frameParams(self: *const ParamFact) FrameParamIterator {
+pub fn frameParamRequests(self: *const ParamFact) FrameParamRequestIterator {
     return .{ .fact = self };
 }
 

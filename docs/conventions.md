@@ -1350,7 +1350,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
 | `note*` | 把一次观察记入分析状态（判定表/理由表） | 不写用户可见诊断、不改 AIR、无返回值 |
-| `place<值>` | 决定并记录一个值的放置（`placeCallResults` 等） | 不写诊断；放置决定进表 |
+| `place<值>` | 决定并记录一个值的放置 | 不写诊断；放置决定进表 |
 | `settle*` | 在发射表就绪后把 owner 的放置/策略表一次定稿（`ValueRequests.settle`、`CallSites.settle`） | 不写用户诊断；判决进 owner 表；失败只传播分析/OOM |
 | `serve<reader>Reads` | 把每个 reader 接到它该读的值上：铺 load，或（zero-width）指向类型唯一值 | 不写诊断；`insertSlotLoads` 是其中的共享插入，不产生 load 的回退也用此动词 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`AirChecks.logViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |

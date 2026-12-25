@@ -85,8 +85,9 @@ comptime {
 /// both: `users` and `pos_of` are complete, and the graph answers crossings over that same order.
 /// This step resets the record's derived fields and preserves the slot numbers the published frame
 /// reserved; it never assigns `slot_of` (the layout phase fills that through `SpillRecord`). Each
-/// admitted definition also records its `DefSource` in `defs` order, so layout does not re-read
-/// the AIR tag to classify it. A refusal names a definition the frame slot cannot carry and is
+/// admitted definition records its source in its `FrameRequest` entry in `defs` order, so layout
+/// does not re-read the AIR tag to classify it. A refusal names a definition the frame slot
+/// cannot carry and is
 /// recorded in `sink` for the body boundary to report.
 pub fn analyze(
     pt: Zcu.PerThread,
@@ -182,19 +183,17 @@ pub fn analyze(
             return sink.fail(.decodeAir("spill-type"));
         }
         // Reserve every destination before publishing this definition, so an allocation failure
-        // cannot leave defs, the type map, source list, and class lists disagreeing about a member.
+        // cannot leave defs, the type map, and class lists disagreeing about a member.
         const source: SpillRecord.DefSource = if (is_block_param) .block_param else .register_value;
         try spill_record.ty_of.ensureUnusedCapacity(gpa, 1);
         try spill_record.defs.ensureUnusedCapacity(gpa, 1);
-        try spill_record.def_sources.ensureUnusedCapacity(gpa, 1);
         if (is_block_param) {
             try spill_record.block_param_defs.ensureUnusedCapacity(gpa, 1);
         } else {
             try spill_record.register_defs.ensureUnusedCapacity(gpa, 1);
         }
         spill_record.ty_of.putAssumeCapacityNoClobber(def, def_ty);
-        spill_record.defs.appendAssumeCapacity(def);
-        spill_record.def_sources.appendAssumeCapacity(source);
+        spill_record.defs.appendAssumeCapacity(.{ .def = def, .source = source });
         if (is_block_param) {
             spill_record.block_param_defs.appendAssumeCapacity(def);
         } else {

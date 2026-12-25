@@ -133,7 +133,9 @@ pub fn capture(
     };
     errdefer signature.deinit(gpa);
     signature.suspend_points = try gpa.dupe(Air.Inst.Index, plan.label_tables.suspend_points.items);
-    signature.spill_defs = try gpa.dupe(Air.Inst.Index, plan.spill_record.defs.items);
+    const requests = plan.spill_record.frameRequests();
+    signature.spill_defs = try gpa.alloc(Air.Inst.Index, requests.len);
+    for (signature.spill_defs, requests) |*def, request| def.* = request.def;
     return signature;
 }
 
@@ -166,7 +168,17 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     if (!std.mem.eql(Air.Inst.Index, self.suspend_points, label_tables.suspend_points.items)) {
         abortCompilation("spawn expansion changed the suspend-point list the frame sized", .{});
     }
-    if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill_record.defs.items)) {
+    const rebuilt_requests = spill_record.frameRequests();
+    var spill_defs_match = self.spill_defs.len == rebuilt_requests.len;
+    if (spill_defs_match) {
+        for (self.spill_defs, rebuilt_requests) |expected, request| {
+            if (expected != request.def) {
+                spill_defs_match = false;
+                break;
+            }
+        }
+    }
+    if (!spill_defs_match) {
         abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
     }
     const rebuilt_ret_location = try ValueRequests.RetLocation.decide(
