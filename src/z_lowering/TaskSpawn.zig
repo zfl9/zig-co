@@ -234,7 +234,7 @@ const SpawnSite = struct {
         const alloc_ref = spawn.allocation;
         const ctx_ref = spawn.ctx_value;
         const init_fn_ref = spawn.init_fn;
-        const init_args_len: usize = spawn.init_args.len;
+        const init_args_len: usize = spawn.init_args.length();
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal("init-args-without-init", null, sink);
         // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
         // wrapper z instruction; its callee and user arguments are the site's argument table.
@@ -243,7 +243,7 @@ const SpawnSite = struct {
         // inner .call: callee + user args (trailing hidden slots backfilled later).
         if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal("first-call-not-a-call", null, sink);
         const inner_call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
-        const arg_count: usize = inner_call.args.len;
+        const arg_count: usize = inner_call.args.length();
         if (arg_count < ZFnAbi.z_hidden_param_count) return spawnRefusal("hidden-args-missing", null, sink);
         const user_arg_len = arg_count - ZFnAbi.z_hidden_param_count;
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
@@ -340,10 +340,10 @@ const SpawnSite = struct {
         const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal("alloc-call-ref-not-an-index", null, sink);
         if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal("alloc-call-not-a-call", null, sink);
         const alloc_call = InstView.payloadAs(sema, alloc_call_inst, .pl_op_call_args);
-        if (alloc_call.args.len != 3) return spawnRefusal("alloc-call-arg-count", null, sink);
+        if (alloc_call.args.length() != 3) return spawnRefusal("alloc-call-arg-count", null, sink);
         // The expansion fills the size and alignment arguments in place below, so the whole
         // header-plus-args window, not just the count word, has to fit; the decode proved it.
-        const alloc_call_args: u32 = alloc_call.args.off;
+        const alloc_call_args: u32 = alloc_call.args.extraOffset();
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (AirView.typeOf(sema, alloc_ref).zigTypeTag(zcu) == .error_union) return spawnRefusal("alloc-type-still-error-union", null, sink);

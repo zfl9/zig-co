@@ -116,7 +116,7 @@ pub fn replaceSwitchArm(
     var replaced_arm = false;
     while (cursor.next()) |case| : (plan_idx += 1) {
         const items = try alloc.dupe(Air.Inst.Ref, case.items.get());
-        const range_count = case.ranges.len / 2;
+        const range_count = case.ranges.length() / 2;
         const ranges = try alloc.alloc([2]Air.Inst.Ref, range_count);
         for (ranges, 0..) |*pair, range_idx| pair.* = .{
             InstView.windowAt(Air.Inst.Ref, case.ranges, @intCast(2 * range_idx)),
@@ -201,8 +201,8 @@ test "replaceSwitchArm rewrites one arm and decodes the rest unchanged" {
     try std.testing.expectEqual(std.builtin.BranchHint.likely, decoded.cases.hint(first.index));
     const second = cursor.next() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u32, 1), second.index);
-    try std.testing.expectEqual(@as(usize, 0), second.items.len);
-    try std.testing.expectEqual(@as(usize, 0), second.ranges.len);
+    try std.testing.expectEqual(@as(usize, 0), second.items.length());
+    try std.testing.expectEqual(@as(usize, 0), second.ranges.length());
     try std.testing.expectEqual(@as(usize, 2), second.body.length());
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), second.body.get()[0]);
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(10)), second.body.get()[1]);

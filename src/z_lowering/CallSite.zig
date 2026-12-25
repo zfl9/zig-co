@@ -85,7 +85,7 @@ pub fn decode(
     }
     // The window decode proves the argument table fits, so only its count needs a rule here.
     const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
-    const extra_idx: usize = call.args.len;
+    const extra_idx: usize = call.args.length();
     if (extra_idx < ZFnAbi.z_hidden_param_count) {
         return sink.fail(.decodeAir("decode"));
     }
@@ -214,7 +214,7 @@ pub fn loadLiveOperands(
         @intFromEnum(z_inst), @intFromEnum(inner_call_inst),
     });
     const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
-    const arg_count: usize = call.args.len;
+    const arg_count: usize = call.args.length();
     alwaysAssert(
         arg_count == self.user_args.items.len + ZFnAbi.z_hidden_param_count,
         "a zcall argument table drifted from its decoded metadata: z_inst={d} args={d} user_args={d}",

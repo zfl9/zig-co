@@ -814,14 +814,14 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
             .body_id = case_body,
             .hint = switch_payload.cases.hint(switch_case.index),
             .item_start = @intCast(plan.case_items.items.len),
-            .item_count = @intCast(switch_case.items.len),
+            .item_count = @intCast(switch_case.items.length()),
             .range_start = @intCast(plan.case_ranges.items.len),
-            .range_count = @intCast(switch_case.ranges.len / 2),
+            .range_count = @intCast(switch_case.ranges.length() / 2),
         });
         try plan.case_items.appendSlice(self.gpa, switch_case.items.get());
         // The typed case stores ranges as a flat Ref window; the plan keeps `(lo, hi)` pairs.
         var range_pos: u32 = 0;
-        while (range_pos < switch_case.ranges.len) : (range_pos += 2) {
+        while (range_pos < switch_case.ranges.length()) : (range_pos += 2) {
             try plan.case_ranges.append(self.gpa, .{
                 InstView.windowAt(Air.Inst.Ref, switch_case.ranges, range_pos),
                 InstView.windowAt(Air.Inst.Ref, switch_case.ranges, range_pos + 1),

@@ -950,8 +950,8 @@ fn Window(comptime T: type) type {
     }
     return struct {
         sema: *const Sema,
-        off: u32,
-        len: u32,
+        off: u32, // handle state; read through extraOffset
+        len: u32, // handle state; read through length
         extra_len: usize,
 
         /// The window's words, borrowed from the live `air_extra`: use the slice in the statement
@@ -964,6 +964,17 @@ fn Window(comptime T: type) type {
                     self.off, self.len, self.extra_len, items.len,
                 });
             return @ptrCast(items[self.off..][0..self.len]);
+        }
+
+        /// Number of `u32` words in this window.
+        pub fn length(self: @This()) u32 {
+            return self.len;
+        }
+
+        /// Offset of this window in `air_extra`, for audit locations and in-place
+        /// write-back through the typed writer.
+        pub fn extraOffset(self: @This()) u32 {
+            return self.off;
         }
     };
 }
