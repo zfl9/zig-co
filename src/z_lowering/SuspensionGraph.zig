@@ -285,6 +285,12 @@ const CrossingAnswer = struct {
     reachable: bool,
 };
 
+/// Construct an empty graph owned by `gpa` for the function `func_index`; tables are allocated by
+/// `build` or the test fixture.
+pub fn init(gpa: std.mem.Allocator, func_index: InternPool.Index) SuspensionGraph {
+    return .{ .gpa = gpa, .func_index = func_index };
+}
+
 /// Allocate and zero the per-node, per-suspend and per-query tables. The production builder and the
 /// cross-suspension fixture both start here, so a table added to the row sets or the scratch cannot
 /// leave one of them with an uninitialized slice: `deinit` frees whatever this function allocated,
@@ -298,7 +304,7 @@ fn initFields(
 ) !SuspensionGraph {
     const row_words = (suspend_count + 63) / 64;
     const row_count = @as(usize, node_count) * row_words;
-    var graph: SuspensionGraph = .{ .gpa = gpa, .func_index = func_index };
+    var graph = SuspensionGraph.init(gpa, func_index);
     errdefer graph.deinit();
     graph.row_words = row_words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
@@ -352,7 +358,8 @@ pub fn deinit(self: *SuspensionGraph) void {
     self.* = .{ .gpa = gpa, .func_index = @enumFromInt(0) };
 }
 
-fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
+/// Successor nodes of `node` in the derived control-flow graph.
+pub fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
     return self.succ[self.offsets[node]..self.offsets[node + 1]];
 }
 

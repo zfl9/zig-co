@@ -88,7 +88,7 @@ pub fn init(
         .block_params = .{},
         .emission_order = EmissionOrder.init(sema, pt.zcu.gpa),
         .spill_record = .{},
-        .graph = .{ .gpa = pt.zcu.gpa, .func_index = func_index },
+        .graph = SuspensionGraph.init(pt.zcu.gpa, func_index),
         .lowered_try_of = .empty,
         .missed_refs = &.{},
     };
@@ -133,7 +133,7 @@ fn reset(plan: *Plan) void {
     plan.graph.deinit();
     plan.body_tree.deinit(gpa);
     plan.body_tree = .{};
-    plan.graph = .{ .gpa = gpa, .func_index = plan.func_index };
+    plan.graph = SuspensionGraph.init(gpa, plan.func_index);
     plan.emission_order = EmissionOrder.init(plan.sema, gpa);
 }
 

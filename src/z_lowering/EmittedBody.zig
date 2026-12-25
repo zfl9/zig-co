@@ -1510,7 +1510,7 @@ const EdgeCheck = struct {
         self.targets.clearRetainingCapacity();
         self.nextGeneration();
         var len: usize = 0;
-        for (self.successors(node)) |successor| {
+        for (self.graph.successors(node)) |successor| {
             if (self.attributed.isSet(successor)) {
                 try self.targets.append(self.gpa, successor);
                 continue;
@@ -1523,7 +1523,7 @@ const EdgeCheck = struct {
         while (len > 0) {
             len -= 1;
             const current = self.stack[len];
-            for (self.successors(current)) |successor| {
+            for (self.graph.successors(current)) |successor| {
                 if (self.attributed.isSet(successor)) {
                     try self.targets.append(self.gpa, successor);
                     continue;
@@ -1534,10 +1534,6 @@ const EdgeCheck = struct {
                 len += 1;
             }
         }
-    }
-
-    fn successors(self: *const EdgeCheck, node: u32) []const u32 {
-        return self.graph.succ[self.graph.offsets[node]..self.graph.offsets[node + 1]];
     }
 
     /// Stamps start at zero and are compared against a generation that starts at zero, so the first
