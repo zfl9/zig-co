@@ -37,34 +37,6 @@ entries: []Entry = &.{},
 stack_params_ty: InternPool.Index = .empty_tuple_type,
 owns_passing_modes: bool = true,
 
-/// One frame-passed parameter's slot request, in declaration order.
-const FrameParamRequest = struct {
-    arg_inst: Air.Inst.Index,
-    frame_slot: u32,
-};
-
-/// Iterate the `frame` entries of `entries` in declaration order, exposing only the slot request
-/// fields layout needs. `ParamFact.init` already validated that no entry carries `.none`.
-const FrameParamRequestIterator = struct {
-    fact: *const ParamFact,
-    index: usize = 0,
-
-    pub fn next(self: *FrameParamRequestIterator) ?FrameParamRequest {
-        while (self.index < self.fact.entries.len) {
-            const entry = self.fact.entries[self.index];
-            self.index += 1;
-            if (entry.passing_mode != .frame) continue;
-            return .{
-                .arg_inst = entry.arg_inst,
-                .frame_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
-                    @intFromEnum(entry.arg_inst),
-                }),
-            };
-        }
-        return null;
-    }
-};
-
 /// One multi-valued parameter's entry, parallel to the callee's `.arg` sequence. `passing_mode`
 /// is the non-`none` mode (`frame` or `stack`); `stack_field` is the field index inside
 /// `StackParams` for a `stack` parameter and `frame_slot` is the slot index inside `frame.params`
@@ -200,6 +172,34 @@ pub fn publishLocked(self: *ParamFact, zcu: *Zcu, func_index: InternPool.Index) 
 pub fn stackParamsType(self: *const ParamFact) Type {
     return Type.fromInterned(self.stack_params_ty);
 }
+
+/// One frame-passed parameter's slot request, in declaration order.
+const FrameParamRequest = struct {
+    arg_inst: Air.Inst.Index,
+    frame_slot: u32,
+};
+
+/// Iterate the `frame` entries of `entries` in declaration order, exposing only the slot request
+/// fields layout needs. `ParamFact.init` already validated that no entry carries `.none`.
+const FrameParamRequestIterator = struct {
+    fact: *const ParamFact,
+    index: usize = 0,
+
+    pub fn next(self: *FrameParamRequestIterator) ?FrameParamRequest {
+        while (self.index < self.fact.entries.len) {
+            const entry = self.fact.entries[self.index];
+            self.index += 1;
+            if (entry.passing_mode != .frame) continue;
+            return .{
+                .arg_inst = entry.arg_inst,
+                .frame_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
+                    @intFromEnum(entry.arg_inst),
+                }),
+            };
+        }
+        return null;
+    }
+};
 
 /// Iterate this body's frame-passed parameter slot requests in declaration order.
 pub fn frameParamRequests(self: *const ParamFact) FrameParamRequestIterator {
