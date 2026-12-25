@@ -500,7 +500,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `isCallResultOnStack`/`callResultFrameSlot`/`callResultDelegatedCount`/`callResultDelegatedKeys`/`callResultZeroWidthKeys`/
   `isCallResultDelegated`/`isCancelGuardElided`；`build`（解码站点、收集 stack merge 站点/`call_result_zero_width` 与各 summary）、
   `collectCallResults`（委托/请求/stack/frame 分类与 stack size/align summary；先完成全部失败点与容量预留，再 AssumeCapacity 发布策略表）、`collectCallTails`、
-  `callResultFrameRequests`/`putCallResultFrameSlotAssumeCapacity`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。跨 `Plan.rebuild` 存活。
+  `callResultFrameRequests`/`putCallResultFrameSlot`、`CallTailShape`/`callContinuationIsPureReturn`/cleanup 扫描。跨 `Plan.rebuild` 存活。
 - 不做：body 扫描/请求收集（`ValueRequests`）；帧槽分配（`Storage.build`）；发射 load/store（`BodyPrologue`/`Emitter`）。
 - 牵动：`call-result-load`、`resume-value-load`、`zcall-tail-cancel`、`placement-reach`。
 - 第一处：文件头的相位 finality 表与 `collectCallResults`/`collectCallTails`。

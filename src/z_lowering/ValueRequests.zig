@@ -244,7 +244,7 @@ pub fn allocFrameSlot(self: *const ValueRequests, inst: Air.Inst.Index) ?u32 {
 }
 
 /// Record a promoted alloc's frame slot after classification reserved the map capacity.
-pub fn putAllocFrameSlotAssumeCapacity(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
+pub fn putAllocFrameSlot(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
     self.alloc_frame.putAssumeCapacityNoClobber(inst, slot);
 }
 
@@ -264,7 +264,7 @@ pub fn hasResumeValuePlacement(self: *const ValueRequests, inst: Air.Inst.Index)
 }
 
 /// Record a framed resume value's slot after classification reserved the map capacity.
-pub fn putResumeValueFrameSlotAssumeCapacity(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
+pub fn putResumeValueFrameSlot(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
     self.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
 }
 

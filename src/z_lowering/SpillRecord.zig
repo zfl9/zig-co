@@ -106,7 +106,7 @@ pub fn reserveSlot(self: *SpillRecord, gpa: std.mem.Allocator) std.mem.Allocator
 }
 
 /// Record a spilled definition's frame slot after the caller reserved capacity.
-pub fn putSlotAssumeCapacity(self: *SpillRecord, def: Air.Inst.Index, slot: u32) void {
+pub fn putSlot(self: *SpillRecord, def: Air.Inst.Index, slot: u32) void {
     self.slot_of.putAssumeCapacityNoClobber(def, slot);
 }
 

@@ -140,21 +140,21 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
         // would honor it. The frame is that storage now, so the declaration travels with the
         // slot.
         frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), try alloc_value_ty.abiAlignmentSema(pt));
-        value_requests.putAllocFrameSlotAssumeCapacity(inst, slot);
+        value_requests.putAllocFrameSlot(inst, slot);
     }
 
     // 4. Call-result sites that classification placed in the frame, in decision order.
     for (call_sites.callResultFrameRequests()) |z_inst| {
         const site = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
         const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
-        call_sites.putCallResultFrameSlotAssumeCapacity(z_inst, slot);
+        call_sites.putCallResultFrameSlot(z_inst, slot);
     }
 
     // 5. Resume values that classification placed in the frame, in request order.
     for (value_requests.resumeValueFrameRequests()) |inst| {
         const yield_ty = AirView.typeOfIndex(sema, inst);
         const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
-        value_requests.putResumeValueFrameSlotAssumeCapacity(inst, slot);
+        value_requests.putResumeValueFrameSlot(inst, slot);
     }
 
     // 6. Spilled definitions, in slot-assignment order, with their analysis-owned source.
@@ -171,7 +171,7 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
         };
         try spill_record.reserveSlot(gpa);
         const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
-        spill_record.putSlotAssumeCapacity(request.def, slot);
+        spill_record.putSlot(request.def, slot);
     }
 
     // 7. `.ret_ptr`/`.ret_load` frame slot when the owner's decision requests one; it follows

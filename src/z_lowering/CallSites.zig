@@ -200,7 +200,7 @@ pub fn callResultFrameSlot(self: *const CallSites, z_inst: Air.Inst.Index) ?u32 
 
 /// Record a frame-placed call-result request's slot after classification reserved the map
 /// capacity.
-pub fn putCallResultFrameSlotAssumeCapacity(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
+pub fn putCallResultFrameSlot(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
     self.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
 }
 
