@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
-from zig_source_ast_client import SourceAstError  # noqa: E402
+from zig_source_ast_client import SourceAstError, container_path, innermost_container  # noqa: E402
 
 # Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident. The family text is the one
@@ -57,6 +57,13 @@ FAILURE_HELPERS = {
 SPAWN_REFUSAL_HELPERS = {
     "spawnRefusal": "spawn refusal: shape.spawn with the frame size or alignment, or internal.decode.spawn",
 }
+
+# A helper is identified by its declaration owner as well as its name: another struct may have a
+# method called `emittedBody` (for example FlatBody's emitted-body accessor), and matching on the
+# bare name would mistake that declaration or one of its calls for the Failure helper.
+FAILURE_HELPER_OWNER = ("FailureChannel.zig", "Failure")
+SPAWN_REFUSAL_HELPER_OWNER = ("TaskSpawn.zig", None)
+SINK_OWNER = ("FailureChannel.zig", "FailureSink")
 
 FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
@@ -98,17 +105,26 @@ def innermost_function(record, offset):
     return best
 
 
-def declared_bodies(record, source, names):
-    """Map each named function to its body text; a missing declaration is a gate-drift error."""
-    bodies = {}
-    for name in names:
+def function_identity(record, source, function):
+    """Return (origin file, owner container path, name) for one function declaration."""
+    origin = source.origin(function["span"]["start"])[0].name
+    container = innermost_container(record, function["span"])
+    owner = container_path(record, container) if container is not None else None
+    return origin, owner, function["name"]
+
+
+def resolve_helpers(record, source, expected):
+    """Map each expected helper name to the one declaration under its owner, or omit it."""
+    helpers = {}
+    for name, owner in expected.items():
         matches = [
-            function for function in record["functions"] if function["name"] == name
+            function
+            for function in record["functions"]
+            if function_identity(record, source, function) == (owner[0], owner[1], name)
         ]
-        if len(matches) != 1:
-            continue
-        bodies[name] = source.slice(matches[0]["body_span"])
-    return bodies
+        if len(matches) == 1:
+            helpers[name] = matches[0]
+    return helpers
 
 
 def source_offset(lines, index):
@@ -142,6 +158,20 @@ def main():
     sink_writer_fns = set()
     sink_consumer_fns = set()
 
+    expected_helpers = {
+        **{name: FAILURE_HELPER_OWNER for name in FAILURE_HELPERS},
+        **{name: SPAWN_REFUSAL_HELPER_OWNER for name in SPAWN_REFUSAL_HELPERS},
+        "fail": SINK_OWNER,
+        "absorb": SINK_OWNER,
+    }
+    helpers = resolve_helpers(record, source, expected_helpers)
+    failure_helper_ids = {
+        helpers[name]["id"] for name in FAILURE_HELPERS if name in helpers
+    }
+    spawn_refusal_ids = {
+        helpers[name]["id"] for name in SPAWN_REFUSAL_HELPERS if name in helpers
+    }
+
     for i, line in enumerate(lines):
         if FAILURE_LOG in line:
             failure_logs += 1
@@ -149,7 +179,7 @@ def main():
             name = enclosing["name"] if enclosing else None
             if name is None:
                 problems.append(f"{where(i)}: failure record outside any function")
-            elif name not in FAILURE_HELPERS:
+            elif enclosing["id"] not in failure_helper_ids:
                 problems.append(
                     f"{where(i)}: `{name}` writes a failure record but is not a failure helper; "
                     f"route the site through one of {sorted(FAILURE_HELPERS)} or add the helper here with its family"
@@ -161,7 +191,7 @@ def main():
             name = enclosing["name"] if enclosing else None
             if name is None:
                 problems.append(f"{where(i)}: spawn refusal record outside any function")
-            elif name not in SPAWN_REFUSAL_HELPERS:
+            elif enclosing["id"] not in spawn_refusal_ids:
                 problems.append(
                     f"{where(i)}: `{name}` writes a spawn refusal record but is not a registered helper"
                 )
@@ -189,11 +219,9 @@ def main():
                     "return the tag through `sink.fail(failure)` and keep absence in `?T`"
                 )
 
-    bodies = declared_bodies(
-        record,
-        source,
-        set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS) | {"fail", "absorb"},
-    )
+    bodies = {
+        name: source.slice(function["body_span"]) for name, function in helpers.items()
+    }
     for name, family in FAILURE_HELPERS.items():
         if name not in bodies:
             problems.append(f"{path.name}: failure helper `{name}` is gone; update this gate")

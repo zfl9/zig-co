@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import container_path, innermost_container  # noqa: E402
 
 # Events a reader or a tool may grep for. Failure records are ordinary events here: the
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
@@ -201,7 +202,17 @@ FIELD_KEYS = {
 # violation enum, and the format is the second. A call site is therefore read at argument index 1,
 # never at "the first literal", because `logViolation(.x, "a={d}", ...)` and
 # `emittedBody(.y, "b={d}", ...)` both put an enum first.
-FMT_HELPERS = ("decodeAirFmt", "decodeDrive", "emittedBody", "logViolation")
+#
+# The value is the owner container of the declaration (`Failure` for the decl-literal helpers,
+# `None` for the file-scope air-check helper). Calls are matched by their receiver form and
+# declaring file as well as the callee name: a method named `emittedBody` on another owner is a
+# different declaration and must not be mistaken for the failure helper call.
+FMT_HELPERS = {
+    "decodeAirFmt": "Failure",
+    "decodeDrive": "Failure",
+    "emittedBody": "Failure",
+    "logViolation": None,
+}
 FMT_ARGUMENT = 1
 LOG_CALLEES = ("debug",)
 OTHER_LOG_CALLEES = ("err", "info", "warn")
@@ -319,14 +330,62 @@ def check_events(record, source, problems):
     return events, seen_events, seen_keys
 
 
-def check_helper_formats(record, source, problems):
-    """Read the format argument of every failure/air-check helper call site."""
-    checked = 0
-    seen_keys = set()
+def helper_declaration_files(record, source, problems):
+    """Map each registered helper name to the file that declares it under its expected owner."""
+    files = {}
+    for name, owner in FMT_HELPERS.items():
+        matches = []
+        for function in record["functions"]:
+            if function["name"] != name:
+                continue
+            container = innermost_container(record, function["span"])
+            container_name = container_path(record, container) if container is not None else None
+            if container_name != owner:
+                continue
+            matches.append(source.origin(function["span"]["start"])[0].name)
+        if len(matches) != 1:
+            problems.append(
+                f"`{name}` helper declaration under owner {owner!r} is not unique "
+                f"({len(matches)} match(es)); update this gate"
+            )
+            continue
+        files[name] = matches[0]
+    return files
+
+
+def helper_call_facts(record, source, declaration_files):
+    """Yield call facts that target one of the registered format helpers."""
+    member_bases = {}
+    for fact in record["token_facts"]:
+        if fact["kind"] != "member":
+            continue
+        member_bases[(fact["name"]["start"], fact["name"]["end"])] = source.collapsed(fact["base"])
     for fact in call_facts(record):
         helper = source.collapsed(fact["name"])
         if helper not in FMT_HELPERS:
             continue
+        owner = FMT_HELPERS[helper]
+        base = member_bases.get((fact["name"]["start"], fact["name"]["end"]))
+        if base is None:
+            # A bare call is the same-file local/helper form; it targets this helper only in the
+            # file that declares it.
+            if source.origin(fact["span"]["start"])[0].name != declaration_files.get(helper):
+                continue
+        elif base == "":
+            # A decl literal `.name(...)` is how the Failure helpers are called.
+            if owner != "Failure":
+                continue
+        elif owner != "Failure" or not (base == "Failure" or base.endswith(".Failure")):
+            continue
+        yield fact, helper
+
+
+def check_helper_formats(record, source, problems):
+    """Read the format argument of every failure/air-check helper call site."""
+    checked = 0
+    seen_keys = set()
+    declaration_files = helper_declaration_files(record, source, problems)
+    for fact, helper in helper_call_facts(record, source, declaration_files):
         line_no = line_of(source, fact["span"]["start"])
         if len(fact["arg_literals"]) <= FMT_ARGUMENT:
             problems.append(f"{line_no}: `{helper}` is called without its format argument")

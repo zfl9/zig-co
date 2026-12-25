@@ -134,8 +134,12 @@ source_layout_nested_return_idempotent
 source_layout_local_container_non_return
 walk_vacant
 failure_origins
+failure_origins_owner_collision
+failure_origins_wrong_owner
 log_schema
 log_schema_fmt
+log_schema_owner_collision
+log_schema_emitted_body_fmt
 log_schema_doc
 log_schema_promotion
 log_schema_operand_kind

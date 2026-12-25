@@ -536,7 +536,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
             &self.param_stores,
         );
         try self.flat_body.appendEmittedSlice(self.gpa, self.param_stores.items);
-        FrameLayout.assertPrologueSlotsWritten(self.sema, self.flat_body.emittedBodySlice()[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
+        FrameLayout.assertPrologueSlotsWritten(self.sema, self.flat_body.emittedBody()[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         if (zcall_stack_alloc) |stack_alloc| {
             const tuple_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, tuple_ty);
             const setup_tuple_ptr = try self.writer.appendBitcast(tuple_ptr_ty_ref, stack_alloc.toRef());
@@ -551,7 +551,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
                 &self.param_stores,
             );
             try self.flat_body.appendEmittedSlice(self.gpa, self.param_stores.items);
-            FrameLayout.assertStackParamFieldsWritten(self.sema, self.flat_body.emittedBodySlice()[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
+            FrameLayout.assertStackParamFieldsWritten(self.sema, self.flat_body.emittedBody()[setup_begin..], setup_tuple_ptr.toRef(), tuple_ty, stack_field_count, "child call");
             const tuple_const_ptr = try self.writer.appendBitcast(self.base_refs.const_anyopaque_ptr_ty_ref, setup_tuple_ptr.toRef());
             const tuple_opt = try self.writer.appendWrapOptional(self.base_refs.opt_const_anyopaque_ty_ref, tuple_const_ptr.toRef());
             const setup_jump = try self.writer.appendZBr(merge_label orelse abortCompilation("a stack tuple setup has no merge label", .{}), tuple_opt.toRef());
@@ -1072,7 +1072,7 @@ fn emitBodyExit(
             // A body with no runtime instruction after its entry label cannot carry a value to a
             // runtime-bit block parameter. The shape Sema leaves is the empty else arm of an
             // exhaustive switch when safety is off; that edge is dead, so close it with `unreach`.
-            const emitted = self.flat_body.emittedBodySlice()[body_code_start..];
+            const emitted = self.flat_body.emittedBody()[body_code_start..];
             for (emitted) |inst| {
                 if (TagSets.laysNoRuntimeInstruction(AirView.tagOf(self.sema, inst))) continue;
                 abortCompilation(

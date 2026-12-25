@@ -690,7 +690,7 @@ fn verify(self: *Session) FailureChannel.Error!void {
     const frame_ty = self.frame_layout.frameType();
     try EmittedBody.check(.{
         .sema = sema,
-        .body = self.flat_body.emittedBodySlice(),
+        .body = self.flat_body.emittedBody(),
         .frame_base_inst = self.flat_body.frame_access.frame_ptr_inst,
         .result_ptr_inst = if (self.flat_body.result_ptr) |rp| rp.resultPtrInst() else null,
         .done_label = self.plan.label_tables.doneLabel(),
@@ -700,13 +700,13 @@ fn verify(self: *Session) FailureChannel.Error!void {
         .gpa = gpa,
         .failure_sink = self.failure_sink,
     });
-    EmittedBody.assertZFnFlatControl(sema, self.flat_body.emittedBodySlice());
+    EmittedBody.assertZFnFlatControl(sema, self.flat_body.emittedBody());
     // The placement was decided before the spawn prologue and the emitter's appends existed; this
     // is the same invariant asserted again on the body the backend will see. `try` belongs to the
     // operand walk's allocation failure, not to the assertion.
     try EmittedBody.assertAllocPlacements(
         sema,
-        self.flat_body.emittedBodySlice(),
+        self.flat_body.emittedBody(),
         &self.storage,
         &self.plan.emission_order,
         &self.plan.graph,
@@ -715,21 +715,21 @@ fn verify(self: *Session) FailureChannel.Error!void {
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emittedBodySlice(), frame_ty);
+    EmittedBody.assertHiddenRegionsStayTyped(sema, self.flat_body.emittedBody(), frame_ty);
     // The graph sized the frame before the emitter ran, so every edge it derived has to be a
     // transfer the emitted body performs and every transfer has to be one it derived. A
     // disagreement is silent in every later check: the placement walks the graph, and a missing
     // edge there leaves a value in a register across a suspension.
     try EmittedBody.assertGraphEdges(
         sema,
-        self.flat_body.emittedBodySlice(),
+        self.flat_body.emittedBody(),
         self.flat_body.memberMarks(),
         &self.plan.emission_order,
         &self.plan.body_tree,
         &self.plan.graph,
         gpa,
     );
-    try self.flat_body.writer.setMainBody(self.flat_body.emittedBodySlice());
+    try self.flat_body.writer.setMainBody(self.flat_body.emittedBody());
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(self.func_index), self.plan.label_tables.bodyLabelCount(), self.plan.label_tables.suspendPoints().len,
     });

@@ -87,7 +87,7 @@ pub fn appendEmittedSlice(self: *FlatBody, gpa: std.mem.Allocator, insts: []cons
 }
 
 /// Emitted instructions laid down so far, in output order.
-pub fn emittedBodySlice(self: *const FlatBody) []const Air.Inst.Index {
+pub fn emittedBody(self: *const FlatBody) []const Air.Inst.Index {
     return self.emitted_body.items;
 }
 

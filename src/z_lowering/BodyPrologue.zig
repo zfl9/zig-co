@@ -783,7 +783,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
-            return self.failure_sink.fail(.emittedBodySlice(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
+            return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
             }));
         }
@@ -809,7 +809,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
             return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (outcome.found) {
-            return self.failure_sink.fail(.emittedBodySlice(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
+            return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old),
             }));
         }
@@ -1390,7 +1390,7 @@ fn hiddenNameExists(self: *BodyPrologue, base: []const u8, suffix_len: usize) Fa
 /// The collision set is the emitted source records, not every source name: a local whose home was
 /// dropped has no DWARF record, and an inline argument is deliberately never emitted.
 fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
-    for (self.flat_body.emittedBodySlice()) |inst| {
+    for (self.flat_body.emittedBody()) |inst| {
         switch (AirView.tagOf(self.sema, inst)) {
             .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr => {
                 if (std.mem.eql(u8, self.debugRecordName(inst), name)) return true;

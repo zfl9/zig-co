@@ -201,10 +201,45 @@ def walk_vacant(ctx: Fixtures):
 @case
 def failure_origins(ctx: Fixtures):
     root = ctx.clone_pass()
-    old = 'log.debug("failure: {s}", .{origin});\n    return .{ .internal = .{ .decode = .{ .air = origin } } };\n'
-    new = 'log.debug("walk-origin: {s}", .{origin});\n    return .{ .internal = .{ .decode = .{ .air = origin } } };\n'
+    old = (
+        '        log.debug("failure: {s}", .{origin});\n'
+        '        return .{ .internal = .{ .decode = .{ .air = origin } } };\n'
+    )
+    new = (
+        '        log.debug("walk-origin: {s}", .{origin});\n'
+        '        return .{ .internal = .{ .decode = .{ .air = origin } } };\n'
+    )
     ctx.replace_once(root / "z_lowering/FailureChannel.zig", old, new)
     return ExpectRed("does not write a failure record",
+                     ctx.gate("check-failure-origins.py", "--file", root / "z_lowering.zig"))
+
+
+@case
+def failure_origins_owner_collision(ctx: Fixtures):
+    root = ctx.clone_pass()
+    ctx.append(root / "z_lowering.zig", """
+const HelperNameCollisionProbe = struct {
+    fn emittedBody(self: *const HelperNameCollisionProbe) u32 {
+        _ = self;
+        return 0;
+    }
+};
+""")
+    return ExpectGreen(ctx.gate("check-failure-origins.py", "--file", root / "z_lowering.zig"))
+
+
+@case
+def failure_origins_wrong_owner(ctx: Fixtures):
+    root = ctx.clone_pass()
+    old = "pub fn emittedBody(self: *const FlatBody) []const Air.Inst.Index {\n    return self.emitted_body.items;\n}"
+    new = (
+        "pub fn emittedBody(self: *const FlatBody) []const Air.Inst.Index {\n"
+        '    log.debug("failure: {s}", .{"probe"});\n'
+        "    return self.emitted_body.items;\n"
+        "}"
+    )
+    ctx.replace_once(root / "z_lowering/FlatBody.zig", old, new)
+    return ExpectRed("writes a failure record but is not a failure helper",
                      ctx.gate("check-failure-origins.py", "--file", root / "z_lowering.zig"))
 
 
@@ -224,6 +259,33 @@ def log_schema_fmt(ctx: Fixtures):
     ctx.replace_once(root / "z_lowering/AirChecks.zig",
                      '"payload_offset={d} body_len={d} air_len={d}"',
                      '"payload_offset={d} body_len_extra={d} air_len={d}"')
+    return ExpectRed("unknown helper field key",
+                     ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
+
+
+@case
+def log_schema_owner_collision(ctx: Fixtures):
+    root = ctx.clone_pass()
+    ctx.append(root / "z_lowering.zig", """
+const LogHelperNameCollisionProbe = struct {
+    fn emittedBody(self: *const LogHelperNameCollisionProbe) u32 {
+        _ = self;
+        return 0;
+    }
+    fn probe(self: *const LogHelperNameCollisionProbe) u32 {
+        return self.emittedBody();
+    }
+};
+""")
+    return ExpectGreen(ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
+
+
+@case
+def log_schema_emitted_body_fmt(ctx: Fixtures):
+    root = ctx.clone_pass()
+    ctx.replace_once(root / "z_lowering/EmittedBody.zig",
+                     '.emittedBody(.label_id_duplicate, "label_id={d}"',
+                     '.emittedBody(.label_id_duplicate, "label_id_extra={d}"')
     return ExpectRed("unknown helper field key",
                      ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
 
