@@ -95,26 +95,6 @@ const Placements = struct {
         );
     }
 
-    /// Verify the shared StackParams entry-zone storage emitted by the prologue against the
-    /// call-site summary that sized it.
-    fn assertStackParamsStorage(
-        sema: *const Sema,
-        storage: *const Storage,
-        flat_body: *const FlatBody,
-    ) void {
-        const summary = storage.callSites().stackParamsSummary();
-        const stack_params_alloc = flat_body.zcallStackParamsAlloc();
-        alwaysAssert(
-            (summary != null) == (stack_params_alloc != null),
-            "StackParams summary and emitted alloca disagree: summary={d} alloca={d}",
-            .{ @intFromBool(summary != null), @intFromBool(stack_params_alloc != null) },
-        );
-        if (stack_params_alloc) |alloc_inst| {
-            const shared = requirePresent(summary, "StackParams alloca emitted without a summary", .{});
-            assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "StackParams storage alloca");
-        }
-    }
-
     /// One value family's counts by destination. A kind that cannot take a destination leaves its counter
     /// empty, so "which destinations can this kind reach" is a value rather than a convention the
     /// reporter has to remember: the aggregate reads the three slots and the partition assertion
@@ -200,6 +180,19 @@ const Placements = struct {
             flat_body: *const FlatBody,
         ) Zcu.SemaError!PlacementCounts {
             const call_sites = storage.callSites();
+            // Verify the shared StackParams entry-zone storage emitted by the prologue against the
+            // call-site summary that sized it, beside the call-result stack alloca checks below.
+            const stack_params_summary = call_sites.stackParamsSummary();
+            const stack_params_alloc = flat_body.zcallStackParamsAlloc();
+            alwaysAssert(
+                (stack_params_summary != null) == (stack_params_alloc != null),
+                "StackParams summary and emitted alloca disagree: summary={d} alloca={d}",
+                .{ @intFromBool(stack_params_summary != null), @intFromBool(stack_params_alloc != null) },
+            );
+            if (stack_params_alloc) |alloc_inst| {
+                const shared = requirePresent(stack_params_summary, "StackParams alloca emitted without a summary", .{});
+                Placements.assertByteStorageAlloca(sema, alloc_inst, shared.size, shared.alignment, "StackParams storage alloca");
+            }
             const total: usize = call_sites.callResultDelegatedCount() + call_sites.callResultRequests().len;
             var call: PlacementCounts = .{ .total = total };
             var requested_bytes: u64 = 0;
@@ -572,7 +565,6 @@ const Placements = struct {
         flat_body: *const FlatBody,
     ) Zcu.SemaError!void {
         const frame_slot_counts = try FrameSlotCounts.init(pt, storage.frameLayout());
-        assertStackParamsStorage(sema, storage, flat_body);
 
         const value_table = [_]struct {
             name: []const u8,
