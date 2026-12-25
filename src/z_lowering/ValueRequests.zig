@@ -16,9 +16,9 @@ const log = FailureChannel.log;
 /// Body-derived placement subjects and the decisions that settle them. `build` scans the planned
 /// body members before the first AIR growth and collects source `.alloc` locals, the function's
 /// `.ret_ptr` placeholders, valued yield resume requests, and the zero-width yield classification.
-/// The post-emission classification steps run after `Plan.prepareEmission` has built the emission
-/// order and suspension graph: `decideRetLocation`, `collectCallResults`' ValueRequests peer
-/// `classifyResumeValues`, and `classifyAllocs` use those tables to decide placement. Spawn
+/// The post-emission `decide` entry runs after `Plan.prepareEmission` has built the emission
+/// order and suspension graph and dispatches the ret-location, alloc, and resume-value decisions
+/// over those tables. Spawn
 /// expansion adds allocs after layout; those belong to `SpawnAllocs`, not to
 /// `alloc_insts`, so the source-alloc partition stays exact.
 ///
@@ -292,10 +292,19 @@ pub fn setRetFrameSlot(self: *ValueRequests, slot: u32) void {
     self.ret_frame_slot = slot;
 }
 
+/// Settle this owner's placement decisions: ret-location first, then alloc promotion and
+/// resume-value crossing. Runs after the emission order and graph exist and before `CallSites`
+/// consumes the finalized ret-location decision.
+pub fn decide(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
+    try self.decideRetLocation(plan, result_ty);
+    try self.classifyAllocs(plan);
+    try self.classifyResumeValues(plan);
+}
+
 /// Settle the function's ret-location decision from the collected `.ret_ptr` roots and the
 /// resolved user return type. Runs after the emission order and graph exist and before
-/// `CallSites.collectCallTails` consumes the `.none` answer.
-pub fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
+/// `CallSites.decide` consumes the `.none` answer.
+fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu.SemaError!void {
     self.ret_location = try RetLocation.decide(plan, self.ret_ptr_insts.items, result_ty);
 }
 
@@ -303,7 +312,7 @@ pub fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu
 /// in the resuming segment reads the `.resuming` payload directly, while a read a further
 /// suspension separates is recorded in `resume_value_frame_requests` for layout to assign a save
 /// slot. Runs after the emission order and graph exist.
-pub fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
+fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const gpa = plan.sema.gpa;
     try self.resume_value_direct.ensureUnusedCapacity(gpa, @intCast(self.resume_value_requests.items.len));
     try self.resume_value_frame_requests.ensureUnusedCapacity(gpa, self.resume_value_requests.items.len);
@@ -321,7 +330,7 @@ pub fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!voi
 /// the stack side (set plus establishment anchor) and the explicit frame request list. Iterating
 /// `alloc_insts` in source order keeps the slot order identical; this phase emits the alloc
 /// events in source order before layout writes any slot.
-pub fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
+fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const sema = plan.sema;
     const gpa = sema.gpa;
     for (self.alloc_insts.items) |inst| {

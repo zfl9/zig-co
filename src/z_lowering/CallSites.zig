@@ -21,17 +21,16 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// Decoded z_call sites for one zfn body and the policies derived from them: stack-parameter merge
 /// sites, zero-width calls, caller-result delegation, caller-side result requests, elided cancel
 /// guards, the shared child-frame and StackParams summaries, and the call-result frame slot table.
-/// `build` decodes the sites in the scope gate; the post-emission policy phase runs
-/// `collectCallResults` and then `collectCallTails`; the emitter and placement audit read the
-/// final policy.
+/// `build` decodes the sites in the scope gate; the post-emission policy phase's `decide` entry
+/// runs `collectCallResults` and then `collectCallTails`; the emitter and placement audit read
+/// the final policy.
 ///
 /// The object survives a plan rebuild because its call sites do. The phase finality is:
 ///
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `call_result_zero_width`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
-/// | `collectCallResults` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_frame_requests`, `call_result_stack_summary` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
-/// | `collectCallTails` | `CallSites` (post-emission policy phase) | `cancel_guard_elided` | the frame slot assignment and emitted entry storage |
+/// | `decide` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_frame_requests`, `call_result_stack_summary`, `cancel_guard_elided` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
 ///
 /// The checkable invariants:
 ///   * `call_result_zero_width` and `call_result_requests` are disjoint: a result with no runtime
@@ -392,7 +391,20 @@ const CallResultDecision = union(enum) {
 /// caller's concrete one. A callee's own `ret_ptr` slot and terminal copy keep the hidden result
 /// pointer written only at the terminal return, so call-site placement no longer asks whether the
 /// callee writes early.
-pub fn collectCallResults(
+/// Settle this owner's post-emission policies: call-result delivery and frame requests first,
+/// then cancel-guard elision, which consumes the finalized delegation/zero-width tables and the
+/// caller ret-location decision.
+pub fn decide(
+    self: *CallSites,
+    plan: *Plan,
+    result_ty: Type,
+    caller_ret_location_is_none: bool,
+) Zcu.SemaError!void {
+    try self.collectCallResults(plan, result_ty);
+    try self.collectCallTails(plan.sema, &plan.body_tree, caller_ret_location_is_none);
+}
+
+fn collectCallResults(
     self: *CallSites,
     plan: *Plan,
     result_ty: Type,
@@ -614,7 +626,7 @@ fn cleanupBodyHasRuntimeEffect(
 /// run. Any effectful tail, any result read, any store, any container, and a body that falls
 /// through into a join also keep it. The drive tail remains the one place that turns a `.done`
 /// return with `canceling` set into `.canceled`, so the skipped check changes no terminal state.
-pub fn collectCallTails(
+fn collectCallTails(
     self: *CallSites,
     sema: *const Sema,
     body_tree: *const BodyTree,

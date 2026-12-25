@@ -53,14 +53,14 @@ Session
 - `SpillAnalysis`：`analyze` 读 `graph.crossesSuspend` 决定 `SpillRecord.defs`；
 - `ValueRequests`：
   - `build`（首次 AIR 增长前）收集源请求与零宽分类；
-  - `decideRetLocation` 运行 `ValueRequests.RetLocation.decide`，消费 `ret_ptr_insts` 与 `result_ty`，
-    给出 `.none`/`.direct`/`.frame`；
-  - `classifyAllocs` 运行 `PointerFlow.analyze` 判定每个源 `.alloc` 的栈/帧去向、记录
-    `alloc_stack`/`alloc_anchor` 和 `alloc-*` 事件；
-  - `classifyResumeValues` 用 `SuspensionGraph.zInstResultStaysInSegment` 标记
-    `resume_value_direct` 并把其余值记入 `resume_value_frame_requests`（后者由布局分配槽）；
-- `CallSites`：`collectCallResults` 用 `zInstResultStaysInSegment` 分 `call_result_stack_sites`
-  与 `call_result_frame_requests`，`collectCallTails` 在 `ret_location` 定稿后决定取消门省略；
+  - `decide`（单一入口）依次分发：`decideRetLocation` 运行 `ValueRequests.RetLocation.decide`，
+    消费 `ret_ptr_insts` 与 `result_ty` 给出 `.none`/`.direct`/`.frame`；`classifyAllocs` 运行
+    `PointerFlow.analyze` 判定每个源 `.alloc` 的栈/帧去向并记录 `alloc_stack`/`alloc_anchor`
+    与 `alloc-*` 事件；`classifyResumeValues` 用 `SuspensionGraph.zInstResultStaysInSegment`
+    标记 `resume_value_direct` 并把其余值记入 `resume_value_frame_requests`（由布局分配槽）；
+- `CallSites`：`decide`（单一入口）先由 `collectCallResults` 用 `zInstResultStaysInSegment`
+  分 `call_result_stack_sites` 与 `call_result_frame_requests`，再由 `collectCallTails` 在
+  `ret_location` 定稿后决定取消门省略；
 - `SpawnAllocs`：`Session.expandSpawn` 把 spawn 展开追加的 `.alloc` 登记进来；它既不是
   `ValueRequests` 首次收集的源请求，也不属于布局产物。
 
@@ -68,8 +68,8 @@ Session
 
 | 数据 | owner | 说明 |
 |---|---|---|
-| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`collectCallResults`/`collectCallTails` 在 post-emission storage-decision 相位运行 |
-| `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decideRetLocation`/`classifyAllocs`/`classifyResumeValues` 在 emission 表之后 |
+| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`decide` 在 post-emission storage-decision 相位分发 `collectCallResults`/`collectCallTails` |
+| `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decide` 入口在 emission 表之后分发三个分类步骤 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
 | `SpillRecord.defs`/`def_sources`/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出集合与 `DefSource`，布局通过 `frameRequestAt` 消费并用 `reserveSlot`/`putSlot` 填槽 |
 | 帧槽列、组边界、`frame_ty` | `FrameLayout` | `FrameLayout.finish` 写入 `frame_ty` 并校验槽组 |
@@ -131,11 +131,8 @@ emission tables:
 parameter facts:
   ParamFact.init
 storage decisions:
-  value_requests.decideRetLocation(plan, result_ty)
-  value_requests.classifyAllocs(plan)
-  value_requests.classifyResumeValues(plan)
-  call_sites.collectCallResults(plan, result_ty)
-  call_sites.collectCallTails(sema, body_tree, value_requests.retLocation() == .none)
+  value_requests.decide(plan, result_ty)       // ret-location, alloc, resume internally
+  call_sites.decide(plan, result_ty, value_requests.retLocation() == .none)
 layout:
   Storage.build(frame_layout, owners...)  // pure slot allocation; returns Storage view
 publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit -> emit -> verify
@@ -143,8 +140,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 
 `CallSites.build` 必须在 `LoweredTry.lower` 前（站点解码先于 try 替身）且在 `prepareEmission` 前
 （提供 stack-param merge 站点）；`ValueRequests.build` 保持在首次增长前，收集源 body 请求；
-`decideRetLocation`/`classifyAllocs`/`classifyResumeValues`/`collectCallResults`/`collectCallTails`
-必须在 `prepareEmission` 后（需要 `EmissionOrder.readersOf`、`SuspensionGraph`、`PointerFlow`）且在
+`value_requests.decide`/`call_sites.decide` 必须在 `prepareEmission` 后（需要 `EmissionOrder.readersOf`、`SuspensionGraph`、`PointerFlow`）且在
 `Storage.build` 前（布局只消费已定判决）。
 
 ## 4. 取舍与未采纳方案

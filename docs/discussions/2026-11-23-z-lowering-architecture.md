@@ -119,7 +119,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 3. first growth | `LoweredTry.lower` | try 替身先于块参数物化与发射表；它们必须被后续走查看见 | try 替身缺节点 |
 | 4. emission tables | `Plan.prepareEmission`（**写 AIR**：开头 `BlockParams.materialize`（second growth）→ `EmissionOrder` → `SuspensionGraph` → `SpillAnalysis`） | 块参数物化是第二次增长，必须在录制前完成；走查只覆盖体成员，替身/标签靠 `stand_in_body_of`；图与 spill 都读这份记录 | 块参数标签缺失或旧读者未重指；图少边、跨挂起判据 `unknown`、spill 集合漏项 |
 | 5. parameter facts | `ParamFact.init` | 参数档位读 `crossesSuspend` | 档位错位 |
-| 6. storage decisions | `ValueRequests.decideRetLocation` → `ValueRequests.classifyAllocs` → `ValueRequests.classifyResumeValues` → `CallSites.collectCallResults` → `CallSites.collectCallTails` | 各值族 owner 在发射序与图就绪后自行作出放置判决；`ValueRequests` 负责返回位置/alloc/resume，`CallSites` 负责 call-result 与 cancel policy | 判决仍在布局/发射里重做；跨 owner 查询和相位依赖回流 |
+| 6. storage decisions | `ValueRequests.decide` → `CallSites.decide`（前者内部跑 ret-location/alloc/resume，后者内部跑 call-result 策略与 cancel tail） | 各值族 owner 在发射序与图就绪后自行作出放置判决；`ValueRequests` 负责返回位置/alloc/resume，`CallSites` 负责 call-result 与 cancel policy | 判决仍在布局/发射里重做；跨 owner 查询和相位依赖回流 |
 | 7. layout | `Storage.build`（顺序脚本：pc → frame 参数 → alloc 帧请求 → call-result 帧请求 → resume-value 帧请求 → spill 帧请求 → ret 槽请求 → child 槽 → frame tuple → layout 断言） | 判决与 spill 齐了才能分配槽；布局只消费各 owner 的显式 frame 请求，写 `FrameLayout` 与槽表，并构造只读 `Storage` 视图 | 半套证据定尺寸，帧与发射体不符；或把判决重新塞进布局 |
 | 8. publish | `Session.publish`（同时预留两表容量） | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧，或失败后留下半发布 |
 | 9. expandSpawn | `FrameSignature.capture` → `TaskSpawn.expand` → 登记 `SpawnAllocs` → `Plan.rebuild` → `assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧；`SpawnAllocs` 持有 expansion 新增 alloc 集合 | 重建后的 plan 与已分配尺寸不符；spill 槽号被重编 |
@@ -150,9 +150,9 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的 spill 集合，而帧槽号由
 `SpillRecord.resetPreservingSlots` 保留、由 `FrameSignature` 证明未变。
 
-投放判决在 `ParamFact.init` 之后的 storage-decision 相位由各值族 owner 完成：
-`ValueRequests.decideRetLocation`/`classifyAllocs`/`classifyResumeValues`，再由
-`CallSites.collectCallResults`/`collectCallTails` 消费已定 ret-location。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequestAt` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
+投放判决在 `ParamFact.init` 之后的 storage-decision 相位由各值族 owner 的单一入口完成：
+`ValueRequests.decide` 内部依次跑 ret-location/alloc/resume，再由 `CallSites.decide` 消费已定
+ret-location 并内部依次跑 call-result 策略与 cancel tail。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequestAt` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
 ---
 
@@ -261,7 +261,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
 3. **读取点晚于定义点的隐藏操作数**：`UsersIndex` 只回答"哪条指令的 operands 读某个定义"，并把
    读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走 `Operands.walk`
    而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
-4. **顺序敏感的"空表"**：`ValueRequests` 的 `decideRetLocation`、`classifyAllocs`、`classifyResumeValues` 先在 `ParamFact.init` 后的 storage-decision 相位运行，随后 `CallSites.collectCallResults`、`collectCallTails` 消费已定 ret-location 与各自表；它们要等 `EmissionOrder.readersOf` 与发射图就绪；`collectCallTails` 等 `ret_location` 与 call-result 策略定稿后运行；`FrameSignature.capture`
+4. **顺序敏感的"空表"**：`ValueRequests.decide` 先在 `ParamFact.init` 后的 storage-decision 相位运行（内部先 ret-location，再 alloc/resume），随后 `CallSites.decide` 消费已定 ret-location（内部先 call-result 策略，再 cancel tail）；它们要等 `EmissionOrder.readersOf` 与发射图就绪；`collectCallTails` 等 `ret_location` 与 call-result 策略定稿后运行；`FrameSignature.capture`
    必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 与 `Session.prologue`（entry-zone 发射）之后。空表通常答 `null`
    而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
 
@@ -507,7 +507,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`ValueRequests.zig`**
 - 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`resume_value_zero_width`；
-  `decideRetLocation`/`RetLocation`、`classifyAllocs`、`classifyResumeValues` 的判决与槽表
+  `decide` 入口（内部 `decideRetLocation`/`classifyAllocs`/`classifyResumeValues`）的判决与槽表
   （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`、`ret_location`/`ret_frame_slot`）；查询接口
   `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthKeys`/
   `allocAnchor`/`isAllocOnStack`/`allocFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
@@ -515,7 +515,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   spawn 展开新增的 `.alloc` 归 `SpawnAllocs`。
 - 不做：帧槽号生成（`Storage.build`）；站点解码（`CallSites`）；它只决定值族放置类别并持有槽表。
 - 牵动：`placement-reach`、`alloc-placement-reach`、`resume-value-load`、`ret-location`。
-- 第一处：`build` 的 body 扫描、`classifyAllocs`、`classifyResumeValues`、`decideRetLocation`。
+- 第一处：`build` 的 body 扫描与 `decide` 入口。
 
 **`SpawnAllocs.zig`**
 - 职责：spawn 展开追加的 per-site `StackParams` `.alloc` 集合（`add`/`contains`/`deinit`）；由
