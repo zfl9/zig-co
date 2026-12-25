@@ -35,7 +35,6 @@ const ParamFact = @This();
 passing_modes: []ZFnParamFact.PassingMode = &.{},
 entries: []Entry = &.{},
 stack_params_ty: InternPool.Index = .empty_tuple_type,
-owns_passing_modes: bool = true,
 
 /// One multi-valued parameter's entry, parallel to the callee's `.arg` sequence. `passing_mode`
 /// is the non-`none` mode (`frame` or `stack`); `stack_field` is the field index inside
@@ -140,8 +139,10 @@ pub fn init(
     return fact;
 }
 
+/// Release the locally owned slices. After `publishLocked`, `passing_modes` is empty and freeing
+/// a zero-length slice is a no-op, so the ownership transfer needs no separate flag.
 pub fn deinit(self: *ParamFact, gpa: std.mem.Allocator) void {
-    if (self.owns_passing_modes) gpa.free(self.passing_modes);
+    gpa.free(self.passing_modes);
     gpa.free(self.entries);
     self.* = .{};
 }
@@ -154,7 +155,6 @@ pub fn publishLocked(self: *ParamFact, zcu: *Zcu, func_index: InternPool.Index) 
         .passing_modes = self.passing_modes,
         .stack_params_ty = self.stack_params_ty,
     });
-    self.owns_passing_modes = false;
     self.passing_modes = &.{};
 }
 
