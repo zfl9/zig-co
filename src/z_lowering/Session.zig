@@ -240,11 +240,11 @@ fn dropPublication(self: *const Session) void {
 ///                      labels at its start (the second growth) and then derives the emission
 ///                      order, graph and spill; both growths must exist before the order walks
 ///                      the body, and AIR views taken earlier are stale afterward.
-///   . storage decisions -- `ValueRequests.settle` settles ret-location, alloc promotion, and
+///   . owner settlement -- `ValueRequests.settle` settles ret-location, alloc promotion, and
 ///                      resume-value crossing from the emission order and graph; `CallSites.settle`
 ///                      then settles call results/tails using the finalized ret-location. Layout
 ///                      only assigns slots.
-///   . layout         -- `Storage.build` fills `frame_layout` and the owners' slot maps from the
+///   . frame layout   -- `Storage.build` fills `frame_layout` and the owners' slot maps from the
 ///                      already-settled decisions and the spill record; both the decisions and the
 ///                      spill analysis have to be complete, and the slot maps are what the
 ///                      prologue rewrites through.
@@ -315,12 +315,12 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         &self.plan.graph,
     );
 
-    // ---- Storage decisions ----
+    // ---- Owner settlement ----
     // Each owner settles its own placement/policy family through a single settle entry.
     try self.value_requests.settle(&self.plan, self.result_ty);
     try self.call_sites.settle(&self.plan, self.result_ty, self.value_requests.retLocation() == .none);
 
-    // ---- Storage, frame layout ----
+    // ---- Frame layout (Storage.build) ----
     self.storage = try Storage.build(.{
         .pt = self.pt,
         .sema = self.sema,
@@ -594,7 +594,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     try body_prologue.serveCallResultReads();
     try body_prologue.serveResumeValueReads(self.param_insts.task);
     try body_prologue.serveZeroWidthReads();
-    // Debug metadata is the last read of the finished storage decisions. A stripped module
+    // Debug metadata is the last read of the settled placement/policy decisions. A stripped module
     // emits none of it, and the prologue adds no runtime material (see `emitDebugInfo`).
     const zcu = pt.zcu;
     const mod = requirePresent(

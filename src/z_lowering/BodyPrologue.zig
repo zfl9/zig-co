@@ -1239,9 +1239,10 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
 
 /// Lay down the debug metadata the lowered body can prove a home for.
 ///
-/// This phase is placement-blind: it reads the storage decisions above and never adds a load, a
-/// slot or a store. A source `var` names its existing stack alloca or the frame field pointer the
-/// prologue built; a source `const` names a constant, the storage behind its load, a spill slot a
+/// This phase is placement-blind: it reads the settled placement/policy decisions above and never
+/// adds a load, a slot or a store. A source `var` names its existing stack alloca or the frame
+/// field pointer the prologue built; a source `const` names a constant, the storage behind its
+/// load, a spill slot a
 /// real reader forced, or an emitted value in the same segment. A record without such a home is
 /// dropped and counted, because naming a value the body cannot keep would reach the backend as a
 /// dangling reference. The hidden quadruple's task/frame/result are exposed as three named locals

@@ -446,7 +446,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 ## 11. 源码锚点
 
 - `CallSites.collectSites` 与 `ValueRequests.build`：收集 call site、`alloc` 与 yield resume value；
-  `CallSites.collectCallResults` 在 storage-decision 相位于发射序的 users index 就绪后定下 call result 的交付策略。
+  `CallSites.collectCallResults` 在 settle 相位于发射序的 users index 就绪后定下 call result 的交付策略。
   `BlockParams` 预物化块参数 label（源容器 join 与 loop-switch head）；loop-switch head 也登记在
   `BlockParams` 中，由 `block-param-placement` 计数。
 - `Storage.build`：只把已定判决落成槽（每个都带

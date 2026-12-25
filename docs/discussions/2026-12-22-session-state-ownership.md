@@ -68,7 +68,7 @@ Session
 
 | 数据 | owner | 说明 |
 |---|---|---|
-| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame_slots`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`settle` 在 post-emission storage-decision 相位分发 `collectCallResults`/`collectCallTails` |
+| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame_slots`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`settle` 在 post-emission settle 相位分发 `collectCallResults`/`collectCallTails` |
 | `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`settle` 入口在 emission 表之后分发三个分类步骤 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
 | `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出带 `DefSource` 的请求，布局遍历 `frameRequests()` 并用 `putSlot` 填槽 |
@@ -133,7 +133,7 @@ emission tables:
   Plan.prepareEmission(call_sites.stackParamMergeSites())  // materialize + order + graph + spill
 parameter facts:
   ParamFact.init
-storage decisions:
+owner settlement:
   value_requests.settle(plan, result_ty)       // ret-location, alloc, resume internally
   call_sites.settle(plan, result_ty, value_requests.retLocation() == .none)
 layout:

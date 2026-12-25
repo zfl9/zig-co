@@ -218,7 +218,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 当前管线在 `Session.runPipeline` 中的关键顺序是：
 `Plan.build` → `CallSites.build` → `ValueRequests.build` → `LoweredTry.lower` →
-`Plan.prepareEmission`（发射序、图、spill 分析）→ `ParamFact` → storage decisions
+`Plan.prepareEmission`（发射序、图、spill 分析）→ `ParamFact` → owner settlement
 （`ValueRequests.settle` → `CallSites.settle`）→
 `Storage.build`（纯布局槽分配）→ publish/expand（可能 rebuild）→ prologue → emitter → verify。
 
