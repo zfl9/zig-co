@@ -84,15 +84,15 @@ resume_value_frame_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty
 /// (`alloc_stack` plus an optional `alloc_anchor`) and which needs a frame slot
 /// (`alloc_frame_requests`, in `alloc_insts` order; layout assigns `alloc_frame_slots`).
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// Stack locals whose segment question starts at the initializing store that establishes their
+/// live range instead of at the allocation itself. Only entries whose anchor differs from the
+/// allocation are recorded; every other local keeps the allocation as its anchor.
+alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Source `.alloc` locals that keep their native-stack storage.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Source `.alloc` locals that `classifyAllocs` placed in the frame, in `alloc_insts` order.
 /// Layout appends one `alloc` frame slot per entry and records it in `alloc_frame_slots`.
 alloc_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Stack locals whose segment question starts at the initializing store that establishes their
-/// live range instead of at the allocation itself. Only entries whose anchor differs from the
-/// allocation are recorded; every other local keeps the allocation as its anchor.
-alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both `alloc_stack` and
 /// `alloc_frame_requests`, or still absent from this map before layout, has not been through
 /// both classification and layout yet.
@@ -174,9 +174,9 @@ pub fn deinit(self: *ValueRequests, gpa: std.mem.Allocator) void {
     self.resume_value_frame_requests.deinit(gpa);
     self.resume_value_frame_slots.deinit(gpa);
     self.alloc_insts.deinit(gpa);
+    self.alloc_anchor.deinit(gpa);
     self.alloc_stack.deinit(gpa);
     self.alloc_frame_requests.deinit(gpa);
-    self.alloc_anchor.deinit(gpa);
     self.alloc_frame_slots.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
 }
