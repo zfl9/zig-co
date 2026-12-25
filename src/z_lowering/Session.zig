@@ -168,7 +168,7 @@ fn deinit(self: *Session) void {
     self.call_sites.deinit(self.gpa);
     self.plan.deinit();
     self.param_insts.deinit(self.gpa);
-    if (self.main_body.len != 0) self.gpa.free(self.main_body);
+    self.gpa.free(self.main_body);
 }
 
 /// Entry counts of the two AIR expansion families, scanned by the Pass before lowering starts.
