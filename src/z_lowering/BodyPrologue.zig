@@ -1102,16 +1102,15 @@ fn serveGroupedResumeValueReads(
     // (`rej-mix-yield-zcall`), so a cleanup clone never holds a resume reader.
     var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
-    var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
+    const summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
-    summary.reader_count = @intCast(readers.len);
     log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(self.func_index),
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
-        summary.reader_count,
+        @as(u32, @intCast(readers.len)),
         summary.load_count,
     });
 }
