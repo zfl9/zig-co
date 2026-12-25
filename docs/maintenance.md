@@ -116,12 +116,14 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `TagSets.suspend_point`：挂起点的**唯一**集合。plan 用它决定谁拿续点标签、`EmissionOrder` 用它决定谁进
   自己的挂起点表、图用它给边，三处都不再各自枚举 `z_yield` / `z_call`。新原语先加进这一组
   （`assertSubset(&suspend_point, &non_register)` 会要求它同时被登记为非寄存器值）。
-- `LabelTables.build`：把指令加入 `plan.label_tables.suspend_points`，分配 `continuation_label_of` 与
-  `suspend_ordinal_of`；`Plan.build` 另行扫描 `Operands.scanMissedRefs` 写入 `plan.missed_refs`（每次
-  build 重扫），`lowered_try_of` 由 `Plan` 自身持有、跨 rebuild 保留；`Plan.checkPlan` 核对三张表的
-  计数与每个续点标签，并把 `label_count` 与已发标签对账。
+- `LabelTables.build`：把指令记入挂起点表，分配 `continuationLabel` 与 `suspendOrdinal`；
+  `LabelTables.audit` 核对表内计数、每个续点标签/序号与 `label_count` 的对账；
+  `Plan.build` 另行扫描 `Operands.scanMissedRefs` 写入 `plan.missed_refs`（每次
+  build 重扫），`lowered_try_of` 由 `Plan` 自身持有、跨 rebuild 保留；`Plan.checkPlan` 用
+  `LabelTables` 的公开查询与 `BodyTree` API 核对跨 owner 关系（挂起点有归属体、yield 有续点、
+  分支/落空目标有 join/loop 标签）。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；
-  续点标签从 `plan.label_tables.continuation_label_of` 取。
+  续点标签从 `plan.label_tables.continuationLabel(...)` 取。
 - `work/gates/check-suspension-graph-arms.py` 从这份源码表读出挂起集合（不再自己写一份字面量），
   所以"图少一条跨挂起边"这件事由集合本身而不是由门的常量决定。
 - `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifyCrossing` 的“定义自己那次挂起

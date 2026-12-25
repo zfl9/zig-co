@@ -222,35 +222,21 @@ pub fn prepareEmission(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.I
     try SpillAnalysis.analyze(pt, sema, emission_order, &plan.graph, &plan.block_params, spill_record, plan.failure_sink);
 }
 
-/// Structural self-check over a built plan: the label cursor matches the issued labels, every
-/// tabled suspend point resolves to a body, every body-tree yield carries a continuation, and
-/// every branch/fall-through names a label it can reach. `build` has already refused a downgraded
+/// Structural self-check over a built plan: the label tables pass their own `audit`, every tabled
+/// suspend point resolves to a body, every body-tree yield carries a continuation, and every
+/// branch/fall-through names a label it can reach. `build` has already refused a downgraded
 /// body-tree walk, so completeness is not reclassified here. Null = the plan was derived soundly.
 fn checkPlan(plan: *const Plan) ?[]const u8 {
     const sema: *const Sema = plan.sema;
     const label_tables = &plan.label_tables;
     const body_tree = &plan.body_tree;
-    if (label_tables.body_label_of.items.len != body_tree.bodyCount()) return "body label count mismatch";
-    if (label_tables.continuation_label_of.count() != label_tables.suspend_points.items.len) return "continuation label count mismatch";
-    if (label_tables.suspend_ordinal_of.count() != label_tables.suspend_points.items.len) return "continuation ordinal count mismatch";
-    for (label_tables.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
-        // The count check above only balances totals, so each suspend point is checked for both keys it
-        // needs downstream. The pc store and the dispatch case both derive from the ordinal, so an
-        // ordinal that drifts from the suspend-point order would send a resume to the wrong continuation,
-        // and the dispatch reads its label straight out of the map.
-        if (!label_tables.continuation_label_of.contains(suspend_point)) return "suspend point without a continuation label";
-        if ((label_tables.suspend_ordinal_of.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
-            return "continuation ordinal does not follow the suspend-point order";
-        }
-    }
-    if (label_tables.label_count != label_tables.body_label_of.items.len + label_tables.join_label_of.count() + label_tables.suspend_points.items.len) {
-        return "label cursor does not match the issued labels";
-    }
-    for (label_tables.suspend_points.items) |suspend_point| {
+    if (label_tables.bodyLabelCount() != body_tree.bodyCount()) return "body label count mismatch";
+    if (label_tables.audit()) |reason| return reason;
+    for (label_tables.suspendPoints()) |suspend_point| {
         if (body_tree.bodyIdOf(suspend_point) == null) return "suspend point outside every tabled body";
     }
     for (body_tree.yieldSites()) |yield_inst| {
-        if (!label_tables.continuation_label_of.contains(yield_inst)) return "body-tree yield without a continuation label";
+        if (label_tables.continuationLabel(yield_inst) == null) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
     // jumps back to, and a child body that falls through needs both its owner and that join.
@@ -264,7 +250,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
             .main, .loop_body, .cleanup_body => {},
             .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {
                 const owner = body_info.owner orelse return "child body without an owner container";
-                if (!label_tables.join_label_of.contains(owner)) return "body fall-through without a join label";
+                if (label_tables.joinLabel(owner) == null) return "body fall-through without a join label";
             },
         }
         // Every tabled body's members are readable -- `LabelTables.build` is what establishes that,
@@ -286,11 +272,11 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
                     const target = InstView.dataAs(sema, inst, .br).block_inst;
-                    if (!label_tables.join_label_of.contains(target)) return "break without a join label";
+                    if (label_tables.joinLabel(target) == null) return "break without a join label";
                 },
                 .repeat => {
                     const loop_inst = InstView.dataAs(sema, inst, .repeat).loop_inst;
-                    if (!label_tables.loop_body_of.contains(loop_inst)) return "continue without a loop body";
+                    if (label_tables.loopBody(loop_inst) == null) return "continue without a loop body";
                 },
                 else => {},
             }

@@ -131,6 +131,30 @@ pub fn suspendPoints(self: *const LabelTables) []const Air.Inst.Index {
     return self.suspend_points.items;
 }
 
+/// Check the label tables' own invariants: every suspend point has one continuation label and an
+/// ordinal in scan order, and `label_count` equals the labels issued to bodies, container joins
+/// and suspend points. Null = the tables agree with themselves; callers keep the cross-owner
+/// checks against the body tree, branches and yield sites.
+pub fn audit(self: *const LabelTables) ?[]const u8 {
+    const suspend_point_count = self.suspend_points.items.len;
+    if (self.continuation_label_of.count() != suspend_point_count) return "continuation label count mismatch";
+    if (self.suspend_ordinal_of.count() != suspend_point_count) return "continuation ordinal count mismatch";
+    for (self.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
+        // The count check above only balances totals, so each suspend point is checked for both keys
+        // it needs downstream. The pc store and the dispatch case both derive from the ordinal, so
+        // an ordinal that drifts from the suspend-point order would send a resume to the wrong
+        // continuation, and the dispatch reads its label straight out of the map.
+        if (!self.continuation_label_of.contains(suspend_point)) return "suspend point without a continuation label";
+        if ((self.suspend_ordinal_of.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
+            return "continuation ordinal does not follow the suspend-point order";
+        }
+    }
+    if (self.label_count != self.body_label_of.items.len + self.join_label_of.count() + suspend_point_count) {
+        return "label cursor does not match the issued labels";
+    }
+    return null;
+}
+
 /// Slot type for the program counter of a lowered zfn with `suspend_point_count` suspend points. The
 /// pc holds a dense index -- zero for the entry, one past a suspend ordinal for a resume -- so its
 /// largest value is the suspend point count itself, and a narrow slot both shrinks the frame and

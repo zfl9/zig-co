@@ -23,7 +23,7 @@ const abortCompilation = FailureChannel.abortCompilation;
 /// instruction indices and mappings intact.
 ///
 /// `label_by_id` is complete for every materialized label. Source container labels take their id
-/// from `LabelTables.join_label_of`; synthetic labels take consecutive ids from
+/// from `LabelTables.joinLabel`; synthetic labels take consecutive ids from
 /// `LabelTables.localLabelStart`, and `first_free_label` is the first id left for the emitter's
 /// site-local labels.
 const BlockParams = @This();
