@@ -71,24 +71,6 @@ spill_record: *const SpillRecord = undefined,
 /// Borrowed spawn-allocation owner; contributes expansion-added stack allocs to storage queries.
 spawn_allocs: *const SpawnAllocs = undefined,
 
-/// Where the AIR `.alloc` definition is laid down. Frame locals own no `.alloc` instruction.
-///
-/// A stack local anchored at its initializing store is laid down in the prologue entry zone: the
-/// flat body runs its prologue material before the entry pc dispatch, while a resumed drive
-/// re-enters directly at a continuation label and skips the members earlier in the original body.
-/// The anchor store may sit behind such a suspension (the case the establishment anchor admits),
-/// so laying `.alloc` at its body member position would let a resume reach the store without
-/// executing its definition; placing it before the dispatch makes it dominate every continuation,
-/// later-segment read, and debug record (LLVM lifts every AIR alloc to the entry block anyway).
-/// Every other stack local -- including spawn expansion's per-site `StackParams` alloc -- is laid
-/// down at its body member position by the emitter, because its analysis proved every non-silent
-/// use shares the allocation's segment.
-const AllocEmission = enum {
-    none,
-    prologue,
-    member,
-};
-
 /// The inputs of `Storage.build`: the frame layout owner to fill plus the owners whose explicit
 /// frame-slot requests the layout orders and consumes. `Session.runPipeline` supplies pointers to
 /// its stable fields.
@@ -313,6 +295,24 @@ pub fn isOutsideFrame(self: *const Storage, inst: Air.Inst.Index) bool {
         self.value_requests.isResumeValueDirect(inst) or
         self.call_sites.isCallResultOnStack(inst);
 }
+
+/// Where the AIR `.alloc` definition is laid down. Frame locals own no `.alloc` instruction.
+///
+/// A stack local anchored at its initializing store is laid down in the prologue entry zone: the
+/// flat body runs its prologue material before the entry pc dispatch, while a resumed drive
+/// re-enters directly at a continuation label and skips the members earlier in the original body.
+/// The anchor store may sit behind such a suspension (the case the establishment anchor admits),
+/// so laying `.alloc` at its body member position would let a resume reach the store without
+/// executing its definition; placing it before the dispatch makes it dominate every continuation,
+/// later-segment read, and debug record (LLVM lifts every AIR alloc to the entry block anyway).
+/// Every other stack local -- including spawn expansion's per-site `StackParams` alloc -- is laid
+/// down at its body member position by the emitter, because its analysis proved every non-silent
+/// use shares the allocation's segment.
+const AllocEmission = enum {
+    none,
+    prologue,
+    member,
+};
 
 /// Classify where an `.alloc` instruction's AIR definition is laid down. Both the prologue and the
 /// emitter ask this one question, so a new entry-zone alloc shape is decided once instead of being
