@@ -26,7 +26,7 @@ error set 在运行时是一个无符号整数，宽度由整个编译单元统�
 
 - 默认 `error_limit = 65534`，因此 `errorSetBits = 16`，即 error 字段占 2 字节。
 - `ErrorInt` 本身是 `u32`，所以 error 宽度理论上可到 32 位；`--error-limit` 调小后，整个编译单元里所有 error set 一起变窄。
-- 具体 error set 也按同一宽度存放，不按集合元素个数压缩。
+- 具体 error set 也按同一宽度存放，不按集合元素个数压缩。空错误集 `error{}` 没有可实例化的值（`InternPool.isNoReturn` 对 `names_len == 0` 的 `type_error_set` 判真，因此 `zirAlignOf` 以 `no align available` 拒绝 `@alignOf(error{})`），作为字段时仍占这个全局宽度：默认 `@sizeOf(error{}) = 2`、`@bitSizeOf(error{}) = 16`，`error{}!T` 的布局与 `anyerror!T` 一致。
 - 所有 error 名字在编译单元内分配为从 1 开始的稠密编号；`0` 保留表示“没有错误”。
 - 编号是编译期分配的，不是跨构建稳定的外部 ABI。不要把 error 的整数值写进持久化协议或跨进程协议。
 
@@ -77,6 +77,8 @@ x86_64-linux，默认 `--error-limit`：
 `!u8` 与 `![100]u8` 是 **error 在前**，因为 payload 的对齐 1 小于 error 的对齐 2；`!u16` 及以上的标量通常是 payload 在前。所以“payload 永远在 offset 0”是错的。
 
 `--error-limit 100` 会把 error 宽度降到 1 字节：`anyerror` 变成 1 字节，`!u8` 从 4 字节降到 2 字节（payload 在前）。这说明 error 字宽度不是固定的 `u16`，而是编译单元的属性。
+
+`error{}!T` 的 size、align 与字段顺序和上表 `anyerror!T` 逐项相同：2026-12-25 用本仓 stage3 复测，`error{}!void` 为 2/2、`error{}!u8` 为 4/2、`error{}!u32` 为 8/4，LLVM IR 中仍是 `{ i32, i16, [2 x i8] }`，构造成功值时照常写 `store i16 0`。
 
 ### 3.2 为什么不是 `union { err, payload }`
 
@@ -269,7 +271,41 @@ Debug 默认开启 error tracing：`Compilation/Config.zig` 的 `root_error_trac
 - `try` 本身不加安全解包检查；它只是把错误继续返回。
 - `catch unreachable` 的错误路径是一个 `unreachable` 指令：Debug/ReleaseSafe 下会 panic，ReleaseFast 下是 UB。它不是 EU 布局的额外开销。
 - 把 `anyerror` 收窄到具体 error set 时，安全模式会插入 `error_set_has_value` 检查；ReleaseFast 不加。这个检查不是零成本，但只在窄化转换处出现。
-- 如果 error set 被证明为空，`lowerTry` 不生成 `err != 0` 分支，`airIsErr` 也直接返回常量；后端连比较都不需要。
+- 当操作数的 error set 为空（显式 `error{}` 或已解析为空的推断错误集），Sema 在生成 AIR 前完成折叠：`analyzeIsNonErrComptimeOnly` 对 `names.len == 0` 的 `error_set_type` 直接给出 `.bool_true`，即使操作数是运行期值。`zirTry` / `zirTryPtr` 据此直接调用 `analyzeErrUnionPayload` / `analyzeErrUnionPayloadPtr` 取载荷，AIR 中只剩 `unwrap_errunion_payload` / `unwrap_errunion_payload_ptr`，没有 `Air.@"try"`；这两个 helper 在 `Type.errorSetIsEmpty` 为真时同时省略安全解包检查。`catch` 与 `if (eu) |p| else |err|` 在 AstGen 中仍保留 `is_non_err` + `condbr` + 错误臂，但 `zirSwitchBlockErrUnion` 对空错误集只解析成功分支，错误臂连同其副作用从 AIR 消失；返回空错误集函数里的 `errdefer` 体同样不落 AIR。构造侧仍保留 `wrap_errunion_payload`（写入 error 字 0）与 `save_err_return_trace_index` 等 trace 簿记。
+- 推断错误集尚未解析时留在 AIR 中的 `Air.@"try"` 或 `is_non_err` 由后端按 `errorSetIsEmpty` 折叠：`lowerTry` 省略 `err != 0` 比较与跳转，`airIsErr` 返回常量，`airErrUnionErr` 返回 0 或原指针。
+
+以下片段摘抄自 2026-12-25 本仓 stage3 的 Debug 输出（`fn catchValue(v: error{}!u32) u32 { return v catch |err| { ... }; }` 与同形状的 `try`）。ZIR 保留完整错误臂，折叠发生在 Sema：
+
+```zig
+%351 = is_non_err(%349)
+%352 = condbr(%351, {
+  ... // err_union_payload_unsafe
+}, {
+  %357 = err_union_code(%349)
+  ... // catch body
+})
+```
+
+对应的 AIR 只剩载荷读取；LLVM IR 只剩一次固定偏移的 payload load，对比 §6.2 中 `error{Boom}!u32` 的 `icmp ne` + `br`：
+
+```zig
+%0 = arg(error{}!u32, 0)
+%3 = unwrap_errunion_payload(u32, %0)
+%5 = ret_safe(%3)
+```
+
+```llvm
+%2 = getelementptr inbounds { i32, i16, [2 x i8] }, ptr %1, i32 0, i32 0
+%3 = load i32, ptr %2, align 4
+ret i32 %3
+```
+
+构造侧仍照常写入 error 字，保持 product type 的布局约定：
+
+```llvm
+%5 = getelementptr inbounds { i32, i16, [2 x i8] }, ptr %3, i32 0, i32 1
+store i16 0, ptr %5, align 2
+```
 
 ## 7. 设计取舍与成本
 
@@ -302,6 +338,7 @@ Debug 默认开启 error tracing：`Compilation/Config.zig` 的 `root_error_trac
 | 大 payload 走栈返回时，error 还在另一个独立寄存器。 | 不是。error 是返回内存块里的一个字段，偏移固定，可直接用内存比较。 |
 | `try` / `catch` 需要 tag 解码或 variant 展开。 | 不需要。只有 `err != 0` 比较、分支和固定偏移字段读取。 |
 | `try` 自带安全解包检查。 | 没有。`catch unreachable`、强制解包和 error set 收窄才涉及安全检查。 |
+| `error{}!T` 的运行时布局等于 `T`，`try` 在 AIR 里仍保留错误分支。 | 空错误集只让错误分支在 Sema 折叠；全局 error 字与 padding 仍在，布局与 `anyerror!T` 相同；AIR 中只剩载荷读取，构造时仍写 error 字 0。 |
 | `!*u8` 可以把 error 塞进空指针 niche，变成 8 字节。 | 没有 niche 优化。`!*u8` 是 16 字节。 |
 | 可以用 `-fno-llvm` 观察非 LLVM 的 x86_64 后端 ABI。 | 本仓 stage3 只构建 LLVM 后端，`-fno-llvm` 被静默忽略，不会切换后端。 |
 | error union 可以跨 C ABI 传递。 | 不能。`finishFunc` / `validateExternType` 会拒绝 EU 作为参数或返回值。 |
@@ -384,7 +421,8 @@ pub fn main() void {
 | `try` lowering | `src/codegen/llvm.zig` `lowerTry` |
 | is_err / wrap / unwrap | `src/codegen/llvm.zig` `airIsErr`、`airWrapErrUnionPayload`、`airWrapErrUnionErr` |
 | AIR `try` 语义 | `src/Air.zig` 的 `@"try"` / `try_cold` / `try_ptr` 文档 |
-| Sema `try` / catch | `src/Sema.zig` `zirTry`、`zirSwitchBlockErrUnion`、`analyzeErrUnionPayload` |
+| Sema `try` / catch | `src/Sema.zig` `zirTry`、`zirTryPtr`、`zirSwitchBlockErrUnion`、`analyzeErrUnionPayload`、`analyzeIsNonErrComptimeOnly` |
+| error set 空判定与无值类型 | `src/Type.zig` `errorSetIsEmpty`、`src/InternPool.zig` `isNoReturn`、`src/Sema.zig` `zirAlignOf` |
 | AstGen catch lowering | `lib/std/zig/AstGen.zig` `switchExprErrUnion` |
 | Debug error tracing 默认 | `src/Compilation/Config.zig` `root_error_tracing` |
 | C ABI 拒绝 EU | `src/Sema.zig` `finishFunc`、`validateExternType` |
@@ -396,4 +434,5 @@ pub fn main() void {
 - 尺寸与字段顺序是 x86_64-linux + 默认 `--error-limit` 的读数；其他目标上 C ABI 分类不同，但 `.auto` 的 byref/sret 规则由 `isByRef` 按类型统一决定，不按目标散落。
 - 本文没有做微基准；性能结论来自 IR/汇编形态，不是计时数字。
 - `z_fn` 的 `ActorRet` 包装是另一层 ABI；普通函数的 EU 规则仍如本文。
+- `--error-limit 0` 使 `errorSetBits` 归零，按布局公式 EU 会退化成 payload 的布局；本仓 stage3 在该配置下于 LLVM codegen 的 `errorIntType` 处中止（2026-12-25 读数），因此没有可观测的运行时布局。
 - 行号不入档；需要定位时用第 10 节的符号名检索。
