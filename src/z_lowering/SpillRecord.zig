@@ -16,20 +16,6 @@ const Type = @import("../Type.zig");
 /// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
-/// Which slot source a spilled definition is parked as. This is the narrow subset of
-/// `FrameSlotSource` a spilled definition can produce; keeping it local lets `SpillRecord` stay a
-/// leaf and keeps the four non-spill slot sources out of this list.
-pub const DefSource = enum {
-    register_value,
-    block_param,
-};
-
-/// One frame-slot request in `defs` order: the definition and the source the analysis classified.
-const FrameRequest = struct {
-    def: Air.Inst.Index,
-    source: DefSource,
-};
-
 // --- Spilled definitions ---
 /// Every spilled definition in slot-assignment order, register values and block parameters
 /// together, paired with the source the analysis classified. The emitter iterates it to lay one
@@ -65,6 +51,20 @@ ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
 /// The slot number layout assigned. It survives `resetPreservingSlots` because the frame that
 /// reserved it is not rebuilt; every other field is re-derived.
 slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+
+/// Which slot source a spilled definition is parked as. This is the narrow subset of
+/// `FrameSlotSource` a spilled definition can produce; keeping it local lets `SpillRecord` stay a
+/// leaf and keeps the four non-spill slot sources out of this list.
+pub const DefSource = enum {
+    register_value,
+    block_param,
+};
+
+/// One frame-slot request in `defs` order: the definition and the source the analysis classified.
+const FrameRequest = struct {
+    def: Air.Inst.Index,
+    source: DefSource,
+};
 
 pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.defs.deinit(gpa);

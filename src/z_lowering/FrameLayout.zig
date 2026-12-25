@@ -42,33 +42,6 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// a callee writes into.
 const FrameLayout = @This();
 
-/// The two groups whose presence and width a consumer asks about. Parameters are deliberately not
-/// one of them: their start and width are the path every slot-counting site walks (`param_base`),
-/// never a window to be sliced. Public because `PlacementAudit` pins its reported group fields
-/// against these members.
-///
-/// `Group`'s values index `start_of` and are read in the append order below (`window` takes the
-/// next present group as this group's end). They are *not* the append ranks: `AppendRank` also
-/// numbers the fixed prefix, so the two enums carry different numbers for the same group, and the
-/// comptime check beside `AppendRank` is the one place the relation between them is proved.
-pub const Group = enum {
-    /// Frame-resident local storage, one slot per `FrameSlotSource`.
-    locals,
-    /// The inline child frame a callee writes into.
-    child,
-};
-
-/// Field index of the program counter: the one frame field every body kind addresses directly.
-/// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
-/// field of the frame slot tables in the value owners); narrowing here would make
-/// each of those agree with this file by cast instead of by type.
-pub const pc: usize = 0;
-
-/// First frame field after the program counter: the parameter slots follow it in declaration
-/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
-/// A site counts slots with its own cursor, never with the declared argument position.
-const param_base: usize = 1;
-
 // --- Slot columns ---
 /// Interned type of each frame slot, in slot order.
 types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
@@ -96,6 +69,33 @@ append_rank: AppendRank = .pc,
 /// The tuple type built over the final slot list; published to call sites and proved by
 /// `FrameSignature` across a spawn rebuild. Set by the layout finish phase.
 frame_ty: Type = undefined,
+
+/// The two groups whose presence and width a consumer asks about. Parameters are deliberately not
+/// one of them: their start and width are the path every slot-counting site walks (`param_base`),
+/// never a window to be sliced. Public because `PlacementAudit` pins its reported group fields
+/// against these members.
+///
+/// `Group`'s values index `start_of` and are read in the append order below (`window` takes the
+/// next present group as this group's end). They are *not* the append ranks: `AppendRank` also
+/// numbers the fixed prefix, so the two enums carry different numbers for the same group, and the
+/// comptime check beside `AppendRank` is the one place the relation between them is proved.
+pub const Group = enum {
+    /// Frame-resident local storage, one slot per `FrameSlotSource`.
+    locals,
+    /// The inline child frame a callee writes into.
+    child,
+};
+
+/// Field index of the program counter: the one frame field every body kind addresses directly.
+/// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
+/// field of the frame slot tables in the value owners); narrowing here would make
+/// each of those agree with this file by cast instead of by type.
+pub const pc: usize = 0;
+
+/// First frame field after the program counter: the parameter slots follow it in declaration
+/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
+/// A site counts slots with its own cursor, never with the declared argument position.
+const param_base: usize = 1;
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and

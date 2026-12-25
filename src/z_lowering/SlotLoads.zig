@@ -58,13 +58,6 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// walker; the engine never imports that walker.
 const SlotLoads = @This();
 
-/// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
-/// instruction itself.
-pub const StackParamLoadSite = struct {
-    anchor: Air.Inst.Index,
-    load: Air.Inst.Index,
-};
-
 // --- Shared lowering context ---
 /// Sema whose AIR the engine reads and whose type facts give appended loads their types.
 sema: *Sema,
@@ -1135,6 +1128,13 @@ pub fn installContinuationSnapshot(
         .entry_load = null,
     };
 }
+
+/// One first-drive load of a stack parameter's tuple field: where it is laid down and the load
+/// instruction itself.
+pub const StackParamLoadSite = struct {
+    anchor: Air.Inst.Index,
+    load: Air.Inst.Index,
+};
 
 /// Lay down a `stack` parameter's field reads. The value lives in the caller's per-drive
 /// `StackParams` tuple reached through the hidden `params` argument, so every non-absorbed group
