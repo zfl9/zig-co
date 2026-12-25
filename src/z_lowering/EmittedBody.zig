@@ -747,7 +747,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
     for (0..block_count) |block| {
         const lo: usize = blocks.starts.items[block];
         const hi: usize = if (block + 1 < block_count) blocks.starts.items[block + 1] else self.body.len;
-        var visibility: DefinitionVisibility = .{
+        var visibility = DefinitionVisibility.init(.{
             .pos_of = pos_of,
             .block_of_pos = blocks.block_of_pos,
             .enter = enter,
@@ -755,7 +755,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             .reachable = &reachable,
             .at_block = @intCast(block),
             .at_pos = @intCast(lo),
-        };
+        });
         var pos = lo;
         while (pos < hi) : (pos += 1) {
             const inst = self.body[pos];
@@ -769,7 +769,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
                     }));
                 }
             }
-            visibility.at_pos = @intCast(pos);
+            visibility.setUse(@intCast(block), @intCast(pos));
             const result = try Operands.walk(&walker, inst, .{ .check = .{ .visibility = &visibility } });
             if (!result.ok) {
                 const failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst);

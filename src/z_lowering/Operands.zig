@@ -836,15 +836,45 @@ pub const DefinitionVisibility = struct {
     enter: []const u32,
     exit: []const u32,
     reachable: *const std.DynamicBitSetUnmanaged,
-    /// The use being checked. The caller moves these per instruction, which is why they are fields
-    /// rather than arguments to `contains`.
+    /// The use being checked; advance with `setUse` as the checker walks positions.
     at_block: u32,
     at_pos: u32,
+
+    const InitInput = struct {
+        pos_of: *const InstTable,
+        block_of_pos: []const u32,
+        enter: []const u32,
+        exit: []const u32,
+        reachable: *const std.DynamicBitSetUnmanaged,
+        at_block: u32,
+        at_pos: u32,
+    };
+
+    /// Build the visibility view over the caller's tables at its first use position. The caller
+    /// owns the borrowed tables; it advances the use cursor through `setUse` instead of writing
+    /// the view's fields.
+    pub fn init(input: InitInput) DefinitionVisibility {
+        return .{
+            .pos_of = input.pos_of,
+            .block_of_pos = input.block_of_pos,
+            .enter = input.enter,
+            .exit = input.exit,
+            .reachable = input.reachable,
+            .at_block = input.at_block,
+            .at_pos = input.at_pos,
+        };
+    }
+
+    /// Move the view to the use position whose visibility `contains` answers.
+    pub fn setUse(self: *DefinitionVisibility, block: u32, pos: u32) void {
+        self.at_block = block;
+        self.at_pos = pos;
+    }
 
     /// Whether definition `inst` is visible at the current use. A block parameter defined by a
     /// `z_label(T)` is an ordinary value definition at the block entry, so an earlier label in the
     /// same block is visible like any earlier definition.
-    pub fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
+    pub fn contains(visibility: *const DefinitionVisibility, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
         const def_block = visibility.block_of_pos[pos];
         if (def_block == visibility.at_block) {
@@ -1005,7 +1035,7 @@ test "definition visibility answers dominance, block order and the label excepti
     reachable.set(1);
     reachable.set(2);
 
-    var visibility: DefinitionVisibility = .{
+    var visibility = DefinitionVisibility.init(.{
         .pos_of = &pos_of,
         .block_of_pos = &block_of_pos,
         .enter = &enter,
@@ -1013,7 +1043,7 @@ test "definition visibility answers dominance, block order and the label excepti
         .reachable = &reachable,
         .at_block = 1,
         .at_pos = 3,
-    };
+    });
 
     // A dominating definition is visible wherever it sits in its own block; a definition in a block
     // that does not dominate the use is not, however early it was laid down.
@@ -1028,15 +1058,13 @@ test "definition visibility answers dominance, block order and the label excepti
     // The chain answers transitively: block 1 dominates block 2, so a definition there reaches a use
     // two blocks away and one in block 2 does not reach back.
     var deeper = visibility;
-    deeper.at_block = 2;
-    deeper.at_pos = 4;
+    deeper.setUse(2, 4);
     try std.testing.expect(deeper.contains(@enumFromInt(3)));
     try std.testing.expect(!deeper.contains(@enumFromInt(5)));
     // A use in the unreachable block accepts every definition outside itself -- and it answers that
     // from `reachable`, before the interval test, whose sentinel would reject block 0's exit.
     var unreachable_use = deeper;
-    unreachable_use.at_block = 3;
-    unreachable_use.at_pos = 6;
+    unreachable_use.setUse(3, 6);
     try std.testing.expect(unreachable_use.contains(@enumFromInt(0)));
     try std.testing.expect(!unreachable_use.contains(@enumFromInt(7)));
     // A definition the caller never laid down (an index past the table) is invisible everywhere.
