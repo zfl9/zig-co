@@ -448,7 +448,7 @@ const Placements = struct {
         /// separates from a read takes the frame slot it parks in. There is no `stack` member: a register
         /// value has no entry-zone alloca as a possible destination, only its own instruction or the frame.
         ///
-        /// The group is counted from the spill record's own sets rather than from Storage: the `direct`
+        /// The group is counted from the spill record's own sets rather than from the layout: the `direct`
         /// half has no table to walk, because a value that never needed a slot left no record. The
         /// denominator is `SpillRecord.register_count`, which counts definitions that have runtime bits -- a
         /// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half is
@@ -513,8 +513,8 @@ const Placements = struct {
     /// One walk of the frame's locals group: actual slots by `FrameSlotSource` (one counter per
     /// source, filled from `FrameLayout.local_sources` and the locals-group field types) plus the
     /// widest slot's byte size. `report` compares each value family's `frame` counter against
-    /// `bySource`; the slots are Storage's own record, so agreement proves both sides saw the same
-    /// slots instead of trusting the decision tables twice.
+    /// `bySource`; the slots are the frame layout's own record, so agreement proves both sides saw
+    /// the same slots instead of trusting the decision tables twice.
     const FrameSlotCounts = struct {
         by_source: [@typeInfo(FrameSlotSource).@"enum".fields.len]Counter = @splat(.{}),
         max_slot_bytes: u64 = 0,

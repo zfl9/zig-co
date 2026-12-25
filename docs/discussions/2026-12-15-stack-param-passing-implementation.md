@@ -84,7 +84,7 @@
   `PointerFlow` 与 `assertAllocPlacements` 的源码 alloc 集合，混入展开生成的栈 tuple 会污染帧
   放置来源审计。
 - `FrameSignature` 对 `.alloc` 的放行限定为已登记在 `SpawnAllocs` 的 per-drive stack tuple；`TaskSpawn.isExpansionInst` 本身不再接受任何 `.alloc`；
-  `FrameSignature` 把 `spawn_stack_allocs` 纳入 `outside_frame` 并检查其使用不跨挂起 segment。
+  `FrameSignature` 通过 `Storage.isOutsideFrame` 检查 `SpawnAllocs` 的使用不跨挂起 segment。
 - 否决的替代方案：复用宿主 zfn 的 zcall 共享槽（普通函数没有该槽，且会与宿主其它站点的生命期
   假设耦合）；把 spawn tuple 放进 root task 帧（重新引入持久帧字节，且 root 的 stack 参数按定义
   无需跨挂起）。

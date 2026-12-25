@@ -70,7 +70,7 @@ Session
 |---|---|---|
 | `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`collectCallResults`/`collectCallTails` 在 post-emission storage-decision 相位运行 |
 | `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame`/`resume_value_direct`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decideRetLocation`/`classifyAllocs`/`classifyResumeValues` 在 emission 表之后 |
-| `spawn_stack_allocs` / spawn 追加 `.alloc` 集合 | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
+| `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
 | `SpillRecord.defs`/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出集合，布局通过 `reserveSlot`/`putSlotAssumeCapacity` 填槽 |
 | 帧槽列、组边界、`frame_ty` | `FrameLayout` | `Storage.Builder.finishFrameType` 写入 `frame_ty` |
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
@@ -149,8 +149,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 ## 4. 取舍与未采纳方案
 
 - **判决与布局分离**：`ValueRequests`/`CallSites`/`ParamFact`/`SpillAnalysis` 各自决定“是否需要帧
-  槽/放在哪类”；`Storage.build` 只分配槽号并落表。`Storage` 不再有 `decideRetLocation`/
-  `collectCallResults`/`collectCallTails`/`promoteAllocs`/`placeResumeValues` 的图查询。
+  槽/放在哪类”；`Storage.build` 只分配槽号并落表。`Storage` 视图不再承载放置判决或图查询。
 - **`Storage` 做只读视图而不是数据 owner**：数据留在值族 owner 与 `FrameLayout`，调用点只面对一个
   查询面；`isOutsideFrame` 一行取代 FrameSignature 等处的跨 owner 组合。
 - **`SpawnAllocs` 独立 owner**：展开期写入、重建后存活的生命周期与预增长 `ValueRequests` 不同，
@@ -161,13 +160,13 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
   `reserve...` + `put...AssumeCapacity`（或 `SpillRecord.reserveSlot`/`putSlotAssumeCapacity`），
   保留每个落槽点“先预留失败点、再发布状态”的失败顺序。
 - **保留 `Plan` 不摊平**：它是下层模块共享规划上下文的依赖边界；`Plan` 只持有规划派生表与
-  `spill_record`，不再挂 expansion 的 `spawn_stack_allocs`。
+  `spill_record`，不再挂 expansion 追加的 `.alloc` 集合。
 - **未采纳**：
   - 把 `Storage` 做成持有兄弟字段指针、在 `Session.init` 返回值字面量里初始化的视图：`Session`
     按值返回/拷贝会使指针悬垂；当前只在 `runPipeline` 中 owner 稳定后构造。
-  - 把 `spawn_stack_allocs` 放进 `ValueRequests`：与首次收集/不随 expansion 变化的请求生命周期
+  - 把 expansion 追加的 `.alloc` 集合放进 `ValueRequests`：与首次收集/不随 expansion 变化的请求生命周期
     冲突，源 alloc 分母会被污染。
-  - 把 `spawn_stack_allocs` 放进 `Plan`：`Plan` 是重派生规划层，expansion 实际新增的是 AIR 指令
+  - 把 expansion 追加的 `.alloc` 集合放进 `Plan`：`Plan` 是重派生规划层，expansion 实际新增的是 AIR 指令
     集合；独立 `SpawnAllocs` 更窄且不要求 `Plan.rebuild` 理解它。
   - 把 `RetLocation`/`alloc`/`resume` 判决留在 `Storage.Builder`：会让布局依赖 `EmissionOrder`/
     `SuspensionGraph`/`PointerFlow` 并重复跨挂起查询；各值族 owner 已经拥有同类判据。

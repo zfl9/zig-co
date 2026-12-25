@@ -32,8 +32,8 @@ const ValueRequests = @This();
 /// access is emitted and every reader names the type's one value.
 resume_value_zero_width: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Yield sites whose resume value has runtime bits: the source-order denominator for
-/// `resume-value-placement`. `classifyResumeValues` partitions them into `resume_value_direct`
-/// and `resume_value_frame`.
+/// `resume-value-placement`. `classifyResumeValues` marks the direct side in
+/// `resume_value_direct`; layout assigns `resume_value_frame` slots to the rest.
 resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Valued yield sites whose reads all stay in the segment that resumes past the yield. The driver
 /// writes the `.resuming` payload before dispatching, so every such read reads the payload directly

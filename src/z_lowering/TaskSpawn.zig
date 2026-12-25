@@ -285,8 +285,8 @@ const SpawnSite = struct {
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
         // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
         // for 16 or more.
-        const head_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal("head-align-unresolved", null, sink);
-        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal("frame-align-unresolved", null, sink);
+        const head_align = (try task_ty.abiAlignmentSema(pt)).toByteUnits() orelse return spawnRefusal("head-align-unresolved", null, sink);
+        const frame_align = (try frame_ty.abiAlignmentSema(pt)).toByteUnits() orelse return spawnRefusal("frame-align-unresolved", null, sink);
         const alloc_align: u64 = @max(head_align, frame_align);
         // The head stores the alignment in u16 bytes; A is a power of two, so 32768 is the last
         // representable value. Refuse above it here, before the frame offset is derived and before

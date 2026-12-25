@@ -14,7 +14,7 @@
 | `abortCompilation(fmt, args)` | 96 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `requirePresent(optional, why, args)` | 22 | `alwaysAssert` 的值位置形态：查表想必命中的 optional 解包。命中给值，未命中走 `abortCompilation` 并印出 `why`。它是 `.?` 的**唯一**替代拼法（见下两行）。 | 任意表达式位置 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
-| `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
+| `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用；同一门还禁用 eager `abiSize`/`abiAlignment` 调用，要求走 `abiSizeSema`/`abiAlignmentSema`，因为延迟解析类型会命中其中的 `unreachable`。 | — |
 
 `return false` 的处数包含大量普通谓词（`ValueRequests.classifyResumeValues` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
@@ -264,8 +264,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。**`.?` 是同一件事的另一种拼法**（`x.?` 即 `x orelse unreachable`），同样禁用：
-值位置写 `requirePresent`，其余写 `abortCompilation`/`alwaysAssert`。门 `unwrap` 对整份 pass 源码
-钉住这两条（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。AIR 绊线
+值位置写 `requirePresent`，其余写 `abortCompilation`/`alwaysAssert`；eager `abiSize`/`abiAlignment` 同样直接断言布局已解析并命中 `unreachable`，一律改走 `abiSizeSema`/`abiAlignmentSema`。门 `unwrap` 对整份 pass 源码
+钉住这些禁令（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。AIR 绊线
 （`AirChecks.assertBodyShape`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
 构建模式：`work/build.sh` 把 stage3 钉在 ReleaseSafe（`-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`）：

@@ -32,7 +32,9 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       `ArrayList`/`ArrayListUnmanaged` field of the function's own container (or its file-root
       type). A body/extra/AIR borrow or any unproven return expression is rejected; return a
       `BodyRef`/`Window` handle instead so callers cannot bind a slice across a growth point.
-      The reviewed handle reads (BodyRef.get/Window.get) are allowlisted.
+      The reviewed handle reads (BodyRef.get/Window.get) are allowlisted. The index publishes
+      no field facts for anonymous returned containers, so a method inside one is denied rather
+      than allowed to borrow a same-named owned field from the file root.
   wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
       Air.Inst.Index`/`[]const Air.Inst.Ref` alias, or a struct/union with such a field):
       the caller binding `t.field` across its own appends is the same hazard.
@@ -77,6 +79,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 from strip_comments import strip_comments  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
+    containers_for_span_ownership,
     fields_for_container,
     innermost_container,
 )
@@ -381,8 +384,13 @@ def main() -> int:
         if match:
             origin_path = source_set.origin(field["span"]["start"])[0]
             owned_root_fields_by_file.setdefault(origin_path, set()).add(match.group(1))
+    # Span ownership includes the synthetic containers behind `return struct`; they publish no
+    # field facts, so an anonymous owner is kept distinct and fails closed instead of falling
+    # through to the file-root fields below.
+    named_container_ids = {container["id"] for container in record["containers"]}
+    span_containers = containers_for_span_ownership(record)
     function_containers = [
-        innermost_container(record, function["span"]) for function in record["functions"]
+        innermost_container(record, function["span"], span_containers) for function in record["functions"]
     ]
     returns_by_function = {}
     for statement in record["return_statements"]:
@@ -751,7 +759,10 @@ def main() -> int:
             function_id = function["id"]
             owner_container = function_containers[k]
             if owner_container is not None:
-                allowed_fields = owned_fields_by_container.get(owner_container["id"], ())
+                if owner_container["id"] in named_container_ids:
+                    allowed_fields = owned_fields_by_container.get(owner_container["id"], ())
+                else:
+                    allowed_fields = ()
             else:
                 origin_path = source_set.origin(function["span"]["start"])[0]
                 allowed_fields = owned_root_fields_by_file.get(origin_path, ())

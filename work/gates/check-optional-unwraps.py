@@ -9,6 +9,11 @@ written, because it reads like a lookup rather than a promise. The sanctioned sp
 `FailureChannel.requirePresent(optional, why, args)` for a value-position lookup and
 `abortCompilation`/`alwaysAssert` for the rest; all three are always-on in every build mode.
 
+The same rule covers eager ABI queries: `Type.abiSize(zcu)`/`Type.abiAlignment(zcu)` assert the
+type layout is already resolved and hit an eager `unreachable` when a lazy aggregate reaches the
+pass; every pass consumer uses `abiSizeSema(pt)`/`abiAlignmentSema(pt)` so the Sema path resolves
+the type and propagates an analysis failure instead.
+
 Scope: the facade plus every internal module (`lowering_sources.pass_paths`), so a table lookup
 added anywhere in the pass is covered. Comments and string literals are blanked first: prose that
 names `unreachable` is documentation, and a format string containing `.?` is not code.
@@ -57,6 +62,7 @@ DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 # word so a longer identifier that contains it is not a hit.
 OPTIONAL_UNWRAP = re.compile(r"\.\?")
 UNREACHABLE = re.compile(r"\bunreachable\b")
+EAGER_ABI_QUERY = re.compile(r"\.(?:abiSize|abiAlignment)\s*\(")
 
 FIX_OPTIONAL = (
     '`x.?` is `x orelse unreachable`; spell FailureChannel.requirePresent(x, "...", .{}) '
@@ -65,6 +71,10 @@ FIX_OPTIONAL = (
 FIX_UNREACHABLE = (
     "`unreachable` is undefined behaviour in a Release-built compiler; spell "
     'FailureChannel.abortCompilation("...", .{}) or alwaysAssert'
+)
+FIX_EAGER_ABI = (
+    "eager abiSize/abiAlignment assert the layout is resolved and hit unreachable for a lazy type; "
+    "use abiSizeSema(pt)/abiAlignmentSema(pt)"
 )
 
 
@@ -108,6 +118,7 @@ def main(argv: list[str]) -> int:
 
     optional_unwraps = 0
     bare_unreachable = 0
+    eager_abi_queries = 0
     test_count = 0
     code_bytes = 0
     total_bytes = 0
@@ -139,6 +150,7 @@ def main(argv: list[str]) -> int:
         for pattern, kind, fix in (
             (OPTIONAL_UNWRAP, "optional unwrap", FIX_OPTIONAL),
             (UNREACHABLE, "bare `unreachable`", FIX_UNREACHABLE),
+            (EAGER_ABI_QUERY, "eager ABI query", FIX_EAGER_ABI),
         ):
             for match in pattern.finditer(blanked):
                 offset = match.start()
@@ -146,8 +158,10 @@ def main(argv: list[str]) -> int:
                     continue
                 if kind == "optional unwrap":
                     optional_unwraps += 1
-                else:
+                elif kind == "bare `unreachable`":
                     bare_unreachable += 1
+                else:
+                    eager_abi_queries += 1
                 byte_offset = len(text[:offset].encode("utf-8"))
                 findings.append(
                     f"{label}:{source.line_of(byte_offset)}: CHECK! {kind}: {fix}"
@@ -166,15 +180,16 @@ def main(argv: list[str]) -> int:
 
     for finding in findings:
         print(finding)
-    hits = optional_unwraps + bare_unreachable
+    hits = optional_unwraps + bare_unreachable + eager_abi_queries
     if hits:
         print(
             f"unwrap: FAIL -- optional_unwraps={optional_unwraps} "
-            f"unreachable={bare_unreachable} (files={len(paths)} tests_skipped={test_count})"
+            f"unreachable={bare_unreachable} eager_abi={eager_abi_queries} "
+            f"(files={len(paths)} tests_skipped={test_count})"
         )
         return 1
     print(
-        f"unwrap: OK  files={len(paths)} optional_unwraps=0 unreachable=0 "
+        f"unwrap: OK  files={len(paths)} optional_unwraps=0 unreachable=0 eager_abi=0 "
         f"tests_skipped={test_count}"
     )
     return 0

@@ -830,7 +830,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **不判为接口缺口的形态**：
 
-- 直接读取明确承载值的公开字段或上下文依赖字段（`site.frame_ty`、`storage.ret_location`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是数据，不发生容器查询、派生或生命周期中转；
+- 直接读取明确承载值的公开字段或上下文依赖字段（`site.frame_ty`、`value_requests.ret_location`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是数据，不发生容器查询、派生或生命周期中转；
 - typed 解码层按公开契约返回记录后的单次字段读取（`InstView.dataAs(...).field`），以及拥有者自身文件内对自身字段的读写；
 - 作为算法参数整体传递的只读索引表（如 `&emission_order.pos_of`），以及只为缩短本文件内重复路径、没有跨所有权边界的局部别名；
 - 流水线拥有者读取直接子域的公开发射或结果材料，且该字段在子域声明处已写明是双方共享的数据契约。
@@ -1372,7 +1372,7 @@ if (needs_index) index.appendAssumeCapacity(key);
   `requirePresent`（optional 解包的值位置形态）的报文都接受 fmt 与 args（无参数写 `.{}`），所以一条
   不变量能在崩溃现场印出对不上的那两个值。
 - `.?` 与 `unreachable` 同禁：`x.?` 就是 `x orelse unreachable`，release 构建下同样是 UB。查表站位的
-  解包写 `requirePresent(x, "...", .{})`，其余写 `abortCompilation`。门 `unwrap` 钉住这两条。
+  解包写 `requirePresent(x, "...", .{})`，其余写 `abortCompilation`。门 `unwrap` 钉住这两条，并拒绝 pass 内绕过 Sema 路径的 eager `abiSize`/`abiAlignment` 调用（延迟解析类型会命中其中的 `unreachable`）。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
 - `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
   调用点已经判定 z 指令未被降时用 `failZUnlowered`，不要写成 `failIfZUnlowered`。

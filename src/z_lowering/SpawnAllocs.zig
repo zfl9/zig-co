@@ -11,7 +11,7 @@ const Air = @import("../Air.zig");
 ///
 /// The owner is a small Session child because the lifecycle belongs to spawn expansion: the set is
 /// empty until `Session.expandSpawn` registers each appended instruction, then survives the plan
-/// rebuild and is read through the Storage view during prologue, emission, audit, and rebuild proof.
+/// rebuild and is read through the Storage view during prologue, emission, and rebuild proof.
 const SpawnAllocs = @This();
 
 alloc_insts: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,

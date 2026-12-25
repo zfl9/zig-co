@@ -106,6 +106,23 @@ const SliceReturnForeignBorrowed = struct {
 
 
 @case
+def slice_return_anonymous_foreign_field(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+fn anonymous_slice_return_probe() type {
+    return struct {
+        items: []const Air.Inst.Index,
+        fn view(self: *const @This()) []const Air.Inst.Index {
+            return self.items.items;
+        }
+    };
+}
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def borrow_view(ctx: Fixtures):
     root = _lowered_append(ctx, """
 fn borrow_view_probe(sema: *Sema) void {
@@ -194,6 +211,27 @@ fn unreachable_probe() noreturn {
 """)
     return ExpectRed("unreachable=1",
                      ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
+
+
+@case
+def eager_abi_query(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn eager_abi_probe(ty: Type, zcu: *const Zcu) void {
+    _ = ty.abiAlignment(zcu);
+}
+""")
+    return ExpectRed("eager_abi=1",
+                     ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
+
+
+@case
+def sema_abi_query(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn sema_abi_probe(ty: Type, pt: Zcu.PerThread) Zcu.SemaError!void {
+    _ = try ty.abiAlignmentSema(pt);
+}
+""")
+    return ExpectGreen(ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
 
 
 @case

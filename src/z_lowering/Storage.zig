@@ -93,7 +93,7 @@ const AllocEmission = enum {
 };
 
 /// The inputs of `Storage.build`: the frame layout owner to fill plus the owners whose decisions
-/// and slot tables the layout files. `Session.runPipeline` supplies pointers to its stable fields.
+/// and slot tables the layout fills. `Session.runPipeline` supplies pointers to its stable fields.
 const BuildInput = struct {
     frame_layout: *FrameLayout,
     pt: Zcu.PerThread,
@@ -201,7 +201,7 @@ const Builder = struct {
             // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
             // would honor it. The frame is that storage now, so the declaration travels with the
             // slot.
-            frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
+            frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), try alloc_value_ty.abiAlignmentSema(self.pt));
             self.value_requests.putAllocFrameSlotAssumeCapacity(inst, slot);
         }
     }
@@ -276,10 +276,9 @@ const Builder = struct {
     /// Reserve the single shared child-frame slot, sized by the call-site summary.
     fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
-        const zcu = self.pt.zcu;
         if (self.call_sites.childSlotSummary()) |summary| {
             const slot = try self.frame_layout.appendChildSlot(gpa, summary.ty.toIntern());
-            self.frame_layout.requireSlotAlign(slot, summary.alignment, summary.ty.abiAlignment(zcu));
+            self.frame_layout.requireSlotAlign(slot, summary.alignment, try summary.ty.abiAlignmentSema(self.pt));
         }
     }
 

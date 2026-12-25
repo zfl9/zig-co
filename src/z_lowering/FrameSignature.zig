@@ -63,9 +63,9 @@ const MatchInput = struct {
     /// The `.ret_ptr` placeholders collected before layout; spawn expansion emits no `.ret_ptr`
     /// instruction, so the pre-capture list stays complete for recomputing the decision.
     ret_ptr_insts: []const Air.Inst.Index,
-    /// The resolved user return type layout analyzed; spawn expansion does not change it,
-    /// so the recomputation consumes the same type input instead of recovering it from the old
-    /// decision.
+    /// The resolved user return type `ValueRequests.decideRetLocation` analyzed; spawn expansion
+    /// does not change it, so the recomputation consumes the same type input instead of recovering
+    /// it from the old decision.
     result_ty: Type,
     storage: *const Storage,
     rewritten_insts: []const Air.Inst.Index,
@@ -199,7 +199,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
         // re-collected, so this is what proves they cannot have changed: nothing able to feed one
         // was appended. A value-carrying container or an unregistered `alloc` here would take a
         // slot the published frame does not have; the only `.alloc` admitted is the per-site
-        // `StackParams` tuple the expansion registered in `spawn_stack_allocs`.
+        // `StackParams` tuple the expansion registered in `SpawnAllocs`.
         if (AirView.tagOf(sema, inst) == .alloc) {
             if (!input.storage.isSpawnStackAlloc(inst)) {
                 abortCompilation("spawn expansion built an unregistered alloc, which the published frame was not sized for", .{});
