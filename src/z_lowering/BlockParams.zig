@@ -266,54 +266,102 @@ test "a fresh block-parameter table has no entries" {
 }
 
 test "label ids refresh from the label tables and keep synthetic ids unique" {
-    const gpa = std.testing.allocator;
-    var sema: Sema = undefined;
-    sema.gpa = gpa;
-    sema.air_instructions = .{};
-    sema.air_extra = .empty;
-    defer sema.air_instructions.deinit(gpa);
-    defer sema.air_extra.deinit(gpa);
-    var writer: AirWriter = .{ .sema = &sema };
-    const void_ty = Air.internedToRef(.void_type);
+    const Fixture = struct {
+        sema: Sema,
+        body_tree: BodyTree,
+        label_tables: LabelTables,
+        container: Air.Inst.Index,
+        container_label: Air.Inst.Index,
+        loop_label: Air.Inst.Index,
+        merge_label: Air.Inst.Index,
 
+        fn init(gpa: std.mem.Allocator, yield_count: usize, malformed_container: bool) !@This() {
+            var sema: Sema = undefined;
+            sema.gpa = gpa;
+            sema.air_instructions = .{};
+            sema.air_extra = .empty;
+            errdefer {
+                sema.air_instructions.deinit(gpa);
+                sema.air_extra.deinit(gpa);
+            }
+            var writer: AirWriter = .{ .sema = &sema };
+            const void_ty = Air.internedToRef(.void_type);
+            try sema.air_extra.append(gpa, 0);
+            const container_label = try writer.appendZLabel(0, void_ty);
+            const loop_label = try writer.appendZLabel(0, void_ty);
+            const merge_label = try writer.appendZLabel(0, void_ty);
+            const container = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+                .ty = void_ty,
+                .payload = if (malformed_container) std.math.maxInt(u32) else 0,
+            } } });
+            if (!malformed_container) try writer.setBlockBody(container, &.{});
+            var members: [6]Air.Inst.Index = undefined;
+            for (0..yield_count) |index| {
+                members[index] = try writer.appendInst(.{ .tag = .z_yield, .data = .{ .ty_op = .{
+                    .ty = void_ty,
+                    .operand = .void_value,
+                } } });
+            }
+            members[yield_count] = container;
+            try writer.setMainBody(members[0 .. yield_count + 1]);
+            var body_tree: BodyTree = .{};
+            errdefer body_tree.deinit(gpa);
+            try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
+            const label_tables = try LabelTables.build(&sema, &body_tree);
+            return .{
+                .sema = sema,
+                .body_tree = body_tree,
+                .label_tables = label_tables,
+                .container = container,
+                .container_label = container_label,
+                .loop_label = loop_label,
+                .merge_label = merge_label,
+            };
+        }
+
+        fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+            self.label_tables.deinit(gpa);
+            self.body_tree.deinit(gpa);
+            self.sema.air_instructions.deinit(gpa);
+            self.sema.air_extra.deinit(gpa);
+        }
+    };
+
+    const gpa = std.testing.allocator;
+    var first = try Fixture.init(gpa, 2, false);
+    defer first.deinit(gpa);
     var params: BlockParams = .{};
     defer params.deinit(gpa);
-    const container: Air.Inst.Index = @enumFromInt(0);
-    const loop_switch: Air.Inst.Index = @enumFromInt(1);
-    const call_site: Air.Inst.Index = @enumFromInt(2);
-    const container_label = try writer.appendZLabel(0, void_ty);
-    const loop_label = try writer.appendZLabel(0, void_ty);
-    const merge_label = try writer.appendZLabel(0, void_ty);
-    try params.addEntry(gpa, .{ .owner = container, .label = container_label, .kind = .container });
-    try params.addEntry(gpa, .{ .owner = loop_switch, .label = loop_label, .kind = .loop_switch });
-    try params.addEntry(gpa, .{ .owner = call_site, .label = merge_label, .kind = .call_merge });
+    const loop_switch: Air.Inst.Index = first.loop_label;
+    const call_site: Air.Inst.Index = first.merge_label;
+    try params.addEntry(gpa, .{ .owner = first.container, .label = first.container_label, .kind = .container });
+    try params.addEntry(gpa, .{ .owner = loop_switch, .label = first.loop_label, .kind = .loop_switch });
+    try params.addEntry(gpa, .{ .owner = call_site, .label = first.merge_label, .kind = .call_merge });
+    try params.refreshLabelIds(&first.sema, &first.label_tables);
 
-    var label_tables: LabelTables = .{ .label_count = 5 };
-    defer label_tables.deinit(gpa);
-    try label_tables.join_label_of.put(gpa, container, 3);
-    try params.refreshLabelIds(&sema, &label_tables);
-
-    try std.testing.expectEqual(@as(u32, 3), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
-    try std.testing.expectEqual(@as(u32, 8), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
-    try std.testing.expectEqual(@as(u32, 9), InstView.payloadAs(&sema, merge_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 3), InstView.payloadAs(&first.sema, first.container_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 8), InstView.payloadAs(&first.sema, first.loop_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 9), InstView.payloadAs(&first.sema, first.merge_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 10), params.firstFreeLabel());
-    try std.testing.expectEqual(container_label, params.labelOf(container).?);
+    try std.testing.expectEqual(first.container_label, params.labelOf(first.container).?);
     try std.testing.expectEqual(.call_merge, params.kindAt(2));
-    try std.testing.expect(params.isLabel(merge_label));
-    try std.testing.expect(!params.isJoinLabel(merge_label));
-    try std.testing.expect(params.isJoinLabel(container_label));
+    try std.testing.expect(params.isLabel(first.merge_label));
+    try std.testing.expect(!params.isJoinLabel(first.merge_label));
+    try std.testing.expect(params.isJoinLabel(first.container_label));
 
     // A rebuild can renumber the label tables' join labels; refreshing keeps every synthetic id
-    // above the new label range and leaves no stale id in `label_by_id`.
-    label_tables.label_count = 7;
-    try label_tables.join_label_of.put(gpa, container, 6);
-    try params.refreshLabelIds(&sema, &label_tables);
-    try std.testing.expectEqual(@as(u32, 6), InstView.payloadAs(&sema, container_label, .ty_pl_z_label).id);
-    try std.testing.expectEqual(@as(u32, 10), InstView.payloadAs(&sema, loop_label, .ty_pl_z_label).id);
-    try std.testing.expectEqual(@as(u32, 11), InstView.payloadAs(&sema, merge_label, .ty_pl_z_label).id);
+    // above the new label range and leaves no stale id in `label_by_id`. Five suspend members before
+    // the container move its join label to 6; the malformed container body keeps the tree to one
+    // body, so the rebuilt label count lands at 7.
+    var second = try Fixture.init(gpa, 5, true);
+    defer second.deinit(gpa);
+    try params.refreshLabelIds(&second.sema, &second.label_tables);
+    try std.testing.expectEqual(@as(u32, 6), InstView.payloadAs(&second.sema, first.container_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 10), InstView.payloadAs(&second.sema, first.loop_label, .ty_pl_z_label).id);
+    try std.testing.expectEqual(@as(u32, 11), InstView.payloadAs(&second.sema, first.merge_label, .ty_pl_z_label).id);
     try std.testing.expectEqual(@as(u32, 12), params.firstFreeLabel());
-    try std.testing.expect(params.label_by_id.get(10) == loop_label);
+    try std.testing.expect(params.label_by_id.get(10) == first.loop_label);
     try std.testing.expect(params.label_by_id.get(9) == null);
-    try std.testing.expect(params.isLabel(loop_label));
-    try std.testing.expect(params.isLabel(merge_label));
+    try std.testing.expect(params.isLabel(first.loop_label));
+    try std.testing.expect(params.isLabel(first.merge_label));
 }

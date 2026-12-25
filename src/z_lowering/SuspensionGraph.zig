@@ -6,6 +6,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const AirWriter = @import("./AirWriter.zig");
 const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -2135,30 +2136,84 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
 
 test "a body whose entry the tables never recorded is a read failure" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
-    defer order.deinit();
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+    const void_ty = Air.internedToRef(.void_type);
+    try sema.air_extra.append(gpa, 0);
+    const container = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = void_ty,
+        .payload = 0,
+    } } });
+    try writer.setBlockBody(container, &.{});
+    try writer.setMainBody(&.{container});
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
-    try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
-    // A container body with no owner and no recorded entry cannot be continued from: `null` names the
-    // step that asked, while `no_node` would read as "runs off the end" and shorten the path.
-    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, undefined, 0));
-    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, undefined, EmissionOrder.no_body));
+    try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
+    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    defer order.deinit();
+    var lowered_try_of: LoweredTry.Table = .empty;
+    defer lowered_try_of.deinit(gpa);
+    // Body 1 is the empty block child. The order never recorded it, so neither a member node nor a
+    // lowered-try stand-in names its continuation: `null` is returned, while `no_node` would read
+    // as "runs off the end" and shorten the path.
+    try std.testing.expectEqual(@as(?u32, null), fallOffBody(&sema, &body_tree, &order, &lowered_try_of, 1));
+    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(&sema, &body_tree, &order, &lowered_try_of, EmissionOrder.no_body));
 }
 
 test "a repeat whose loop body has no entry is not a legal back edge" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+    const void_ty = Air.internedToRef(.void_type);
+    try sema.air_extra.append(gpa, 0);
+    const empty_loop = try writer.appendInst(.{ .tag = .loop, .data = .{ .ty_pl = .{
+        .ty = void_ty,
+        .payload = 0,
+    } } });
+    try writer.setBlockBody(empty_loop, &.{});
+    const body_member = try writer.appendZLabel(0, void_ty);
+    const nonempty_loop = try writer.appendInst(.{ .tag = .loop, .data = .{ .ty_pl = .{
+        .ty = void_ty,
+        .payload = 0,
+    } } });
+    try writer.setBlockBody(nonempty_loop, &.{body_member});
+    try writer.setMainBody(&.{ empty_loop, nonempty_loop });
+
+    var body_tree: BodyTree = .{};
+    defer body_tree.deinit(gpa);
+    try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
+    var lowered_try_of: LoweredTry.Table = .empty;
+    defer lowered_try_of.deinit(gpa);
+    var sink: FailureChannel.FailureSink = .{};
+    var order: EmissionOrder = EmissionOrder.init(&sema, gpa);
     defer order.deinit();
-    try order.first_of.append(gpa, EmissionOrder.no_node);
-    try order.entered_bodies.append(gpa, true);
-    // An empty but entered loop body is not the same as "runs off its end": a repeat must close a
-    // cycle, so the helper answers null and the builder refuses instead of appending no edge.
-    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 0));
-    order.first_of.items[0] = 3;
-    try std.testing.expectEqual(@as(?u32, 3), repeatBackEdgeEntry(&order, 0));
-    // A body id that names no body or one the recording never entered is the same refusal.
+    try order.build(.{
+        .body_tree = &body_tree,
+        .lowered_try_of = &lowered_try_of,
+        .block_params = null,
+        .missed_refs = &.{},
+        .failure_sink = &sink,
+    });
+
+    // Body 1 is the empty loop body: entered but with no member, so a repeat cannot close a cycle
+    // through it. Body 2 holds the label and answers its recorded entry node.
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 1));
+    const entry = order.bodyEntry(2) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(entry != EmissionOrder.no_node);
+    try std.testing.expectEqual(@as(?u32, entry), repeatBackEdgeEntry(&order, 2));
+    // A body id that names no body, and an order that never recorded the body, answer absence.
     try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, EmissionOrder.no_body));
-    order.entered_bodies.items[0] = false;
-    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 0));
+    var unrecorded: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    defer unrecorded.deinit();
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&unrecorded, 0));
 }

@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const AirWriter = @import("./AirWriter.zig");
 const BlockParams = @import("./BlockParams.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -817,16 +818,46 @@ fn buildUsersIndex(
 
 test "a body entry answers only what the recording filled" {
     const gpa = std.testing.allocator;
-    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+    const void_ty = Air.internedToRef(.void_type);
+    try sema.air_extra.append(gpa, 0);
+    const empty_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = void_ty,
+        .payload = 0,
+    } } });
+    try writer.setBlockBody(empty_block, &.{});
+    const member = try writer.appendZLabel(0, void_ty);
+    const filled_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = void_ty,
+        .payload = 0,
+    } } });
+    try writer.setBlockBody(filled_block, &.{member});
+    try writer.setMainBody(&.{ empty_block, filled_block });
+
+    var body_tree: BodyTree = .{};
+    defer body_tree.deinit(gpa);
+    try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
+    var lowered_try_of: LoweredTry.Table = .empty;
+    defer lowered_try_of.deinit(gpa);
+    var order: EmissionOrder = EmissionOrder.init(&sema, gpa);
     defer order.deinit();
-    try order.first_of.appendSlice(gpa, &.{ 0, no_node, 5 });
-    try order.entered_bodies.appendSlice(gpa, &.{ true, true, false });
-    try std.testing.expectEqual(@as(?u32, 0), order.bodyEntry(0));
+    try order.prepare(&body_tree);
+    // Record only the two child bodies: body 1 is entered with no member, body 2 is entered with
+    // one member, and the main body 0 stays in the sized tables unvisited.
+    try std.testing.expect((try order.recordBody(&body_tree, &lowered_try_of, null, 1)) == null);
+    try std.testing.expect((try order.recordBody(&body_tree, &lowered_try_of, null, 2)) == null);
     // An entered body with no member is an empty arm: its container falls through to the join.
     try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(1));
+    try std.testing.expectEqual(@as(?u32, 0), order.bodyEntry(2));
     // A body in the table the walk never visited is not empty, it is unreadable: the tables were
     // sized by the same preparation, so this is a recording drift the caller names in a refusal.
-    try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(2));
+    try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(0));
     try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(3));
     try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(no_body));
 }

@@ -133,7 +133,7 @@ test "LoadsBefore.add leaves no empty entry when its allocation fails" {
             const reader: Air.Inst.Index = @enumFromInt(3);
             const load: Air.Inst.Index = @enumFromInt(11);
             loads.add(gpa, reader, load) catch |err| {
-                try std.testing.expectEqual(@as(usize, 0), loads.entries.count());
+                try std.testing.expect(loads.get(reader) == null);
                 return err;
             };
             try std.testing.expectEqual(@as(u32, 1), loads.totalLoads());

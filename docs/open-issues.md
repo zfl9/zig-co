@@ -33,7 +33,7 @@
 
 - `FlatBody` 内部容器：`emitted_body`、`member_marks`、`alloc_forwarded_loads`、`debug_dropped`、`resume_value_save_readers` 目前在 owner 外直接 `.append`／`.items`／`.put`／`.contains`／`getPtr`／`ensureUnusedCapacity`／`putAssumeCapacityNoClobber`；由 `FlatBody` 提供语义 API（追加发射项/标记、标记或查询转发 load/debug drop、登记与查询 resume save readers；保留 `resume_value_save_readers` 现有容量预留与所有权转移语义）。
 - `SpillRecord`：`SpillAnalysis` 直接写 `ty_of`／`defs`／`register_defs`／`block_param_defs` 与四个计数/字节字段；由 `SpillRecord` 提供 `addDefinition` 及两个 totals setter。
-- `BodyTree`：跨文件直接读 `bodies.items.len`、`bodies.items[id]` 的 owner/body_kind、`body_of`、`yield_sites`；分别用 `bodyCount`、已有 `bodyKind()`／`ownerOf()`、`bodyIdOf`、明确的 yield 只读迭代入口，不公开 `BodyInfo`；`complete/reason/audit` 按上面的 verdict 查询收口。测试夹具对 `BodyTree`/`EmissionOrder` 的白盒构造只留在测试内即可。
+- `BodyTree`：跨文件直接读 `bodies.items.len`、`bodies.items[id]` 的 owner/body_kind、`body_of`、`yield_sites`；分别用 `bodyCount`、已有 `bodyKind()`／`ownerOf()`、`bodyIdOf`、明确的 yield 只读迭代入口，不公开 `BodyInfo`；`complete/reason/audit` 按上面的 verdict 查询收口。跨 owner 的测试夹具同样只走各 owner 的公开 API 构造与查询，不保留白盒构造例外。
 - `LabelTables`：跨文件 `pc_ty` 直接字段可留；`suspend_points.items` 改用 `suspendPoints()`；`Plan.checkPlan` 的内部 map/count 访问按第 3 条收回 owner。
 - `EmissionOrder`：`pos_of` 只保留整表分析参数例外；点查询改 `nodeOf`／`hasNode`，`next_in_body` 改 `nextInBody`，`order.items` 改 `instAt`。
 - `SuspensionGraph`：`EmittedBody.EdgeCheck` 直接读 `graph.offsets`／`graph.succ`；把现有私有 `successors(node)` 作为公开 owner 查询供外部使用。
