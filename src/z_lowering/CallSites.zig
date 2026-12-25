@@ -30,7 +30,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 /// | phase | owner | fields it makes final | still open afterwards |
 /// |---|---|---|---|
 /// | `build` | `CallSites.build` | `call_site_of`, `stack_param_merge_sites`, `call_result_zero_width`, `child_slot_summary`, `stack_params_summary` | result and cancel policy |
-/// | `collectCallResults` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_stack_summary` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
+/// | `collectCallResults` | `CallSites` (post-emission policy phase) | `call_result_delegated`, `call_result_requests`, `call_result_stack_sites`, `call_result_frame_requests`, `call_result_stack_summary` | the frame slot assignment and emitted entry storage (in `CallSites`/`BodyPrologue`) |
 /// | `collectCallTails` | `CallSites` (post-emission policy phase) | `cancel_guard_elided` | the frame slot assignment and emitted entry storage |
 ///
 /// The checkable invariants:
@@ -39,8 +39,9 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///   * `call_result_delegated` and `call_result_requests` are disjoint: a delegated result
 ///     writes the caller's hidden result location and owns no caller-side slot; every other
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
-///   * `call_result_stack_sites` is a subset of `call_result_requests`; each request ends in
-///     either the shared stack alloca (`call_result_stack_sites`) or `call_result_frame`.
+///   * `call_result_stack_sites` and `call_result_frame_requests` partition
+///     `call_result_requests` in order: each request takes either the shared stack alloca or a
+///     `call_result_frame` slot.
 ///   * `call_result_stack_summary` is present exactly when `call_result_stack_sites` is non-empty
 ///     and carries the independent maxima of its sites' result `abiSize` and alignment.
 const CallSites = @This();
@@ -60,13 +61,17 @@ stack_param_merge_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// is in `call_result_requests`.
 call_result_delegated: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Runtime-bit call sites that still own a caller-side result slot (the shared `.stack` alloca
-/// when the site is in `call_result_stack_sites`, otherwise `call_result_frame`).
+/// when the site is in `call_result_stack_sites`, otherwise in `call_result_frame_requests`).
 /// No-reader sites are included so the callee always receives a valid result pointer.
 call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Runtime-bit request sites whose result stays in the producing segment and therefore takes a
 /// typed pointer into the shared entry-zone call-result alloca. A subset of
-/// `call_result_requests`; the rest take a `call_result_frame` slot.
+/// `call_result_requests`.
 call_result_stack_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Runtime-bit request sites that need a frame slot, in decision order. Layout appends one
+/// `call_result` frame slot per entry and records it in `call_result_frame`; stack-placed sites
+/// are not in this list.
+call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a non-stack call-result request lands in. Layout assigns the slot; the emitter
 /// addresses it and the prologue serves its readers through the slot load engine.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -92,7 +97,7 @@ child_slot_summary: ?ChildSlotSummary = null,
 stack_params_summary: ?StackParamsSummary = null,
 
 /// Shared child-frame slot requirements summarized from all call sites: the widest child frame
-/// type and strictest alignment among them. `Storage.Builder.appendChildSlot` turns this summary
+/// type and strictest alignment among them. The child-slot phase of `Storage.build` turns this summary
 /// into the actual frame slot.
 const ChildSlotSummary = struct {
     /// Widest child frame type; equal sizes keep the incumbent type so it cannot flip
@@ -132,6 +137,7 @@ pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     self.call_result_delegated.deinit(gpa);
     self.call_result_requests.deinit(gpa);
     self.call_result_stack_sites.deinit(gpa);
+    self.call_result_frame_requests.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
     self.call_result_zero_width.deinit(gpa);
@@ -182,17 +188,18 @@ pub fn isCallResultOnStack(self: *const CallSites, z_inst: Air.Inst.Index) bool 
     return self.call_result_stack_sites.contains(z_inst);
 }
 
+/// Runtime-bit call-result request sites that need a frame slot, in slot-assignment order.
+pub fn callResultFrameRequests(self: *const CallSites) []const Air.Inst.Index {
+    return self.call_result_frame_requests.items;
+}
+
 /// Frame slot a non-stack call-result request landed in, if layout assigned one.
 pub fn callResultFrameSlot(self: *const CallSites, z_inst: Air.Inst.Index) ?u32 {
     return self.call_result_frame.get(z_inst);
 }
 
-/// Reserve capacity for one call-result request's frame slot before layout writes the map.
-pub fn reserveCallResultFrameSlot(self: *CallSites, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
-    try self.call_result_frame.ensureUnusedCapacity(gpa, 1);
-}
-
-/// Record a non-stack call-result request's frame slot after the caller reserved capacity.
+/// Record a frame-placed call-result request's slot after classification reserved the map
+/// capacity.
 pub fn putCallResultFrameSlotAssumeCapacity(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
     self.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
 }
@@ -462,13 +469,18 @@ pub fn collectCallResults(
     try self.call_result_delegated.ensureUnusedCapacity(gpa, @intCast(delegated_count));
     try self.call_result_requests.ensureUnusedCapacity(gpa, @intCast(stack_count + frame_count));
     try self.call_result_stack_sites.ensureUnusedCapacity(gpa, @intCast(stack_count));
+    try self.call_result_frame_requests.ensureUnusedCapacity(gpa, @intCast(frame_count));
+    try self.call_result_frame.ensureUnusedCapacity(gpa, @intCast(frame_count));
     for (decisions.items) |decision| switch (decision) {
         .delegated => |z_inst| self.call_result_delegated.putAssumeCapacityNoClobber(z_inst, {}),
         .stack => |z_inst| {
             self.call_result_requests.appendAssumeCapacity(z_inst);
             self.call_result_stack_sites.putAssumeCapacityNoClobber(z_inst, {});
         },
-        .frame => |z_inst| self.call_result_requests.appendAssumeCapacity(z_inst),
+        .frame => |z_inst| {
+            self.call_result_requests.appendAssumeCapacity(z_inst);
+            self.call_result_frame_requests.appendAssumeCapacity(z_inst);
+        },
     };
     self.call_result_stack_summary = if (stack_summary) |current| .{
         .size = current.size,

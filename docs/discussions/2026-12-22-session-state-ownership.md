@@ -18,12 +18,12 @@
   主要生命周期归属，不在容器里再嵌一个拥有独立生命周期/消费者的容器。
 - 叶对象内部仍可封装 `ArrayList`/`HashMap`/值记录/内部索引（如 `FrameLayout`、`UsersIndex`、
   splice 表）；这些是表示细节，不算又一层 ownership 容器。
-- call-scoped worker/view（`Storage.Builder`、`BodyPrologue`、`Emitter`、`SlotLoads`）不拥有
+- call-scoped worker/view（`BodyPrologue`、`Emitter`、`SlotLoads`）不拥有
   Session 状态，不计入 ownership 深度。
 - `Session.lowerZFnBody` 只保留事务外壳：`Session.init`/`deinit`（`errdefer rollback` 在 `deinit`
   之后注册，所以出错先回滚再释放）与单次 `try runPipeline`；末段自检 `AirChecks.checkLoweredAir`
   归 `verify`。
-- `Session.runPipeline` 是阶段级脚本；阶段内部子脚本（如 `Storage.Builder.build`）只在本 owner
+- `Session.runPipeline` 是阶段级脚本；阶段内部子脚本（如 `Storage.build` 的布局顺序）只在本 owner
   文件内展开。单跳转/单赋值 wrapper 不保留；顺序说明只在脚本入口写一处。
 
 架构约束：**不改变 lowering pass 的语义、相位顺序、拒绝 tag、日志事件与计数、构建结果**。
@@ -57,10 +57,10 @@ Session
     给出 `.none`/`.direct`/`.frame`；
   - `classifyAllocs` 运行 `PointerFlow.analyze` 判定每个源 `.alloc` 的栈/帧去向、记录
     `alloc_stack`/`alloc_anchor` 和 `alloc-*` 事件；
-  - `classifyResumeValues` 用 `SuspensionGraph.zInstResultStaysInSegment` 把 valued yield 分到
-    `resume_value_direct` 与 `resume_value_frame`（后者由布局分配槽）；
+  - `classifyResumeValues` 用 `SuspensionGraph.zInstResultStaysInSegment` 标记
+    `resume_value_direct` 并把其余值记入 `resume_value_frame_requests`（后者由布局分配槽）；
 - `CallSites`：`collectCallResults` 用 `zInstResultStaysInSegment` 分 `call_result_stack_sites`
-  与 `call_result_frame` 请求，`collectCallTails` 在 `ret_location` 定稿后决定取消门省略；
+  与 `call_result_frame_requests`，`collectCallTails` 在 `ret_location` 定稿后决定取消门省略；
 - `SpawnAllocs`：`Session.expandSpawn` 把 spawn 展开追加的 `.alloc` 登记进来；它既不是
   `ValueRequests` 首次收集的源请求，也不属于布局产物。
 
@@ -68,11 +68,11 @@ Session
 
 | 数据 | owner | 说明 |
 |---|---|---|
-| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`collectCallResults`/`collectCallTails` 在 post-emission storage-decision 相位运行 |
-| `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame`/`resume_value_direct`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decideRetLocation`/`classifyAllocs`/`classifyResumeValues` 在 emission 表之后 |
+| `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`collectCallResults`/`collectCallTails` 在 post-emission storage-decision 相位运行 |
+| `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`decideRetLocation`/`classifyAllocs`/`classifyResumeValues` 在 emission 表之后 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
-| `SpillRecord.defs`/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出集合，布局通过 `reserveSlot`/`putSlotAssumeCapacity` 填槽 |
-| 帧槽列、组边界、`frame_ty` | `FrameLayout` | `Storage.Builder.finishFrameType` 写入 `frame_ty` |
+| `SpillRecord.defs`/`def_sources`/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出集合与 `DefSource`，布局通过 `frameRequestAt` 消费并用 `reserveSlot`/`putSlotAssumeCapacity` 填槽 |
+| 帧槽列、组边界、`frame_ty` | `FrameLayout` | `Storage.build` 的 frame-tuple 步骤写入 `frame_ty` |
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`/`param_stack_load_sites`/`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，由 `BodyPrologue.deinit` 释放 |
 
@@ -156,9 +156,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
   也不属于 `FrameLayout` 输出；放进 `Plan` 会把 expansion 产物混进规划派生表。独立叶子最窄，
   `Plan.rebuild` 不需要保留它的特例字段，`Storage` 视图只借用查询。
 - **槽表归值族 owner**：`ValueRequests` 持 `alloc_frame`/`resume_value_frame`/`ret_slot`，
-  `CallSites` 持 `call_result_frame`，`SpillRecord` 持 `slot_of`；布局写入用
-  `reserve...` + `put...AssumeCapacity`（或 `SpillRecord.reserveSlot`/`putSlotAssumeCapacity`），
-  保留每个落槽点“先预留失败点、再发布状态”的失败顺序。
+  `CallSites` 持 `call_result_frame`，`SpillRecord` 持 `slot_of`；各 owner 在判决阶段预留槽表容量并产出显式 frame 请求列表，布局只做 `appendLocalSlot` + `putAssumeCapacity`（`SpillRecord` 保留逐项 `reserveSlot`/`putSlotAssumeCapacity` 以跨 `Plan.rebuild`），保留失败顺序。
 - **保留 `Plan` 不摊平**：它是下层模块共享规划上下文的依赖边界；`Plan` 只持有规划派生表与
   `spill_record`，不再挂 expansion 追加的 `.alloc` 集合。
 - **未采纳**：
@@ -168,7 +166,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
     冲突，源 alloc 分母会被污染。
   - 把 expansion 追加的 `.alloc` 集合放进 `Plan`：`Plan` 是重派生规划层，expansion 实际新增的是 AIR 指令
     集合；独立 `SpawnAllocs` 更窄且不要求 `Plan.rebuild` 理解它。
-  - 把 `RetLocation`/`alloc`/`resume` 判决留在 `Storage.Builder`：会让布局依赖 `EmissionOrder`/
+  - 把 `RetLocation`/`alloc`/`resume` 判决留在布局层：会让布局依赖 `EmissionOrder`/
     `SuspensionGraph`/`PointerFlow` 并重复跨挂起查询；各值族 owner 已经拥有同类判据。
   - 保留 `zero_width_*` 字段名：字段前缀不统一；全局改为 `resume_value_zero_width` /
     `call_result_zero_width`，枚举尾形名保持简洁。

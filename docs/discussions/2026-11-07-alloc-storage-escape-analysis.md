@@ -365,7 +365,7 @@ while (round < 4) : (round += 1) {
   `address_escape` > `crosses_suspend`，所以真实逃逸不会被派生的读穿越盖住。
 * `ValueRequests.classifyAllocs`：由 `PointerFlow.Flow` 给出 `PointerFlow.Placement`（`.stack` 留栈，
   `.frame(reason)` 进帧）与 `Result.anchor`，用穷尽 `switch` 决定是否进 `alloc_stack`，
-  把 store 锚点记入 `alloc_anchor`；`Storage.build` 的布局相位只为帧侧的 `alloc_insts` 分配 `alloc_frame`。`allocEmission` 回答每个
+  把 store 锚点记入 `alloc_anchor` 并把 frame 侧记入 `alloc_frame_requests`；`Storage.build` 的布局相位只为这些请求分配 `alloc_frame`。`allocEmission` 回答每个
   `.alloc` 的定义落在 `prologue`（entry-zone 提升）还是原 `member` 位置，供 `BodyPrologue.rewriteStorage`
   与 `Emitter.emitBody` 共用。
 * `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；debug record 按 silent 跳过，

@@ -296,8 +296,9 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `PlacementAudit.Placements.PlacementCounts.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
   `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
 - `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
-  `Storage.Builder.placeSpilledValues` 按 def 的 AIR tag（`.z_label` 选择 `appendLocalSlot(..., .block_param)`，
-  其余仍为 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
+  `SpillAnalysis` 在 `SpillRecord.def_sources` 中按 `defs` 同序记录 `block_param`/`register_value` 分类，
+  `Storage.build` 的 spill 布局段只消费 `SpillRecord.frameRequestAt` 的请求（`block_param` 走 `appendLocalSlot(..., .block_param)`，
+  其余走 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
   direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
   类型有运行期位的 `z_label` 数，`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
@@ -827,8 +828,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   路径解析。
 - **放置与账目**：`SpillRecord` 保留 `defs`（全部 spill，槽号顺序）并增加 `register_defs`/
   `block_param_defs`、`block_param_count/bytes`；`SpillAnalysis` 把有运行期位的 `z_label` 计入独立
-  block-param 分母，并把 spill 的 label 同时追加到两列表。`Storage.Builder.placeSpilledValues` 按 tag
-  选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.Placements.PlacementCounts.blockParam` 报
+  block-param 分母，并把 spill 的 label 同时追加到两列表，同时在 `def_sources` 记录来源。`Storage.build` 的 spill 布局段按请求选择 `FrameSlotSource.block_param` 或 `.register_value`。`PlacementAudit.Placements.PlacementCounts.blockParam` 报
   `block-param-placement: func= total= direct= frame= direct_bytes= frame_bytes=`（无 stack），
   `registerValue` 只统计 `register_defs`。`BodyPrologue.emitSpills` 对 block_param 用
   `LiveAcrossSuspendKind.block_param` 并报 `block-param-load`（字段与 register-value-load 相同）。

@@ -342,14 +342,14 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `Storage.Builder.appendFrameParamSlots` 只扫描 `ParamFact` 中 `frame` 条目，按声明序追加
+- `Storage.build` 只消费 `ParamFact.frameParams()` 的显式 frame 参数请求，按声明序追加
   `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
   字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
   `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
   只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
 - `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
-  `frame_slot` 与 `stack_field`；`CallSites.collectCallResults`/`Storage.Builder.placeCallResults` 不再涉及 store
+  `frame_slot` 与 `stack_field`；`CallSites.collectCallResults`/`Storage.build` 的 call-result 布局段不再涉及 store
   目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
   帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由

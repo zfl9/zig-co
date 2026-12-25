@@ -15,7 +15,6 @@ const SpawnAllocs = @import("./SpawnAllocs.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 
@@ -31,35 +30,33 @@ const requirePresent = FailureChannel.requirePresent;
 /// once `Session.init` returns, so they remain valid for the whole transaction. The view is
 /// read-only and has no `deinit`; all released storage is owned and freed by the borrowed owners.
 ///
-/// Layout construction is a separate, call-scoped builder (`Builder`) that writes slot tables into
-/// those owners and finishes `FrameLayout`. It runs no classification: ret-location, alloc
-/// promotion, resume-value crossing, and call-result policy are settled by their owners before
-/// layout starts. The builder's phase order is the dependency chain:
+/// Layout construction runs inside `Storage.build` as one ordered script over the owners'
+/// explicit frame request lists. It runs no classification: ret-location, alloc promotion,
+/// resume-value crossing, call-result policy, and spill source classification are settled by
+/// their owners before layout starts. `Storage.build` is the single place that orders frame slots
+/// across those owners because they classify at different pipeline moments:
 ///
-/// 1. `appendPcSlot`: the program-counter slot as the frame's first field, named by
+/// 1. pc slot: the program-counter slot as the frame's first field, named by
 ///    `LabelTables.pc_ty`. Every later frame slot depends on this prefix.
-/// 2. `appendFrameParamSlots`: one `frame.params` slot per `frame`-passed parameter in declaration
-///    order; follows `appendPcSlot` and precedes any locals or child slot.
-/// 3. `placeAllocFrames`: assigns one `frame.locals` slot per source `.alloc` that
-///    `ValueRequests.classifyAllocs` marked for the frame, in source order. A stack-placed local
-///    owns no slot here.
-/// 4. `placeCallResults`: assigns one `frame.locals` slot per non-stack call-result request, in
-///    `CallSites.call_result_requests` order. A stack-placed site owns no frame slot here; its
-///    shared entry-zone storage is emitted by `BodyPrologue.emitEntryStorage`.
-/// 5. `placeResumeValues`: assigns one `frame.locals` slot per resume value that
-///    `ValueRequests.classifyResumeValues` left in the frame; direct payload readers keep no slot.
-/// 6. `placeSpilledValues`: assigns one `frame.locals` slot per spilled definition in
-///    `SpillRecord.defs` order. The slot numbers are what a rebuild preserves, so the iteration
-///    order is part of the rebuild proof (`FrameSignature`).
-/// 7. `placeRetSlot`: reserves the `.ret_ptr`/`.ret_load` frame slot when
-///    `ValueRequests.retLocation()` is `.frame`; this follows spills so locals slots are appended
-///    in `FrameSlotSource` order (`alloc`, `call_result`, `resume_value`, `block_param`/
-///    `register_value`, `ret_slot`).
-/// 8. `appendChildSlot`: appends the single shared child-frame slot, sized by the call-site
-///    summary.
-/// 9. `finishFrameType`: builds the frame tuple over the final slot list and records it on
+/// 2. frame parameter slots: one `frame.params` slot per request from `ParamFact.frameParams()`
+///    in declaration order; follows the pc slot and precedes any locals or child slot.
+/// 3. alloc frame slots: one `frame.locals` slot per request from
+///    `ValueRequests.allocFrameRequests()` in source order; stack-placed locals own no request.
+/// 4. call-result frame slots: one `frame.locals` slot per request from
+///    `CallSites.callResultFrameRequests()` in decision order; stack-placed sites own no request
+///    and their shared entry-zone storage is emitted by `BodyPrologue.emitEntryStorage`.
+/// 5. resume-value frame slots: one `frame.locals` slot per request from
+///    `ValueRequests.resumeValueFrameRequests()`; direct payload readers own no request.
+/// 6. spilled-value frame slots: one `frame.locals` slot per `SpillRecord.frameRequestAt` entry,
+///    in `defs` order with the source the analysis recorded. The slot numbers are what a rebuild
+///    preserves, so the iteration order is part of the rebuild proof (`FrameSignature`).
+/// 7. ret slot: the `.ret_ptr`/`.ret_load` frame slot when `ValueRequests.retSlotRequest()` names
+///    one; this follows spills so locals slots are appended in `FrameSlotSource` order (`alloc`,
+///    `call_result`, `resume_value`, `block_param`/`register_value`, `ret_slot`).
+/// 8. child slot: the single shared child-frame slot, sized by the call-site summary.
+/// 9. frame tuple: builds the frame tuple over the final slot list and records it on
 ///    `FrameLayout.frame_ty`.
-/// 10. `assertFrameLayout`: verifies the finished layout's slot groups against the slot columns
+/// 10. layout assertion: verifies the finished layout's slot groups against the slot columns
 ///     after the final tuple is built.
 const Storage = @This();
 
@@ -92,8 +89,9 @@ const AllocEmission = enum {
     member,
 };
 
-/// The inputs of `Storage.build`: the frame layout owner to fill plus the owners whose decisions
-/// and slot tables the layout fills. `Session.runPipeline` supplies pointers to its stable fields.
+/// The inputs of `Storage.build`: the frame layout owner to fill plus the owners whose explicit
+/// frame-slot requests the layout orders and consumes. `Session.runPipeline` supplies pointers to
+/// its stable fields.
 const BuildInput = struct {
     frame_layout: *FrameLayout,
     pt: Zcu.PerThread,
@@ -106,192 +104,103 @@ const BuildInput = struct {
 };
 
 /// Run the layout phases into `input.frame_layout` and the owners' slot tables, then return the
-/// read-only storage view over those owners. The builder is call-scoped and owns nothing that
-/// outlives the call; a failure leaves partial owner state for `Session.deinit` to release while
-/// the transaction rolls back.
+/// read-only storage view over those owners. The script owns nothing that outlives the call; a
+/// failure leaves partial owner state for `Session.deinit` to release while the transaction rolls
+/// back.
 pub fn build(input: BuildInput) Zcu.SemaError!Storage {
-    var builder: Builder = .{
-        .frame_layout = input.frame_layout,
-        .pt = input.pt,
-        .sema = input.sema,
-        .plan = input.plan,
-        .call_sites = input.call_sites,
-        .value_requests = input.value_requests,
-        .param_fact = input.param_fact,
-    };
-    try builder.build();
+    const pt = input.pt;
+    const sema = input.sema;
+    const gpa = sema.gpa;
+    const zcu = pt.zcu;
+    const frame_layout = input.frame_layout;
+    const call_sites = input.call_sites;
+    const value_requests = input.value_requests;
+    const spill_record = &input.plan.spill_record;
+
+    // 1. Program-counter slot.
+    try frame_layout.appendPcSlot(gpa, input.plan.label_tables.pc_ty.toIntern());
+
+    // 2. Frame-passed parameters, in declaration order.
+    var frame_params = input.param_fact.frameParams();
+    var frame_slot: u32 = 0;
+    while (frame_params.next()) |param| {
+        alwaysAssert(param.frame_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
+            param.frame_slot, frame_slot,
+        });
+        try frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(sema, param.arg_inst).toIntern());
+        frame_slot += 1;
+    }
+
+    // 3. Source `.alloc` locals that classification placed in the frame, in source order.
+    for (value_requests.allocFrameRequests()) |inst| {
+        const alloc_ty = InstView.dataAs(sema, inst, .ty);
+        const alloc_value_ty = alloc_ty.childType(zcu);
+        const slot = try frame_layout.appendLocalSlot(gpa, alloc_value_ty.toIntern(), .alloc);
+        // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
+        // would honor it. The frame is that storage now, so the declaration travels with the
+        // slot.
+        frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), try alloc_value_ty.abiAlignmentSema(pt));
+        value_requests.putAllocFrameSlotAssumeCapacity(inst, slot);
+    }
+
+    // 4. Call-result sites that classification placed in the frame, in decision order.
+    for (call_sites.callResultFrameRequests()) |z_inst| {
+        const site = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
+        call_sites.putCallResultFrameSlotAssumeCapacity(z_inst, slot);
+    }
+
+    // 5. Resume values that classification placed in the frame, in request order.
+    for (value_requests.resumeValueFrameRequests()) |inst| {
+        const yield_ty = AirView.typeOfIndex(sema, inst);
+        const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
+        value_requests.putResumeValueFrameSlotAssumeCapacity(inst, slot);
+    }
+
+    // 6. Spilled definitions, in slot-assignment order, with their analysis-owned source.
+    // Every definition in the record has runtime bits and a type the frame can hold:
+    // `SpillAnalysis.analyze` admits one only after proving both, so this loop reserves a slot
+    // for each and `emitSpills` can read the slot back. A miss is the analysis and this
+    // reservation disagreeing.
+    for (0..spill_record.frameRequestCount()) |index| {
+        const request = spill_record.frameRequestAt(index);
+        const def_ty: Type = requirePresent(spill_record.typeOf(request.def), "a spilled definition without a type: inst={d}", .{@intFromEnum(request.def)});
+        const source: FrameSlotSource = switch (request.source) {
+            .block_param => .block_param,
+            .register_value => .register_value,
+        };
+        try spill_record.reserveSlot(gpa);
+        const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
+        spill_record.putSlotAssumeCapacity(request.def, slot);
+    }
+
+    // 7. `.ret_ptr`/`.ret_load` frame slot when the owner's decision requests one; it follows
+    // spills so locals slots are appended in FrameSlotSource order.
+    if (value_requests.retSlotRequest()) |ret_ty| {
+        const slot = try frame_layout.appendLocalSlot(gpa, ret_ty.toIntern(), .ret_slot);
+        value_requests.setRetSlot(slot);
+    }
+
+    // 8. Single shared child-frame slot, sized by the call-site summary.
+    if (call_sites.childSlotSummary()) |summary| {
+        const slot = try frame_layout.appendChildSlot(gpa, summary.ty.toIntern());
+        frame_layout.requireSlotAlign(slot, summary.alignment, try summary.ty.abiAlignmentSema(pt));
+    }
+
+    // 9. Frame tuple over the final slot list.
+    frame_layout.frame_ty = try frame_layout.tupleType(gpa, pt);
+
+    // 10. Verify the finished layout's slot groups against the slot columns.
+    frame_layout.assertLayout();
+
     return .{
-        .frame_layout = builder.frame_layout,
-        .value_requests = builder.value_requests,
-        .call_sites = builder.call_sites,
-        .spill_record = &builder.plan.spill_record,
+        .frame_layout = frame_layout,
+        .value_requests = value_requests,
+        .call_sites = call_sites,
+        .spill_record = spill_record,
         .spawn_allocs = input.spawn_allocs,
     };
 }
-
-/// The transient layout builder. Its call list in `build` is the phase-order contract; every
-/// phase method takes its inputs from the builder so the script reads top to bottom. The builder
-/// never escapes `Storage.build`.
-const Builder = struct {
-    frame_layout: *FrameLayout,
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    plan: *Plan,
-    call_sites: *CallSites,
-    value_requests: *ValueRequests,
-    param_fact: *const ParamFact,
-
-    fn build(self: *Builder) Zcu.SemaError!void {
-        try self.appendPcSlot();
-        try self.appendFrameParamSlots();
-        try self.placeAllocFrames();
-        try self.placeCallResults();
-        try self.placeResumeValues();
-        try self.placeSpilledValues();
-        try self.placeRetSlot();
-        try self.appendChildSlot();
-        try self.finishFrameType();
-        self.assertFrameLayout();
-    }
-
-    /// Append the program-counter slot as the frame's first field.
-    fn appendPcSlot(self: *Builder) Zcu.SemaError!void {
-        try self.frame_layout.appendPcSlot(self.sema.gpa, self.plan.label_tables.pc_ty.toIntern());
-    }
-
-    /// Append one `frame.params` slot per `frame`-passed parameter in declaration order. Must run
-    /// after `appendPcSlot` and before any locals or child slot; `stack` parameters travel in the
-    /// per-drive tuple and `none` parameters have no path, so neither takes a slot.
-    fn appendFrameParamSlots(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        const entries = self.param_fact.entries;
-        var frame_slot: u32 = 0;
-        for (entries) |entry| switch (entry.passing_mode) {
-            .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
-            .stack => {},
-            .frame => {
-                const declared_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
-                    @intFromEnum(entry.arg_inst),
-                });
-                alwaysAssert(declared_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
-                    declared_slot, frame_slot,
-                });
-                try self.frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(self.sema, entry.arg_inst).toIntern());
-                frame_slot += 1;
-            },
-        };
-    }
-
-    /// Assign frame slots to source `.alloc` locals that `ValueRequests.classifyAllocs` decided
-    /// need the frame. Iterating `ValueRequests.allocInsts` keeps the slot order identical to the
-    /// source order; the stack-placed complement owns no slot.
-    fn placeAllocFrames(self: *Builder) Zcu.SemaError!void {
-        const zcu = self.pt.zcu;
-        const gpa = self.sema.gpa;
-        const frame_layout = self.frame_layout;
-        for (self.value_requests.allocInsts()) |inst| {
-            if (self.value_requests.isAllocOnStack(inst)) continue;
-            const alloc_ty = InstView.dataAs(self.sema, inst, .ty);
-            const alloc_value_ty = alloc_ty.childType(zcu);
-            try self.value_requests.reserveAllocFrameSlot(gpa);
-            // A zero-width local keeps its slot even though no value is ever written through it: the
-            // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
-            // suspend), and a field of a zero-width type has an offset without occupying bytes.
-            const slot = try frame_layout.appendLocalSlot(gpa, alloc_value_ty.toIntern(), .alloc);
-            // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
-            // would honor it. The frame is that storage now, so the declaration travels with the
-            // slot.
-            frame_layout.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), try alloc_value_ty.abiAlignmentSema(self.pt));
-            self.value_requests.putAllocFrameSlotAssumeCapacity(inst, slot);
-        }
-    }
-
-    /// Place non-stack call results in frame slots; stack-placed requests own no frame slot here
-    /// (their shared entry-zone material is emitted by `BodyPrologue.emitEntryStorage`).
-    fn placeCallResults(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        const frame_layout = self.frame_layout;
-        for (self.call_sites.callResultRequests()) |z_inst| {
-            if (self.call_sites.isCallResultOnStack(z_inst)) continue;
-            const site = requirePresent(self.call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
-            try self.call_sites.reserveCallResultFrameSlot(gpa);
-            const slot = try frame_layout.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
-            self.call_sites.putCallResultFrameSlotAssumeCapacity(z_inst, slot);
-        }
-    }
-
-    /// Assign frame slots to resume values whose reads cross a further suspension. Direct payload
-    /// readers were classified by `ValueRequests.classifyResumeValues` and need no slot or save.
-    fn placeResumeValues(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        const frame_layout = self.frame_layout;
-        for (self.value_requests.resumeValueRequests()) |inst| {
-            if (self.value_requests.isResumeValueDirect(inst)) continue;
-            const yield_ty = AirView.typeOfIndex(self.sema, inst);
-            try self.value_requests.reserveResumeValueFrameSlot(gpa);
-            const slot = try frame_layout.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
-            self.value_requests.putResumeValueFrameSlotAssumeCapacity(inst, slot);
-        }
-    }
-
-    /// Reserve a frame slot for every spilled value the analysis named, carrying its recorded type.
-    fn placeSpilledValues(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        const frame_layout = self.frame_layout;
-        // The spill record's slots join the same group: a spilled register value is frame-resident
-        // storage the same way a promoted local is, and nothing downstream can tell the two apart
-        // once the frame is a tuple. The record still decides which values need one -- that analysis is
-        // the whole reason the slot exists -- so this loop only records the answer.
-        //
-        // Every definition in the record has runtime bits and a type the frame can hold:
-        // `SpillAnalysis.analyze` admits one only after proving both, so this loop reserves a slot
-        // for each and `emitSpills` can read the slot back. A miss is the analysis and this
-        // reservation disagreeing.
-        for (self.plan.spill_record.defs.items) |def| {
-            const def_ty: Type = requirePresent(self.plan.spill_record.typeOf(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-            const source: FrameSlotSource = if (AirView.tagOf(self.sema, def) == .z_label) .block_param else .register_value;
-            try self.plan.spill_record.reserveSlot(gpa);
-            const slot = try frame_layout.appendLocalSlot(gpa, def_ty.toIntern(), source);
-            self.plan.spill_record.putSlotAssumeCapacity(def, slot);
-        }
-    }
-
-    /// Reserve the frame slot for the `.ret_ptr`/`.ret_load` mechanism when the ret-location
-    /// decision is `.frame`. The slot type is the resolved user result type; the prologue redirects
-    /// `ret_ptr` uses at its field pointer and the emitter copies it at terminal `ret_load`. It is
-    /// the last locals source so locals slots follow `FrameSlotSource` order.
-    fn placeRetSlot(self: *Builder) Zcu.SemaError!void {
-        const ret_ty = switch (self.value_requests.retLocation()) {
-            .frame => |ty| ty,
-            .none, .direct => return,
-        };
-        const slot = try self.frame_layout.appendLocalSlot(
-            self.sema.gpa,
-            ret_ty.toIntern(),
-            .ret_slot,
-        );
-        self.value_requests.setRetSlot(slot);
-    }
-
-    /// Reserve the single shared child-frame slot, sized by the call-site summary.
-    fn appendChildSlot(self: *Builder) Zcu.SemaError!void {
-        const gpa = self.sema.gpa;
-        if (self.call_sites.childSlotSummary()) |summary| {
-            const slot = try self.frame_layout.appendChildSlot(gpa, summary.ty.toIntern());
-            self.frame_layout.requireSlotAlign(slot, summary.alignment, try summary.ty.abiAlignmentSema(self.pt));
-        }
-    }
-
-    /// Build the frame tuple over the final slot list and record it on `FrameLayout`.
-    fn finishFrameType(self: *Builder) Zcu.SemaError!void {
-        self.frame_layout.frame_ty = try self.frame_layout.tupleType(self.sema.gpa, self.pt);
-    }
-
-    /// Assert the finished frame layout's slot groups are internally consistent.
-    fn assertFrameLayout(self: *Builder) void {
-        self.frame_layout.assertLayout();
-    }
-};
 
 /// The finished frame layout owner.
 pub fn frameLayout(self: *const Storage) *const FrameLayout {

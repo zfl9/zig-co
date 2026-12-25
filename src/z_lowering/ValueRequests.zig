@@ -24,8 +24,10 @@ const log = FailureChannel.log;
 ///
 /// This object owns the placement answers for its value families as well as the requests: the
 /// alloc stack/frame partition and establishment anchors, the resume direct/frame partition and
-/// frame slots, and the return-location decision and slot. `Storage` is the query facade over these
-/// answers and the frame layout; the layout phase only assigns frame slot numbers.
+/// frame slots, and the return-location decision and slot. Each family records its frame side in
+/// an explicit ordered request list (`alloc_frame_requests`, `resume_value_frame_requests`), so
+/// `Storage.build` only coordinates frame slot append order and never infers a placement from a
+/// complement set. Layout assigns the slot numbers that the request lists consume.
 const ValueRequests = @This();
 
 /// Yield sites whose resume value has no runtime bits; no payload load, save slot, or state
@@ -33,12 +35,16 @@ const ValueRequests = @This();
 resume_value_zero_width: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Yield sites whose resume value has runtime bits: the source-order denominator for
 /// `resume-value-placement`. `classifyResumeValues` marks the direct side in
-/// `resume_value_direct`; layout assigns `resume_value_frame` slots to the rest.
+/// `resume_value_direct` and records the frame side in `resume_value_frame_requests`.
 resume_value_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Valued yield sites whose reads all stay in the segment that resumes past the yield. The driver
 /// writes the `.resuming` payload before dispatching, so every such read reads the payload directly
 /// and needs no frame slot or save.
 resume_value_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Valued yield sites whose reads cross a further suspension, in `resume_value_requests` order.
+/// Layout appends one `resume_value` frame slot per entry and records it in `resume_value_frame`;
+/// direct payload readers are not in this list.
+resume_value_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a valued yield's resume value landed in. Only a read that crosses a further
 /// suspension needs one: the next resume overwrites the payload the driver wrote, so the resume
 /// value save is what outlives it.
@@ -75,19 +81,21 @@ resume_value_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// source-alloc promotion and placement audit still partition exactly the source allocs.
 ///
 /// `classifyAllocs` decides which source `.alloc` keeps its native-stack storage
-/// (`alloc_stack` plus an optional `alloc_anchor`) and which needs a frame slot (`alloc_frame`,
-/// assigned by layout). A `contains` answering false in `alloc_stack` therefore means "frame
-/// subject" rather than "stayed on the stack".
+/// (`alloc_stack` plus an optional `alloc_anchor`) and which needs a frame slot
+/// (`alloc_frame_requests`, in `alloc_insts` order; layout assigns `alloc_frame`).
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Source `.alloc` locals that keep their native-stack storage; the complement of `alloc_frame`
-/// inside `alloc_insts`.
+/// Source `.alloc` locals that keep their native-stack storage.
 alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// Source `.alloc` locals that `classifyAllocs` placed in the frame, in `alloc_insts` order.
+/// Layout appends one `alloc` frame slot per entry and records it in `alloc_frame`.
+alloc_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Stack locals whose segment question starts at the initializing store that establishes their
 /// live range instead of at the allocation itself. Only entries whose anchor differs from the
 /// allocation are recorded; every other local keeps the allocation as its anchor.
 alloc_anchor: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both `alloc_stack` and
-/// this map has not been through both classification and layout yet.
+/// `alloc_frame_requests`, or still absent from this map before layout, has not been through
+/// both classification and layout yet.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// The `.ret_ptr` AIR placeholders whose uses belong to this zfn's own `ret_ptr`/`ret_load`
 /// return-result mechanism; `decideRetLocation` analyzes them before `rewriteStorage` redirects
@@ -163,9 +171,11 @@ pub fn deinit(self: *ValueRequests, gpa: std.mem.Allocator) void {
     self.resume_value_zero_width.deinit(gpa);
     self.resume_value_requests.deinit(gpa);
     self.resume_value_direct.deinit(gpa);
+    self.resume_value_frame_requests.deinit(gpa);
     self.resume_value_frame.deinit(gpa);
     self.alloc_insts.deinit(gpa);
     self.alloc_stack.deinit(gpa);
+    self.alloc_frame_requests.deinit(gpa);
     self.alloc_anchor.deinit(gpa);
     self.alloc_frame.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
@@ -184,6 +194,16 @@ pub fn retPtrInsts(self: *const ValueRequests) []const Air.Inst.Index {
 /// Valued yield sites whose resume value has runtime bits and needs a direct or frame placement.
 pub fn resumeValueRequests(self: *const ValueRequests) []const Air.Inst.Index {
     return self.resume_value_requests.items;
+}
+
+/// Valued yield sites whose resume value needs a frame slot, in request order.
+pub fn resumeValueFrameRequests(self: *const ValueRequests) []const Air.Inst.Index {
+    return self.resume_value_frame_requests.items;
+}
+
+/// Source `.alloc` locals that need a frame slot, in source order.
+pub fn allocFrameRequests(self: *const ValueRequests) []const Air.Inst.Index {
+    return self.alloc_frame_requests.items;
 }
 
 /// Whether this yield's resume value has no runtime bits.
@@ -223,12 +243,7 @@ pub fn allocFrameSlot(self: *const ValueRequests, inst: Air.Inst.Index) ?u32 {
     return self.alloc_frame.get(inst);
 }
 
-/// Reserve capacity for one promoted alloc's frame slot before layout writes the slot map.
-pub fn reserveAllocFrameSlot(self: *ValueRequests, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
-    try self.alloc_frame.ensureUnusedCapacity(gpa, 1);
-}
-
-/// Record a promoted alloc's frame slot after the caller reserved capacity.
+/// Record a promoted alloc's frame slot after classification reserved the map capacity.
 pub fn putAllocFrameSlotAssumeCapacity(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
     self.alloc_frame.putAssumeCapacityNoClobber(inst, slot);
 }
@@ -248,12 +263,7 @@ pub fn hasResumeValuePlacement(self: *const ValueRequests, inst: Air.Inst.Index)
     return self.resume_value_direct.contains(inst) or self.resume_value_frame.contains(inst);
 }
 
-/// Reserve capacity for one framed resume value's slot before layout writes the slot map.
-pub fn reserveResumeValueFrameSlot(self: *ValueRequests, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
-    try self.resume_value_frame.ensureUnusedCapacity(gpa, 1);
-}
-
-/// Record a framed resume value's slot after the caller reserved capacity.
+/// Record a framed resume value's slot after classification reserved the map capacity.
 pub fn putResumeValueFrameSlotAssumeCapacity(self: *ValueRequests, inst: Air.Inst.Index, slot: u32) void {
     self.resume_value_frame.putAssumeCapacityNoClobber(inst, slot);
 }
@@ -261,6 +271,15 @@ pub fn putResumeValueFrameSlotAssumeCapacity(self: *ValueRequests, inst: Air.Ins
 /// The return-location decision for this body.
 pub fn retLocation(self: *const ValueRequests) RetLocation {
     return self.ret_location;
+}
+
+/// The resolved result type when the ret-location decision asks for a frame slot, or null when
+/// `.none`/`.direct` needs no slot.
+pub fn retSlotRequest(self: *const ValueRequests) ?Type {
+    return switch (self.ret_location) {
+        .frame => |ty| ty,
+        .none, .direct => null,
+    };
 }
 
 /// The frame slot reserved for `.frame` return delivery, or null in the other arms.
@@ -282,22 +301,26 @@ pub fn decideRetLocation(self: *ValueRequests, plan: *Plan, result_ty: Type) Zcu
 
 /// Classify each source resume-value request by the segment that produces it: a read that stays
 /// in the resuming segment reads the `.resuming` payload directly, while a read a further
-/// suspension separates needs the frame save slot layout will assign. Runs after the emission
-/// order and graph exist.
+/// suspension separates is recorded in `resume_value_frame_requests` for layout to assign a save
+/// slot. Runs after the emission order and graph exist.
 pub fn classifyResumeValues(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const gpa = plan.sema.gpa;
     try self.resume_value_direct.ensureUnusedCapacity(gpa, @intCast(self.resume_value_requests.items.len));
+    try self.resume_value_frame_requests.ensureUnusedCapacity(gpa, self.resume_value_requests.items.len);
     for (self.resume_value_requests.items) |inst| {
         if (plan.graph.zInstResultStaysInSegment(&plan.emission_order, inst)) {
             self.resume_value_direct.putAssumeCapacityNoClobber(inst, {});
+        } else {
+            self.resume_value_frame_requests.appendAssumeCapacity(inst);
         }
     }
+    try self.resume_value_frame.ensureUnusedCapacity(gpa, @intCast(self.resume_value_frame_requests.items.len));
 }
 
 /// Decide each source `.alloc`'s placement through the shared `PointerFlow` closure and publish
-/// the stack side (set plus establishment anchor). The `.frame` decisions ask layout for a slot
-/// later; iterating `alloc_insts` in the same order keeps the slot order identical. This phase emits
-/// the alloc events in source order, before layout writes any slot.
+/// the stack side (set plus establishment anchor) and the explicit frame request list. Iterating
+/// `alloc_insts` in source order keeps the slot order identical; this phase emits the alloc
+/// events in source order before layout writes any slot.
 pub fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
     const sema = plan.sema;
     const gpa = sema.gpa;
@@ -332,6 +355,7 @@ pub fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
                 self.alloc_stack.putAssumeCapacityNoClobber(inst, {});
             },
             .frame => |reason| {
+                try self.alloc_frame_requests.append(gpa, inst);
                 log.debug("alloc-promotion: func={d} inst={d} reason={s}", .{
                     @intFromEnum(plan.func_index), @intFromEnum(inst), @tagName(reason),
                 });
@@ -345,6 +369,7 @@ pub fn classifyAllocs(self: *ValueRequests, plan: *Plan) Zcu.SemaError!void {
             },
         }
     }
+    try self.alloc_frame.ensureUnusedCapacity(gpa, @intCast(self.alloc_frame_requests.items.len));
 }
 
 /// What the prologue has to rewire: locals and the return pointer are function-level storage, so

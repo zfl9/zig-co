@@ -1166,8 +1166,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 尚未对外返回或登记，且它的全部错误出口都由自己的 `deinit` 或外层事务（如 `Session.rollback`）
 完整释放/回滚已写入的条目（含半填的 map/list/槽表）时，逐项写入属于受清理覆盖的局部暂存，
 不构成发布：允许在循环内逐项 `put`/`append`/`appendLocalSlot` 后再继续 `try`，
-不要求为了形式改成两阶段，也不要求为此新增批量预留接口。典型例子是 `Storage.Builder` 在
-`Storage.build` 内把槽写进 `Session` 拥有的 `FrameLayout` 与值族 owner 的槽表：它们尚未对外发布，
+不要求为了形式改成两阶段，也不要求为此新增批量预留接口。典型例子是 `Storage.build` 在编排布局相位时把槽写进 `Session` 拥有的 `FrameLayout` 与值族 owner 的槽表：它们尚未对外发布，
 任一错误由 `Session.deinit` 释放半填表并由外层 `Session.rollback` 恢复 AIR 与撤销发布。
 
 这条边界不适用于以下情况，它们仍是真实发布，必须按规则 1–5 前置失败点或登记补偿回滚：
@@ -1244,7 +1243,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 块参数（源 block/inline join、合成 loop-switch head 与 stack 参数 merge） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`ValueRequests.classifyAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame_requests`、`alloc_frame`、`ValueRequests.classifyAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
 | `alloc` 局部进帧 | `promotion`（`PointerFlow.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
@@ -1265,7 +1264,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
 | 存储查询视图 | `Storage`（`session.storage`；借用 `frame_layout: FrameLayout` 与各值族 owner 的只读门面；`Storage.build` 只负责布局槽分配） | `SlotLayout`；把该对象叫 `layout`；把集合放回视图当数据 owner |
 | 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、child/StackParams 摘要、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
-| body 派生放置请求与判决 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width` 与 `alloc_stack`/`alloc_anchor`/`alloc_frame`/`resume_value_direct`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot`；`build` 一次收集，判决在 emission 表后） | `PlacementTables`、裸 `Requests` |
+| body 派生放置请求与判决 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width` 与 `alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`/`ret_location`/`RetLocation`/`ret_slot`；`build` 一次收集，判决在 emission 表后） | `PlacementTables`、裸 `Requests` |
 | spawn 追加栈分配 | `SpawnAllocs`（`session.spawn_allocs`：spawn 展开登记的 per-site `StackParams` `.alloc` 集合） | 放进 `ValueRequests.alloc_insts`／`Plan` 派生表或放入 `Storage` 视图 |
 | 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_slot_ptr`/entry-zone storage handles） | `EmissionState`、`BodyEmission` |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
