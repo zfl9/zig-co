@@ -16,6 +16,24 @@ const TypeFacts = @import("./TypeFacts.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
+/// The block-parameter table of one plan. Every materialized `z_label(T)` -- source
+/// container joins, loop-switch heads and stack-parameter merges -- is one entry here, so
+/// ownership, id assignment, emission lookup and accounting read the same table. The table
+/// survives a spawn rebuild; `materialize` refreshes every id from the rebuilt label tables and leaves
+/// instruction indices and mappings intact.
+///
+/// `label_by_id` is complete for every materialized label. Source container labels take their id
+/// from `LabelTables.join_label_of`; synthetic labels take consecutive ids from
+/// `LabelTables.localLabelStart`, and `first_free_label` is the first id left for the emitter's
+/// site-local labels.
+const BlockParams = @This();
+
+entries: std.ArrayListUnmanaged(Entry) = .empty,
+label_of_owner: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+kind_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, EntryKind) = .empty,
+label_by_id: std.AutoHashMapUnmanaged(u32, Air.Inst.Index) = .empty,
+first_free_label: u32 = 0,
+
 /// What a materialized block-parameter label belongs to.
 const EntryKind = enum {
     /// A source `.block` or `.dbg_inline_block` join. Its label is a member node of the parent
@@ -38,24 +56,6 @@ const Entry = struct {
     label: Air.Inst.Index,
     kind: EntryKind,
 };
-
-/// The block-parameter table of one plan. Every materialized `z_label(T)` -- source
-/// container joins, loop-switch heads and stack-parameter merges -- is one entry here, so
-/// ownership, id assignment, emission lookup and accounting read the same table. The table
-/// survives a spawn rebuild; `materialize` refreshes every id from the rebuilt label tables and leaves
-/// instruction indices and mappings intact.
-///
-/// `label_by_id` is complete for every materialized label. Source container labels take their id
-/// from `LabelTables.join_label_of`; synthetic labels take consecutive ids from
-/// `LabelTables.localLabelStart`, and `first_free_label` is the first id left for the emitter's
-/// site-local labels.
-const BlockParams = @This();
-
-entries: std.ArrayListUnmanaged(Entry) = .empty,
-label_of_owner: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-kind_of_label: std.AutoHashMapUnmanaged(Air.Inst.Index, EntryKind) = .empty,
-label_by_id: std.AutoHashMapUnmanaged(u32, Air.Inst.Index) = .empty,
-first_free_label: u32 = 0,
 
 pub fn deinit(self: *BlockParams, gpa: std.mem.Allocator) void {
     self.entries.deinit(gpa);

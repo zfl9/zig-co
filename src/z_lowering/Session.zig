@@ -36,52 +36,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
-/// The AIR snapshot is captured by `Session.init` and restored by `rollback`, the only place that
-/// rolls back the body; `Session.deinit` releases the copy on both success and failure. Restore
-/// returns the body to what Sema handed over, so a failed attempt leaves its z instructions
-/// in place, where the pass names them and fails the compilation. It is the institutional backstop
-/// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
-/// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
-/// are attempt-locals too; published frame and parameter facts are dropped explicitly by
-/// `dropPublication`.
-///
-/// `extra` is copied fully, including hidden-operand backfills and other in-place overwrite entries,
-/// with the `main_block` entry restored together. A rewritten cancel cleanup rides on the same copy:
-/// its range lives in the owning `z_call`'s payload below this length, so restoring the prefix puts
-/// the old range back without a second ledger.
-const AirSnapshot = struct {
-    tags: []Air.Inst.Tag = &.{},
-    datas: []Air.Inst.Data = &.{},
-    extra: []u32 = &.{},
-
-    fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
-        const gpa = sema.gpa;
-        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
-        errdefer gpa.free(tags);
-        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
-        errdefer gpa.free(datas);
-        const extra = try gpa.dupe(u32, sema.air_extra.items);
-        errdefer gpa.free(extra);
-        return .{ .tags = tags, .datas = datas, .extra = extra };
-    }
-
-    fn restore(self: *const AirSnapshot, sema: *Sema) void {
-        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
-        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
-        sema.air_instructions.len = self.tags.len;
-        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
-        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
-    }
-
-    fn release(self: *AirSnapshot, sema: *Sema) void {
-        const gpa = sema.gpa;
-        gpa.free(self.tags);
-        gpa.free(self.datas);
-        gpa.free(self.extra);
-        self.* = .{};
-    }
-};
-
 /// The per-zfn lowering transaction: one function body owns its AIR snapshot, the published
 /// frame/param facts, and the five domain children below, and drives the fixed stage order.
 const Session = @This();
@@ -133,6 +87,52 @@ frame_layout: FrameLayout = .{},
 storage: Storage = .{},
 /// Flat output state built by the prologue and emitter.
 flat_body: FlatBody,
+
+/// The AIR snapshot is captured by `Session.init` and restored by `rollback`, the only place that
+/// rolls back the body; `Session.deinit` releases the copy on both success and failure. Restore
+/// returns the body to what Sema handed over, so a failed attempt leaves its z instructions
+/// in place, where the pass names them and fails the compilation. It is the institutional backstop
+/// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
+/// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
+/// are attempt-locals too; published frame and parameter facts are dropped explicitly by
+/// `dropPublication`.
+///
+/// `extra` is copied fully, including hidden-operand backfills and other in-place overwrite entries,
+/// with the `main_block` entry restored together. A rewritten cancel cleanup rides on the same copy:
+/// its range lives in the owning `z_call`'s payload below this length, so restoring the prefix puts
+/// the old range back without a second ledger.
+const AirSnapshot = struct {
+    tags: []Air.Inst.Tag = &.{},
+    datas: []Air.Inst.Data = &.{},
+    extra: []u32 = &.{},
+
+    fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
+        const gpa = sema.gpa;
+        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
+        errdefer gpa.free(tags);
+        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
+        errdefer gpa.free(datas);
+        const extra = try gpa.dupe(u32, sema.air_extra.items);
+        errdefer gpa.free(extra);
+        return .{ .tags = tags, .datas = datas, .extra = extra };
+    }
+
+    fn restore(self: *const AirSnapshot, sema: *Sema) void {
+        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
+        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
+        sema.air_instructions.len = self.tags.len;
+        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
+        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
+    }
+
+    fn release(self: *AirSnapshot, sema: *Sema) void {
+        const gpa = sema.gpa;
+        gpa.free(self.tags);
+        gpa.free(self.datas);
+        gpa.free(self.extra);
+        self.* = .{};
+    }
+};
 
 /// Construct a session by value and capture the AIR snapshot before any mutation can happen: the
 /// snapshot is the transaction's rollback copy, so a session is never live without it. The

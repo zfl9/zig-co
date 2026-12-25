@@ -10,6 +10,10 @@ const AirView = @import("./AirView.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
+/// A body-index window is the existing `BodyRef` handle: it already carries the offset, length and
+/// rollback tripwire, and body readers already iterate it with `BodyCursor`. The alias names the
+/// role in `Payload` without introducing a second body-handle implementation.
+const IndexWindow = AirView.BodyRef;
 
 /// One instruction's read-only view. Every field is re-read from the live tables, so a view is a
 /// pair of small values rather than a borrowed slice: appends between two reads cannot make it
@@ -965,11 +969,6 @@ fn Window(comptime T: type) type {
 }
 
 const RefWindow = Window(Air.Inst.Ref);
-
-/// A body-index window is the existing `BodyRef` handle: it already carries the offset, length and
-/// rollback tripwire, and body readers already iterate it with `BodyCursor`. The alias names the
-/// role in `Payload` without introducing a second body-handle implementation.
-const IndexWindow = AirView.BodyRef;
 
 const ShuffleOneMaskWindow = Window(Air.ShuffleOneMask);
 
