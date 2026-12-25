@@ -401,6 +401,26 @@ pub fn finish(self: *FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !vo
     self.assertLayout();
 }
 
+/// The finished frame tuple type. Field indices stay valid after `finish`.
+pub fn frameType(self: *const FrameLayout) Type {
+    return self.frame_ty;
+}
+
+/// The number of parameter slots in the frame's parameters group.
+pub fn paramCount(self: *const FrameLayout) u32 {
+    return self.param_count;
+}
+
+/// The type of the slot at `index` in slot order.
+pub fn slotType(self: *const FrameLayout, index: usize) Type {
+    return Type.fromInterned(self.types.items[index]);
+}
+
+/// The decision source of each locals-group slot, in slot order.
+pub fn localSources(self: *const FrameLayout) []const FrameSlotSource {
+    return self.local_sources.items;
+}
+
 /// The frame field that holds user parameter `slot_pos`'s slot. The parameter frame order and the
 /// ABI's user-parameter order are the same sequence, so every site that names a parameter's field --
 /// the call setup that writes it, the prologue's check, the rewrite and the delivery admission --

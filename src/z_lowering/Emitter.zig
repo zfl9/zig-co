@@ -341,7 +341,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
         ).ref;
     }
     if (self.flat_body.callResultStackPtr(z_inst)) |slot_ptr| return slot_ptr.toRef();
-    if (self.storage.callResultFrameSlot(z_inst)) |slot| {
+    if (self.call_sites.callResultFrameSlot(z_inst)) |slot| {
         const ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, site.callee_result_ty);
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);

@@ -348,13 +348,16 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
     // the layout fixed by `Storage.build` and proved unchanged by `FrameSignature`, while the spill
     // denominators are the ones `Plan.rebuild` just re-derived; the entry-zone alloca checks read
     // the handles the prologue actually emitted into `FlatBody`.
-    try PlacementAudit.report(
-        self.pt,
-        self.sema,
-        self.func_index,
-        &self.storage,
-        &self.flat_body,
-    );
+    try PlacementAudit.report(.{
+        .pt = self.pt,
+        .sema = self.sema,
+        .func_index = self.func_index,
+        .frame_layout = &self.frame_layout,
+        .value_requests = &self.value_requests,
+        .call_sites = &self.call_sites,
+        .spill_record = &self.plan.spill_record,
+        .flat_body = &self.flat_body,
+    });
 
     // ---- Emission and verification ----
     try self.emit();
@@ -609,7 +612,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
 /// body tree's count after the emitter's own lists are released.
 fn emit(self: *Session) FailureChannel.Error!void {
     const gpa = self.gpa;
-    const frame_layout = self.storage.frameLayout();
+    const frame_layout = &self.frame_layout;
     // A leaf body has no child zone: it is asked for its slot only where a call site names it.
     const child_slot = if (frame_layout.window(.child).len() == 0) 0 else frame_layout.childSlot();
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every

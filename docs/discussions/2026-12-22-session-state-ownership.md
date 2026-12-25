@@ -83,11 +83,13 @@ Session
   owner 后返回借用视图；
 - 查询 API 统一回答“值在哪”：`isOutsideFrame` 合并 `alloc_stack`、`spawn_allocs`、
   `resume_value_direct`、`call_result_stack_sites`；`allocEmission`、`allocAnchor`、各 frame slot
-  查询、spill 查询、`frameLayout`/`frameType`/`retLocation`/`retFrameSlot` 都从这里进入；
+  查询、spill 查询、`frameType`/`retLocation`/`retFrameSlot` 都从这里进入；`Storage` 不返回
+  owner 指针、策略表、请求/来源列表或 owner 迭代器；
 - `FrameSignature.UseCheck` 因此只问 `storage.isOutsideFrame(operand)`，不再知道 call-result
-  stack 属于 `CallSites`；`BodyPrologue`/`Emitter`/`EmittedBody`/`PlacementAudit` 的存储查询也
-  统一走该视图；`PlacementAudit.report` 只接收 `Storage` 与 `FlatBody`，各源分母通过 Storage 的
-  只读 owner 访问器取得。
+  stack 属于 `CallSites`；`BodyPrologue`/`Emitter`/`EmittedBody` 的存储查询走该视图；需要某个
+  owner 的策略或独立对账来源的消费者直接持有该 owner（`PlacementAudit.report` 通过显式
+  `ReportInput` 取得 `frame_layout`/`value_requests`/`call_sites`/`spill_record`/`flat_body`，
+  不经过 `Storage` 的合成查询）。
 
 ### 2.2 借用视图的生命周期
 
@@ -148,8 +150,10 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 
 - **判决与布局分离**：`ValueRequests`/`CallSites`/`ParamFact`/`SpillAnalysis` 各自决定“是否需要帧
   槽/放在哪类”；`Storage.build` 只分配槽号并落表。`Storage` 视图不再承载放置判决或图查询。
-- **`Storage` 做只读视图而不是数据 owner**：数据留在值族 owner 与 `FrameLayout`，调用点只面对一个
-  查询面；`isOutsideFrame` 一行取代 FrameSignature 等处的跨 owner 组合。
+- **`Storage` 做只读视图而不是数据 owner**：数据留在值族 owner 与 `FrameLayout`，普通调用点只面对
+  最终存储/帧形状查询面；需要策略表或独立对账来源的消费者直接持有对应 owner 或布局（如
+  `PlacementAudit.report` 的 `ReportInput`）；`isOutsideFrame` 一行取代 FrameSignature 等处的
+  跨 owner 组合。
 - **`SpawnAllocs` 独立 owner**：展开期写入、重建后存活的生命周期与预增长 `ValueRequests` 不同，
   也不属于 `FrameLayout` 输出；放进 `Plan` 会把 expansion 产物混进规划派生表。独立叶子最窄，
   `Plan.rebuild` 不需要保留它的特例字段，`Storage` 视图只借用查询。
@@ -182,8 +186,8 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
 ## 6. 需要过目的点
 
 - `SpawnAllocs` 独立叶子的边界是否合意（替代放进 `Plan` 或 `ValueRequests`）。
-- `Storage` 视图的查询面是否足够收敛；`PlacementAudit.report` 已只接收 `Storage` 与 `FlatBody`，
-  各源分母经 Storage 的只读 owner 访问器取得。
+- `Storage` 视图的查询面：只保留跨 owner 聚合与最终存储事实查询，不暴露 owner 指针、策略表或
+  独立审计来源；`PlacementAudit.report` 接收显式 `ReportInput`，各源经 owner/布局接口读取。
 - `ValueRequests` 同时持有请求、判决和槽表；后续是否值得再拆“请求 vs 判决”两个对象，或保持
   当前按值族聚合。
 - `BodyPrologue`/`Emitter` 仍通过多个指针字段借用 Plan/FlatBody/owner 子表；后续是否进一步收成

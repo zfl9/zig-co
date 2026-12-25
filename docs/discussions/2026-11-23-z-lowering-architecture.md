@@ -565,8 +565,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   统一回答 `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`allocAnchor`/`callResultFrameSlot`/
   `isCallResultOnStack`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isResumeValueZeroWidth`/`isSpawnStackAlloc`/`spillSlotOf`/`spillTypeOf`/`isSpilled`/
-  `spilledDefinitionCount`/`spilledDefinitionAt`/`isOutsideFrame`/`allocEmission` 及 `frameLayout`/`frameType`/
-  `retLocation`/`retFrameSlot`。`Storage.build` 直接按固定脚本消费各 owner 的显式 frame 请求
+  `spilledDefinitionCount`/`spilledDefinitionAt`/`isOutsideFrame`/`allocEmission` 及 `frameType`/
+  `retLocation`/`retFrameSlot`；不暴露 owner 指针、策略表、请求/来源列表或独立审计来源，需要
+  这些的消费者直接持有对应 owner（例如 `PlacementAudit.report` 的 `ReportInput`）。`Storage.build`
+  直接按固定脚本消费各 owner 的显式 frame 请求
   （pc → frame 参数 → alloc → call-result → resume-value → spill → ret → child → `FrameLayout.finish`），
   把槽号写回对应 owner 并完成 `FrameLayout`，再返回借用 owner 的视图。
 - 不做：跨挂起/策略判决（`ValueRequests`/`CallSites`/`SpillAnalysis`/`ParamFact`）、帧数据所有权、AIR 发射；
@@ -597,7 +599,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`PlacementAudit.zig`**
 - 职责：单一 `report` 入口先输出六个值族事件（`alloc`/`callResult`/`retLocation`/`resumeValue`/`blockParam`/
   `registerValue`，均作为 `Placements.PlacementCounts` 的构造器）＋ `locals-placement` 帧组视图，再输出
-  `frame-bytes`/`frame-padding`（`FrameSlotCounts.init` 读 `FrameLayout.local_sources`）；每事件与帧源两半对账。
+  `frame-bytes`/`frame-padding`（`FrameSlotCounts.init` 经 `FrameLayout.localSources()` 读取）；每事件与帧源两半对账；入口接收 `ReportInput`，显式携带 lowering 上下文、独立 owner、`FrameLayout` 与 `FlatBody`，不经 `Storage` 合成查询。
 - 不做：判决（`PointerFlow`/`CallSites.collectCallResults`/`ValueRequests.classifyAllocs`/`ValueRequests.classifyResumeValues`/`SpillAnalysis`）；它把已定结论变成可读计数与断言。
 - 时机：唯一入口在 `Plan.rebuild` 与 `Session.prologue` 之后调用；placement 分母取重建后的 spill，frame 部分只读 `FrameSignature` 证明未变的帧版式，call-result/StackParams 共享存储存在性/指针数/AIR 形状读 `FlatBody` 实际发射结果。
 - 牵动：`placement-reach`、`log-schema`、`frame-bytes.py`。

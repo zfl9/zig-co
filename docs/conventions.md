@@ -1273,7 +1273,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记、`plan/call_sites/value_requests/spawn_allocs/param_fact/frame_layout/storage/flat_body` 与 scope facts） | `BodyPipeline`、`Context` |
 | 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
 | 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
-| 存储查询视图 | `Storage`（`session.storage`；借用 `frame_layout: FrameLayout` 与各值族 owner 的只读门面；`Storage.build` 只负责布局槽分配） | `SlotLayout`；把该对象叫 `layout`；把集合放回视图当数据 owner |
+| 存储查询视图 | `Storage`（`session.storage`；借用 `frame_layout: FrameLayout` 与各值族 owner 的只读门面；`Storage.build` 只负责布局槽分配；只暴露最终存储/帧形状查询，不返回 owner 指针、策略表或独立审计来源） | `SlotLayout`；把该对象叫 `layout`；把集合放回视图当数据 owner |
 | 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、child/StackParams 摘要、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
 | body 派生放置请求与判决 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width` 与 `alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`/`ret_location`/`RetLocation`/`ret_frame_slot`；`build` 一次收集，判决在 emission 表后） | `PlacementTables`、裸 `Requests` |
 | spawn 追加栈分配 | `SpawnAllocs`（`session.spawn_allocs`：spawn 展开登记的 per-site `StackParams` `.alloc` 集合） | 放进 `ValueRequests.alloc_insts`／`Plan` 派生表或放入 `Storage` 视图 |

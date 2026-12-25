@@ -181,14 +181,14 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
     });
     var call_result_stack_count: u32 = 0;
     for (self.call_sites.callResultRequests()) |z_inst| {
-        if (self.storage.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
+        if (self.call_sites.isCallResultOnStack(z_inst)) call_result_stack_count += 1;
     }
     try self.flat_body.reserveCallResultStackPtrs(gpa, call_result_stack_count);
     const storage_alloc = try self.writer.appendAlloc(storage_ptr_ty);
     try self.emitted_body.append(gpa, storage_alloc);
     self.flat_body.call_result_stack_alloc = storage_alloc;
     for (self.call_sites.callResultRequests()) |z_inst| {
-        if (!self.storage.isCallResultOnStack(z_inst)) continue;
+        if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
         const site: CallSite = requirePresent(
             self.call_sites.siteOf(z_inst),
             "call-result stack site without a call-site record: inst={d}",
@@ -395,7 +395,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             ),
             self.frame_ptr_inst.toRef(),
             requirePresent(
-                self.storage.allocFrameSlot(alloc_inst),
+                self.value_requests.allocFrameSlot(alloc_inst),
                 "a promoted local without a frame slot: alloc_inst={d}",
                 .{@intFromEnum(alloc_inst)},
             ),
@@ -413,8 +413,8 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // dropped). An `alloc` of the pointer type is the upstream answer for "the address of a
     // zero-bit value": it lowers to a well-defined non-null integer, and nothing is ever written
     // through it.
-    if (self.storage.retFrameSlot()) |slot| {
-        switch (self.storage.retLocation()) {
+    if (self.value_requests.retFrameSlot()) |slot| {
+        switch (self.value_requests.retLocation()) {
             .frame => |ty| {
                 const slot_ptr = try self.writer.appendStructFieldPtr(
                     try TypeFacts.naturalPtrRef(self.pt, ty),
@@ -937,14 +937,14 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             .{@intFromEnum(z_inst)},
         );
         const callee_result_ty = site.callee_result_ty;
-        const is_stack = self.storage.isCallResultOnStack(z_inst);
+        const is_stack = self.call_sites.isCallResultOnStack(z_inst);
         const slot_ptr: Air.Inst.Index = blk: {
             if (self.flat_body.callResultStackPtr(z_inst)) |site_ptr| break :blk site_ptr;
             const field_ptr = try self.writer.appendStructFieldPtr(
                 try TypeFacts.naturalPtrRef(self.pt, callee_result_ty),
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.storage.callResultFrameSlot(z_inst),
+                    self.call_sites.callResultFrameSlot(z_inst),
                     "a framed call result without a slot: inst={d}",
                     .{@intFromEnum(z_inst)},
                 ),
@@ -1011,7 +1011,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
         if (readers.items.len == 0) continue;
         const yield_ty = AirView.typeOfIndex(self.sema, inst);
         const yield_ptr_ty_ref = try TypeFacts.naturalPtrRef(self.pt, yield_ty);
-        const is_direct = self.storage.isResumeValueDirect(inst);
+        const is_direct = self.value_requests.isResumeValueDirect(inst);
         const storage_ptr: Air.Inst.Index = if (is_direct) payload_slot: {
             // Issue the task/state access only once some direct yield has an emitted reader; a body
             // whose yields are all discarded reaches this branch zero times and emits no state
@@ -1035,7 +1035,7 @@ pub fn serveResumeValueReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Fail
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
                 requirePresent(
-                    self.storage.resumeValueFrameSlot(inst),
+                    self.value_requests.resumeValueFrameSlot(inst),
                     "a framed yield value without a slot: inst={d}",
                     .{@intFromEnum(inst)},
                 ),
@@ -1162,7 +1162,7 @@ fn serveDirectResumeValueReads(
     readers: []Air.Inst.Index,
 ) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    switch (self.storage.retLocation()) {
+    switch (self.value_requests.retLocation()) {
         .direct => {
             const summary = try engine.installContinuationSnapshot(inst, yield_ty, storage_ptr, readers);
             log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1556,7 +1556,7 @@ fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst
 fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     const tag = AirView.tagOf(self.sema, inst);
     if (tag == .arg) return self.isHiddenParam(inst);
-    if (tag == .alloc) return self.storage.isAllocOnStack(inst);
+    if (tag == .alloc) return self.value_requests.isAllocOnStack(inst);
     if (!self.emission_order.hasNode(inst)) return false;
     if (tag == .load) return !self.flat_body.alloc_forwarded_loads.contains(inst);
     return TagSets.isRegisterValue(tag);

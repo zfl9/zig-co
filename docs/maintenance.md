@@ -40,7 +40,7 @@
 不是一份文件清单；新增文件还要在门面 `test` 块里加一行 `@import`，否则它的 inline test 不进 `test-unit`
 （`test-registration` 门守这条），而源码读取门按目录自动发现整个集合，不需要另行登记。
 
-依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`，由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`，`PlacementAudit` 经 `Storage` 视图取得对账分母；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
+依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`，由 `BodyPrologue.zig` 调用；`CallSites.zig` 依赖 `Plan.zig`／`CallSite.zig`／`EmissionOrder.zig`，`ValueRequests.zig` 依赖 `Plan.zig`／`BodyTree.zig`，两者由 `Session` 拥有并传入 `Storage`／`BodyPrologue`／`Emitter`，`PlacementAudit` 经显式 `ReportInput` 从各 owner／`FrameLayout` 取得独立对账来源；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstSchema.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
@@ -518,7 +518,7 @@ anchor。
   payload，`SuspensionGraph.zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的
   block/父体 reader 都算）、通过 preheader 证明的环组取环容器 preheader（`cycle_container`）、没有覆盖锚点时每
-  reader 一条（`def_reader`）。当 `storage.retLocation() == .direct` 时，`serveDirectResumeValueReads`
+  reader 一条（`def_reader`）。当 `value_requests.retLocation() == .direct` 时，`serveDirectResumeValueReads`
   改走 `SlotLoads.installContinuationSnapshot`：在 yield 续点（continuation label 后、任何 body 指令
   前）发一条 payload load 并重定向全部 reader（`anchor_kind=continuation`），避免 direct `ret_ptr`
   写落到 root 的 `.done`/`.resuming` 共享载荷时被结果字段写提前覆盖；direct 放置保证 reader 全在同

@@ -20,10 +20,22 @@ const requirePresent = FailureChannel.requirePresent;
 
 /// The logical storage view for one zfn body. It owns no collections: every placement decision
 /// and slot table belongs to the value-family owner (`ValueRequests`, `CallSites`, `SpillRecord`,
-/// or `SpawnAllocs`), and the frame slot shape belongs to `FrameLayout`. This object
-/// borrows those owners and answers the storage queries callers ask without making them know which
-/// domain holds the answer: whether a value is outside the frame, which frame slot a value landed
-/// in, where an `.alloc` definition is laid down, and the finished frame shape.
+/// or `SpawnAllocs`), and the frame slot shape belongs to `FrameLayout`. This object borrows those
+/// owners and answers the pass's final storage questions: whether a value is outside the frame,
+/// whether an `.alloc` definition is laid down in the prologue or at its body member, which frame
+/// slot a value landed in, and the finished frame type. Cross-owner questions are composed here
+/// (`isOutsideFrame`, `allocEmission`) so a caller does not need to know which owner contributes
+/// each term; single-owner answers remain under the same storage vocabulary so placement queries
+/// read alike across value families.
+///
+/// The facade's surface is deliberately limited to those final placement and layout answers. It
+/// never returns an owner pointer, a policy table, a request or source list, or an owner iterator:
+/// a consumer that needs a decision owner's policy reads that owner directly, and an audit that
+/// reconciles independent sources receives those owners explicitly through its own input struct.
+/// Keeping raw owner state out of the view keeps its table shapes and lifetimes from becoming
+/// cross-module contracts, and keeps the audit's two sides from collapsing into one facade answer.
+/// A caller holding an owner uses that owner's methods for the same value domain; `Storage`
+/// answers the storage facts that cross domains or that no owner can answer alone.
 ///
 /// `Session.runPipeline` constructs the view after the owner tables exist and the layout has
 /// completed. The borrowed pointers address `Session`'s own fields; `Session` is a stable local
@@ -34,7 +46,8 @@ const requirePresent = FailureChannel.requirePresent;
 /// explicit frame request lists. It runs no classification: ret-location, alloc promotion,
 /// resume-value crossing, call-result policy, and spill source classification are settled by
 /// their owners before layout starts. `Storage.build` is the single place that orders frame slots
-/// across those owners because they classify at different pipeline moments:
+/// across those owners because they classify at different pipeline moments, and it writes slot
+/// numbers only through the owners' explicit request lists and slot-writer methods:
 ///
 /// 1. pc slot: the program-counter slot as the frame's first field, named by
 ///    `LabelTables.pc_ty`. Every later frame slot depends on this prefix.
@@ -189,29 +202,9 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     };
 }
 
-/// The finished frame layout owner.
-pub fn frameLayout(self: *const Storage) *const FrameLayout {
-    return self.frame_layout;
-}
-
 /// The frame tuple type built over the final slot list.
 pub fn frameType(self: *const Storage) Type {
-    return self.frame_layout.frame_ty;
-}
-
-/// Borrowed value-request owner for audit denominators.
-pub fn valueRequests(self: *const Storage) *const ValueRequests {
-    return self.value_requests;
-}
-
-/// Borrowed call-site owner for audit denominators.
-pub fn callSites(self: *const Storage) *const CallSites {
-    return self.call_sites;
-}
-
-/// Borrowed spill-record owner for audit denominators.
-pub fn spillRecord(self: *const Storage) *const SpillRecord {
-    return self.spill_record;
+    return self.frame_layout.frameType();
 }
 
 /// The return-location decision for this body.

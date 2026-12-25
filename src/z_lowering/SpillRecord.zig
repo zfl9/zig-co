@@ -79,6 +79,41 @@ pub fn frameRequests(self: *const SpillRecord) []const FrameRequest {
     return self.defs.items;
 }
 
+/// Number of register-value definitions in the register-value denominator.
+pub fn registerCount(self: *const SpillRecord) u32 {
+    return self.register_count;
+}
+
+/// Total byte size of the register-value definitions in the denominator.
+pub fn registerBytes(self: *const SpillRecord) u64 {
+    return self.register_bytes;
+}
+
+/// Number of block-parameter definitions in the block-parameter denominator.
+pub fn blockParamCount(self: *const SpillRecord) u32 {
+    return self.block_param_count;
+}
+
+/// Total byte size of the block-parameter definitions in the denominator.
+pub fn blockParamBytes(self: *const SpillRecord) u64 {
+    return self.block_param_bytes;
+}
+
+/// The spilled register-value definitions, in `defs` order.
+pub fn registerDefs(self: *const SpillRecord) []const Air.Inst.Index {
+    return self.register_defs.items;
+}
+
+/// The spilled block-parameter definitions, in `defs` order.
+pub fn blockParamDefs(self: *const SpillRecord) []const Air.Inst.Index {
+    return self.block_param_defs.items;
+}
+
+/// Number of spilled definitions that layout assigned a frame slot.
+pub fn assignedSlotCount(self: *const SpillRecord) usize {
+    return self.slot_of.count();
+}
+
 /// The type carried by a spilled definition, or null when the analysis did not spill it.
 pub fn typeOf(self: *const SpillRecord, def: Air.Inst.Index) ?Type {
     return self.ty_of.get(def);
