@@ -123,6 +123,21 @@ fn anonymous_slice_return_probe() type {
 
 
 @case
+def slice_return_anonymous_owned(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn anonymous_slice_return_owned_probe() type {
+    return struct {
+        items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+        fn view(self: *const @This()) []const Air.Inst.Index {
+            return self.items.items;
+        }
+    };
+}
+""")
+    return ExpectGreen(ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def borrow_view(ctx: Fixtures):
     root = _lowered_append(ctx, """
 fn borrow_view_probe(sema: *Sema) void {
@@ -414,6 +429,44 @@ def source_layout_before_self_ref(ctx: Fixtures):
     )
     return ExpectRed(
         r"probe.zig:1: declaration Before appears before the T @This\(\) alias",
+        _tidy(ctx, "--check", path),
+    )
+
+
+@case
+def source_layout_container_function_gap(ctx: Fixtures):
+    path = ctx.write(
+        "probe.zig",
+        "const T = struct {\n"
+        "    const T = @This();\n"
+        "\n"
+        "    fn method() void {}\n"
+        "\n"
+        "    field: u32 = 0,\n"
+        "};\n",
+    )
+    return ExpectRed(
+        r"probe.zig:4: declaration method sits between the @This\(\) alias of T and its field "
+        r"block; move it after the fields",
+        _tidy(ctx, "--check", path),
+    )
+
+
+@case
+def source_layout_container_nested_gap(ctx: Fixtures):
+    path = ctx.write(
+        "probe.zig",
+        "const Outer = struct {\n"
+        "    const Outer = @This();\n"
+        "\n"
+        "    const Inner = struct { value: u8 = 0 };\n"
+        "\n"
+        "    field: u32 = 0,\n"
+        "};\n",
+    )
+    return ExpectRed(
+        r"probe.zig:4: declaration Inner sits between the @This\(\) alias of Outer and its field "
+        r"block; move it after the fields",
         _tidy(ctx, "--check", path),
     )
 

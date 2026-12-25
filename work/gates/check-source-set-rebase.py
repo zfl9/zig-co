@@ -63,7 +63,15 @@ def spans(value, path: tuple[str, ...] = ()):
         yield (".".join(path), value)
         return
     for key, item in value.items():
-        if key in ("id", "parent", "container_id", "function", "switch_id", "field_start"):
+        if key in (
+            "id",
+            "parent",
+            "container_id",
+            "anonymous_container_id",
+            "function",
+            "switch_id",
+            "field_start",
+        ):
             continue
         yield from spans(item, path + (key,))
 

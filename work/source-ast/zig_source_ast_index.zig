@@ -119,13 +119,26 @@ pub const ContainerFact = struct {
     field_count: u32,
 };
 
+/// A field written directly in a returned anonymous container. Its owner lives in the
+/// `anonymous_containers` id space, which stays separate from named containers so synthetic
+/// returned types never enter the dotted-path namespace.
+pub const AnonymousFieldFact = struct {
+    id: u32,
+    anonymous_container_id: u32,
+    name: []const u8,
+    type_text: ?[]const u8,
+    documentation: ?[]const u8,
+    span: Span,
+};
+
 /// A container introduced by `return struct { ... }`, which has no declaration to name it.
 ///
 /// Facts about these containers live apart from `containers`: adding them there would make every
 /// named child resolve through a synthetic path, changing the symbols that visibility and anchor
 /// gates read. A span-based rule can still use this fact to attribute the methods written directly
 /// in the returned literal. `function` names the enclosing function rather than using `parent`,
-/// which belongs to the containers id space in the merged source set.
+/// which belongs to the containers id space in the merged source set. Its field window indexes
+/// `anonymous_fields`, whose ids live in that array's own namespace.
 pub const AnonymousContainerFact = struct {
     id: u32,
     /// Deterministic and visibly synthetic: `<return struct in makeWalker#1>`. The angle brackets
@@ -135,6 +148,8 @@ pub const AnonymousContainerFact = struct {
     kind: []const u8,
     span: Span,
     function: u32,
+    field_start: u32,
+    field_count: u32,
 };
 
 /// A named constant or variable declared directly in a container: `const pc: usize = 0`. These are
@@ -258,6 +273,7 @@ pub const Index = struct {
     containers: std.ArrayList(ContainerFact),
     anonymous_containers: std.ArrayList(AnonymousContainerFact),
     fields: std.ArrayList(FieldFact),
+    anonymous_fields: std.ArrayList(AnonymousFieldFact),
     members: std.ArrayList(MemberFact),
     root_declarations: std.ArrayList(RootDeclarationFact),
     test_declarations: std.ArrayList(TestDeclarationFact),
@@ -276,6 +292,7 @@ pub const Index = struct {
             .containers = .empty,
             .anonymous_containers = .empty,
             .fields = .empty,
+            .anonymous_fields = .empty,
             .members = .empty,
             .root_declarations = .empty,
             .test_declarations = .empty,
@@ -296,6 +313,7 @@ pub const Index = struct {
         self.anonymous_containers.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
+        self.anonymous_fields.deinit(allocator);
         self.members.deinit(allocator);
         self.root_declarations.deinit(allocator);
         self.test_declarations.deinit(allocator);
@@ -608,7 +626,8 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
     // A returned container literal is neither a variable initializer nor a container field, so
     // the named-container pass above never sees it. Publish it separately: layout needs an owner
     // for methods written directly in the literal, while every existing consumer of `containers`
-    // keeps the paths it already reads.
+    // keeps the paths it already reads. Fields are published in their own array and id namespace
+    // for the same reason: their owner is an anonymous container id, not a named container id.
     for (node_tags, 0..) |tag, raw_index| {
         if (tag != .@"return") continue;
         const node: Ast.Node.Index = @enumFromInt(raw_index);
@@ -636,12 +655,31 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             .{ kind, index.functions.items[owner].name, ordinal },
         );
         errdefer allocator.free(name);
+        const anonymous_id: u32 = @intCast(index.anonymous_containers.items.len);
+        const field_start: u32 = @intCast(index.anonymous_fields.items.len);
+        for (container.ast.members) |member| {
+            const field = tree.fullContainerField(member) orelse continue;
+            const type_text: ?[]const u8 = if (field.ast.type_expr.unwrap()) |type_node|
+                tree.getNodeSource(type_node)
+            else
+                null;
+            try index.anonymous_fields.append(allocator, .{
+                .id = @intCast(index.anonymous_fields.items.len),
+                .anonymous_container_id = anonymous_id,
+                .name = tree.tokenSlice(field.ast.main_token),
+                .type_text = type_text,
+                .documentation = documentationText(tree, field.ast.main_token),
+                .span = source_ast.nodeSpan(tree, member),
+            });
+        }
         try index.anonymous_containers.append(allocator, .{
-            .id = @intCast(index.anonymous_containers.items.len),
+            .id = anonymous_id,
             .name = name,
             .kind = kind,
             .span = span,
             .function = owner,
+            .field_start = field_start,
+            .field_count = @intCast(index.anonymous_fields.items.len - field_start),
         });
     }
 
@@ -1202,6 +1240,7 @@ test "index a returned anonymous container without changing named paths" {
     const source =
         "fn Factory() type {\n" ++
         "    return struct {\n" ++
+        "        ready: bool = false,\n" ++
         "        const Named = struct {\n" ++
         "            fn inner() void {}\n" ++
         "        };\n" ++
@@ -1222,6 +1261,11 @@ test "index a returned anonymous container without changing named paths" {
     try std.testing.expectEqualStrings("struct", anonymous.kind);
     try std.testing.expectEqual(index.functions.items[0].id, anonymous.function);
     try std.testing.expect(span_contains(anonymous.span, index.functions.items[2].span));
+    try std.testing.expectEqual(@as(u32, 1), anonymous.field_count);
+    const anonymous_field = index.anonymous_fields.items[anonymous.field_start];
+    try std.testing.expectEqual(anonymous.id, anonymous_field.anonymous_container_id);
+    try std.testing.expectEqualStrings("ready", anonymous_field.name);
+    try std.testing.expectEqualStrings("bool", anonymous_field.type_text.?);
 
     try std.testing.expectEqual(@as(usize, 1), index.containers.items.len);
     try std.testing.expectEqualStrings("Named", index.containers.items[0].name);

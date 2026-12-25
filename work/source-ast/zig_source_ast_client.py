@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 WRAPPER = REPO_ROOT / "work" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -166,6 +166,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             "return_statements",
             "containers",
             "anonymous_containers",
+            "anonymous_fields",
             "members",
             "fields",
             "root_declarations",
@@ -316,8 +317,9 @@ def members_for_container(record: dict[str, Any], container: dict[str, Any]) -> 
 def anonymous_containers(record: dict[str, Any]) -> list[dict[str, Any]]:
     """Return the containers introduced by `return struct { ... }` in source order.
 
-    Their names are visibly synthetic and they have no `parent` or field range: they exist for
-    span-based ownership questions, not for anchors or field lookup.
+    Their names are visibly synthetic and they live in their own id namespace; their field window
+    indexes `anonymous_fields` through `fields_for_container`. They exist for span-based ownership
+    and layout questions, not for anchors or named paths.
     """
     return list(record.get("anonymous_containers", ()))
 
@@ -328,12 +330,13 @@ def containers_for_span_ownership(record: dict[str, Any]) -> list[dict[str, Any]
     The two fact arrays number their ids independently, so a caller that groups functions by
     owner must not see id 0 mean two different containers. Shifting the synthetic ids past every
     named id keeps one owner key per container without changing the record the path and anchor
-    readers use.
+    readers use. `source_id` preserves the original anonymous id so a field window can still be
+    looked up through `fields_for_container`.
     """
     named = list(record["containers"])
     offset = max((item["id"] for item in named), default=-1) + 1
     synthetic = [
-        {**item, "id": offset + position}
+        {**item, "id": offset + position, "source_id": item["id"]}
         for position, item in enumerate(anonymous_containers(record))
     ]
     return named + synthetic
@@ -357,28 +360,34 @@ def find_container(record: dict[str, Any], name: str, kind: str | None = None) -
 
 
 def fields_for_container(record: dict[str, Any], container: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the fields the index attributes to one container, range claim checked.
+    """Return the fields the index attributes to one named or anonymous container.
 
     The index publishes each container's field range as a start and a count. Reading that
     window without checking it would let a range that does not match the fields behind it
     pass as an empty or borrowed field set, so the window has to name this container's
-    fields and nothing else.
+    fields and nothing else. Anonymous returned containers window `anonymous_fields` and own
+    ids in that array's separate namespace; `containers_for_span_ownership` keeps the original
+    anonymous id under `source_id` when it shifts the owner id.
     """
+    anonymous = "function" in container and "parent" not in container
+    pool_name = "anonymous_fields" if anonymous else "fields"
+    owner_key = "anonymous_container_id" if anonymous else "container_id"
+    owner_id = container.get("source_id") if anonymous else container["id"]
     start = container.get("field_start")
     count = container.get("field_count")
     if not isinstance(start, int) or not isinstance(count, int) or start < 0 or count < 0:
         raise SourceAstError(f"container {container['name']} publishes no usable field range")
-    window = record["fields"][start : start + count]
+    window = record[pool_name][start : start + count]
     if len(window) != count:
         raise SourceAstError(
             f"container {container['name']} claims {count} fields from {start}, "
             f"but the record holds {len(window)}"
         )
     for field in window:
-        if field.get("container_id") != container["id"]:
+        if field.get(owner_key) != owner_id:
             raise SourceAstError(
                 f"container {container['name']} field range reaches field "
-                f"{field.get('name')!r} of container {field.get('container_id')!r}"
+                f"{field.get('name')!r} of container {field.get(owner_key)!r}"
             )
     return window
 

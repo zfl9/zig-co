@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 16;
+const SchemaVersion: u32 = 17;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+co.<hash>` and carries upstream's parser
@@ -491,6 +491,12 @@ pub fn emitBatch(
             try output.objectField("function");
             try output.write(container.function);
 
+            try output.objectField("field_start");
+            try output.write(container.field_start);
+
+            try output.objectField("field_count");
+            try output.write(container.field_count);
+
             try output.endObject();
         }
         try output.endArray();
@@ -532,6 +538,33 @@ pub fn emitBatch(
 
             try output.objectField("container_id");
             try output.write(field.container_id);
+
+            try output.objectField("name");
+            try output.write(field.name);
+
+            try output.objectField("type_text");
+            try writeOptionalText(&output, field.type_text);
+
+            try output.objectField("documentation");
+            try writeOptionalText(&output, field.documentation);
+
+            try output.objectField("span");
+            try writeSpan(&output, field.span);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("anonymous_fields");
+        try output.beginArray();
+        for (index.anonymous_fields.items) |field| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(field.id);
+
+            try output.objectField("anonymous_container_id");
+            try output.write(field.anonymous_container_id);
 
             try output.objectField("name");
             try output.write(field.name);

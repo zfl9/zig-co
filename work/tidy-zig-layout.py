@@ -948,8 +948,9 @@ def find_layout_order_findings(
     A file root orders its dense import and import-alias block first, then a `@This()`
     self-reference and its field block when present, then all other declarations. Files without
     the self-reference have no self-reference/field segment. Named containers with a
-    self-reference keep the alias-then-field-block shape. The source index supplies every span;
-    detection only, because moving a declaration is a manual ordering decision.
+    self-reference keep the alias-then-field-block shape; their direct declarations include
+    members, direct methods and nested containers, read from the source index's spans. Detection
+    only, because moving a declaration is a manual ordering decision.
     """
     findings: list[LayoutOrderFinding] = []
 
@@ -1019,13 +1020,66 @@ def find_layout_order_findings(
                         "move it after the fields",
                     )
 
+    functions_by_id = {function["id"]: function for function in record["functions"]}
+    span_containers = containers_for_span_ownership(record)
+
+    def span_contains(outer: dict[str, int], inner: dict[str, int]) -> bool:
+        return outer["start"] <= inner["start"] and inner["end"] <= outer["end"]
+
+    def inside_function_body(span: dict[str, int]) -> bool:
+        return any(
+            span_contains(function["body_span"], span)
+            for function in record["functions"]
+        )
+
+    # Every direct declaration of a named container: members, direct methods and nested
+    # containers. A function is direct when its enclosing function is outside this container; a
+    # function-local helper would otherwise be attributed to the container that holds its method.
+    # Nested containers inside a function body are local types, not declarations of the container.
+    direct_functions: dict[int, list[dict[str, Any]]] = {}
+    for function in record["functions"]:
+        owner = innermost_container(record, function["span"], span_containers)
+        if owner is None or "function" in owner:
+            continue
+        parent_id = function.get("parent")
+        parent = functions_by_id.get(parent_id) if isinstance(parent_id, int) else None
+        if parent is not None:
+            parent_owner = innermost_container(record, parent["span"], span_containers)
+            if parent_owner is not None and parent_owner["id"] == owner["id"]:
+                continue
+        direct_functions.setdefault(owner["id"], []).append(function)
+
+    named_containers = [
+        container
+        for container in span_containers
+        if "function" not in container and not inside_function_body(container["span"])
+    ]
+    direct_children: dict[int, list[dict[str, Any]]] = {}
+    for container in named_containers:
+        candidates = [
+            child
+            for child in named_containers
+            if child is not container and span_contains(container["span"], child["span"])
+        ]
+        for child in candidates:
+            if any(
+                other is not child and span_contains(other["span"], child["span"])
+                for other in candidates
+            ):
+                continue
+            direct_children.setdefault(container["id"], []).append(child)
+
     for container in record["containers"]:
-        members = members_for_container(record, container)
+        container_decls: list[dict[str, Any]] = [
+            *members_for_container(record, container),
+            *direct_functions.get(container["id"], ()),
+            *direct_children.get(container["id"], ()),
+        ]
         fields = sorted(
             fields_for_container(record, container),
             key=lambda field: field["span"]["start"],
         )
-        for ref in members:
+        for ref in container_decls:
             span = ref["span"]
             if SELF_REF.match(raw[span["start"] : span["end"]].strip()) is None:
                 continue
@@ -1038,7 +1092,9 @@ def find_layout_order_findings(
             field_start = next_field["span"]["start"]
             alias = ref.get("name")
             alias_name = alias if isinstance(alias, str) else container["name"]
-            for member in members:
+            for member in container_decls:
+                if member is ref:
+                    continue
                 start = member["span"]["start"]
                 if span["end"] <= start < field_start:
                     name = member.get("name")

@@ -72,7 +72,10 @@ def source_set_rebase(ctx: Fixtures):
             rebase_identifiers(items, file_bases, name)
             if name == "containers":
                 for item in items:
-                    item["field_start"] += field_index"""
+                    item["field_start"] += field_index
+            elif name == "anonymous_containers":
+                for item in items:
+                    item["field_start"] += anonymous_field_index"""
     new = """            items = [{**item} for item in record[name]]
             rebase_identifiers(items, file_bases, name)
             for item in items:
@@ -82,7 +85,9 @@ def source_set_rebase(ctx: Fixtures):
                 if name == "switches":
                     item["cases"] = [shift(case, start) for case in item.get("cases", ())]
                 if name == "containers":
-                    item["field_start"] += field_index"""
+                    item["field_start"] += field_index
+                elif name == "anonymous_containers":
+                    item["field_start"] += anonymous_field_index"""
     ctx.replace_once(ctx.path("lib/lowering_sources.py"), old, new)
     pythonpath = ":".join([
         str(ctx.path("lib")), str(ctx.tools.parent / "source-ast"), str(ctx.tools.parent / "lib"),

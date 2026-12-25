@@ -47,6 +47,7 @@ slice_return_indirect
 slice_return_owned
 slice_return_foreign_field
 slice_return_anonymous_foreign_field
+slice_return_anonymous_owned
 borrow_view
 borrow_map
 borrow_slab
@@ -70,6 +71,8 @@ source_layout_clean
 source_layout_self_ref_gap
 source_layout_import_order
 source_layout_before_self_ref
+source_layout_container_function_gap
+source_layout_container_nested_gap
 module_doc_header
 module_doc_header_missing
 module_doc_header_ordinary_comment

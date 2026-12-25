@@ -8,7 +8,8 @@ is the one place that defines the set and rebases the source index into a single
   * ids are shifted per namespace (containers, fields, members, functions, switches, loops,
     conditionals, root declarations, root fields), so `function`/`container_id`/`parent`
     references still name the right entity;
-  * `field_start` is shifted because it indexes the concatenated `fields` array;
+  * `field_start` is shifted because it indexes the concatenated `fields` or
+    `anonymous_fields` array;
   * an offset can be mapped back to its real file and line, so a gate's finding still names the
     file that holds it.
 
@@ -39,7 +40,7 @@ NON_ENTITY_ARRAYS = frozenset({"token_facts"})
 # The scalar record fields a file record carries besides its arrays.
 SCALAR_FIELDS = frozenset({"path", "parse_errors", "source_length"})
 
-ID_KEYS = ("id", "parent", "container_id", "function", "switch_id")
+ID_KEYS = ("id", "parent", "container_id", "anonymous_container_id", "function", "switch_id")
 
 
 def pass_paths(
@@ -111,6 +112,8 @@ def identifier_namespace(array_name: str, key: str) -> str:
         return "functions" if array_name == "functions" else "containers"
     if key == "container_id":
         return "containers"
+    if key == "anonymous_container_id":
+        return "anonymous_containers"
     if key == "function":
         return "functions"
     if key == "switch_id":
@@ -211,6 +214,7 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
     entity_names = entity_arrays(records)
     bases = {name: 0 for name in entity_names}
     field_index = 0
+    anonymous_field_index = 0
     for path in paths:
         record = records[str(path)]
         if record["parse_errors"] != 0:
@@ -230,12 +234,16 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
             if name == "containers":
                 for item in items:
                     item["field_start"] += field_index
+            elif name == "anonymous_containers":
+                for item in items:
+                    item["field_start"] += anonymous_field_index
             merged.setdefault(name, []).extend(items)
             bases[name] += max_identifier(record[name]) + 1
 
-        # `field_start` above indexes the concatenated `fields` array, so it moves by the fields of
-        # every file before this one rather than by a span rebase.
+        # Each container field window indexes its own concatenated field array, so it moves by
+        # the fields of every file before this one rather than by a span rebase.
         field_index += len(record["fields"])
+        anonymous_field_index += len(record["anonymous_fields"])
         facts = [shift(fact, start) for fact in record["token_facts"]]
         merged.setdefault("token_facts", []).extend(facts)
 
