@@ -842,6 +842,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (0..self.storage.spilledDefinitionCount()) |spill_index| {
         const def = self.storage.spilledDefinitionAt(spill_index);
+        const source = self.storage.spilledDefinitionSourceAt(spill_index);
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
         // after proving it has runtime bits, and `Storage.build` assigns a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
@@ -863,15 +864,15 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // report is left alone and a read it reports is redirected: the two passes have to agree,
         // or a read would use the original value across the suspension the slot exists to survive.
         // The index holds laid-down users only, so a read without a node is the index and the node
-        // table disagreeing, not a read to skip.
-        const is_block_param = AirView.tagOf(self.sema, def) == .z_label;
+        // table disagreeing, not a read to skip. The analysis already recorded which slot source
+        // this definition belongs to; re-reading the AIR tag here would create a second answer.
         var live: usize = 0;
         for (readers.items) |user| {
             alwaysAssert(self.emission_order.hasNode(user), "a read the users index reported has no node", .{});
-            const crosses = if (is_block_param)
-                self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .block_param, def, user)
-            else
-                self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .register_value, def, user);
+            const crosses = switch (source) {
+                .block_param => self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .block_param, def, user),
+                .register_value => self.graph.liveAcrossSuspend(&self.emission_order.pos_of, .register_value, def, user),
+            };
             if (!crosses) continue;
             readers.items[live] = user;
             live += 1;
@@ -881,24 +882,23 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
-        if (is_block_param) {
-            log.debug("block-param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        switch (source) {
+            .block_param => log.debug("block-param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
                 @intFromEnum(self.func_index),
                 @intFromEnum(def),
                 @intFromEnum(summary.anchor),
                 summary.kind.token(),
                 summary.reader_count,
                 summary.load_count,
-            });
-        } else {
-            log.debug("register-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+            }),
+            .register_value => log.debug("register-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
                 @intFromEnum(self.func_index),
                 @intFromEnum(def),
                 @intFromEnum(summary.anchor),
                 summary.kind.token(),
                 summary.reader_count,
                 summary.load_count,
-            });
+            }),
         }
     }
 }

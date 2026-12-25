@@ -86,9 +86,9 @@ comptime {
 /// This step resets the record's derived fields and preserves the slot numbers the published frame
 /// reserved; it never assigns `slot_of` (the layout phase fills that through `SpillRecord`). Each
 /// admitted definition records its source in its `FrameRequest` entry in `defs` order, so layout
-/// does not re-read the AIR tag to classify it. A refusal names a definition the frame slot
-/// cannot carry and is
-/// recorded in `sink` for the body boundary to report.
+/// and the prologue consume the recorded source without re-reading the AIR tag to classify it.
+/// A refusal names a definition the frame slot cannot carry and is recorded in `sink` for the
+/// body boundary to report.
 pub fn analyze(
     pt: Zcu.PerThread,
     sema: *const Sema,

@@ -489,7 +489,7 @@ fn publish(self: *Session) FailureChannel.Error!void {
     try zcu.zfn_frame_types.ensureUnusedCapacity(self.gpa, 1);
     try zcu.zfn_param_facts.ensureUnusedCapacity(self.gpa, 1);
     try self.param_fact.publishLocked(zcu, self.func_index);
-    zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.storage.frameType().toIntern());
+    zcu.zfn_frame_types.putAssumeCapacity(self.func_index, self.frame_layout.frameType().toIntern());
     self.published = true;
 }
 
@@ -534,7 +534,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
         return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(pt, drive_status_ty, self.plan.label_tables.pc_ty);
-    const frame_ty = self.storage.frameType();
+    const frame_ty = self.frame_layout.frameType();
     const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);
     const frame_access = try FrameLayout.emitFrameAccess(
         &self.flat_body.writer,
@@ -690,7 +690,7 @@ fn emit(self: *Session) FailureChannel.Error!void {
 fn verify(self: *Session) FailureChannel.Error!void {
     const sema = self.sema;
     const gpa = self.gpa;
-    const frame_ty = self.storage.frameType();
+    const frame_ty = self.frame_layout.frameType();
     try EmittedBody.check(.{
         .sema = sema,
         .body = self.flat_body.emitted_body.items,

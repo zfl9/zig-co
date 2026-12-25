@@ -34,7 +34,11 @@ const requirePresent = FailureChannel.requirePresent;
 /// Keeping raw owner state out of the view keeps its table shapes and lifetimes from becoming
 /// cross-module contracts, and keeps the audit's two sides from collapsing into one facade answer.
 /// A caller holding an owner uses that owner's methods for the same value domain; `Storage`
-/// answers the storage facts that cross domains or that no owner can answer alone.
+/// answers the storage facts that cross domains or that no owner can answer alone. The same rule
+/// decides callers: a worker that already holds the target owner (`BodyPrologue.value_requests`,
+/// `Emitter.call_sites`, `Session.frame_layout`) calls that owner directly and keeps `Storage`
+/// only for facts whose owner it does not hold or that compose several owners; a worker with no
+/// owner of its own (`EmittedBody`, `FrameSignature`) uses the view for every storage question.
 ///
 /// `Session.runPipeline` constructs the view after the owner tables exist and the layout has
 /// completed. The borrowed pointers address `Session`'s own fields; `Session` is a stable local
@@ -293,6 +297,11 @@ pub fn spilledDefinitionCount(self: *const Storage) usize {
 /// The spilled definition at `index`, in slot-assignment order.
 pub fn spilledDefinitionAt(self: *const Storage, index: usize) Air.Inst.Index {
     return self.spill_record.frameRequests()[index].def;
+}
+
+/// The slot source the analysis recorded for the spilled definition at `index`.
+pub fn spilledDefinitionSourceAt(self: *const Storage, index: usize) SpillRecord.DefSource {
+    return self.spill_record.frameRequests()[index].source;
 }
 
 /// Whether a value stays outside the frame (stack alloca, spawn stack alloc, direct resume
