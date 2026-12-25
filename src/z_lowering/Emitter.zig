@@ -443,9 +443,9 @@ fn redirectSaveReaders(
     inst: Air.Inst.Index,
     payload_load: Air.Inst.Index,
 ) FailureChannel.Error!void {
-    var readers = self.flat_body.resumeValueSaveReaders(inst);
+    const readers = self.flat_body.resumeValueSaveReaders(inst) orelse return;
     var walker: Operands.WritableWalker = .{ .sema = self.sema };
-    while (readers.next()) |reader| {
+    for (readers) |reader| {
         const outcome = try Operands.walk(&walker, reader, .{
             .replace = .{ .old = inst, .new = payload_load.toRef() },
         });

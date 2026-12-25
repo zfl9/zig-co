@@ -30,8 +30,11 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       optional of one) must prove every return is an owned pass container getter: the index's
       return facts and field facts must show `self.<owned-list-field>.items` from an
       `ArrayList`/`ArrayListUnmanaged` field of the function's own container (or its file-root
-      type). A body/extra/AIR borrow or any unproven return expression is rejected; return a
-      `BodyRef`/`Window` handle instead so callers cannot bind a slice across a growth point.
+      type), or `local.items` where that local was bound from
+      `self.<owned-map-list-field>.get(...)`/`getPtr(...)` on a map field of the same container
+      whose value type is an owned list. A body/extra/AIR borrow or any unproven return expression
+      is rejected; return a `BodyRef`/`Window` handle instead so callers cannot bind a slice across
+      a growth point.
       The reviewed handle reads (BodyRef.get/Window.get) are allowlisted. Anonymous returned
       containers publish their own field window, so a method inside one is judged against that
       container's fields rather than the file root's same-named variables.
@@ -149,10 +152,35 @@ BORROW_SRC = re.compile(
     r"borrowBody\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\("
 )
 OWNED_SLICE_FIELD_TYPE = re.compile(r"\b(?:std\.)?(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b")
-OWNED_SLICE_FIELD_DECL = re.compile(
-    r"^\s*([A-Za-z_]\w*)\s*:\s*(?:std\.)?(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b"
+OWNED_MAP_LIST_FIELD_TYPE = re.compile(
+    r"\b(?:std\.)?(?:AutoHashMap|AutoHashMapUnmanaged|HashMap|HashMapUnmanaged)\b"
+    r".*\b(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b"
 )
 OWNED_SLICE_GETTER_EXPR = re.compile(r"^self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*items$")
+OWNED_LOCAL_SLICE_GETTER_EXPR = re.compile(r"^([A-Za-z_]\w*)\s*\.\s*items$")
+
+
+def classify_owned_field(field_type):
+    """Classify a field type as a directly owned list or a map whose values are owned lists."""
+    if not field_type:
+        return None
+    if OWNED_MAP_LIST_FIELD_TYPE.search(field_type):
+        return "map_list"
+    if OWNED_SLICE_FIELD_TYPE.search(field_type):
+        return "list"
+    return None
+
+
+def root_field_parts(text):
+    """Return the field name and type text from a root-field source span, or None."""
+    match = re.match(r"^\s*([A-Za-z_]\w*)\s*:\s*(.*)$", text, re.S)
+    if not match:
+        return None
+    field_name, rest = match.group(1), match.group(2)
+    rest = rest.split("=", 1)[0].rstrip()
+    if rest.endswith(","):
+        rest = rest[:-1].rstrip()
+    return field_name, rest
 
 
 def main() -> int:
@@ -369,22 +397,36 @@ def main() -> int:
         )
     span_containers = containers_for_span_ownership(record)
     owned_fields_by_container: dict[int, set[str]] = {}
+    owned_map_fields_by_container: dict[int, set[str]] = {}
     for container in span_containers:
         names = set()
+        map_names = set()
         for field in fields_for_container(record, container):
-            if field.get("type_text") and OWNED_SLICE_FIELD_TYPE.search(field["type_text"]):
+            kind = classify_owned_field(field.get("type_text"))
+            if kind == "list":
                 names.add(field["name"])
+            elif kind == "map_list":
+                map_names.add(field["name"])
         if names:
             owned_fields_by_container[container["id"]] = names
+        if map_names:
+            owned_map_fields_by_container[container["id"]] = map_names
     # File-root self-referential types (`const Foo = @This();`) publish their fields as spans
     # without names/type_text; the exact field declaration span is still an AST fact. Scope these
     # fields to the file that declares them, because the merged pass record combines every file.
     owned_root_fields_by_file: dict[Path, set[str]] = {}
+    owned_root_map_fields_by_file: dict[Path, set[str]] = {}
     for field in record.get("root_fields", ()):
-        match = OWNED_SLICE_FIELD_DECL.match(source.slice(field["span"]))
-        if match:
-            origin_path = source_set.origin(field["span"]["start"])[0]
-            owned_root_fields_by_file.setdefault(origin_path, set()).add(match.group(1))
+        parts = root_field_parts(source.slice(field["span"]))
+        if not parts:
+            continue
+        field_name, field_type = parts
+        kind = classify_owned_field(field_type)
+        origin_path = source_set.origin(field["span"]["start"])[0]
+        if kind == "list":
+            owned_root_fields_by_file.setdefault(origin_path, set()).add(field_name)
+        elif kind == "map_list":
+            owned_root_map_fields_by_file.setdefault(origin_path, set()).add(field_name)
     function_containers = [
         innermost_container(record, function["span"], span_containers) for function in record["functions"]
     ]
@@ -392,7 +434,12 @@ def main() -> int:
     for statement in record["return_statements"]:
         if statement.get("function") is not None:
             returns_by_function.setdefault(statement["function"], []).append(statement)
-    if not (owned_fields_by_container or owned_root_fields_by_file) or not returns_by_function:
+    if not (
+        owned_fields_by_container
+        or owned_root_fields_by_file
+        or owned_map_fields_by_container
+        or owned_root_map_fields_by_file
+    ) or not returns_by_function:
         failures.append(
             "ANCHOR CHECK! owned slice fields or return facts are missing: the slice_return rule "
             "derives its verdicts from both, so the index leaves it blind"
@@ -733,7 +780,7 @@ def main() -> int:
                     return sig[i + 1 :]
         return sig[start:]
 
-    def is_owned_slice_return(statement, optional_return, allowed_fields):
+    def is_owned_slice_return(statement, optional_return, allowed_fields, allowed_map_fields, body_code):
         expr_span = statement["expr_span"]
         if expr_span["start"] == expr_span["end"]:
             return False
@@ -741,7 +788,16 @@ def main() -> int:
         if optional_return and expr == "null":
             return True
         match = OWNED_SLICE_GETTER_EXPR.fullmatch(expr)
-        return bool(match and match.group(1) in allowed_fields)
+        if match and match.group(1) in allowed_fields:
+            return True
+        local_match = OWNED_LOCAL_SLICE_GETTER_EXPR.fullmatch(expr)
+        if not local_match:
+            return False
+        binding = re.compile(
+            r"(?:const|var)\s+%s\s*=\s*self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*(?:get|getPtr)\s*\("
+            % re.escape(local_match.group(1))
+        )
+        return any(found.group(1) in allowed_map_fields for found in binding.finditer(body_code))
 
     owned_slice_getters = 0
     for k, (name, s, e) in enumerate(scopes):
@@ -749,6 +805,7 @@ def main() -> int:
             continue
         sig = signature(k)
         ret = return_type(sig)
+        body_text = "".join(code[s:e])
         if RET_SLICE.search(ret):
             optional_return = ret.strip().startswith("?")
             function = record["functions"][k]
@@ -756,14 +813,18 @@ def main() -> int:
             owner_container = function_containers[k]
             if owner_container is not None:
                 allowed_fields = owned_fields_by_container.get(owner_container["id"], ())
+                allowed_map_fields = owned_map_fields_by_container.get(owner_container["id"], ())
             else:
                 origin_path = source_set.origin(function["span"]["start"])[0]
                 allowed_fields = owned_root_fields_by_file.get(origin_path, ())
+                allowed_map_fields = owned_root_map_fields_by_file.get(origin_path, ())
             statements = returns_by_function.get(function_id, ())
             if not statements:
                 continue
             bad = next(
-                (statement for statement in statements if not is_owned_slice_return(statement, optional_return, allowed_fields)),
+                (statement for statement in statements if not is_owned_slice_return(
+                    statement, optional_return, allowed_fields, allowed_map_fields, body_text
+                )),
                 None,
             )
             if bad is not None:
@@ -775,7 +836,6 @@ def main() -> int:
                 continue
             owned_slice_getters += 1
             continue
-        body_text = "".join(code[s:e])
         if not BORROW_SRC.search(body_text):
             continue
         for wrapper in sorted(wrappers):

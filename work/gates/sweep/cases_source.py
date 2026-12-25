@@ -86,6 +86,38 @@ const SliceReturnOwnedProbe = struct {
 
 
 @case
+def slice_return_owned_map(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnOwnedMapProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    fn view(self: *const @This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        const readers = self.map.get(key) orelse return null;
+        return readers.items;
+    }
+};
+""")
+    return ExpectGreen(ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_foreign_map(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnForeignMapOwned = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+};
+const SliceReturnForeignMapProbe = struct {
+    other: SliceReturnForeignMapOwned,
+    fn view(self: *const @This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        const readers = self.other.map.get(key) orelse return null;
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def slice_return_foreign_field(ctx: Fixtures):
     root = _lowered_append(ctx, """
 const SliceReturnForeignOwned = struct {

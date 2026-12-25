@@ -197,26 +197,8 @@ pub fn addResumeValueSaveReaders(self: *FlatBody, gpa: std.mem.Allocator, inst: 
     self.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
 }
 
-/// Iterate the readers registered for one framed resume value's save payload load.
-const SaveReaderIterator = struct {
-    body: *const FlatBody,
-    inst: Air.Inst.Index,
-    index: usize = 0,
-
-    pub fn next(self: *SaveReaderIterator) ?Air.Inst.Index {
-        const reader = self.body.resumeValueSaveReaderAt(self.inst, self.index) orelse return null;
-        self.index += 1;
-        return reader;
-    }
-};
-
-fn resumeValueSaveReaderAt(self: *const FlatBody, inst: Air.Inst.Index, index: usize) ?Air.Inst.Index {
+/// Readers registered for `inst`'s save payload load, or null when none were registered.
+pub fn resumeValueSaveReaders(self: *const FlatBody, inst: Air.Inst.Index) ?[]const Air.Inst.Index {
     const readers = self.resume_value_save_readers.get(inst) orelse return null;
-    if (index >= readers.items.len) return null;
-    return readers.items[index];
-}
-
-/// Iterate the readers registered for `inst`'s save payload load.
-pub fn resumeValueSaveReaders(self: *const FlatBody, inst: Air.Inst.Index) SaveReaderIterator {
-    return .{ .body = self, .inst = inst };
+    return readers.items;
 }
