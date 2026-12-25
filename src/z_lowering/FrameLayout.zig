@@ -139,6 +139,20 @@ pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
     self.local_sources.deinit(gpa);
 }
 
+/// Append one slot to the three aligned columns and return its frame field index: the slot's
+/// 0-based position in the frame tuple, which is the field index `struct_field_ptr` and every
+/// owner slot table use. The columns are transaction-private staging: a failed allocation may
+/// leave one column ahead of another, and the transaction's owner cleanup (`Session.deinit`)
+/// releases all of them, so no per-call rollback is required.
+fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+    try self.types.append(gpa, ty);
+    // Every slot is a runtime field, so `tupleType` hands the intern pool an all-`.none` value
+    // list and the frame carries no comptime fields.
+    try self.values.append(gpa, .none);
+    try self.aligns.append(gpa, .none);
+    return @intCast(self.types.items.len - 1);
+}
+
 /// The order appends are made in: the fixed prefix first, then the two optional groups in the rank
 /// order `window` depends on. A separate enum from `Group` on purpose: `Group` indexes `start_of`
 /// and starts at the locals group, so a shared number would make `advance` accept the locals group
@@ -166,20 +180,6 @@ fn advance(self: *FrameLayout, rank: AppendRank) void {
         .{ @tagName(self.append_rank), @tagName(rank) },
     );
     self.append_rank = rank;
-}
-
-/// Append one slot to the three aligned columns and return its frame field index: the slot's
-/// 0-based position in the frame tuple, which is the field index `struct_field_ptr` and every
-/// owner slot table use. The columns are transaction-private staging: a failed allocation may
-/// leave one column ahead of another, and the transaction's owner cleanup (`Session.deinit`)
-/// releases all of them, so no per-call rollback is required.
-fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-    try self.types.append(gpa, ty);
-    // Every slot is a runtime field, so `tupleType` hands the intern pool an all-`.none` value
-    // list and the frame carries no comptime fields.
-    try self.values.append(gpa, .none);
-    try self.aligns.append(gpa, .none);
-    return @intCast(self.types.items.len - 1);
 }
 
 /// Open a group at the field index of its first slot, or answer where it already starts.
