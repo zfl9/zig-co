@@ -387,7 +387,7 @@ fn collect(
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
-    for (0..body_tree.bodyCount()) |body_id| {
+    for (body_tree.bodyInfos(), 0..) |_, body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {

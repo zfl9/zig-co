@@ -257,14 +257,13 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
     // The main body has neither; a loop body falls to its own `repeat` tail; a cleanup has an
     // owner but no join. Those three follow their own rules below.
     const tags = sema.air_instructions.items(.tag);
-    for (0..body_tree.bodyCount()) |body_id| {
-        const body_kind = body_tree.bodyKind(@intCast(body_id));
+    for (body_tree.bodyInfos(), 0..) |body_info, body_id| {
         // Owner and fall-through come first so they are checked before the member walk below;
         // each reported reason then names the actual gap.
-        switch (body_kind) {
+        switch (body_info.body_kind) {
             .main, .loop_body, .cleanup_body => {},
             .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {
-                const owner = body_tree.ownerOf(@intCast(body_id)) orelse return "child body without an owner container";
+                const owner = body_info.owner orelse return "child body without an owner container";
                 if (!label_tables.join_label_of.contains(owner)) return "body fall-through without a join label";
             },
         }
@@ -278,7 +277,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
         // and the expansions substitute members without dropping the tail. Checking the tail here
         // makes that shape a mechanism: anything else is refused instead of turning a fall-through
         // into a back edge.
-        if (body_kind == .loop_body) {
+        if (body_info.body_kind == .loop_body) {
             if (members.len == 0) return "loop body without a tail";
             const tail_tag = tags[@intFromEnum(members[members.len - 1])];
             if (tail_tag != .repeat) return "loop body without a repeat tail";

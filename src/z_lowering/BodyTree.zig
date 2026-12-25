@@ -107,7 +107,7 @@ pub const BodyKey = union(enum) {
     case_idx: u32,
 };
 
-/// One walked body.
+/// One walked body: the instruction that owns it, its kind, and the switch case key when keyed.
 const BodyInfo = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
@@ -155,6 +155,11 @@ pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
 /// Number of bodies the walk tabled, including the function body.
 pub fn bodyCount(self: *const BodyTree) usize {
     return self.bodies.items.len;
+}
+
+/// Tabled bodies in walk order, indexed by body id.
+pub fn bodyInfos(self: *const BodyTree) []const BodyInfo {
+    return self.bodies.items;
 }
 
 /// The body that contains `inst`, or null when the walk did not visit it.

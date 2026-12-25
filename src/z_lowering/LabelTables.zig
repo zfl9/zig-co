@@ -155,16 +155,16 @@ pub fn build(sema: *const Sema, body_tree: *const BodyTree) Zcu.SemaError!LabelT
     var label_tables: LabelTables = .{};
     errdefer label_tables.deinit(gpa);
     const tags = sema.air_instructions.items(.tag);
-    for (0..body_tree.bodyCount()) |body_id| {
+    for (body_tree.bodyInfos(), 0..) |body_info, body_id| {
         // One label per body. Body 0 keeps the pc base, so the labels may start where the cursor
         // does. A loop body also names its own entry as the target of the `repeat` at its tail.
         try label_tables.body_label_of.append(gpa, label_tables.label_count);
         label_tables.label_count += 1;
-        if (body_tree.bodyKind(@intCast(body_id)) == .loop_body) {
+        if (body_info.body_kind == .loop_body) {
             // A loop body is registered by the container that owns it (`BodyTree.addBody`), so a
             // `.loop_body` without one means the two tables disagree and the back edge it is the
             // target of would dangle.
-            const owner = body_tree.ownerOf(@intCast(body_id)) orelse abortCompilation(
+            const owner = body_info.owner orelse abortCompilation(
                 "loop body without an owner body container: body={d}",
                 .{body_id},
             );
