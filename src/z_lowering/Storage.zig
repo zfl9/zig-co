@@ -77,10 +77,10 @@ const BuildInput = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     label_tables: *const LabelTables,
-    call_sites: *CallSites,
-    value_requests: *ValueRequests,
-    spill_record: *SpillRecord,
     param_fact: *const ParamFact,
+    value_requests: *ValueRequests,
+    call_sites: *CallSites,
+    spill_record: *SpillRecord,
     spawn_allocs: *const SpawnAllocs,
     frame_layout: *FrameLayout,
 };
@@ -93,10 +93,10 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     const pt = input.pt;
     const sema = input.sema;
     const label_tables = input.label_tables;
-    const call_sites = input.call_sites;
-    const value_requests = input.value_requests;
-    const spill_record = input.spill_record;
     const param_fact = input.param_fact;
+    const value_requests = input.value_requests;
+    const call_sites = input.call_sites;
+    const spill_record = input.spill_record;
     const spawn_allocs = input.spawn_allocs;
     const frame_layout = input.frame_layout;
     const gpa = sema.gpa;

@@ -326,10 +326,10 @@ fn runPipeline(self: *Session, counts: ExpansionCounts) FailureChannel.Error!voi
         .pt = self.pt,
         .sema = self.sema,
         .label_tables = &self.plan.label_tables,
-        .call_sites = &self.call_sites,
-        .value_requests = &self.value_requests,
-        .spill_record = &self.plan.spill_record,
         .param_fact = &self.param_fact,
+        .value_requests = &self.value_requests,
+        .call_sites = &self.call_sites,
+        .spill_record = &self.plan.spill_record,
         .spawn_allocs = &self.spawn_allocs,
         .frame_layout = &self.frame_layout,
     });
