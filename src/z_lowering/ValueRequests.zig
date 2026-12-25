@@ -167,6 +167,17 @@ pub const RetLocation = union(enum) {
     }
 };
 
+/// Cursor over zero-width yield sites: yields the site instruction itself, so callers do not
+/// need the set's hash-map key pointer representation.
+const ResumeValueSiteCursor = struct {
+    keys: std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator,
+
+    pub fn next(self: *ResumeValueSiteCursor) ?Air.Inst.Index {
+        const key = self.keys.next() orelse return null;
+        return key.*;
+    }
+};
+
 pub fn deinit(self: *ValueRequests, gpa: std.mem.Allocator) void {
     self.resume_value_zero_width.deinit(gpa);
     self.resume_value_requests.deinit(gpa);
@@ -211,9 +222,9 @@ pub fn isResumeValueZeroWidth(self: *const ValueRequests, inst: Air.Inst.Index) 
     return self.resume_value_zero_width.contains(inst);
 }
 
-/// Every zero-width yield site; the map is a set and owns no values.
-pub fn resumeValueZeroWidthKeys(self: *const ValueRequests) std.AutoHashMapUnmanaged(Air.Inst.Index, void).KeyIterator {
-    return self.resume_value_zero_width.keyIterator();
+/// Iterate zero-width yield sites in hash-map order; the set owns no values.
+pub fn resumeValueZeroWidthSites(self: *const ValueRequests) ResumeValueSiteCursor {
+    return .{ .keys = self.resume_value_zero_width.keyIterator() };
 }
 
 /// The instruction a stack local's segment question is compared against: the initializing store

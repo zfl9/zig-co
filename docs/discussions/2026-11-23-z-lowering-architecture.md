@@ -509,7 +509,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`resume_value_zero_width`；
   `settle` 入口（内部 `decideRetLocation`/`classifyAllocs`/`classifyResumeValues`）的判决与槽表
   （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`、`ret_location`/`ret_frame_slot`）；查询接口
-  `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthKeys`/
+  `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthSites`/
   `allocAnchor`/`isAllocOnStack`/`allocFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `retLocation`/`retFrameSlot` 及槽表写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；
   spawn 展开新增的 `.alloc` 归 `SpawnAllocs`。

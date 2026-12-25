@@ -113,7 +113,7 @@ owner、`spawn_allocs`、`plan` 和 `flat_body`。
 零宽站点字段统一按值族前缀命名：
 
 - `ValueRequests.resume_value_zero_width`，访问器 `isResumeValueZeroWidth` /
-  `resumeValueZeroWidthKeys`；
+  `resumeValueZeroWidthSites`；
 - `CallSites.call_result_zero_width`，访问器 `callResultZeroWidthSites` /
   `collectCallResultZeroWidth`。
 

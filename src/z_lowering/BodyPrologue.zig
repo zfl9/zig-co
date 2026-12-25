@@ -1200,10 +1200,10 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
         const ty = AirView.typeOfIndex(self.sema, inst);
         try engine.serveReads(inst, ty, .{ .single = .z_inst });
     }
-    var yield_it = self.value_requests.resumeValueZeroWidthKeys();
+    var yield_it = self.value_requests.resumeValueZeroWidthSites();
     while (yield_it.next()) |inst| {
-        const ty = AirView.typeOfIndex(self.sema, inst.*);
-        try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
+        const ty = AirView.typeOfIndex(self.sema, inst);
+        try engine.serveReads(inst, ty, .{ .single = .z_inst });
     }
 }
 
