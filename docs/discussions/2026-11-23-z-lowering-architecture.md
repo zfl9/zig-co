@@ -185,10 +185,10 @@ cleanup cancel edge 与 `repeat` 回边；`EmittedBody.assertGraphEdges` 在提�
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `PointerFlow` + `ValueRequests.classifyAllocs` / `decideRetLocation` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | alloc 的 `Placement`/`Result.anchor`/事件、`RetLocation` | `ValueRequests`（`alloc_stack`/`alloc_frame`/`alloc_anchor`/`ret_location`/`ret_frame_slot`） |
+| `PointerFlow` + `ValueRequests.classifyAllocs` / `decideRetLocation` | `.alloc` 局部的地址流（跨挂起/逃逸）与 `.ret_ptr` 根 | alloc 的 `Placement`/`Result.anchor`/事件、`RetLocation` | `ValueRequests`（`alloc_stack`/`alloc_frame_slots`/`alloc_anchor`/`ret_location`/`ret_frame_slot`） |
 | `SpillAnalysis` | 跨挂起的寄存器值与物化块参数 | `SpillRecord.defs`/`ty_of` | `SpillRecord.slot_of` 与 `FrameLayout` locals 槽（`FrameSlotSource.register_value`/`block_param`） |
-| `SuspensionGraph.zInstResultStaysInSegment` + `CallSites.collectCallResults` | 非委托 call result 的读者段判据 | `call_result_stack_sites`/`call_result_stack_summary` 与 `call_result_requests` | `CallSites.call_result_frame` 槽 / `FlatBody.call_result_stack`（共享 entry-zone alloca 指针） |
-| `ValueRequests.classifyResumeValues` | resume value 的读者段判据 | `resume_value_direct` 与帧请求 | `.resuming` payload 直读（`resume_value_direct`）/ `ValueRequests.resume_value_frame` 帧槽 |
+| `SuspensionGraph.zInstResultStaysInSegment` + `CallSites.collectCallResults` | 非委托 call result 的读者段判据 | `call_result_stack_sites`/`call_result_stack_summary` 与 `call_result_requests` | `CallSites.call_result_frame_slots` 槽 / `FlatBody.call_result_stack`（共享 entry-zone alloca 指针） |
+| `ValueRequests.classifyResumeValues` | resume value 的读者段判据 | `resume_value_direct` 与帧请求 | `.resuming` payload 直读（`resume_value_direct`）/ `ValueRequests.resume_value_frame_slots` 帧槽 |
 
 三条判据都读 `SuspensionGraph`，但互不换算；`FrameSlotSource` 六来源
 （`alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot`）覆盖 locals 组，
@@ -494,7 +494,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`CallSites.zig`**
 - 职责：`call_site_of`、`stack_param_merge_sites`、`call_result_delegated`/`call_result_requests`/
-  `call_result_stack_sites`/`call_result_stack_summary`、`call_result_zero_width`/`call_result_frame_requests`/`call_result_frame`、`cancel_guard_elided`、`child_slot_summary`（无站点时 `null`；跨站点汇总 child 槽的 max frame 类型与最严对齐）、
+  `call_result_stack_sites`/`call_result_stack_summary`、`call_result_zero_width`/`call_result_frame_requests`/`call_result_frame_slots`、`cancel_guard_elided`、`child_slot_summary`（无站点时 `null`；跨站点汇总 child 槽的 max frame 类型与最严对齐）、
   `stack_params_summary`（无非空 stack tuple 站点时 `null`；跨站点汇总 stack tuple 的 max size 与最严对齐）；查询接口 `siteOf`/`sitePtrOf`/`hasSite`/
   `childSlotSummary`/`stackParamsSummary`/`stackParamMergeSites`/`callResultRequests`/`callResultStackSummary`/
   `isCallResultOnStack`/`callResultFrameSlot`/`callResultDelegatedCount`/`callResultDelegatedKeys`/`callResultZeroWidthKeys`/
@@ -508,7 +508,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`ValueRequests.zig`**
 - 职责：`alloc_insts`、`ret_ptr_insts`、`resume_value_requests`、`resume_value_zero_width`；
   `settle` 入口（内部 `decideRetLocation`/`classifyAllocs`/`classifyResumeValues`）的判决与槽表
-  （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame`、`ret_location`/`ret_frame_slot`）；查询接口
+  （`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`、`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`、`ret_location`/`ret_frame_slot`）；查询接口
   `allocInsts`/`retPtrInsts`/`resumeValueRequests`/`isResumeValueZeroWidth`/`resumeValueZeroWidthKeys`/
   `allocAnchor`/`isAllocOnStack`/`allocFrameSlot`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `retLocation`/`retFrameSlot` 及槽表预留/写入方法；`build` 一次扫描 body tree。跨 `Plan.rebuild` 保留；

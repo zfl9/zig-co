@@ -40,7 +40,7 @@ const TypeFacts = @import("./TypeFacts.zig");
 ///     runtime-bit site is in the request list, even one with no laid-down reader.
 ///   * `call_result_stack_sites` and `call_result_frame_requests` partition
 ///     `call_result_requests` in order: each request takes either the shared stack alloca or a
-///     `call_result_frame` slot.
+///     `call_result_frame_slots` slot.
 ///   * `call_result_stack_summary` is present exactly when `call_result_stack_sites` is non-empty
 ///     and carries the independent maxima of its sites' result `abiSize` and alignment.
 const CallSites = @This();
@@ -68,12 +68,12 @@ call_result_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// `call_result_requests`.
 call_result_stack_sites: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Runtime-bit request sites that need a frame slot, in decision order. Layout appends one
-/// `call_result` frame slot per entry and records it in `call_result_frame`; stack-placed sites
+/// `call_result` frame slot per entry and records it in `call_result_frame_slots`; stack-placed sites
 /// are not in this list.
 call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a non-stack call-result request lands in. Layout assigns the slot; the emitter
 /// addresses it and the prologue serves its readers through the slot load engine.
-call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+call_result_frame_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Shared entry-zone call-result alloca shape summarized over `call_result_stack_sites`: the
 /// widest result size and strictest alignment as independent maxima; null when no request took
 /// the stack path. `BodyPrologue.emitEntryStorage` turns this summary into the shared alloca.
@@ -137,7 +137,7 @@ pub fn deinit(self: *CallSites, gpa: std.mem.Allocator) void {
     self.call_result_requests.deinit(gpa);
     self.call_result_stack_sites.deinit(gpa);
     self.call_result_frame_requests.deinit(gpa);
-    self.call_result_frame.deinit(gpa);
+    self.call_result_frame_slots.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
     self.call_result_zero_width.deinit(gpa);
 }
@@ -194,13 +194,13 @@ pub fn callResultFrameRequests(self: *const CallSites) []const Air.Inst.Index {
 
 /// Frame slot a non-stack call-result request landed in, if layout assigned one.
 pub fn callResultFrameSlot(self: *const CallSites, z_inst: Air.Inst.Index) ?u32 {
-    return self.call_result_frame.get(z_inst);
+    return self.call_result_frame_slots.get(z_inst);
 }
 
 /// Record a frame-placed call-result request's slot after classification reserved the map
 /// capacity.
 pub fn putCallResultFrameSlot(self: *CallSites, z_inst: Air.Inst.Index, slot: u32) void {
-    self.call_result_frame.putAssumeCapacityNoClobber(z_inst, slot);
+    self.call_result_frame_slots.putAssumeCapacityNoClobber(z_inst, slot);
 }
 
 /// The shared entry-zone call-result alloca shape, or null when no request stays in segment.
@@ -386,7 +386,7 @@ pub fn settle(
 /// caller's hidden result location (the `direct` source). Every other runtime-bit site asks for a
 /// caller-side slot; the runtime readers are `EmissionOrder.readersOf(z_inst)` (debug records do
 /// not compete), and `SuspensionGraph.zInstResultStaysInSegment` splits each request into the
-/// shared `.stack` alloca or a `call_result_frame` slot. The question is about laid-down reads,
+/// shared `.stack` alloca or a `call_result_frame_slots` slot. The question is about laid-down reads,
 /// so the post-emission policy phase runs it after `prepareEmission` and reads its readers
 /// index; the result tables are empty until this point. `collectCallTails` follows it, and
 /// layout assigns the frame slots afterwards.
@@ -482,7 +482,7 @@ fn collectCallResults(
     try self.call_result_requests.ensureUnusedCapacity(gpa, @intCast(stack_count + frame_count));
     try self.call_result_stack_sites.ensureUnusedCapacity(gpa, @intCast(stack_count));
     try self.call_result_frame_requests.ensureUnusedCapacity(gpa, @intCast(frame_count));
-    try self.call_result_frame.ensureUnusedCapacity(gpa, @intCast(frame_count));
+    try self.call_result_frame_slots.ensureUnusedCapacity(gpa, @intCast(frame_count));
     for (decisions.items) |decision| switch (decision) {
         .delegated => |z_inst| self.call_result_delegated.putAssumeCapacityNoClobber(z_inst, {}),
         .stack => |z_inst| {
