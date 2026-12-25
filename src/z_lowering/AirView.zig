@@ -165,8 +165,8 @@ pub fn headerOf(
 /// append-free functions stay raw slices by necessity.
 pub const BodyRef = struct {
     sema: *const Sema, // borrow source: base re-derived live on every read (OperandWalker precedent)
-    off: u32,
-    len: u32,
+    off: u32, // handle state; read through extraOffset
+    len: u32, // handle state; read through length
     extra_len: usize, // air_extra length at creation; shrink-only movement means rollback
 
     pub fn get(self: BodyRef) []const Air.Inst.Index {
@@ -177,6 +177,16 @@ pub const BodyRef = struct {
                 self.off, self.len, self.extra_len, items.len,
             });
         return @ptrCast(items[self.off..][0..self.len]);
+    }
+
+    /// Number of `Air.Inst.Index` words this handle spans.
+    pub fn length(self: BodyRef) u32 {
+        return self.len;
+    }
+
+    /// Offset in `air_extra` where this handle's window starts.
+    pub fn extraOffset(self: BodyRef) u32 {
+        return self.off;
     }
 
     /// Whole-body iteration cursor (validates the handle eagerly, so a bad handle fails at
@@ -201,9 +211,8 @@ pub const BodyRef = struct {
 /// enumerate-style loops need no separate counter.
 pub const BodyCursor = struct {
     body: BodyRef,
-    /// Next member to read: `next` hands out `body[pos]` and advances, so after it returns a member
-    /// that member's index is `pos - 1`. Callers that need the index of the member they are looking
-    /// at (`InstLoc.spliceAtLoc`) read it that way rather than re-scanning the body.
+    /// Next member to read. Callers never inspect the counter directly: `memberIndex()` names the
+    /// member just yielded, and `remaining()` covers the unread tail.
     pos: u32,
     end: u32,
 
@@ -212,6 +221,17 @@ pub const BodyCursor = struct {
         const member = self.body.get()[self.pos];
         self.pos += 1;
         return member;
+    }
+
+    /// Index of the member most recently returned by `next()`.
+    pub fn memberIndex(self: BodyCursor) u32 {
+        if (self.pos == 0) abortCompilation("cursor member index requested before next()", .{});
+        return self.pos - 1;
+    }
+
+    /// Cursor over the members this cursor has not yielded yet.
+    pub fn remaining(self: BodyCursor) BodyCursor {
+        return .{ .body = self.body, .pos = self.pos, .end = self.end };
     }
 };
 

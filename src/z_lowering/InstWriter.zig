@@ -203,7 +203,7 @@ test "replaceSwitchArm rewrites one arm and decodes the rest unchanged" {
     try std.testing.expectEqual(@as(u32, 1), second.index);
     try std.testing.expectEqual(@as(usize, 0), second.items.len);
     try std.testing.expectEqual(@as(usize, 0), second.ranges.len);
-    try std.testing.expectEqual(@as(usize, 2), second.body.len);
+    try std.testing.expectEqual(@as(usize, 2), second.body.length());
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), second.body.get()[0]);
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(10)), second.body.get()[1]);
     try std.testing.expectEqual(std.builtin.BranchHint.none, decoded.cases.hint(second.index));

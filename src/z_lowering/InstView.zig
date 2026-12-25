@@ -1485,7 +1485,7 @@ fn refWindow(window: anytype, comptime role: AuditWindowRole) AuditWindow {
 }
 
 fn indexWindow(window: IndexWindow) AuditWindow {
-    return .{ .source = .extra, .off = window.off, .len = window.len, .role = .index };
+    return .{ .source = .extra, .off = window.extraOffset(), .len = window.length(), .role = .index };
 }
 
 fn maskWindow(window: anytype) AuditWindow {
@@ -1707,7 +1707,7 @@ test "payload decodes fixed extra records" {
         .ty_pl_try_ptr => |try_ptr| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), try_ptr.ty);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(7)), try_ptr.ptr);
-            try std.testing.expectEqual(@as(u32, 0), try_ptr.body.len);
+            try std.testing.expectEqual(@as(u32, 0), try_ptr.body.length());
         },
         else => return error.TestUnexpectedResult,
     }
@@ -1867,7 +1867,7 @@ test "payload decodes body index windows" {
     switch (instView(&sema, @enumFromInt(0)).payload()) {
         .ty_pl_block => |block| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), block.ty);
-            try std.testing.expectEqual(@as(u32, 2), block.body.len);
+            try std.testing.expectEqual(@as(u32, 2), block.body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(1)), block.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(2)), block.body.get()[1]);
         },
@@ -1884,7 +1884,7 @@ test "payload decodes body index windows" {
         .ty_pl_dbg_inline_block => |inline_block| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), inline_block.ty);
             try std.testing.expectEqual(@as(u32, 4), @intFromEnum(inline_block.func));
-            try std.testing.expectEqual(@as(u32, 1), inline_block.body.len);
+            try std.testing.expectEqual(@as(u32, 1), inline_block.body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(5)), inline_block.body.get()[0]);
         },
         else => return error.TestUnexpectedResult,
@@ -1899,8 +1899,8 @@ test "payload decodes body index windows" {
     switch (instView(&sema, @enumFromInt(2)).payload()) {
         .pl_op_cond_br => |cond| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), cond.operand);
-            try std.testing.expectEqual(@as(u32, 2), cond.then_body.len);
-            try std.testing.expectEqual(@as(u32, 1), cond.else_body.len);
+            try std.testing.expectEqual(@as(u32, 2), cond.then_body.length());
+            try std.testing.expectEqual(@as(u32, 1), cond.else_body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), cond.then_body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), cond.then_body.get()[1]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), cond.else_body.get()[0]);
@@ -1917,7 +1917,7 @@ test "payload decodes body index windows" {
     switch (instView(&sema, @enumFromInt(3)).payload()) {
         .pl_op_try => |try_inst| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(13)), try_inst.operand);
-            try std.testing.expectEqual(@as(u32, 2), try_inst.body.len);
+            try std.testing.expectEqual(@as(u32, 2), try_inst.body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), try_inst.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(12)), try_inst.body.get()[1]);
         },
@@ -1934,7 +1934,7 @@ test "payload decodes body index windows" {
         .ty_pl_try_ptr => |try_ptr| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(17)), try_ptr.ty);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(14)), try_ptr.ptr);
-            try std.testing.expectEqual(@as(u32, 2), try_ptr.body.len);
+            try std.testing.expectEqual(@as(u32, 2), try_ptr.body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(15)), try_ptr.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(16)), try_ptr.body.get()[1]);
         },
@@ -2078,7 +2078,7 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expectEqual(@as(u32, 2), first.ranges.len);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), first.ranges.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges.get()[1]);
-            try std.testing.expectEqual(@as(u32, 2), first.body.len);
+            try std.testing.expectEqual(@as(u32, 2), first.body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(6)), first.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), first.body.get()[1]);
             try std.testing.expectEqual(@as(u32, 0), first.label);
@@ -2091,7 +2091,7 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expect(cases.next() == null);
 
             const else_body = switch_inst.cases.elseBody();
-            try std.testing.expectEqual(@as(u32, 1), else_body.len);
+            try std.testing.expectEqual(@as(u32, 1), else_body.length());
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), else_body.get()[0]);
         },
         else => return error.TestUnexpectedResult,
@@ -2174,7 +2174,7 @@ test "payload decodes z switch cases and labels" {
     try std.testing.expectEqual(@as(u32, 2), first.ranges.len);
     try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges.get()[0]);
     try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), first.ranges.get()[1]);
-    try std.testing.expectEqual(@as(u32, 0), first.body.len);
+    try std.testing.expectEqual(@as(u32, 0), first.body.length());
     try std.testing.expectEqual(@as(u32, 4), first.label);
 
     const second = cases.next() orelse return error.TestUnexpectedResult;

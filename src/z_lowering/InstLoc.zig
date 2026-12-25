@@ -470,7 +470,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
     var inserted = false;
     while (owner_scan.next()) |member| {
         // `next` advanced past the member it just returned, so this is that member's index.
-        const pos = owner_scan.pos - 1;
+        const pos = owner_scan.memberIndex();
         try rebuilt_body.append(gpa, member);
         if (pos == location.pos) {
             try rebuilt_body.appendSlice(gpa, items);

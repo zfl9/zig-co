@@ -541,7 +541,7 @@ fn callContinuationIsPureReturn(
         }
     }
     if (!found) return false;
-    var rest = body.range(cursor.pos, body.len);
+    var rest = cursor.remaining();
     while (rest.next()) |member| {
         const tag = AirView.tagOf(sema, member);
         // Records the emitter carries but lays no code down for, plus the storage markers it

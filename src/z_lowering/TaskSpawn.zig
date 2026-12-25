@@ -627,7 +627,7 @@ fn expandSpawnOne(
     var inserted_branch = false;
     var owner_scan = InstLoc.bodyContaining(sema, site.spawn_inst_loc).cursor();
     while (owner_scan.next()) |inst| {
-        const k = owner_scan.pos - 1;
+        const k = owner_scan.memberIndex();
         if (k == site.first_call_pos) {
             // The carrier call is not emitted: the erased first drive takes its position, and the
             // branch reads that call's result. The carrier's own argument table fed the frame
