@@ -2,9 +2,11 @@
 //!
 //! `ParamFact` holds what lowering learns about one zfn instance's declared runtime user
 //! parameters: their `ZFnParamFact.PassingMode` values (`none`, `stack`, `frame`), the parallel
-//! `.arg` entries that map instructions to stack fields and frame slots, and the `StackParams`
-//! tuple type for the `stack` parameters. The body pipeline builds the record after emission
-//! analysis and publishes it through `Zcu.zfn_param_facts` beside the frame type.
+//! `.arg` entries that map `stack` instructions to tuple fields, and the `StackParams` tuple type
+//! for the `stack` parameters. Frame-parameter slots belong to `FrameLayout`, which appends one
+//! parameter slot per `.frame` entry in declaration order; this record stores no frame slot
+//! number. The body pipeline builds the record after emission analysis and publishes it through
+//! `Zcu.zfn_param_facts` beside the frame type.
 //!
 //! Classification consults the emission order's users index and the suspension graph; a read
 //! the graph cannot place fails closed into the frame.
@@ -18,14 +20,12 @@ const Zcu = @import("../Zcu.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
-const FrameLayout = @import("./FrameLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ZFnParamFact = Zcu.ZFnParamFact;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
-const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// The parameter facts for one zfn instance. `passing_modes` is owned locally until `publishLocked`
@@ -39,18 +39,14 @@ owns_passing_modes: bool = true,
 
 /// One multi-valued parameter's entry, parallel to the callee's `.arg` sequence. `passing_mode`
 /// is the non-`none` mode (`frame` or `stack`); `stack_field` is the field index inside
-/// `StackParams` for a `stack` parameter and `frame_slot` is the slot index inside `frame.params`
-/// for a `frame` parameter. The other field is null.
+/// `StackParams` for a `stack` parameter and stays null for a `frame` parameter. A `frame`
+/// parameter's field is owned by `FrameLayout` and derived from its position among the `.frame`
+/// entries through `FrameLayout.paramSlotFieldAt`; storing it here would duplicate layout's slot
+/// cursor.
 const Entry = struct {
     arg_inst: Air.Inst.Index,
     passing_mode: ZFnParamFact.PassingMode,
     stack_field: ?u32 = null,
-    frame_slot: ?u32 = null,
-
-    /// The `frame.params` field index of a `frame` entry; only valid when `passing_mode == .frame`.
-    fn frameField(self: Entry) u32 {
-        return FrameLayout.paramSlotFieldAt(requirePresent(self.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(self.arg_inst)}));
-    }
 };
 
 /// Build the parameter fact record for one zfn instance. The declared runtime user parameter types
@@ -75,7 +71,6 @@ pub fn init(
     var stack_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer stack_types.deinit(gpa);
     var arg_cursor: usize = 0;
-    var frame_slot: u32 = 0;
     var stack_field: u32 = 0;
     for (user_param_types, 0..) |param_ty_idx, decl_idx| {
         const param_ty = Type.fromInterned(param_ty_idx);
@@ -99,11 +94,7 @@ pub fn init(
         const passing_mode: ZFnParamFact.PassingMode = if (crossing) .frame else .stack;
         fact.passing_modes[decl_idx] = passing_mode;
         fact.entries[arg_cursor] = switch (passing_mode) {
-            .frame => blk: {
-                const slot = frame_slot;
-                frame_slot += 1;
-                break :blk .{ .arg_inst = arg_inst, .passing_mode = .frame, .frame_slot = slot };
-            },
+            .frame => .{ .arg_inst = arg_inst, .passing_mode = .frame },
             .stack => blk: {
                 const field = stack_field;
                 stack_field += 1;
@@ -173,36 +164,25 @@ pub fn stackParamsType(self: *const ParamFact) Type {
     return Type.fromInterned(self.stack_params_ty);
 }
 
-/// One frame-passed parameter's slot request, in declaration order.
-const FrameParamRequest = struct {
-    arg_inst: Air.Inst.Index,
-    frame_slot: u32,
-};
-
-/// Iterate the `frame` entries of `entries` in declaration order, exposing only the slot request
-/// fields layout needs. `ParamFact.init` already validated that no entry carries `.none`.
-const FrameParamRequestIterator = struct {
+/// Iterate the `.frame` entries of `entries` in declaration order; the iteration order is the
+/// parameter declaration order `Storage.build` appends into `FrameLayout`.
+const FrameParamIterator = struct {
     fact: *const ParamFact,
     index: usize = 0,
 
-    pub fn next(self: *FrameParamRequestIterator) ?FrameParamRequest {
+    pub fn next(self: *FrameParamIterator) ?Air.Inst.Index {
         while (self.index < self.fact.entries.len) {
             const entry = self.fact.entries[self.index];
             self.index += 1;
             if (entry.passing_mode != .frame) continue;
-            return .{
-                .arg_inst = entry.arg_inst,
-                .frame_slot = requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{
-                    @intFromEnum(entry.arg_inst),
-                }),
-            };
+            return entry.arg_inst;
         }
         return null;
     }
 };
 
-/// Iterate this body's frame-passed parameter slot requests in declaration order.
-pub fn frameParamRequests(self: *const ParamFact) FrameParamRequestIterator {
+/// Iterate this body's frame-passed parameter instructions in declaration order.
+pub fn frameParamRequests(self: *const ParamFact) FrameParamIterator {
     return .{ .fact = self };
 }
 

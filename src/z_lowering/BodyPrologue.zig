@@ -350,15 +350,22 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
+    // Frame parameter slots follow the pc prefix in declaration order; the cursor counts the
+    // `.frame` entries in the same order `Storage.build` appended them, and `rewriteParamReaders`
+    // maps it through `FrameLayout.paramSlotFieldAt`.
+    var frame_slot: usize = 0;
     for (self.param_fact.entries) |entry| {
         switch (entry.passing_mode) {
             .none => abortCompilation("a single-valued parameter reached a passing entry", .{}),
-            .frame => try self.rewriteParamReaders(
-                entry.arg_inst,
-                requirePresent(entry.frame_slot, "a frame parameter without a slot: inst={d}", .{@intFromEnum(entry.arg_inst)}),
-                entry_root,
-                inst_count,
-            ),
+            .frame => {
+                try self.rewriteParamReaders(
+                    entry.arg_inst,
+                    frame_slot,
+                    entry_root,
+                    inst_count,
+                );
+                frame_slot += 1;
+            },
             .stack => try self.rewriteStackParamReaders(
                 entry.arg_inst,
                 requirePresent(entry.stack_field, "a stack parameter without a tuple field: inst={d}", .{@intFromEnum(entry.arg_inst)}),

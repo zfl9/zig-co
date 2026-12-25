@@ -15,7 +15,6 @@ const SpawnAllocs = @import("./SpawnAllocs.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const ValueRequests = @import("./ValueRequests.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 
 /// The logical storage view for one zfn body. It owns no collections: every placement decision
@@ -124,15 +123,12 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     // 1. Program-counter slot.
     try frame_layout.appendPcSlot(gpa, label_tables.pc_ty.toIntern());
 
-    // 2. Frame-passed parameters, in declaration order.
+    // 2. Frame-passed parameters, in declaration order. The layout owns the slot positions:
+    // parameter fields are the fixed prefix after the pc, so `appendParamSlot` only advances
+    // `param_count` and consumers derive each field through `FrameLayout.paramSlotFieldAt`.
     var frame_params = param_fact.frameParamRequests();
-    var frame_slot: u32 = 0;
-    while (frame_params.next()) |param| {
-        alwaysAssert(param.frame_slot == frame_slot, "frame parameter slot {d} arrived at cursor {d}", .{
-            param.frame_slot, frame_slot,
-        });
-        try frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(sema, param.arg_inst).toIntern());
-        frame_slot += 1;
+    while (frame_params.next()) |arg_inst| {
+        try frame_layout.appendParamSlot(gpa, AirView.typeOfIndex(sema, arg_inst).toIntern());
     }
 
     // 3. Source `.alloc` locals that classification placed in the frame, in source order.

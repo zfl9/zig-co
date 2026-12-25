@@ -176,6 +176,8 @@ fn ensureSlotCapacity(self: *FrameLayout, gpa: std.mem.Allocator) !void {
     try self.aligns.ensureUnusedCapacity(gpa, 1);
 }
 
+/// Append one slot column entry and return its frame field index: the slot's 0-based position in
+/// the frame tuple, which is the field index `struct_field_ptr` and every owner slot table use.
 fn appendSlotAssumeCapacity(self: *FrameLayout, ty: InternPool.Index) u32 {
     self.types.appendAssumeCapacity(ty);
     // Every slot is a runtime field, so `tupleType` hands the intern pool an all-`.none` value
@@ -231,6 +233,9 @@ pub fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: InternPoo
     _ = self.appendSlotAssumeCapacity(pc_ty);
 }
 
+/// Append one parameter slot in declaration order. Parameter fields are the fixed prefix after
+/// the pc, so consumers derive a parameter's field through `paramSlotFieldAt(slot_pos)`; the
+/// layout only records `param_count` and returns no per-parameter field index.
 pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
     try self.ensureSlotCapacity(gpa);
     self.advance(.params);
@@ -248,7 +253,7 @@ pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPoo
 /// `source` names the decision that asked for the slot; the layout does not branch on it. It is
 /// the argument rather than a comment because the counts and the instrument both read the group
 /// as a partition, and a partition whose members are unnamed cannot be reconciled with the
-/// events that report them.
+/// events that report them. Returns the appended field index for the owner's slot table.
 pub fn appendLocalSlot(
     self: *FrameLayout,
     gpa: std.mem.Allocator,
@@ -263,6 +268,7 @@ pub fn appendLocalSlot(
     return self.appendSlotAssumeCapacity(ty);
 }
 
+/// Append the single shared child slot and return its frame field index.
 pub fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
     try self.ensureSlotCapacity(gpa);
     self.advance(.child);

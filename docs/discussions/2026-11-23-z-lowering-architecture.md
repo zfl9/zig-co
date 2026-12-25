@@ -554,9 +554,11 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`UserArg`/`CallArg` doc 与 `appendUserParamStores` 的 `written` 游标。
 
 **`ParamFact.zig`**
-- 职责：`passing_modes`/`entries`（`arg_inst`/`passing_mode`/`stack_field`/`frame_slot`）/
+- 职责：`passing_modes`/`entries`（`arg_inst`/`passing_mode`/`stack_field`）/
   `stack_params_ty`；`init`（按 `paramNeedsSlot` + `argCrossesSuspend` 分 `.frame`/`.stack`/
-  `.none`，建 `StackParams` tuple 类型）、`assertArgSequence`、`publishLocked`、`stackParamsType`。
+  `.none`，建 `StackParams` tuple 类型）、`frameParamRequests`（按声明序产出 frame 参数指令，
+  槽位由 `Storage.build` 追加 `FrameLayout.appendParamSlot` 决定）、`assertArgSequence`、
+  `publishLocked`、`stackParamsType`。
 - 不做：写参数存储（`BodyPrologue`/`CallSite`）；只发布事实。
 - 牵动：`param-crossing`、`param-stack`、`param-load`、`zfn-abi-attrs`。
 

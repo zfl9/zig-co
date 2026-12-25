@@ -40,8 +40,8 @@
   reader 集，再用 `SuspensionGraph.crossesSuspend` 判每个 reader 与 `.arg` 之间是否跨挂起。
   `unknown` 计入 crossing（fail-closed 进 `frame`）：静态不可判定时保住持久帧槽，不冒险生成
   一个 resume 后可能解引用 null 的 tuple 读。
-- `ParamFact`（`passing_modes` 切片、`entries`、`stack_params_ty`）与 `zfn_frame_types` 在同一
-  锁下同批发布到 `Zcu.zfn_param_facts`；每个实例都发布一个 tuple 类型，无 stack 参数时为
+- `ParamFact`（`passing_modes` 切片、`stack_params_ty`；`entries` 留在 callee 的 `Session`）
+  与 `zfn_frame_types` 在同一锁下同批发布到 `Zcu.zfn_param_facts`；每个实例都发布一个 tuple 类型，无 stack 参数时为
   规范空元组 `.empty_tuple_type`，`hasStackParams()` 是判断非空的谓词；`ParamFact.publishLocked`
   在表项插入成功后移交切片所有权。失败路径
   `dropPublication` 用 `fetchSwapRemove` 移除两张表的键并释放对应条目，`Zcu.deinit` 释放剩余条目。

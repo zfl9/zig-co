@@ -105,7 +105,9 @@ zfn_param_facts: std.AutoArrayHashMapUnmanaged(InternPool.Index, ZFnParamFact) =
 `EmissionOrder`、`SuspensionGraph`、声明运行期用户参数类型和 `.arg` 序列，输出：
 
 - 按声明序的 `passing_modes`（含 `none`）；
-- 并行于 `.arg` 序列的条目表：`arg_inst`、`passing_mode`、`stack_field`、`frame_slot`；
+- 并行于 `.arg` 序列的条目表：`arg_inst`、`passing_mode`、`stack_field`（仅 `stack` 参数）；
+  `frame` 参数不缓存帧槽号或字段索引，帧版式由 `FrameLayout` 在布局时按 `.frame` 条目声明序
+  追加并通过 `FrameLayout.paramSlotFieldAt` 派生字段；
 - `stack_params_ty: Type`（无 stack 参数时为规范空 tuple `.empty_tuple_type`）；
   `hasStackParams()` 判断 tuple 是否非空。
 
@@ -191,11 +193,11 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 ### 5.1 caller 写帧与写 tuple 的分工
 
 `CallSite.appendUserParamStores` 用 `ParamSection` 指定写哪个区段：`.frame` 只写
-`passing_mode == frame` 的参数，按声明序 store 进 `FrameLayout.paramSlotFieldAt(frame_slot)`，
-`frame_slot` 游标只在 `frame` 成员上递增；`.stack` 只写 `passing_mode == stack` 的参数，
-按声明序 store 进 `StackParams` tuple 的 `stack_field` 字段（字段指针类型为字段声明类型的
-自然指针），`stack_field` 游标只在 `stack` 成员上递增。`none` 与另一区段的参数都跳过且不
-推进游标，返回写入的槽或字段数。两处 caller 都按区段调用并断言：
+`passing_mode == frame` 的参数，按声明序 store 进 `FrameLayout.paramSlotFieldAt(written)`，
+局部游标只在 `frame` 成员上递增；`.stack` 只写 `passing_mode == stack` 的参数，
+按声明序 store 进 `StackParams` tuple 的字段（字段指针类型为字段声明类型的自然指针），
+局部游标只在 `stack` 成员上递增。`none` 与另一区段的参数都跳过且不推进游标，返回写入的
+槽或字段数。两处 caller 都按区段调用并断言：
 
 - `FrameLayout.assertPrologueSlotsWritten` 的参数槽计数只覆盖 `frame` 参数；
 - 新增的 stack tuple 覆盖断言逐字段核对 `StackParams` 的每个字段都有一次匹配类型的 store
@@ -297,10 +299,11 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ### 6.1 `frame` 参数
 
-`frame` 参数继续走 `BodyPrologue.rewriteParamReaders`：帧参数槽索引取 `ParamFact` 条目的
-`frame_slot`，`emitParamFieldPtr` 派生字段指针，`insertSlotLoads`（`availability = at_entry`）
-按 reader 位置放置 load、允许 entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。行为与今天相同，
-只是槽序号只数 `frame` 成员。
+`frame` 参数继续走 `BodyPrologue.rewriteParamReaders`：`rewriteStorage` 按声明序遍历
+`.frame` 条目维护槽位置游标，经 `FrameLayout.paramSlotFieldAt` 派生字段指针，`emitParamFieldPtr`
+发射字段指针，`insertSlotLoads`（`availability = at_entry`）按 reader 位置放置 load、允许
+entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `frame` 成员，与
+`Storage.build` 的 `appendParamSlot` 顺序一致。
 
 ### 6.2 `stack` 参数
 
@@ -342,14 +345,16 @@ merge_label:                         // 非空时；空 tuple 不需要
 
 ## 7. 帧版式、投递与内部审计
 
-- `Storage.build` 只消费 `ParamFact.frameParamRequests()` 的显式 frame 参数请求，按声明序追加
-  `FrameLayout.appendParamSlot`；`frame.param_count` 变为 `frame` 参数个数，`frame.params` 组
-  字节随之下降。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
+- `Storage.build` 只消费 `ParamFact.frameParamRequests()` 列出的 frame 参数指令，按声明序追加
+  `FrameLayout.appendParamSlot`；`appendParamSlot` 只推进 `param_count`，字段索引统一由
+  `FrameLayout.paramSlotFieldAt` 派生，槽位由布局唯一决定；`frame.params` 组字节随 `frame`
+  参数个数变化。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
-  `entries` 覆盖每个 `.arg`、`frame_slot` 与 `stack_field` 各自按序无跳号；`assertPrologueSlotsWritten`
-  只覆盖 `frame` 槽；新增的 stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
-- `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 发布 `passing_mode`（`frame`／`stack`）、
-  `frame_slot` 与 `stack_field`；`CallSites.collectCallResults`/`Storage.build` 的 call-result 布局段不再涉及 store
+  `entries` 覆盖每个 `.arg`、`stack_field` 按序无跳号；frame 字段序由声明序与
+  `FrameLayout.paramSlotFieldAt` 固定；`assertPrologueSlotsWritten` 只覆盖 `frame` 槽；新增的
+  stack tuple 字段覆盖断言只覆盖 caller 写入的 tuple 字段。
+- `ParamFact` 与栈参数装载：`ParamFact` 为每个多值 `.arg` 记录 `passing_mode`（`frame`／`stack`）
+  与 `stack_field`（仅 stack）；`CallSites.collectCallResults`/`Storage.build` 的 call-result 布局段不再涉及 store
   目的地资格（源 store 始终由 caller 执行），`.frame` 槽只由 call-result 放置与 resume value 等
   帧放置产生；源 store 目的地不再是 call-result 目标，参数读取仍走一般的 `groupReaders` 分组。
 - `dropPublication` 同时移除 `zfn_frame_types` 与 `zfn_param_facts`；本地 `ParamFact.entries` 由
