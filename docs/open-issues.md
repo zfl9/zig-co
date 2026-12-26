@@ -273,20 +273,22 @@ pass 内正例。
 
 **约定方向：**
 
-1. 值语义判定（是否零宽、是否需要 result/resume 值或存储）长期统一用 `hasRuntimeBitsSema`，失败
-   作为 `SemaError` 传播，不新增 panic/断言路径；对确实已由前序 Sema 校验解析完、且不涉及惰性类型
-   的站点可保留 eager `hasRuntimeBits`，但要在调用点能看出这一前提。
+1. 值语义判定（是否零宽、是否需要 result/resume 值或存储）统一用 `hasRuntimeBitsSema`，失败
+   作为 `SemaError` 传播，不新增 panic/断言路径；不再为“已解析”类型保留 eager `hasRuntimeBits`
+   例外。转换涉及当前没有错误通道的辅助函数（如 `SuspensionGraph.fallThrough` /
+   `bodyContainerContinuation`/`bodyContainerEntry`），需一并把签名改为 `Zcu.SemaError!?u32` 并
+   向上传播，不能半改混用。
 2. 内存字节判定与尺寸测量保留 `abiSizeSema`（及 `abiAlignmentSema`），错误按 `SemaError` 传播；
    不用 `abiSizeSema != 0` 机械替换所有 `hasRuntimeBits`，因为后者对无布局类型会走到
    `unreachable`，且它回答的是“类型有无运行期位”，不是“有多少 ABI 字节”。
 3. `TaskDrive.emitDriveResumeStore` 判断 `.resuming` union 字段是否有字节时保留
-   `abiSizeSema != 0`，并在该处注释说明这是 union 字段的 ABI 字节判据，不是值语义的
+   `abiSizeSema != 0`；该处已注明这是 union 字段的 ABI 字节判据，不是值语义的
    `hasRuntimeBits` 判据，避免后续误改。
 
-**验收：** 统一前后所有零宽/正常值类型行为不变；需要转换的站点在已有 `SemaError` 通道上传播
-失败，不引入新的 panic/不可达路径；`emitDriveResumeStore` 的注释到位；`gates` 的 `borrows`、
-`unused-decls`、`log-schema`、`source-doc-refs` 等门同步通过，并在下次构建时跑对应定向用例与
-全量水线。
+**验收：** 统一前后所有零宽/正常值类型行为不变；需要转换的辅助函数签名携带 `SemaError` 并向
+账本/调用方传播失败，不引入新的 panic/不可达路径；`emitDriveResumeStore` 的注释到位；`gates` 的
+`borrows`、`unused-decls`、`log-schema`、`source-doc-refs` 等门同步通过，并在下次构建时跑对应定向
+用例与全量水线。
 
 ## 2. 当前水线（唯一基准）
 
