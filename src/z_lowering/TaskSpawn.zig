@@ -89,7 +89,7 @@ pub fn expand(
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
         // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
-        expandSpawnOne(pt, sema, z_inst, located.inst_loc, out, sink) catch |err| switch (err) {
+        expandSpawn(pt, sema, z_inst, located.inst_loc, out, sink) catch |err| switch (err) {
             error.ZLoweringFail => {
                 try failed_expansions.put(gpa, z_inst, {});
                 continue;
@@ -503,7 +503,7 @@ fn copyRegistration(
 /// least the task head is a separate property of this function, not the contract the caller reads;
 /// a rewrite that stopped appending would need a rebuild trigger of its own rather than a
 /// redefinition of the count.
-fn expandSpawnOne(
+fn expandSpawn(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,
@@ -951,7 +951,7 @@ fn emitSpawnResultOperand(
 }
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
-/// and the state branch that reads its outcome, all built by `expandSpawnOne` and
+/// and the state branch that reads its outcome, all built by `expandSpawn` and
 /// `TaskAbi.emitTerminalSequence` (including the void blocks and the empty-statement placeholder
 /// the terminal sequence uses).
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,

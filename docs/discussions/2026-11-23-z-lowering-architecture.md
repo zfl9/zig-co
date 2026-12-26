@@ -655,17 +655,17 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`TaskDrive.zig`**
 - 职责：`@resume`/`@cancel` 展开（普通函数与 zfn 共用）：`decodeDriveInput`、`emitSequence`/
   `emitDriveGuard`/`emitDriveResumeStore`/`emitDriveCalleeOperands`/`emitDriveCall`、
-  `TaskAbi.emitTerminalSequence`、`expand`/`expandResumeOne`/`expandCancelOne`。
+  `TaskAbi.emitTerminalSequence`、`expand`/`expandResume`/`expandCancel`。
 - 不做：zcall 调用点（`Emitter.emitChildCall`）、spawn。
 - 第一处：`decodeDriveInput` 与 `emitSequence` 的步骤 doc。
 
 **`TaskSpawn.zig`**
 - 职责：`@spawn` 展开：`Expansion{count,rewritten_insts,stack_allocs}`、`SpawnSite.decode`、
-  `expand`（逐站点循环、失败集）、`expandSpawnOne`、`emitSpawnHead`/`Ctx`/
+  `expand`（逐站点循环、失败集）、`expandSpawn`、`emitSpawnHead`/`Ctx`/
   `Frame`/`Params`/`ResultOperand`、`isExpansionInst`、`assertSpawnHeadFieldsWritten`。
 - 不做：帧版式（读 `zfn_frame_types` 已发布类型）；spawn 自身的 alloca 由 caller 登记。
 - 牵动：`spawn-*`、`zfn-abi-attrs`、`FrameSignature`。
-- 第一处：`expandSpawnOne` 的相位注释与 `isExpansionInst`。
+- 第一处：`expandSpawn` 的相位注释与 `isExpansionInst`。
 
 **`TaskAbi.zig`**
 - 职责：task head ABI：`Layout` 常量、`Head.resolve`（按字段名解析、state 变体校验）、

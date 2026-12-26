@@ -204,7 +204,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 必须同步：
 
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数
-  注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
+  注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawn`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
 - 放置消费者优先读索引：`SuspensionGraph.zInstResultStaysInSegment` 与 `ValueRequests.classifyResumeValues` 的读侧用
@@ -239,7 +239,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   pass 侧只负责消费。
 - `TaskSpawn.isExpansionInst`：这张闭集白名单是 `FrameSignature.assertMatches` 的证明——展开捕捉之后的
   范围里只允许这些 tag。新增展开会 append 的 tag 时先让 frame signature 用例红，再补白名单恢复；
-  没有专门门读这张表，红例就是检查。`expandSpawnOne` 的注释写的是 `Expansion.count` 的契约
+  没有专门门读这张表，红例就是检查。`expandSpawn` 的注释写的是 `Expansion.count` 的契约
   （plan rebuild trigger），不是“AIR 一定增长”的代理量。
 - 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
   只有“能编译”的用例证明不了扫描面。
@@ -681,7 +681,7 @@ anchor。
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
 | 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`InstSchema.rows` vs `Air.zig` 文档；schema 的 `DataForm` vs 上游 liveness、`PayloadForm` vs walker 的 form 臂与 `InstView.childBodies`/`InstView.payload`；`LIVENESS_SILENT` 从 `Sema.zig` 读 writer 的空槽） |
-| 消费者绕过载荷视图自解码 | `check-air-data-lockstep.py` 的 `payload_readers`（schema 建模的记录只经 `InstView.payloadAs` 读取；未建模记录的 raw 读同样是红；`air_extra` 的词表只在拥有它的层被取——视图、`AirWriter`、rollback 与 `AirChecks.checkLoweredAir` 的 `main_block` 头（两向对账：停止取表即红），直接 `len` 读不触及词故豁免，别名在“取表”处就红；保留位原地写经 `AirWriter.setExtraWord`）、`data_readers`（`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取）、`writer_ownership`（storage 原语只在 `AirWriter`/`InstWriter`，预留位回填按函数钉在 `TaskSpawn.expandSpawnOne`）、`module_dependencies`（四模块 import 方向双向对账）、`switch_readers`（switch 只经 `payloadAs(.pl_op_switch)` 解码，重写走 `AirWriter.appendSwitchPayload`，不再有 `unwrapSwitch` 例外）、`append_inst_literals`（直接 `appendInst` 的字面 tag 与 Data 成员必须与 schema 行一致） |
+| 消费者绕过载荷视图自解码 | `check-air-data-lockstep.py` 的 `payload_readers`（schema 建模的记录只经 `InstView.payloadAs` 读取；未建模记录的 raw 读同样是红；`air_extra` 的词表只在拥有它的层被取——视图、`AirWriter`、rollback 与 `AirChecks.checkLoweredAir` 的 `main_block` 头（两向对账：停止取表即红），直接 `len` 读不触及词故豁免，别名在“取表”处就红；保留位原地写经 `AirWriter.setExtraWord`）、`data_readers`（`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取）、`writer_ownership`（storage 原语只在 `AirWriter`/`InstWriter`，预留位回填按函数钉在 `TaskSpawn.expandSpawn`）、`module_dependencies`（四模块 import 方向双向对账）、`switch_readers`（switch 只经 `payloadAs(.pl_op_switch)` 解码，重写走 `AirWriter.appendSwitchPayload`，不再有 `unwrapSwitch` 例外）、`append_inst_literals`（直接 `appendInst` 的字面 tag 与 Data 成员必须与 schema 行一致） |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-placement-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
 | 地址分类方向写反 | `check-alloc-placement-reach.py` 的正反例与 `address_escape` 断言 |

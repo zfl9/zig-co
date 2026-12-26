@@ -227,7 +227,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 ## 借用纪律：AIR 表 append 会搬家
 
 本 pass 边读 AIR 表边改它，表一长就重新分配，所以 append 之前借出来的体切片在 append 之后就是
-悬垂的（三起事故：`writeBodyAt` 的 0xAA、`expandSpawnOne` v6、region 成员在 ReleaseFast 下静默
+悬垂的（三起事故：`writeBodyAt` 的 0xAA、`expandSpawn` v6、region 成员在 ReleaseFast 下静默
 降级）。下面的规则对新代码有约束力：
 
 - 体一律经 `BodyRef`（偏移句柄，`get()` 每次重读都从活表重新推基址）或 `BodyCursor`（循环形态，

@@ -534,7 +534,7 @@ pub fn emitTerminalSequence(
         // @resume - when the lowered zfn returns .done check task.canceling: true = driven by a
         // cancel request (rollback or cooperative finale) -> .canceled; false = natural
         // completion -> .done. The cancel flag is the task's canceling field, read through the
-        // same ABI primitive as the flag expandCancelOne reads.
+        // same ABI primitive as the flag expandCancel reads.
         const cancel = try emitCancelAccess(pt, writer, sequence.task_ref);
         const cancel_ptr_inst = cancel.ptr_inst;
         const is_canceling_inst = cancel.load_inst;

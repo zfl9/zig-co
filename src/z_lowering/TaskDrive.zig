@@ -47,9 +47,9 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         // refusal order. The reason is already sticky in the sink, so this round only has to avoid
         // selecting the same site again.
         const expanded = if (AirView.tagOf(sema, located.target) == .z_cancel)
-            expandCancelOne(pt, sema, located.target, located.inst_loc, sink)
+            expandCancel(pt, sema, located.target, located.inst_loc, sink)
         else
-            expandResumeOne(pt, sema, located.target, located.inst_loc, sink);
+            expandResume(pt, sema, located.target, located.inst_loc, sink);
         expanded catch |err| switch (err) {
             error.ZLoweringFail => try failed_expansions.put(gpa, located.target, {}),
             else => |transport| return transport,
@@ -207,7 +207,7 @@ fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
 }
 
 /// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel path's
-/// already-set skip branches live in `expandCancelOne`). Every other state -- `.spawning`,
+/// already-set skip branches live in `expandCancel`). Every other state -- `.spawning`,
 /// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
 ///
 /// Returns the task's state field pointer, which the rest of the sequence and the terminal emitter
@@ -506,7 +506,7 @@ fn emitDriveCall(
 
 /// Expand a single z_resume. A failure carries the refusing origin; the caller leaves the z
 /// instruction unexpanded and preserves the baseline.
-fn expandResumeOne(
+fn expandResume(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,
@@ -527,7 +527,7 @@ fn expandResumeOne(
 /// the else arm, the main splice takes only [cancel_ptr, is_c, outer] (single home, yield-value
 /// discipline). `.canceled` finale translation is left to the terminal sequence (a body returns
 /// only yielded/done to its caller).
-fn expandCancelOne(
+fn expandCancel(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,

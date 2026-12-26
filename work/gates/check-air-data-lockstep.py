@@ -54,7 +54,7 @@ Eight checks:
       remaining direct literals still state a tag and a member side by side; a wrong pair keeps
       compiling and reads the neighbouring bytes.
   writer_ownership: raw write primitives stay inside `AirWriter` and its typed caller
-      `InstWriter`; the one reserved-word backfill in `TaskSpawn.expandSpawnOne` is a named
+      `InstWriter`; the one reserved-word backfill in `TaskSpawn.expandSpawn` is a named
       exception. Upper construction uses the typed writer API, so a new raw write site cannot
       change a payload without going through a schema-checked entry point.
   module_dependencies: the four raw/typed modules import only in the documented direction.
@@ -130,7 +130,7 @@ WRITER_PRIMITIVE_FILES = {
     "appendSwitchPayload": {"AirWriter.zig", "InstWriter.zig"},
     "setTag": {"InstWriter.zig"},
 }
-WRITER_EXTRA_FUNCTIONS = {("TaskSpawn.zig", "expandSpawnOne"), ("InstWriter.zig", "setZLabelId")}
+WRITER_EXTRA_FUNCTIONS = {("TaskSpawn.zig", "expandSpawn"), ("InstWriter.zig", "setZLabelId")}
 WRITE_EXTRA_PRIMITIVE = "setExtraWord"
 
 # The four raw/typed modules plus their leaf schema. Only these internal edges are legal; a new

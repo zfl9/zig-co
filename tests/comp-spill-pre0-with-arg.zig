@@ -1,7 +1,7 @@
 // locals spill slice 1: a seg0 (pre0) def x across 2 z_calls plus an argument-carrying zcall(1).
 // Difference from loc1b: leafB carries a v:u32 parameter (argument 100 constant) -- this once made
 // the spawn expansion fail
-// (the z_spawn was left unlowered; expandSpawnOne returns false in the decode region).
+// (the z_spawn was left unlowered; expandSpawn returns false in the decode region).
 // Numeric: x=5; leafA tail g=11; leafB(100) head 111 -> tail 1111; 5+22+1111=1138.
 // Expect: link succeeds, RUN=0 (done payload == 1138).
 const std = @import("std");

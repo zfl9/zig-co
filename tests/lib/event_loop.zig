@@ -207,7 +207,7 @@ fn onComplete(ud: *anyopaque, result: Result) void {
 /// the leaf never fabricates one. `.req_done` is that Result, with any status.
 ///
 /// A repeated cancellation is harmless under two independent guards, each protecting its own
-/// layer: the lowering drives a canceling task at most once (`expandCancelOne` returns
+/// layer: the lowering drives a canceling task at most once (`expandCancel` returns
 /// immediately when the canceling flag is already set), and `Req.cancel()` is itself idempotent
 /// (an already-done request keeps its result). The task state machine and the request's one
 /// Result are therefore safe even if either guard is exercised twice.

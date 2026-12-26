@@ -141,7 +141,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
-`@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
+`@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawn`
 用 `locateBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `TaskSpawn.expand`
 之前，所以它的实参就是索引边。`EmissionOrder.SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
 实参归为 borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
@@ -150,7 +150,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 这个 site 事实看似可以靠换形状消掉，两条路都不通。
 
-**先 `TaskSpawn.expand` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawnOne` 把每个实参
+**先 `TaskSpawn.expand` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawn` 把每个实参
 `store` 进子任务帧的参数槽（槽号来自目标帧布局），task head 的尺寸也从目标帧算；而自 spawn 与
 互相 spawn 必须读到一个已经定稿的帧，所以帧在 expansion **之前**就发布进 `zfn_frame_types`，
 expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` 对账），帧本身不重建。顺序

@@ -490,7 +490,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 /// Retire a z instruction whose expansion has been spliced in front of it: the slot becomes a
 /// no-op, so the emitter never meets a frontend z tag. The *expansion* is the splice; leaving the
 /// tag in place is what the diagnostics would report as an unlowered z instruction, so the two
-/// calls belong together (`TaskDrive.expandResumeOne`/`expandCancelOne`).
+/// calls belong together (`TaskDrive.expandResume`/`expandCancel`).
 ///
 /// The tag and its payload word are written through `InstWriter`/`AirWriter`, the write point for
 /// both tables: a direct write here would be the one mutation the borrow and view gates cannot see.
@@ -514,7 +514,7 @@ test "an expansion kind names one z instruction family" {
 }
 
 test "two locations share a body only with the same owner, kind and key" {
-    // `TaskSpawn.expandSpawnOne` asks this to decide whether the alloc, the carrier call and the z
+    // `TaskSpawn.expandSpawn` asks this to decide whether the alloc, the carrier call and the z
     // instruction may be spliced into one body, so a difference in any of the three fields has to
     // answer "no body holds both". The switch key is the field with no default: two cases of one
     // switch are two bodies, and a case must never be mistaken for case 0 by absence (`BodyKey`).
