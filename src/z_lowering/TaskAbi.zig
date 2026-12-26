@@ -12,7 +12,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
 const abortCompilation = FailureChannel.abortCompilation;
-const log = FailureChannel.log;
 
 /// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
@@ -197,40 +196,6 @@ pub const StateIndex = struct {
     pub const done: u32 = 3;
     pub const canceled: u32 = 4;
 };
-
-/// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
-/// error, not a shape failure, so it has its own event and never enters the `failure:`
-/// family; the enum keeps the five call sites from inventing a sixth spelling.
-pub const SizeSite = enum {
-    drive_arg,
-    drive_head,
-    spawn_head,
-    spawn_frame,
-    spawn_ctx,
-
-    pub fn token(self: SizeSite) []const u8 {
-        return switch (self) {
-            .drive_arg => "drive-arg-size",
-            .drive_head => "drive-head-size",
-            .spawn_head => "spawn-head-size",
-            .spawn_frame => "spawn-frame-size",
-            .spawn_ctx => "spawn-ctx-size",
-        };
-    }
-};
-
-/// Size of `ty` for this instantiation, or the failure that prevented measuring it.
-///
-/// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
-/// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
-/// swallowing it would let the body's analysis finish on top of a failed dependency. The site
-/// names what was being measured; nothing else differs between callers.
-pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: SizeSite, ty: Type) Zcu.SemaError!u64 {
-    return ty.abiSizeSema(pt) catch |err| {
-        log.debug("abi-size-fail: {s} err={s}", .{ size_site.token(), @errorName(err) });
-        return err;
-    };
-}
 
 /// Declaration index of a named struct field, found by scanning the declaration: the field name
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The

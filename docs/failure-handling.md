@@ -294,8 +294,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`alloc-promotion:`、
   `operand-walk:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
-  `spawn-refusal: alignment-too-large`、`abi-size-fail: drive-arg-size err=...`、
-  `air-check: lowered-z-inst-remaining tag=...`。subject 是单个
+  `spawn-refusal: alignment-too-large`、`air-check: lowered-z-inst-remaining tag=...`。subject 是单个
   kebab token；其余事件直接进 `key=value`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
@@ -321,8 +320,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
   进 `shape.spawn`：`frame-too-large` 带分配/帧/上限三个字节数，`alignment-too-large` 带对齐与上限；
   其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
-- `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
-  `Failure`，所以不属于 `failure:` 家族；subject 由 `TaskAbi.SizeSite` 枚举给出。
 - `air-check: <violation> ...` —— lowered 体的八条不动量自检失败。只有不变量真的破了才打。
   `violation` 是封闭 token：`LoweredAirViolation` 的八个 token（统一带 `lowered-*` 族前缀）——由
   `AirChecks.logViolation` 一个助手写出并原样返回

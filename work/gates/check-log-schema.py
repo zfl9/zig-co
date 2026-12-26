@@ -47,7 +47,6 @@ from zig_source_ast_client import container_path, innermost_container  # noqa: E
 # Events a reader or a tool may grep for. Failure records are ordinary events here: the
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
 EVENTS = {
-    "abi-size-fail",
     "alloc-load",
     "alloc-placement",
     "alloc-escape",
@@ -87,7 +86,7 @@ EVENTS = {
 # These events put their subject before the fields: `failure: decode`, `air-check: lowered-z-inst-remaining`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
-SUBJECT_EVENTS = {"abi-size-fail", "failure", "operand-walk", "air-check", "spawn-refusal"}
+SUBJECT_EVENTS = {"failure", "operand-walk", "air-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
@@ -135,7 +134,6 @@ FIELD_KEYS = {
     "name",
     "failure_class",
     "failure_detail",
-    "err",
     # counts and phase
     "is_zfn",
     "z_insts",

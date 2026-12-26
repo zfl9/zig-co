@@ -669,7 +669,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`TaskAbi.zig`**
 - 职责：task head ABI：`Layout` 常量、`Head.resolve`（按字段名解析、state 变体校验）、
-  `StateIndex`、`SizeSite`/`abiSizeOrFail`、`emitStateAccess`/`emitResumingPayloadPtr`/
+  `StateIndex`、`emitStateAccess`/`emitResumingPayloadPtr`/
   `emitCancelPtr`/`emitCancelAccess`、`emitTerminalSequence`、`publishedType`。
 - 不做：spawn/drive 相位；不自己查 `on_finish` 声明（读 `zfn` 发布事实）。
 - 第一处：`Head.resolve` doc。

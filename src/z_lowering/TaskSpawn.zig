@@ -283,8 +283,8 @@ const SpawnSite = struct {
         };
         // Measure the task head (Task + state union). `TaskAbi.Head.resolve` owns field resolution
         // and the head proof below; a broken declaration is a systemic error reported loudly.
-        const head_size = try TaskAbi.abiSizeOrFail(pt, .spawn_head, task_ty);
-        const frame_size = try TaskAbi.abiSizeOrFail(pt, .spawn_frame, frame_ty);
+        const head_size = try task_ty.abiSizeSema(pt);
+        const frame_size = try frame_ty.abiSizeSema(pt);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -775,7 +775,7 @@ fn emitSpawnCtx(
     if (zcu.z_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = try TaskAbi.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
+    const ctx_size = try ctx_ty.abiSizeSema(pt);
     const ctx_ptr_inst = try writer.appendStructFieldPtr(
         try TypeFacts.naturalPtrRef(pt, ctx_ty),
         task.toRef(),

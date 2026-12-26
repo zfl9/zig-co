@@ -372,8 +372,9 @@ fn emitDriveResumeStore(
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const arg_size_site: TaskAbi.SizeSite = .drive_arg;
-    const need_arg_payload = (try TaskAbi.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
+    // `.resuming` is a union field: its ABI byte size decides whether a payload store exists,
+    // not the value-semantic `hasRuntimeBits` predicate.
+    const need_arg_payload = (try arg_ty.abiSizeSema(pt)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
         try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.resuming),
@@ -448,7 +449,7 @@ fn emitDriveCalleeOperands(
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
     const task_ty = AirView.typeOf(sema, drive_input.task_ref).childType(zcu);
-    const head_size = try TaskAbi.abiSizeOrFail(pt, .drive_head, task_ty);
+    const head_size = try task_ty.abiSizeSema(pt);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         try pt.intRef(usize_ty, 1),
