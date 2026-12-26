@@ -188,6 +188,17 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
+### `src/z_lowering` 发布前全文 review 账本待逐项对账
+
+**优先级：中（发布前 review；已修 2 项并已 build/test/gates/sweep 验证；§1.2/§2.1 待用户裁定，§2.2/§2.3 为待确认观察）。**
+
+**当前状态：** 按模块分 8 组完成 `src/z_lowering` 全文 review，问题与修复详情记录在
+`docs/discussions/2026-12-27-z-lowering-release-review.md`。已修复并通过全量验证：
+`SlotLoads` 同锚点分组重复 load 合并（`4138ecfd`）、`EmittedBody.verify` 检查顺序使
+`label_id_duplicate` 失败通道可达（`7635a0a3`）；待用户裁定事项（`Operands.walk` 不可达
+`ok=false` 分支是否收口、`SpillAnalysis` 无挂起点时是否跳过 register-value 分母）见该档
+§1.2/§2。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `815f8f87b8f12d98f37d9da71b8e4e9e38e41bc726938d45dbe031c71cf2e295`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与门读数属于该指纹的最近一次完整水线）。
