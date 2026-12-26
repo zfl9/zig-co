@@ -317,6 +317,27 @@ fn sema_abi_probe(ty: Type, pt: Zcu.PerThread) Zcu.SemaError!void {
 
 
 @case
+def eager_runtime_bits_query(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn eager_runtime_bits_probe(ty: Type, zcu: *const Zcu) bool {
+    return ty.hasRuntimeBits(zcu);
+}
+""")
+    return ExpectRed("eager_runtime_bits=1",
+                     ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
+
+
+@case
+def sema_runtime_bits_query(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+fn sema_runtime_bits_probe(ty: Type, pt: Zcu.PerThread) Zcu.SemaError!bool {
+    return ty.hasRuntimeBitsSema(pt);
+}
+""")
+    return ExpectGreen(ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
+
+
+@case
 def unwrap_in_test(ctx: Fixtures):
     root = _lowered_append(ctx, """
 test "an unwrap inside a test declaration stays green" {

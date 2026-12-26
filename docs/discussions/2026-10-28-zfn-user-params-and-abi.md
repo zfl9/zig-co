@@ -109,7 +109,7 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
   值记录（见 `docs/discussions/2026-12-05-zfn-debug-info.md`）。
 - `.arg` 的产生由 `Zcu/PerThread.zig` 决定：只有运行期且 `typeHasOnePossibleValue` 为 null 的
   参数才发 `.arg`；单值参数直接绑常量，`comptime` 参数由 `comptime_args` 绑定。
-  `paramNeedsSlot` 刻意复用同一个 `typeHasOnePossibleValue` 问题，而不是 `hasRuntimeBits`：
+  `paramNeedsSlot` 刻意复用同一个 `typeHasOnePossibleValue` 问题，而不是 `hasRuntimeBitsSema`：
   后者对 comptime-only 类型会给出不同答案，而站点必须和 callee 的 `.arg` 判据逐项一致。
 
 ## 4. 值路径：站点写、callee 读、正文改指
@@ -213,7 +213,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
   trace 指针，隐藏四元组依次后移；门 `zfn-abi-attrs` 把“四或五个擦除指针”两种形状都算进去。
 - `result` 指针：有位结果指向 `state.done` 的载荷或 caller 的结果槽；**没有运行期位的结果
   传 typed null**（`emitSpawnResultOperand`、`emitDriveCalleeOperands`、`callResultLocation` 使用同一个
-  `hasRuntimeBits` 判据），callee 的 `ResultPointer` 为 null，`ret` 不 store。
+  `hasRuntimeBitsSema` 判据），callee 的 `ResultPointer` 为 null，`ret` 不 store。
 - `params` 指针：指向本次首驱的 `StackParams` tuple（`hasStackParams()` 为非空时）或 typed null。它不指向任务内存，
   不属于三区间；resume/cancel 路径恒传 null，因为 tuple 不跨挂起存活。
 - 四个参数都是普通指针（无 sentinel/addrspace），隐藏参数没有 `byval` 属性，返回也没有 `sret`；

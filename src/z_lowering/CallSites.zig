@@ -251,7 +251,7 @@ fn collectCallResultZeroWidth(self: *CallSites, pt: Zcu.PerThread, sema: *const 
     const gpa = sema.gpa;
     var call_site_it = self.call_site_of.iterator();
     while (call_site_it.next()) |entry| {
-        if (entry.value_ptr.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
+        if (try entry.value_ptr.callee_result_ty.hasRuntimeBitsSema(pt)) continue;
         try self.call_result_zero_width.putNoClobber(gpa, entry.key_ptr.*, {});
     }
 }
@@ -404,10 +404,12 @@ fn collectCallResults(
     const pt = plan.pt;
     const sema = plan.sema;
     const emission_order = &plan.emission_order;
-    const zcu = pt.zcu;
     const gpa = sema.gpa;
     const caller_resolved = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
-    const caller_has_result = if (caller_resolved) |ty| ty.hasRuntimeBits(zcu) else false;
+    const caller_has_result = if (caller_resolved) |ty|
+        try ty.hasRuntimeBitsSema(pt)
+    else
+        false;
     // Each site writes directly into this transaction-private owner's policy tables. A failed
     // allocation or type resolution leaves only partial entries that Session.deinit releases with
     // CallSites, so no staging list or whole-table capacity pass is required.
@@ -418,7 +420,7 @@ fn collectCallResults(
         const site_ptr = entry.value_ptr;
         // A result with no runtime bits took the value path and was marked by the zero-width
         // pass; it has no location to deliver and no slot to ask for.
-        if (!site_ptr.callee_result_ty.hasRuntimeBits(zcu)) continue;
+        if (!try site_ptr.callee_result_ty.hasRuntimeBitsSema(pt)) continue;
         var reader_count: u32 = 0;
         var last_reader: ?Air.Inst.Index = null;
         var single_reader_is_ret = false;
@@ -529,7 +531,7 @@ fn callContinuationIsPureReturn(
     z_inst: Air.Inst.Index,
     shape: CallTailShape,
     caller_ret_location_is_none: bool,
-) bool {
+) Zcu.SemaError!bool {
     const body_id = body_tree.bodyIdOf(z_inst) orelse return false;
     const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
     var cursor = body.cursor();
@@ -554,7 +556,7 @@ fn callContinuationIsPureReturn(
                     if (operand_inst == z_inst) return true;
                 }
                 return shape == .zero_width_direct_return and
-                    !AirView.typeOf(sema, operand).hasRuntimeBits(sema.pt.zcu);
+                    !try AirView.typeOf(sema, operand).hasRuntimeBitsSema(sema.pt);
             },
             .ret_load => return switch (shape) {
                 .delegated_direct_return => false,
@@ -612,7 +614,7 @@ fn collectCallTails(
             self.call_result_zero_width.contains(z_inst),
             self.call_result_delegated.contains(z_inst),
         ) orelse continue;
-        if (!callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
+        if (!try callContinuationIsPureReturn(sema, body_tree, z_inst, shape, caller_ret_location_is_none)) continue;
         try self.cancel_guard_elided.putNoClobber(gpa, z_inst, {});
     }
 }

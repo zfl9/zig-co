@@ -23,7 +23,7 @@
 // records nothing. A slot reserved for this definition would be a frame field no instruction reads.
 //
 // The `struct {}` result is what makes the type zero-width while keeping the `zcall` a suspend
-// point: `U` has one possible value and no representation, so `hasRuntimeBits` is false and
+// point: `U` has one possible value and no representation, so `hasRuntimeBitsSema` is false and
 // `singleValueRef` answers with the interned `{}`. Expect: done with 9.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;

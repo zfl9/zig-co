@@ -571,7 +571,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
   剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
   前两个由 `tests/zcall-result-{cond,switch-operand}.zig` 证明走查拿到的是寄存器值而不是 call site，
-  第三个要 `hasRuntimeBits == false` 且 `singleValueRef == null` 还要有 case item，而这样的类型没有可写的
+  第三个要 `hasRuntimeBitsSema == false` 且 `singleValueRef == null` 还要有 case item，而这样的类型没有可写的
   item（Sema 拒掉任何 coerce 不进操作数类型的 item）——**三选一都不可达**，所以整族进 `.decode`。
 - **pass 内部不变量**（`abortCompilation` 的 90 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
   的七个 `air_table_*` 表检查加 `yield_table` 平铺计数）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，

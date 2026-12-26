@@ -569,7 +569,7 @@ pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
     const operand_ty = AirView.typeOf(sema, switch_payload.operand);
     // A runtime operand with bits is a dispatch like any other; the fold is about the operand type,
     // not about the case list.
-    if (operand_ty.hasRuntimeBits(sema.pt.zcu)) return .none;
+    if (try operand_ty.hasRuntimeBitsSema(sema.pt)) return .none;
     var first_carrying: ?u32 = null;
     var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {

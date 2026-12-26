@@ -688,7 +688,7 @@ anchor。
 | `.alloc` 建立锚点漂移（初始化 store 锚点／entry-zone 提升／复验不一致） | `alloc-placement-reach` 的 `alloc-init-*` 精确计数、`debug-drop` 缺席与 `resume-value-placement direct` 断言；`alloc-init-zcall-branch-init` 钉住多初始化路径的 fail-closed crossing |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
-| release 下 UB 的拼法（`unreachable`／`.?`）与 eager ABI 查询（`abiSize`／`abiAlignment`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；解包固定用 `FailureChannel.requirePresent`，其余失败用 `abortCompilation`/`alwaysAssert`，ABI 查询走 `abiSizeSema`/`abiAlignmentSema` |
+| release 下 UB 的拼法（`unreachable`／`.?`）与 eager 类型查询（`abiSize`／`abiAlignment`／`hasRuntimeBits`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；解包固定用 `FailureChannel.requirePresent`，其余失败用 `abortCompilation`/`alwaysAssert`，尺寸/对齐/值语义查询走 `abiSizeSema`/`abiAlignmentSema`/`hasRuntimeBitsSema` |
 | 形参 load 落点漂移 | `param-load`、`SuspensionGraph` 环/drive 根单测 |
 | 放置来源与共享槽计数漂移 | `check-placement-reach.py` 的精确计数组：委托正例（`zcall-result-placement`）、共享 stack 两站点与风险嵌套/循环、`ret_ptr` 条件性结果位置槽（早写、tagged union、跨挂起字段指针、取消前复制、terminal-only direct 与 direct resume 续点快照两例，均保持 `direct=1 frame=0`）、store 目的地形状转为 stack/frame 的计数、`threadlocal` 目的地的保存值放置以及 packed/vector/under-aligned 结果尺寸；`call-result-placement` 尾部的 `alloca_*` 字段与 `ret-location-placement` 计数由该门逐条校验 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |

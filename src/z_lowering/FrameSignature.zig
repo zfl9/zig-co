@@ -221,7 +221,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
             // Only a non-runtime type is admissible: a runtime block parameter could need a spill
             // slot the published frame was not sized for.
             const label_ty = AirView.typeOfIndex(sema, inst);
-            if (label_ty.hasRuntimeBits(plan.pt.zcu)) {
+            if (try label_ty.hasRuntimeBitsSema(plan.pt)) {
                 abortCompilation("spawn expansion materialized a runtime-bit block parameter label: inst={d}", .{@intFromEnum(inst)});
             }
         } else if (!TaskSpawn.isExpansionInst(sema, inst)) {

@@ -17,16 +17,17 @@ const abortCompilation = FailureChannel.abortCompilation;
 /// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
 /// `unreachable`.
 ///
-/// `Type.hasRuntimeBits` answers the same question for a type that can carry a runtime value -- its
-/// doc names the two reasons it can be false, comptime-only and one possible value -- and most
-/// sites ask that cheaper predicate. The answers diverge only for comptime-only types (`type`,
-/// `comptime_int`), which have neither a runtime size nor a single value; Sema keeps them out of
-/// runtime positions (a parameter must be declared `comptime`, an argument whose type is
-/// comptime-only is instantiated as a comptime argument, and `Sema.failIfUserRetComptimeOnly`
-/// refuses the declaration), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
-/// still asks this function rather than `hasRuntimeBits`: the callee's `.arg` sequence is built from
-/// `Sema.typeHasOnePossibleValue` itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot
-/// count has to answer the identical question or it writes into the wrong fields.
+/// `Type.hasRuntimeBitsSema` answers the same value-semantic question for a type that can carry a
+/// runtime value -- its doc names the two reasons it can be false, comptime-only and one possible
+/// value -- and the pass's other type-presence checks ask that Sema-resolving predicate. The
+/// answers diverge only for comptime-only types (`type`, `comptime_int`), which have neither a
+/// runtime size nor a single value; Sema keeps them out of runtime positions (a parameter must be
+/// declared `comptime`, an argument whose type is comptime-only is instantiated as a comptime
+/// argument, and `Sema.failIfUserRetComptimeOnly` refuses the declaration), so every value that
+/// reaches the pass sees the two agree. `paramNeedsSlot` still asks this function rather than
+/// `hasRuntimeBitsSema`: the callee's `.arg` sequence is built from `Sema.typeHasOnePossibleValue`
+/// itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot count has to answer the
+/// identical question or it writes into the wrong fields.
 pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
         // A comptime exit cannot be raised for a resolved type: this pass runs on the runtime body

@@ -117,7 +117,7 @@ pub fn fallthroughArg(
     );
     const ty = AirView.typeOfIndex(sema, label_inst);
     if (ty.toIntern() == .void_type) return .void_value;
-    if (ty.hasRuntimeBits(sema.pt.zcu)) return null;
+    if (try ty.hasRuntimeBitsSema(sema.pt)) return null;
     return (try TypeFacts.singleValueRef(sema, ty)) orelse abortCompilation(
         "zero-width block parameter label {d} has no single value: inst={d}",
         .{ label_id, @intFromEnum(label_inst) },
@@ -154,7 +154,7 @@ pub fn materialize(
                 if (self.label_of_owner.contains(inst)) continue;
                 const operand = InstView.dataAs(sema, inst, .pl_op).operand;
                 const operand_ty = AirView.typeOf(sema, operand);
-                if (!operand_ty.hasRuntimeBits(sema.pt.zcu)) continue;
+                if (!try operand_ty.hasRuntimeBitsSema(sema.pt)) continue;
                 try self.reserveEntry(gpa);
                 const label_inst = try writer.appendZLabel(0, Air.internedToRef(operand_ty.toIntern()));
                 self.addEntryAssumeCapacity(.{ .owner = inst, .label = label_inst, .kind = .loop_switch });

@@ -543,7 +543,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     );
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
     // has none, so it emits no material and its call sites hand the callee a null.
-    const result_has_bits = self.result_ty.hasRuntimeBits(pt.zcu);
+    const result_has_bits = try self.result_ty.hasRuntimeBitsSema(pt);
     const result_ptr: ?ResultPointer = if (!result_has_bits) null else try FrameLayout.emitResultPointer(
         pt,
         &self.flat_body.writer,

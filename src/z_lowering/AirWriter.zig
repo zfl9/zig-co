@@ -124,7 +124,7 @@ fn appendStoreTagged(
     }
     const zcu = writer.sema.pt.zcu;
     const pointee = AirView.typeOf(writer.sema, lhs).childType(zcu);
-    if (!pointee.hasRuntimeBits(zcu)) {
+    if (!try pointee.hasRuntimeBitsSema(writer.sema.pt)) {
         abortCompilation("z lowering pass built a store through a zero-width pointee: lhs={d} pointee={d}", .{
             @intFromEnum(lhs), @intFromEnum(pointee.toIntern()),
         });

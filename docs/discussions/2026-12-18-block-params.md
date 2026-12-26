@@ -142,7 +142,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - schema 行改为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`；旧的
   `ty_pl_z_br` 形式退役。
 - `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参；基础范围内它们的目标必须是精确
-  `T=void` label（按精确类型判断，不是 `!hasRuntimeBits`：`Empty` 等零宽类型也算非 void，
+  `T=void` label（按精确类型判断，不是 `!hasRuntimeBitsSema`：`Empty` 等零宽类型也算非 void，
   必须走 `z_br` 带分支实参，不能被 `z_cond_br`/`z_switch_br` 指向）。
 
 统一心智模型：每条 CFG 边都按目标 label 的类型 `T` 传递一个分支实参；`z_br` 显式携带
@@ -990,7 +990,7 @@ ReleaseSmall `run-tests-1219-033731`。
    `total` 保持原口径（非零宽操作数，零宽/折叠不计数），`direct` 为全部，`frame` 为 0。这样既保留
    “操作数不落帧/不建槽”的可观测计数，也避免给 `BlockParams` 预物化表新增合成 label 记录。若希望
    删除该事件，需要同步 log schema、placement 门与 z-spec 描述。
-2. **零宽/折叠 head 保持 void label 而非零宽块参数**：运行期位判定使用 `operand_ty.hasRuntimeBits`；
+2. **零宽/折叠 head 保持 void label 而非零宽块参数**：运行期位判定使用 `operand_ty.hasRuntimeBitsSema`；
    零宽/折叠 switch 不建 `z_label(T)` 块参数，初入与 dispatch 都只发 `.void_value` 的 `z_br`，与
    `switchFold` 单值折叠路径一致。若未来要统一为零宽块参数，需要让折叠路径与 head 参数类型同步，
    会扩大 AIR/LLVM phi 形状。

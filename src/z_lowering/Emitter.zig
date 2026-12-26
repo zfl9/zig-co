@@ -330,7 +330,7 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
     const site = self.call_sites.siteOf(z_inst) orelse
         abortCompilation("call delivery pointer without a call-site record", .{});
-    if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
+    if (!try site.callee_result_ty.hasRuntimeBitsSema(self.pt)) return null;
     if (self.call_sites.isCallResultDelegated(z_inst)) {
         return requirePresent(
             self.result_ptr,
@@ -731,7 +731,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, exit: BodyExit) FailureChann
     // no parameter and keeps a void head label; the switch the head emits is the same
     // `z_switch_br` a regular switch uses.
     if (AirView.tagOf(self.sema, inst) == .loop_switch_br) {
-        if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
+        if (try operand_ty.hasRuntimeBitsSema(self.pt)) {
             // The head label was materialized by `BlockParams` with the operand type and a unique
             // id before analysis; this site only lays it down and uses its value ref.
             const label_inst = self.block_params.labelOf(inst) orelse abortCompilation(
@@ -1347,7 +1347,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             // is a value in hand -- a definition from an earlier segment, a loaded call result, or
             // a container's own result -- and that has to be stored.
             const needs_store = blk: {
-                if (!AirView.typeOf(self.sema, operand).hasRuntimeBits(self.pt.zcu)) break :blk false;
+                if (!try AirView.typeOf(self.sema, operand).hasRuntimeBitsSema(self.pt)) break :blk false;
                 const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
                 break :blk !self.call_sites.isCallResultDelegated(operand_inst);
             };
@@ -1403,7 +1403,7 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-dispatch-head"));
     const operand_ty = AirView.typeOf(self.sema, br.operand);
-    if (operand_ty.hasRuntimeBits(self.pt.zcu)) {
+    if (try operand_ty.hasRuntimeBitsSema(self.pt)) {
         if (br.operand.toIndexAllowNone()) |operand_inst| {
             // A call result still standing here would have been skipped by the reader rewrite;
             // reject it instead of carrying a result ref the backend cannot lower as a value.

@@ -61,6 +61,8 @@ unwrap
 unreachable_spelling
 eager_abi_query
 sema_abi_query
+eager_runtime_bits_query
+sema_runtime_bits_query
 unwrap_in_test
 unused_decls
 unused_decls_table

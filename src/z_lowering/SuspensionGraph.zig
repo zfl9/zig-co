@@ -943,7 +943,7 @@ fn bodyContainerEntry(
     lowered_try_of: *const LoweredTry.Table,
     node: u32,
     body_id: u32,
-) ?u32 {
+) Zcu.SemaError!?u32 {
     const entry = emission_order.bodyEntry(body_id) orelse return null;
     if (entry != EmissionOrder.no_node) return entry;
     const container = emission_order.instAt(node);
@@ -956,7 +956,7 @@ fn bodyContainerEntry(
         const next_inst = emission_order.instAt(continuation);
         if (AirView.tagOf(sema, next_inst) == .z_label) {
             const next_ty = AirView.typeOfIndex(sema, next_inst);
-            if (next_ty.hasRuntimeBits(sema.pt.zcu)) return EmissionOrder.no_node;
+            if (try next_ty.hasRuntimeBitsSema(sema.pt)) return EmissionOrder.no_node;
         }
     }
     return continuation;
@@ -1162,7 +1162,7 @@ pub fn build(
             switch (stand_in) {
                 .flag => |flag| {
                     try appendEdge(&edges, gpa, flag.payload);
-                    const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, flag.error_body) orelse
+                    const entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, flag.error_body)) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(flag.try_inst)}));
                     try appendEdge(&edges, gpa, entry);
                 },
@@ -1189,7 +1189,7 @@ pub fn build(
                 // in the emitted body, so no special-case is needed there.
                 if (tag == .z_call) {
                     if (body_tree.childBodyId(inst, .cleanup_body, .none)) |cleanup_body| {
-                        const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, cleanup_body) orelse
+                        const entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, cleanup_body)) orelse
                             return sink.fail(.decodeAirFmt("suspension-graph-cleanup", "inst={d}", .{@intFromEnum(inst)}));
                         try appendEdge(&edges, gpa, entry);
                     }
@@ -1209,19 +1209,19 @@ pub fn build(
                 // leave the container's whole body out of the graph.
                 const child = body_tree.childBodyId(inst, body_kind, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
-                const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child) orelse
+                const entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child)) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }));
                 try appendEdge(&edges, gpa, entry);
             },
             .cond_br => {
                 const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
-                const then_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, then_body) orelse
+                const then_entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, then_body)) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, then_entry);
                 const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
-                const else_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body) orelse
+                const else_entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body)) orelse
                     return sink.fail(.decodeAirFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, else_entry);
             },
@@ -1243,7 +1243,7 @@ pub fn build(
                     }
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
-                    const entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child) orelse
+                    const entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, child)) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     try appendEdge(&edges, gpa, entry);
                 }
@@ -1254,7 +1254,7 @@ pub fn build(
                     // body tree and this graph disagreeing rather than a switch without an else arm.
                     const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
-                    const else_entry = bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body) orelse
+                    const else_entry = (try bodyContainerEntry(sema, body_tree, emission_order, lowered_try_of, node, else_body)) orelse
                         return sink.fail(.decodeAirFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
                     try appendEdge(&edges, gpa, else_entry);
                 }

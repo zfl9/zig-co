@@ -934,7 +934,7 @@ fn emitSpawnResultOperand(
     const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
-    if (!site.callee_result_ty.hasRuntimeBits(pt.zcu)) {
+    if (!try site.callee_result_ty.hasRuntimeBitsSema(pt)) {
         return try TypeFacts.nullValueRef(pt, opt_anyopaque_ty);
     }
     const result_ptr_inst = try writer.appendStructFieldPtr(

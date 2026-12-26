@@ -134,7 +134,7 @@ pub const RetLocation = union(enum) {
     ) Zcu.SemaError!RetLocation {
         const pt = plan.pt;
         const sema = plan.sema;
-        if (!result_ty.hasRuntimeBits(pt.zcu) or ret_ptr_insts.len == 0) return .none;
+        if (!try result_ty.hasRuntimeBitsSema(pt) or ret_ptr_insts.len == 0) return .none;
         const gpa = sema.gpa;
         var result = try PointerFlow.analyze(.{
             .sema = sema,
@@ -396,7 +396,6 @@ fn collect(
     sema: *const Sema,
     body_tree: *const BodyTree,
 ) FailureChannel.Error!void {
-    const zcu = pt.zcu;
     const gpa = sema.gpa;
     for (body_tree.bodyInfos(), 0..) |_, body_id| {
         const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
@@ -406,7 +405,7 @@ fn collect(
                 .alloc => try self.alloc_insts.append(gpa, inst),
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
-                    if (AirView.typeOfIndex(sema, inst).hasRuntimeBits(zcu)) {
+                    if (try AirView.typeOfIndex(sema, inst).hasRuntimeBitsSema(pt)) {
                         try self.resume_value_requests.append(gpa, inst);
                     } else {
                         try self.resume_value_zero_width.put(gpa, inst, {});

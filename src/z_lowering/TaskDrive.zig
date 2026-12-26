@@ -373,7 +373,7 @@ fn emitDriveResumeStore(
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
     // `.resuming` is a union field: its ABI byte size decides whether a payload store exists,
-    // not the value-semantic `hasRuntimeBits` predicate.
+    // not the value-semantic `hasRuntimeBitsSema` predicate.
     const need_arg_payload = (try arg_ty.abiSizeSema(pt)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
@@ -478,7 +478,7 @@ fn emitDriveCalleeOperands(
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
-    const result_ref: Air.Inst.Ref = if (!drive_input.result_ty.hasRuntimeBits(zcu))
+    const result_ref: Air.Inst.Ref = if (!try drive_input.result_ty.hasRuntimeBitsSema(pt))
         try TypeFacts.nullValueRef(pt, opt_anyopaque_ty)
     else blk: {
         const result_ptr_inst = try writer.appendStructFieldPtr(

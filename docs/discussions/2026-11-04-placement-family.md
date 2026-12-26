@@ -334,7 +334,7 @@ register-value-placement: func=<函数> total=<值定义> direct=<就地读> fra
 ```
 
 - `total` 是发射顺序提供的**有运行期位的寄存器值定义**数（`isRegisterValue` 且
-  `hasRuntimeBits`）。它包含没有读者的定义；零宽定义不在分母里，因为它永远拿不到槽。
+  `hasRuntimeBitsSema`）。它包含没有读者的定义；零宽定义不在分母里，因为它永远拿不到槽。
 - `direct` 是读者直接读产生它的那条指令的那些 —— 不额外分配任何存储，与 `call-result` /
   `resume-value` 的 `direct` 同一个意思。
 - `frame` 是跨挂起时停车在 `locals` 槽的定义数（`FrameSlotSource.register_value`）。
