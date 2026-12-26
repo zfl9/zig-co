@@ -363,8 +363,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   —— 每函数 z 指令计数；残留 z 指令逃到后端时，这是第一刀。
 - `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
-- `drive-expansion-failures: failed_expansions=...` —— drive 展开循环里展开失败、留给 unlowered
-  报告的 z 指令数；不写成 `failure:` 记录。
 - `frame-bytes: func=... pc= params= locals= child= total= align=...` —— 帧字节计数
   （`work/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。

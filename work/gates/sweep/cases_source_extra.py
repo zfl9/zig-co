@@ -246,9 +246,9 @@ def failure_origins_wrong_owner(ctx: Fixtures):
 @case
 def log_schema(ctx: Fixtures):
     root = ctx.clone_pass()
-    old = 'log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});'
-    new = 'log.debug("drive expansion failures: failed_expansions={d}", .{failed_expansions.count()});'
-    ctx.replace_once(root / "z_lowering/TaskDrive.zig", old, new)
+    old = 'log.debug("rollback: func={d}", .{@intFromEnum(self.func_index)});'
+    new = 'log.debug("rollback failed: func={d}", .{@intFromEnum(self.func_index)});'
+    ctx.replace_once(root / "z_lowering/Session.zig", old, new)
     return ExpectRed("unknown log event",
                      ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
 

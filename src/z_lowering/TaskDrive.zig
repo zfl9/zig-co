@@ -18,7 +18,6 @@ const InstView = @import("./InstView.zig");
 const TaskAbi = @import("./TaskAbi.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const ZFnAbi = @import("./ZFnAbi.zig");
-const log = FailureChannel.log;
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
@@ -57,15 +56,12 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
             else => |transport| return transport,
         };
     }
-    if (failed_expansions.count() != 0) {
-        log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});
-        // The remaining sites were still expanded, but this call refused at least one, and the
-        // caller may not go on to lay the body down as if the expansion had succeeded. The reason
-        // stays in the sink; the tag is what carries "a site was refused" back. The set is this
-        // call's own, so a reason an earlier step recorded cannot make an expansion that refused
-        // nothing report one.
-        return error.ZLoweringFail;
-    }
+    // The remaining sites were still expanded, but this call refused at least one, and the
+    // caller may not go on to lay the body down as if the expansion had succeeded. The reason
+    // stays in the sink; the tag is what carries "a site was refused" back. The set is this
+    // call's own, so a reason an earlier step recorded cannot make an expansion that refused
+    // nothing report one.
+    if (failed_expansions.count() != 0) return error.ZLoweringFail;
 }
 
 /// resume/cancel share drive decode results (all owned/value copies).
