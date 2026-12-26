@@ -158,9 +158,7 @@ fn locateNextExpansionRec(
                 expansion_kind,
                 failed_expansions,
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
             if (locateNextExpansionRec(
                 sema,
                 cond.else_body.get(),
@@ -168,9 +166,7 @@ fn locateNextExpansionRec(
                 expansion_kind,
                 failed_expansions,
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         } else if (TagSets.isSwitchTag(inst_tag)) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
@@ -189,9 +185,7 @@ fn locateNextExpansionRec(
                     expansion_kind,
                     failed_expansions,
                     depth + 1,
-                )) |found| {
-                    return found;
-                }
+                )) |found| return found;
             }
             if (locateNextExpansionRec(
                 sema,
@@ -200,9 +194,7 @@ fn locateNextExpansionRec(
                 expansion_kind,
                 failed_expansions,
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
             if (locateNextExpansionRec(
@@ -212,9 +204,7 @@ fn locateNextExpansionRec(
                 expansion_kind,
                 failed_expansions,
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         }
     }
     return null;
@@ -266,18 +256,14 @@ fn locateInstRec(
                 target,
                 childWalk(inst, inst_tag, .then_body, .none),
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
             if (locateInstRec(
                 sema,
                 cond.else_body.get(),
                 target,
                 childWalk(inst, inst_tag, .else_body, .none),
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         } else if (TagSets.isSwitchTag(inst_tag)) {
             // The write-back re-serializes the whole switch payload, so the location has to say
             // which case it came from.
@@ -291,9 +277,7 @@ fn locateInstRec(
                     target,
                     arm,
                     depth + 1,
-                )) |found| {
-                    return found;
-                }
+                )) |found| return found;
             }
             if (locateInstRec(
                 sema,
@@ -301,9 +285,7 @@ fn locateInstRec(
                 target,
                 childWalk(inst, inst_tag, .switch_else_body, .none),
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
             if (locateInstRec(
@@ -312,9 +294,7 @@ fn locateInstRec(
                 target,
                 child,
                 depth + 1,
-            )) |found| {
-                return found;
-            }
+            )) |found| return found;
         }
     }
     return null;
