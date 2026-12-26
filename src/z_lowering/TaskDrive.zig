@@ -137,10 +137,50 @@ fn decodeDriveInput(
     };
 }
 
+/// One read of the task's state union, shared between the drive guard and the cancel terminal gate:
+/// the state field pointer, the loaded union value, and the tag extracted from it. The caller
+/// places all three instructions in the body list that owns the read; the cancel gate and a bare
+/// resume sequence root them in different bodies but use the same values.
+const DriveStateProbe = struct {
+    ptr_inst: Air.Inst.Index,
+    value_inst: Air.Inst.Index,
+    tag_inst: Air.Inst.Index,
+};
+
+/// Emit the state field pointer, its union load, and the tag extraction. Appends to AIR only; the
+/// caller places the returned instructions in its own body list.
+fn emitStateProbe(
+    writer: *AirWriter,
+    pt: Zcu.PerThread,
+    drive_input: *const DriveInput,
+) Zcu.SemaError!DriveStateProbe {
+    const state_ptr_inst = try writer.appendStructFieldPtr(
+        try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
+        drive_input.task_ref,
+        TaskAbi.Layout.state,
+    );
+    const state_value_inst = try writer.appendLoad(
+        Air.internedToRef(drive_input.state_union_ty.toIntern()),
+        state_ptr_inst.toRef(),
+    );
+    const state_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(drive_input.state_tag_ty.toIntern()),
+        .operand = state_value_inst.toRef(),
+    } } });
+    return .{
+        .ptr_inst = state_ptr_inst,
+        .value_inst = state_value_inst,
+        .tag_inst = state_tag_inst,
+    };
+}
+
 /// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + drive call + yielded/done native if. Return the instruction list;
 /// the caller handles splice + z instruction. All inputs value-copied through DriveInput (the
 /// entry type rides along; the entry itself is loaded at emission time).
+/// `probe` lets a caller share a state read it already took: the cancel path hands over the probe
+/// its terminal gate uses, so the drive guard reuses that union load and tag instead of reading the
+/// state a second time. A null probe emits a fresh one into the sequence list.
 /// The sequence is built in steps, and each step owns the instructions it creates: it appends them
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
 /// rather than of a line someone remembered to add. The list matters to both callers and they would
@@ -152,6 +192,7 @@ fn emitSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     drive_input: *const DriveInput,
+    probe: ?DriveStateProbe,
 ) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Index) {
     const gpa = pt.zcu.gpa;
     const drive_status_ty = drive_input.drive_status_ty;
@@ -160,9 +201,14 @@ fn emitSequence(
     // The list hands over to the caller on success; an allocation error before that transfer still
     // has to release it.
     errdefer sequence.deinit(gpa);
-    const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, drive_input);
-    try emitDriveResumeStore(&writer, pt, &sequence, drive_input, state_ptr_inst);
-    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, drive_input, state_ptr_inst);
+    const state_probe = if (probe) |ready| ready else blk: {
+        const fresh = try emitStateProbe(&writer, pt, drive_input);
+        try sequence.appendSlice(gpa, &.{ fresh.ptr_inst, fresh.value_inst, fresh.tag_inst });
+        break :blk fresh;
+    };
+    try emitDriveGuard(&writer, pt, &sequence, drive_input, state_probe);
+    try emitDriveResumeStore(&writer, pt, &sequence, drive_input, state_probe.ptr_inst);
+    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, drive_input, state_probe.ptr_inst);
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_input, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
@@ -177,7 +223,7 @@ fn emitSequence(
     try TaskAbi.emitTerminalSequence(sema, pt, &writer, drive_input.state_tag_ty, .{
         .outer_block_inst = terminal_block_inst,
         .is_yielded_inst = is_yielded_inst,
-        .state_ptr_inst = state_ptr_inst,
+        .state_ptr_inst = state_probe.ptr_inst,
         .task_ref = drive_input.task_ref,
         .ctx_ty = drive_input.ctx_ty,
         .checks_canceling = true,
@@ -207,14 +253,18 @@ fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
 /// already-set skip branches live in `expandCancel`). Every other state -- `.spawning`,
 /// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
 ///
-/// Returns the task's state field pointer, which the rest of the sequence and the terminal emitter
-/// write through: the address is fixed once the spawn allocated the task, and the drive side knows
-/// the `Task` type from its own decode, so no side table is involved.
+/// Takes the caller's state probe instead of reading the state field itself: `emitSequence` emits a
+/// fresh probe for a bare resume, while the cancel path shares the probe its terminal gate already
+/// read, so one cancel does not load the state union twice. The probe carries the state field
+/// pointer the rest of the sequence and the terminal emitter write through: the address is fixed
+/// once the spawn allocated the task, and the drive side knows the `Task` type from its own decode,
+/// so no side table is involved.
 ///
-/// Membership: the field pointer, its load, the tag read and the wrapping `block` join `out`. The
-/// panic call, the failure terminator (`unreach` or `trap`), the join branch and the dual-arm branch
-/// do not -- they are reachable through that block's body, and rooting them here as well would
-/// duplicate them into a second body and strand the arms.
+/// Membership: the yielded comparison and the wrapping `block` join `out`; the probe's field
+/// pointer, load and tag are placed by the caller in the body list that owns them. The panic call,
+/// the failure terminator (`unreach` or `trap`), the join branch and the dual-arm branch do not --
+/// they are reachable through that block's body, and rooting them here as well would duplicate
+/// them into a second body and strand the arms.
 ///
 /// The failure arm is one of three shapes, all chosen by the same mode answer a source
 /// `unreachable` asks (`Sema.analyzeUnreachable`). Safety on with a usable panic function emits the
@@ -238,7 +288,8 @@ fn emitDriveGuard(
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_input: *const DriveInput,
-) Zcu.SemaError!Air.Inst.Index {
+    probe: DriveStateProbe,
+) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const sema = writer.sema;
@@ -249,24 +300,8 @@ fn emitDriveGuard(
     // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
     // is still guarded (`tests/resume-after-done-setrt.zig` pins that limitation).
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
-    const state_ptr_inst = try writer.appendStructFieldPtr(
-        try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
-        drive_input.task_ref,
-        TaskAbi.Layout.state,
-    );
-    try out.append(gpa, state_ptr_inst);
-    const guard_state_value = try writer.appendLoad(
-        Air.internedToRef(drive_input.state_union_ty.toIntern()),
-        state_ptr_inst.toRef(),
-    );
-    try out.append(gpa, guard_state_value);
-    const guard_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(drive_input.state_tag_ty.toIntern()),
-        .operand = guard_state_value.toRef(),
-    } } });
-    try out.append(gpa, guard_tag_inst);
     const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.yielded);
-    const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
+    const guard_is_yielded = try writer.appendCmpEq(probe.tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -317,7 +352,6 @@ fn emitDriveGuard(
     );
     try AirWriter.setBlockBody(sema, guard_block, &.{guard_cond_br});
     try out.append(gpa, guard_block);
-    return state_ptr_inst;
 }
 
 /// Move the task into `.resuming` and hand the resume argument to the lowered zfn.
@@ -512,7 +546,7 @@ fn expandResume(
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
     const drive_input = try decodeDriveInput(pt, sema, z_inst, sink);
-    var sequence = try emitSequence(pt, sema, &drive_input);
+    var sequence = try emitSequence(pt, sema, &drive_input, null);
     defer sequence.deinit(gpa);
     try InstLoc.spliceAtLoc(sema, inst_loc, sequence.items);
     InstLoc.replaceZWithNoOp(sema, z_inst);
@@ -523,7 +557,8 @@ fn expandResume(
 /// and preserves the baseline. Outer native if (is_cancel? skip : set-bit + drive); drive all inside
 /// the else arm, the main splice takes only [cancel_ptr, is_c, outer] (single home, yield-value
 /// discipline). `.canceled` finale translation is left to the terminal sequence (a body returns
-/// only yielded/done to its caller).
+/// only yielded/done to its caller). The state union is read once: the terminal gate and the drive
+/// guard inside its else arm share one probe, so cancel does not load the union twice.
 fn expandCancel(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -539,7 +574,8 @@ fn expandCancel(
     const cancel_ptr_inst = cancel.ptr_inst;
     const is_canceling_inst = cancel.load_inst;
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
-    var sequence = try emitSequence(pt, sema, &drive_input);
+    const state_probe = try emitStateProbe(&writer, pt, &drive_input);
+    var sequence = try emitSequence(pt, sema, &drive_input, state_probe);
     defer sequence.deinit(gpa);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -555,22 +591,10 @@ fn expandCancel(
     // after the task retired leaves the task exactly as it is -- no flag, no drive. A suspended
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
     // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
-    // fall through to the drive guard, which reports them as the misuse they are.
-    const state_ptr_inst = try writer.appendStructFieldPtr(
-        try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
-        drive_input.task_ref,
-        TaskAbi.Layout.state,
-    );
-    const state_value_inst = try writer.appendLoad(
-        Air.internedToRef(drive_input.state_union_ty.toIntern()),
-        state_ptr_inst.toRef(),
-    );
-    const state_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(drive_input.state_tag_ty.toIntern()),
-        .operand = state_value_inst.toRef(),
-    } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.canceled));
+    // fall through to the drive guard, which reports them as the misuse they are. The probe is
+    // placed in this arm before the gate block, so both the gate and that guard read the same tag.
+    const is_done_inst = try writer.appendCmpEq(state_probe.tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_probe.tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -590,8 +614,8 @@ fn expandCancel(
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
     try else_arm.appendSlice(gpa, &.{
-        state_ptr_inst,   state_value_inst, state_tag_inst,  is_done_inst,
-        is_canceled_inst, is_terminal_inst, gate_block_inst, outer_else_br_inst,
+        state_probe.ptr_inst, state_probe.value_inst, state_probe.tag_inst, is_done_inst,
+        is_canceled_inst,     is_terminal_inst,       gate_block_inst,      outer_else_br_inst,
     });
     const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items, .{});
     try AirWriter.setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
