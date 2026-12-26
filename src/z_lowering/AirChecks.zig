@@ -303,6 +303,15 @@ pub fn assertBodyShape(sema: *const Sema) void {
     walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .shape);
 }
 
+/// Assert an ordinary function's body carries none of the tags the lowering inserts. A z label or
+/// z jump in an ordinary body would mean the pass laid down flat control flow for a function that
+/// never entered the zfn pipeline, and the backend would read a pc/label graph with no frame. The
+/// exit verdict already reports surviving frontend z tags; this check names the inserted family,
+/// which only the lowering can produce.
+pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
+    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .ordinary_clean);
+}
+
 /// What one body walk is looking for: the shape of every member, or the absence of the lowering's
 /// inserted tags in an ordinary body. The recursion is shared because both questions need the same
 /// container expansion; only the per-member test differs.
@@ -372,15 +381,6 @@ fn walkBodies(
             },
         }
     }
-}
-
-/// Assert an ordinary function's body carries none of the tags the lowering inserts. A z label or
-/// z jump in an ordinary body would mean the pass laid down flat control flow for a function that
-/// never entered the zfn pipeline, and the backend would read a pc/label graph with no frame. The
-/// exit verdict already reports surviving frontend z tags; this check names the inserted family,
-/// which only the lowering can produce.
-pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
-    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .ordinary_clean);
 }
 
 test "decodeMainBody widens corrupt header words before slicing" {
