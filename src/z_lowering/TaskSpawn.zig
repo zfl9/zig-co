@@ -81,10 +81,9 @@ pub fn expand(
     }
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
-    while (true) {
-        // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
-        // over where the site sits, so this round does not walk the body a second time.
-        const located = InstLoc.locateNextExpansion(sema, .spawn, &failed_expansions) orelse break;
+    // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
+    // over where the site sits, so this round does not walk the body a second time.
+    while (InstLoc.locateNextExpansion(sema, .spawn, &failed_expansions)) |located| {
         const z_inst = located.target;
         // A refusing site is marked and skipped rather than propagated at once: an ordinary body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
