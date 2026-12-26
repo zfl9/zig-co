@@ -472,11 +472,14 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
     // commit gate silently.
     try self.checkExitPair();
     assertFlatBlockShape(self.sema, self.body);
-    try self.checkFlatBranchArgs();
+    // Split the body before the branch-argument check: a duplicate label id is the commit gate's
+    // `label_id_duplicate` failure, and `checkFlatBranchArgs` would otherwise abort on the same
+    // contradiction before `buildBlocks` could record it through the body's failure channel.
     var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
     var pos_of = try self.buildDefinitions();
     defer pos_of.deinit(self.gpa);
+    try self.checkFlatBranchArgs();
     try self.checkSlotAlign();
     try self.checkVisibility(&blocks, &pos_of);
 }
