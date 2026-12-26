@@ -151,22 +151,10 @@ fn locateNextExpansionRec(
         }
         if (inst_tag == .cond_br) {
             const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
-            if (locateNextExpansionRec(
-                sema,
-                cond.then_body.get(),
-                childWalk(inst, inst_tag, .then_body, .none),
-                expansion_kind,
-                failed_expansions,
-                depth + 1,
-            )) |found| return found;
-            if (locateNextExpansionRec(
-                sema,
-                cond.else_body.get(),
-                childWalk(inst, inst_tag, .else_body, .none),
-                expansion_kind,
-                failed_expansions,
-                depth + 1,
-            )) |found| return found;
+            const then_arm = childWalk(inst, inst_tag, .then_body, .none);
+            if (locateNextExpansionRec(sema, cond.then_body.get(), then_arm, expansion_kind, failed_expansions, depth + 1)) |found| return found;
+            const else_arm = childWalk(inst, inst_tag, .else_body, .none);
+            if (locateNextExpansionRec(sema, cond.else_body.get(), else_arm, expansion_kind, failed_expansions, depth + 1)) |found| return found;
         } else if (TagSets.isSwitchTag(inst_tag)) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
@@ -178,33 +166,13 @@ fn locateNextExpansionRec(
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
                 const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.index });
-                if (locateNextExpansionRec(
-                    sema,
-                    switch_case.body.get(),
-                    arm,
-                    expansion_kind,
-                    failed_expansions,
-                    depth + 1,
-                )) |found| return found;
+                if (locateNextExpansionRec(sema, switch_case.body.get(), arm, expansion_kind, failed_expansions, depth + 1)) |found| return found;
             }
-            if (locateNextExpansionRec(
-                sema,
-                switch_payload.cases.elseBody().get(),
-                childWalk(inst, inst_tag, .switch_else_body, .none),
-                expansion_kind,
-                failed_expansions,
-                depth + 1,
-            )) |found| return found;
+            const switch_else_arm = childWalk(inst, inst_tag, .switch_else_body, .none);
+            if (locateNextExpansionRec(sema, switch_payload.cases.elseBody().get(), switch_else_arm, expansion_kind, failed_expansions, depth + 1)) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
-            if (locateNextExpansionRec(
-                sema,
-                window.body.get(),
-                child,
-                expansion_kind,
-                failed_expansions,
-                depth + 1,
-            )) |found| return found;
+            if (locateNextExpansionRec(sema, window.body.get(), child, expansion_kind, failed_expansions, depth + 1)) |found| return found;
         }
     }
     return null;
@@ -250,20 +218,10 @@ fn locateInstRec(
         const inst_tag = tags[@intFromEnum(inst)];
         if (inst_tag == .cond_br) {
             const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
-            if (locateInstRec(
-                sema,
-                cond.then_body.get(),
-                target,
-                childWalk(inst, inst_tag, .then_body, .none),
-                depth + 1,
-            )) |found| return found;
-            if (locateInstRec(
-                sema,
-                cond.else_body.get(),
-                target,
-                childWalk(inst, inst_tag, .else_body, .none),
-                depth + 1,
-            )) |found| return found;
+            const then_arm = childWalk(inst, inst_tag, .then_body, .none);
+            if (locateInstRec(sema, cond.then_body.get(), target, then_arm, depth + 1)) |found| return found;
+            const else_arm = childWalk(inst, inst_tag, .else_body, .none);
+            if (locateInstRec(sema, cond.else_body.get(), target, else_arm, depth + 1)) |found| return found;
         } else if (TagSets.isSwitchTag(inst_tag)) {
             // The write-back re-serializes the whole switch payload, so the location has to say
             // which case it came from.
@@ -271,30 +229,13 @@ fn locateInstRec(
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
                 const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.index });
-                if (locateInstRec(
-                    sema,
-                    switch_case.body.get(),
-                    target,
-                    arm,
-                    depth + 1,
-                )) |found| return found;
+                if (locateInstRec(sema, switch_case.body.get(), target, arm, depth + 1)) |found| return found;
             }
-            if (locateInstRec(
-                sema,
-                switch_payload.cases.elseBody().get(),
-                target,
-                childWalk(inst, inst_tag, .switch_else_body, .none),
-                depth + 1,
-            )) |found| return found;
+            const switch_else_arm = childWalk(inst, inst_tag, .switch_else_body, .none);
+            if (locateInstRec(sema, switch_payload.cases.elseBody().get(), target, switch_else_arm, depth + 1)) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
-            if (locateInstRec(
-                sema,
-                window.body.get(),
-                target,
-                child,
-                depth + 1,
-            )) |found| return found;
+            if (locateInstRec(sema, window.body.get(), target, child, depth + 1)) |found| return found;
         }
     }
     return null;
