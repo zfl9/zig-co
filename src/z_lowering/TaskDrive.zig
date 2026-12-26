@@ -41,13 +41,12 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     // time to find out (each round rewrites the AIR; a bound slice would dangle past the first
     // expansion - use_after_growth).
     while (InstLoc.locateNextExpansion(sema, .drive, &failed_expansions)) |located| {
-        const is_cancel = AirView.tagOf(sema, located.target) == .z_cancel;
         // A site that refuses is marked and skipped, not propagated: an ordinary body has no snapshot
         // to roll back, so the sites behind it still have to expand, or the set of z instructions
         // left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would change with the
         // refusal order. The reason is already sticky in the sink, so this round only has to avoid
         // selecting the same site again.
-        const expanded = if (is_cancel)
+        const expanded = if (AirView.tagOf(sema, located.target) == .z_cancel)
             expandCancelOne(pt, sema, located.target, located.inst_loc, sink)
         else
             expandResumeOne(pt, sema, located.target, located.inst_loc, sink);
