@@ -86,7 +86,9 @@ pub fn appendEmittedSlice(self: *FlatBody, gpa: std.mem.Allocator, insts: []cons
     try self.emitted_body.appendSlice(gpa, insts);
 }
 
-/// Emitted instructions laid down so far, in output order.
+/// Emitted instructions laid down so far, in output order. The slice borrows the owner's list:
+/// it stays valid until the next `appendEmitted`/`appendEmittedSlice` (which may regrow the list)
+/// or `deinit`, so callers consume it in the statement that needs it.
 pub fn emittedBody(self: *const FlatBody) []const Air.Inst.Index {
     return self.emitted_body.items;
 }
@@ -97,7 +99,7 @@ pub fn emittedBodyLen(self: *const FlatBody) usize {
 }
 
 /// Whether this instruction is already laid down in the emitted body.
-pub fn emittedContains(self: *const FlatBody, inst: Air.Inst.Index) bool {
+pub fn hasEmitted(self: *const FlatBody, inst: Air.Inst.Index) bool {
     return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, inst) != null;
 }
 
@@ -113,7 +115,8 @@ pub fn markEmitted(self: *FlatBody, gpa: std.mem.Allocator, inst: Air.Inst.Index
     try self.member_marks.append(gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = inst });
 }
 
-/// Origin marks recorded over the emitted body, in output order.
+/// Origin marks recorded over the emitted body, in output order. The slice borrows the owner's
+/// list: it stays valid until the next `markEmitted` (which may regrow the list) or `deinit`.
 pub fn memberMarks(self: *const FlatBody) []const OriginMarks.Mark {
     return self.member_marks.items;
 }
@@ -199,7 +202,10 @@ pub fn addResumeValueSaveReaders(self: *FlatBody, gpa: std.mem.Allocator, inst: 
     self.resume_value_save_readers.putAssumeCapacityNoClobber(inst, owned_readers);
 }
 
-/// Readers registered for `inst`'s save payload load, or null when none were registered.
+/// Readers registered for `inst`'s save payload load, or null when none were registered. The
+/// slice borrows the map-owned list: it stays valid until the next `addResumeValueSaveReaders`
+/// call (which may regrow the list or move the map) or `deinit`; the prologue is the only writer,
+/// so after it returns the slice is read-only for the emission walk.
 pub fn resumeValueSaveReaders(self: *const FlatBody, inst: Air.Inst.Index) ?[]const Air.Inst.Index {
     const readers = self.resume_value_save_readers.get(inst) orelse return null;
     return readers.items;

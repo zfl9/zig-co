@@ -839,8 +839,9 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (0..self.storage.spilledDefinitionCount()) |spill_index| {
-        const def = self.storage.spilledDefinitionAt(spill_index);
-        const source = self.storage.spilledDefinitionSourceAt(spill_index);
+        const request = self.storage.spilledDefinitionAt(spill_index);
+        const def = request.def;
+        const source = request.source;
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
         // after proving it has runtime bits, and `Storage.build` assigns a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
@@ -1512,7 +1513,7 @@ fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8
 
 fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
     if (self.emission_order.hasNode(operand)) return false;
-    return self.flat_body.emittedContains(operand);
+    return self.flat_body.hasEmitted(operand);
 }
 
 /// Move a record whose home is function-level prologue material to the prologue. The address is
@@ -1529,7 +1530,7 @@ fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.
     if (self.emission_order.hasNode(operand)) return self.anchorDominates(operand, record);
     // Material this phase's predecessors appended (a frame field pointer, a spill slot pointer)
     // is laid down before the body walk, so it dominates every body member by construction.
-    if (self.flat_body.emittedContains(operand)) return true;
+    if (self.flat_body.hasEmitted(operand)) return true;
     // A stack parameter's field pointer lives in a splice list at the reader anchor, so its
     // dominance is the anchor's domination of the record.
     if (self.loads_before.anchorOf(operand)) |anchor| return self.anchorDominates(anchor, record);

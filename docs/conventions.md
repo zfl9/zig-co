@@ -1270,7 +1270,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 
 | 概念 | 用 | 不要用 |
 |---|---|---|
-| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`；`z_yield` 位置见 `BodyTree.yieldSites`） | `station`；用 `site` 指运行期 |
+| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`；`z_yield` 位置见 `BodyTree.yieldInsts`） | `station`；用 `site` 指运行期 |
 | 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
 | 块参数（源 block/inline join、合成 loop-switch head 与 stack 参数 merge） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |

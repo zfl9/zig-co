@@ -28,11 +28,13 @@ const requirePresent = FailureChannel.requirePresent;
 /// read alike across value families.
 ///
 /// The facade's surface is deliberately limited to those final placement and layout answers. It
-/// never returns an owner pointer, a policy table, a request or source list, or an owner iterator:
-/// a consumer that needs a decision owner's policy reads that owner directly, and an audit that
-/// reconciles independent sources receives those owners explicitly through its own input struct.
-/// Keeping raw owner state out of the view keeps its table shapes and lifetimes from becoming
-/// cross-module contracts, and keeps the audit's two sides from collapsing into one facade answer.
+/// never returns an owner pointer, a policy table, or an owner iterator: a consumer that needs a
+/// decision owner's policy reads that owner directly, and an audit that reconciles independent
+/// sources receives those owners explicitly through its own input struct. A final data record
+/// (such as `SpillRecord.FrameRequest`) may be returned by value: its fields are the storage
+/// answer, not owner state to navigate. Keeping raw owner state out of the view keeps its table
+/// shapes and lifetimes from becoming cross-module contracts, and keeps the audit's two sides
+/// from collapsing into one facade answer.
 /// A caller holding an owner uses that owner's methods for the same value domain; `Storage`
 /// answers the storage facts that cross domains or that no owner can answer alone. The same rule
 /// decides callers: a worker that already holds the target owner (`BodyPrologue.value_requests`,
@@ -294,14 +296,11 @@ pub fn spilledDefinitionCount(self: *const Storage) usize {
     return self.spill_record.frameRequests().len;
 }
 
-/// The spilled definition at `index`, in slot-assignment order.
-pub fn spilledDefinitionAt(self: *const Storage, index: usize) Air.Inst.Index {
-    return self.spill_record.frameRequests()[index].def;
-}
-
-/// The slot source the analysis recorded for the spilled definition at `index`.
-pub fn spilledDefinitionSourceAt(self: *const Storage, index: usize) SpillRecord.DefSource {
-    return self.spill_record.frameRequests()[index].source;
+/// The spilled-definition request at `index`, in slot-assignment order: the definition and the
+/// slot source the analysis recorded for it. `FrameRequest` is a final data record; callers read
+/// its fields directly instead of a per-field getter.
+pub fn spilledDefinitionAt(self: *const Storage, index: usize) SpillRecord.FrameRequest {
+    return self.spill_record.frameRequests()[index];
 }
 
 /// Whether a value stays outside the frame (stack alloca, spawn stack alloc, direct resume

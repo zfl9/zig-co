@@ -575,12 +575,13 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    因此：源码可见的目的地永远只由 caller 的普通尾代码写；取消时它保持调用前最后一次写入，
    不依赖站点形状或 callee 是 leaf/compositor。`.caller_result` 只写隐藏位置；内层 compositor 的
    取消臂不执行自己的 `ret` 投递，那个隐藏/槽位置保留最后一次写入，但无人读取。
-   子帧无合成析构：回卷即逐级 `return .done`，每级的 **plain `defer`** 自然执行——
-   **用户 `defer` 就是子帧析构机制**；
+   子帧无合成析构：回卷即逐级 `return .done`，每级在站点取消 cleanup 中执行其 live 的 plain `defer` 与
+   `errdefer`（错误退出 cleanup 集合，顺序同普通错误退出；`errdefer |err|` 绑定 `error.ZTaskCanceled`，
+   见 §5.5）——**用户的 `defer` 与 `errdefer` 就是子帧析构机制**；
    **leaf 的 cancel 分支不得返回需析构的 result**。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5 的「回卷」条 done-case 检查）]；差异仅两项语言层：
-   (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
+   (i) args 一次 vs 重传（上）；(ii) 析构由 defer/errdefer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
 **大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 经

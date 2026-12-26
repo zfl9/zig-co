@@ -61,6 +61,8 @@ pub const DefSource = enum {
 };
 
 /// One frame-slot request in `defs` order: the definition and the source the analysis classified.
+/// This is a final data record: callers read its fields directly (layout, `Storage`'s request
+/// query, and the prologue).
 const FrameRequest = struct {
     def: Air.Inst.Index,
     source: DefSource,
@@ -74,7 +76,9 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.slot_of.deinit(gpa);
 }
 
-/// All spilled-definition frame requests, in slot-assignment order.
+/// All spilled-definition frame requests, in slot-assignment order. The returned slice borrows
+/// the owner's list: it stays valid until the next `resetPreservingSlots`/`addDefinition` or
+/// `deinit`; after `SpillAnalysis.analyze` returns it is the read-only request face.
 pub fn frameRequests(self: *const SpillRecord) []const FrameRequest {
     return self.defs.items;
 }

@@ -12313,24 +12313,10 @@ fn errNoteNode(
 }
 
 fn identAsString(astgen: *AstGen, ident_token: Ast.TokenIndex) !Zir.NullTerminatedString {
-    const gpa = astgen.gpa;
     const string_bytes = &astgen.string_bytes;
     const str_index: u32 = @intCast(string_bytes.items.len);
     try astgen.appendIdentStr(ident_token, string_bytes);
-    const key: []const u8 = string_bytes.items[str_index..];
-    const gop = try astgen.string_table.getOrPutContextAdapted(gpa, key, StringIndexAdapter{
-        .bytes = string_bytes,
-    }, StringIndexContext{
-        .bytes = string_bytes,
-    });
-    if (gop.found_existing) {
-        string_bytes.shrinkRetainingCapacity(str_index);
-        return @enumFromInt(gop.key_ptr.*);
-    } else {
-        gop.key_ptr.* = str_index;
-        try string_bytes.append(gpa, 0);
-        return @enumFromInt(str_index);
-    }
+    return astgen.internAppendedString(str_index);
 }
 
 fn internString(astgen: *AstGen, bytes: []const u8) !Zir.NullTerminatedString {
@@ -12339,6 +12325,15 @@ fn internString(astgen: *AstGen, bytes: []const u8) !Zir.NullTerminatedString {
     const string_bytes = &astgen.string_bytes;
     const str_index: u32 = @intCast(string_bytes.items.len);
     try string_bytes.appendSlice(gpa, bytes);
+    return astgen.internAppendedString(str_index);
+}
+
+/// Intern the bytes already appended at `str_index` in `string_bytes`, shrinking them back out if
+/// an equal string already existed. Both callers append their key without its NUL terminator and
+/// let the table's adapter hash the slice before the terminator is added on a new entry.
+fn internAppendedString(astgen: *AstGen, str_index: u32) !Zir.NullTerminatedString {
+    const gpa = astgen.gpa;
+    const string_bytes = &astgen.string_bytes;
     const key: []const u8 = string_bytes.items[str_index..];
     const gop = try astgen.string_table.getOrPutContextAdapted(gpa, key, StringIndexAdapter{
         .bytes = string_bytes,

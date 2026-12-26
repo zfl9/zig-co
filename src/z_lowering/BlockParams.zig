@@ -50,7 +50,8 @@ const EntryKind = enum {
 
 /// One materialized block parameter: the owning instruction, the `z_label(T)` instruction the
 /// pass appended, and the origin kind. The owner is a container for `.container`, a
-/// `loop_switch_br` for `.loop_switch`, and a `z_call` for `.call_merge`.
+/// `loop_switch_br` for `.loop_switch`, and a `z_call` for `.call_merge`. This is a final data
+/// record exposed through `materializedEntries()`; its fields are public read data.
 const Entry = struct {
     owner: Air.Inst.Index,
     label: Air.Inst.Index,
@@ -71,7 +72,9 @@ pub fn labelOf(self: *const BlockParams, owner: Air.Inst.Index) ?Air.Inst.Index 
 }
 
 /// Every materialized block parameter, in materialization order. The entries are final data
-/// records; callers walk the table through this slice instead of indexed owner accessors.
+/// records; callers walk the table through this slice instead of indexed owner accessors. The
+/// slice borrows the owner's list: it stays valid until the next `materialize` (which appends
+/// entries) or `deinit`.
 pub fn materializedEntries(self: *const BlockParams) []const Entry {
     return self.entries.items;
 }

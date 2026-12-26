@@ -241,7 +241,7 @@ fn checkPlan(plan: *const Plan) ?[]const u8 {
     for (label_tables.suspendPoints()) |suspend_point| {
         if (body_tree.bodyIdOf(suspend_point) == null) return "suspend point outside every tabled body";
     }
-    for (body_tree.yieldSites()) |yield_inst| {
+    for (body_tree.yieldInsts()) |yield_inst| {
         if (label_tables.continuationLabel(yield_inst) == null) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it

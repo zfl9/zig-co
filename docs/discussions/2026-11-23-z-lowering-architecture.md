@@ -421,9 +421,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`visit`/`visitExtraHalf` 与 `DefinitionVisibility.contains`。
 
 **`BodyTree.zig`**
-- 职责：`bodies`（`BodyInfo{owner,kind,key}`）、`body_of`、`yield_sites`；`scanBodies`/`walkBody`、
-  `childBodyId`/`parentBody`/`bodyKind`/`ownerOf`、`bodyRefById`/`tabledBodyRef`、
-  `switchArmOf`/`collectTaggedMembers`、`max_body_nesting=1024`、`complete`/`reason`/`audit`。
+- 职责：`bodies`（`BodyInfo{owner,kind,key}`，`bodyInfos()` 暴露为公开数据切片）、`body_of`、`yield_sites`（`yieldInsts()`）；`scanBodies`/`walkBody`、
+  `childBodyId`/`parentBody`/`bodyKind`/`ownerOf`、`bodyCount`/`bodyIdOf`/`verdict`/`yieldInsts`、`bodyRefById`/`tabledBodyRef`、
+  `switchArmOf`/`collectTaggedMembers`、`max_body_nesting=1024`。
 - 不做：发射顺序（`EmissionOrder`）、标签分配（`LabelTables`）。
 - 牵动：`body-containers`、`test-scope`、`suspension-graph-arms`。
 - 第一处：`walkBody` 的容器臂与 `resetForScan` 的审计字段清理。
@@ -567,9 +567,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   统一回答 `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`allocAnchor`/`callResultFrameSlot`/
   `isCallResultOnStack`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isResumeValueZeroWidth`/`isSpawnStackAlloc`/`spillSlotOf`/`spillTypeOf`/`isSpilled`/
-  `spilledDefinitionCount`/`spilledDefinitionAt`/`isOutsideFrame`/`allocEmission` 及 `frameType`/
-  `retLocation`/`retFrameSlot`；不暴露 owner 指针、策略表、请求/来源列表或独立审计来源，需要
-  这些的消费者直接持有对应 owner（例如 `PlacementAudit.report` 的 `ReportInput`）。`Storage.build`
+  `spilledDefinitionCount`/`spilledDefinitionAt`（返回最终数据记录 `SpillRecord.FrameRequest`）/`isOutsideFrame`/`allocEmission` 及 `frameType`/
+  `retLocation`/`retFrameSlot`；不暴露 owner 指针、策略表或 owner 迭代器（纯数据记录可直接返回值），需要
+  策略或独立审计来源的消费者直接持有对应 owner（例如 `PlacementAudit.report` 的 `ReportInput`）。`Storage.build`
   直接按固定脚本消费各 owner 的显式 frame 请求
   （pc → frame 参数 → alloc → call-result → resume-value → spill → ret → child → `FrameLayout.finish`），
   把槽号写回对应 owner 并完成 `FrameLayout`，再返回借用 owner 的视图。

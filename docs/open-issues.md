@@ -7,37 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### owner 字段封装与访问 API 收口（待实施）
-
-**优先级：中（结构/封装整理，不改 lowering 语义、日志、帧版式；按 `docs/conventions.md` §7「owner 对象的字段访问与 API 边界」执行）。**
-
-**规则依据：** 字段级判定 + 使用方视角：可公开的最终数据字段/子对象引用直接访问；owner 内部容器、阶段状态、跨阶段槽/句柄和带不变量字段经 owner API；对象图字段导航最多两层；不写只做 `return self.x`／`self.x = v` 的形式化 getter/setter；API 归叶子 owner；只有跨文件需要的方法才 `pub`，同文件 helper 保持普通 `fn`；短访问器可用 `pub inline fn`，不批量把现有普通 getter 改成 `inline`。
-
-**已拍板（实施时按此执行）：**
-
-1. **`FlatBody.base_refs` / `frame_access` / `result_ptr`：** 作为公开数据字段直接读写，不加 getter/setter。三者是 prologue 一次性产出的最终数据记录，字段即数据契约；发射动作由 `FrameLayout.emitFrameAccess`／`emitResultPointer` 完成，写回 `FlatBody` 只是记录最终结果。
-2. **`FlatBody.loads_before` / `store_by_def` / `writer`：** 保留直接字段访问，不新增 `FlatBody` accessor。它们是带自己的 API 的子对象/helper（`LoadsBefore`、`StoreByDef`、`AirWriter`），外部只取引用或拷贝后调用该对象的方法，属于对象图导航（同 `plan.body_tree`／`plan.spill_record`）；不得直接操作这些对象的内部容器（如 `entries`）。
-3. **`LabelTables` 内部一致性检查：** 把标签表自身不变量（内部 map/count/ordinal 与 `label_count` 的关系）收进 `LabelTables` 的审计方法；`Plan.checkPlan` 只保留跨 owner 检查，使用现有公开查询（`bodyLabelCount`、`suspendPoints`、`continuationLabel`、`suspendOrdinal`、`joinLabel`、`loopBody`）和 BodyTree API；不暴露内部 map，也不新增 `continuationLabelCount`／`suspendOrdinalCount`／`joinLabelCount` 等计数 getter。`LabelTables.pc_ty` 是最终数据字段，直接读，不加 `pcType()`；`suspend_points` 是内部容器，继续走已有的 `suspendPoints()`。
-4. **`EmissionOrder.pos_of`：** 不加 `positionTable()` accessor；保留“只读索引表作为整表分析参数”的现有例外（图/加载分析函数接收 `*const InstTable` 时仍可整表传入）。直接按键查询 `pos_of.get`／`contains` 的调用点改用已有的 `nodeOf`／`hasNode`；`order.items[node]` 改用 `instAt(node)`；`next_in_body.get` 改用新增的 `nextInBody(inst)` 查询。不把图/加载接口全部改为接收 `*const EmissionOrder`，除非以后单独评估该重构。
-5. **`BodyTree.complete` / `reason` / `audit`：** 不暴露字段，不拆 `isComplete`／`hasAuditFailure`／`auditToken`／`exceededNestingLimit` 等零散 getter；在 `BodyTree` 上增加一个语义化降级结果查询（建议 union：`complete`／`nesting_limit`／`audit: []const u8`），内部完成映射并处理“不完整但没有 reason/audit”的 `abortCompilation`；`Plan.build` 对结果做穷尽 `switch`，`Reason`／`Audit` 保持私有。
-
-**按新规则无需改动：**
-
-- `ParamFact.entries` 是 §7 第 1 条所述的公开数据切片字段，直接读取，不新增 `parameterEntries()`；`Entry` 是纯数据记录，字段直接读（`parameterEntries() { return self.entries; }` 属于形式化 getter）。
-- `Storage` 调用口规则：调用方已经持有目标 owner（如 `BodyPrologue` 的 `value_requests`/`call_sites`、`Emitter` 的 `call_sites`、`Session` 的 `frame_layout`）时直接用该 owner；不持有该 owner 或需要跨 owner 合成时才走 `Storage` 的最终存储事实查询（`BodyPrologue` 的 spill/`allocEmission`、`Emitter` 的 value-requests 查询、`EmittedBody`/`FrameSignature` 的全部存储查询）。同一文件不混用两种入口。
-- `BodyPrologue`／`Emitter`／`SlotLoads` 是调用期 worker，不建立公开字段 API；只为移除对 `FlatBody` 内部容器的重复转发指针/操作服务。
-- `ValueRequests`／`CallSites`／`SpawnAllocs`／`FrameLayout`／`Storage`：现有 owner API 已覆盖跨文件访问，本轮无需新增。
-- 纯数据记录和上下文句柄（`CallSite` 数据字段、`FrameAccess`、`ResultPointer`、`BaseRefs`、`ParamInsts`、`ZFnParamFact`、`FrameRequest`、`pt`／`sema`／`gpa` 等）按规则直接读字段。
-
-**待实施的具体收口：**
-
-- `FlatBody` 内部容器：`emitted_body`、`member_marks`、`alloc_forwarded_loads`、`debug_dropped`、`resume_value_save_readers` 目前在 owner 外直接 `.append`／`.items`／`.put`／`.contains`／`getPtr`／`ensureUnusedCapacity`／`putAssumeCapacityNoClobber`；由 `FlatBody` 提供语义 API（追加发射项/标记、标记或查询转发 load/debug drop、登记与查询 resume save readers；保留 `resume_value_save_readers` 现有容量预留与所有权转移语义）。
-- `SpillRecord`：`SpillAnalysis` 直接写 `ty_of`／`defs`／`register_defs`／`block_param_defs` 与四个计数/字节字段；由 `SpillRecord` 提供 `addDefinition` 及两个 totals setter。
-- `BodyTree`：跨文件直接读 `bodies.items.len`、`bodies.items[id]` 的 owner/body_kind、`body_of`、`yield_sites`；分别用 `bodyCount`、已有 `bodyKind()`／`ownerOf()`、`bodyIdOf`、明确的 yield 只读迭代入口，不公开 `BodyInfo`；`complete/reason/audit` 按上面的 verdict 查询收口。跨 owner 的测试夹具同样只走各 owner 的公开 API 构造与查询，不保留白盒构造例外。
-- `LabelTables`：跨文件 `pc_ty` 直接字段可留；`suspend_points.items` 改用 `suspendPoints()`；`Plan.checkPlan` 的内部 map/count 访问按第 3 条收回 owner。
-- `EmissionOrder`：`pos_of` 只保留整表分析参数例外；点查询改 `nodeOf`／`hasNode`，`next_in_body` 改 `nextInBody`，`order.items` 改 `instAt`。
-- `SuspensionGraph`：`EmittedBody.EdgeCheck` 直接读 `graph.offsets`／`graph.succ`；把现有私有 `successors(node)` 作为公开 owner 查询供外部使用。
-
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是

@@ -35,7 +35,8 @@ bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
 /// stood when the walk started.
 body_of: InstTable = .{},
-/// Flat `z_yield` instructions recorded during the walk, in walk order.
+/// Flat `z_yield` instructions recorded during the walk, in walk order; exposed through
+/// `yieldInsts`.
 yield_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 // --- Walk result ---
 /// Whether the walk finished without a downgrade; false when `reason` or `audit` records one.
@@ -108,6 +109,7 @@ pub const BodyKey = union(enum) {
 };
 
 /// One walked body: the instruction that owns it, its kind, and the switch case key when keyed.
+/// This is a final data record exposed through `bodyInfos()`; its fields are public read data.
 const BodyInfo = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
@@ -157,7 +159,8 @@ pub fn bodyCount(self: *const BodyTree) usize {
     return self.bodies.items.len;
 }
 
-/// Tabled bodies in walk order, indexed by body id.
+/// Tabled bodies in walk order, indexed by body id. The returned slice borrows the owner's list:
+/// it stays valid until the next `scanBodies` or `deinit`.
 pub fn bodyInfos(self: *const BodyTree) []const BodyInfo {
     return self.bodies.items;
 }
@@ -187,8 +190,9 @@ pub fn verdict(self: *const BodyTree) Verdict {
     };
 }
 
-/// The flat `z_yield` instructions recorded during the walk, in walk order.
-pub fn yieldSites(self: *const BodyTree) []const Air.Inst.Index {
+/// The flat `z_yield` instructions recorded during the walk, in walk order. The returned slice
+/// borrows the owner's list: it stays valid until the next `scanBodies` or `deinit`.
+pub fn yieldInsts(self: *const BodyTree) []const Air.Inst.Index {
     return self.yield_sites.items;
 }
 

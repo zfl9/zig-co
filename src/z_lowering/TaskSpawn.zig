@@ -43,12 +43,14 @@ pub const Expansion = struct {
         self.stack_allocs.deinit(gpa);
     }
 
-    /// Original `z_spawn` instructions rewritten in place, for the frame proof's operand scan.
+    /// Original `z_spawn` instructions rewritten in place, for the frame proof's operand scan. The
+    /// slice borrows the expansion: it stays valid until `deinit` or the next `expand` reuse.
     pub fn rewrittenInsts(self: *const Expansion) []const Air.Inst.Index {
         return self.rewritten_insts.items;
     }
 
-    /// Per-site stack `.alloc` instructions appended for non-empty `StackParams` tuples.
+    /// Per-site stack `.alloc` instructions appended for non-empty `StackParams` tuples. The slice
+    /// borrows the expansion: it stays valid until `deinit` or the next `expand` reuse.
     pub fn stackAllocs(self: *const Expansion) []const Air.Inst.Index {
         return self.stack_allocs.items;
     }

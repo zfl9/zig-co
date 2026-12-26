@@ -43,7 +43,6 @@ const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatBody = @import("./FlatBody.zig");
-const InstTable = @import("./InstTable.zig");
 const Operands = @import("./Operands.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -272,26 +271,26 @@ const ReaderGroups = struct {
     /// order the groups were created in (a preheader group is created after the body group it
     /// shares the definition with). The entry anchor sorts before every instruction: its load is
     /// laid down in the prologue material, ahead of the entry dispatch.
-    fn firstGroup(self: *const ReaderGroups, pos_of: *const InstTable) ?usize {
+    fn firstGroup(self: *const ReaderGroups, order: *const EmissionOrder) ?usize {
         var best: ?usize = null;
         var best_rank: u8 = 0;
         var best_node: u32 = 0;
         for (self.groups.items, 0..) |group, index| {
             if (group.absorbed) continue;
-            const order: struct { rank: u8, node: u32 } = switch (group.anchor) {
+            const anchor_key: struct { rank: u8, node: u32 } = switch (group.anchor) {
                 .entry => .{ .rank = 0, .node = 0 },
-                .inst => |inst| .{ .rank = 1, .node = pos_of.get(inst) orelse
+                .inst => |inst| .{ .rank = 1, .node = order.nodeOf(inst) orelse
                     abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
                         @intFromEnum(inst),
                     }) },
             };
             if (best != null) {
-                if (best_rank < order.rank) continue;
-                if (best_rank == order.rank and best_node <= order.node) continue;
+                if (best_rank < anchor_key.rank) continue;
+                if (best_rank == anchor_key.rank and best_node <= anchor_key.node) continue;
             }
             best = index;
-            best_rank = order.rank;
-            best_node = order.node;
+            best_rank = anchor_key.rank;
+            best_node = anchor_key.node;
         }
         return best;
     }
@@ -1043,7 +1042,7 @@ pub fn installGroupedLoads(
             };
         }
     }
-    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+    const first = groups.firstGroup(self.emission_order) orelse abortCompilation(
         "a grouped load has no anchor: inst={d}",
         .{@intFromEnum(def)},
     );
@@ -1156,7 +1155,7 @@ pub fn installStackParamLoads(
     const tuple_const_ptr_ty_ref = try TypeFacts.naturalConstPtrRef(pt, tuple_ty);
     const field_const_ptr_ty_ref = try TypeFacts.naturalConstPtrRef(pt, def_ty);
     var walker: WritableWalker = .{ .sema = self.sema };
-    const first_index = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+    const first_index = groups.firstGroup(self.emission_order) orelse abortCompilation(
         "a stack parameter load set has no anchor: inst={d}",
         .{@intFromEnum(def)},
     );
