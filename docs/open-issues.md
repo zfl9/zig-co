@@ -112,89 +112,23 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 `switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
 `run-unit`/`gates` 全绿；帧版式/行为不变。
 
-### 参考基线：frame.locals 最终四类 slot source（多数已实现）
+### 多个 framed yield 共用一份 task state 指针派生（候选）
 
-**优先级：参考条目（无新增正确性缺口；多数机制已存在）。**
+**优先级：低（只去重 Debug AIR；不改变帧字节、语义与 Release 优化面）。**
 
-参考基线把 `frame.locals` 的 slot source 归为四类（当前实现另有 `block_param` 与 `ret_slot` 两类，见 `FrameSlotSource`）：
+**现状：** `BodyPrologue.serveResumeValueReads` 对 direct yield 已在 body 内懒共享一份
+`direct_state_ptr`（`payloadStatePointer` 只发一次）；`Emitter.emitResumeValueSave` 仍对每个
+framed yield 各调用一次 `TaskAbi.emitStateAccess`，重复发 `bitcast *Task` 与 `state` 字段指针。
+state 指针只依赖 hidden `task` 参数，一份派生即可支配所有 resume value 的读写。
 
-1. **`alloc`**：`PointerFlow` 判定跨挂起访问/地址观察或地址逃逸时进帧。已实现：源 `.alloc` 不发射，所有 uses 改写为 `frame.locals[i]` 字段指针；留在原生栈上的 `.alloc` 仍发射原指令（`BodyPrologue.rewriteStorage`、`Emitter` 的 `.alloc` 分支）。
-2. **`register_value`**：有运行期位的值定义，至少一个 emitted reader 与 def crossing 时进帧。已实现（`SpillAnalysis`/`BodyPrologue.emitSpills`）：def 点 store 到槽；仅 crossing reader 进入 `groupReaders`，每个 crossing group 一条 slot load；非 crossing reader 保持原 def ref，不改写、不发 load；无 reader 或只有 debug record 不开槽、不改写。覆盖普通值定义：`load`、`struct_field_val`、`array_elem_val`/`slice_elem_val`/`ptr_elem_val` 等字段/元素访问、算术/转换与普通 `.call` 结果；`isRegisterValue` 是排除 body container 与 `non_register` 的保守补集判定，`alloc`/`arg`/`ret_ptr`/z 原语由各自 source 处理；不产生值的副作用 tag（`store`/原子写/`prefetch` 等）虽落入该集合，但无 reader ⇒ 无 crossing、无槽、无 def store、无 slot load、无 AIR 改写，属于无害的保守分类。
-3. **`call_result`**：来源为 `.caller_result` 委托、共享 `.stack` 槽、`.frame` 槽。委托仅用于唯一 immediate `.ret`/`.ret_safe`、两侧经 `resolveInferredErrorSetUnion` 解析后 UserRet 精确相同且 caller 有运行期结果位置；callee 自己的 `ret_ptr` 结果位置由 `PointerFlow` 判定为 direct 或 frame 槽 + 终态复制，保证隐藏结果位置只由终态写入。委托写 caller 隐藏结果位置，无槽无 load/store，不是独立挡位。其余站点由 callee 写结果槽，caller 所有 reader 从槽读回并按 `SlotLoads` 分组：无 crossing 的入口区 `.stack` 槽共享一个 entry-zone alloca（大小/对齐取各站点最大值，每站点按自身类型取 bitcast 指针）；任一 crossing 用 `.frame` 槽。无 reader 站点仍建 `.stack` 槽并传合法对齐结果指针（ABI 契约），只是不装 load。取消 guard 仅对委托纯 ret 与零宽纯 ret 省略。
-4. **`resume_value`**：保持独立 source，不并入 `register_value`；三档行为见 `参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）`。`.direct` 与 `.frame` 的 materialize/分组/save-reader 复用已在 `serveResumeValueReads`/`serveDirectResumeValueReads`/`serveGroupedResumeValueReads` 与 `Emitter.emitResumeValueSave`/`redirectSaveReaders` 中实现；无 reader 不发 state access、payload／slot 指针与 load（`serveResumeValueReads` 先收 emitted reader，全部无 reader 时不调用 `payloadStatePointer`），由 `tests/zfn-resume-value-no-reader.zig`／`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门钉住。
+**候选：** 在 prologue/entry 按需懒发一份 task/state access（确有 direct reader 或 framed save
+时），把 state 指针存入 `FlatBody` 供 `Emitter` 复用；direct payload 指针与每个 framed save 共用
+该 state 指针。不改变各 payload 指针、load/store 与槽的生成位置和计数。
 
-**边界与现状：**
-
-- `frame.params` 与 `frame.child` 是其他组，不算 `locals` 的 source；隐藏参数/形参走 `FrameLayout` 参数组与 `ParamFact`。
-- `FrameSlotSource` 有 `alloc`/`call_result`/`resume_value`/`block_param`/`register_value`/`ret_slot` 六个来源；call-result 只剩 `.caller_result` 委托不占 `FrameSlotSource`，`.stack` 与 `.frame` 是仅有的非委托结果槽来源。
-- `resume_value` 的 `.none` 是行为分档名，不是当前 placement 枚举成员；无 reader 在今天 `resume-value-placement` 里计入 `direct`（无 load/store）。若未来要独立 `.none` 档名，需同批改日志 schema/audit/门，否则保持按行为规则记录。
-- `FrameSlotSource` 的每个成员都由 `FrameLayout.local_sources` 记录并进入 `PlacementAudit` 的 `locals-placement` 分区断言；新增 source 必须同步放置事件、`maintenance.md` 与 placement 门。
-
-**已实现、无需改动：** `alloc` 的栈/帧放置与 uses 改写；`register_value` 的 crossing 过滤与 group load 共享；`resume_value` 的 direct 分组 load 与 frame 的 `%v` 复用/跨段 slot load；`call_result` 的 caller-result 委托、共享 `.stack`/`.frame` 槽与槽内 load 分组。
-
-**优化候选（不改变四类 source）：**
-
-- 多个 framed yield 共用一个 `task -> state` 指针派生：当前 `Emitter.emitResumeValueSave` 每个 framed yield 各发一次 `TaskAbi.emitStateAccess`；`payloadStatePointer` 只在 body 级为有 reader 的 direct yield 发一次。共享一份 state 指针可减少 Debug 下重复的 `bitcast`/状态字段指针（Release 下 LLVM 通常可 CSE；属低优先级候选，不改变帧字节与语义）。
-
-**命名保持：** 保留 `register_value` / `isRegisterValue` / `register-value-placement` / `register-value-load` 等现有名字，不改 `air_value` / `ssa_value` / `virtual_register`：四类 source 都产生 AIR value，`air_value` 会抹掉“普通 SSA/虚拟寄存器式值 vs ABI/地址/suspend 来源”的区分；`isRegisterValue` 是保守 tag 补集而非“能产值”谓词；AIR 整体也不是正式 SSA。若担心“寄存器”被误读为物理寄存器，只补 `glossary.md` 的说明，不做跨日志/门/测试的大改名。
-
-### 参考基线：resume value 保持独立放置（无 reader / 全非 crossing / 任一 crossing 三档）
-
-**优先级：参考基线（设计固化；无 reader 行为已实现并由门钉住）。**
-
-**结论：** `resume_value` 保持为独立的放置路径与 `FrameSlotSource.resume_value`（仅 frame 档
-占槽），不并入通用 `register_value` spill；两者只共享 `SlotLoads` 的分组/合并/preheader/
-branch/delivery 引擎与 `FrameLayout` 的槽分配机械。理由是 `@yield` 结果不是 caller 侧 SSA def：
-其存储来自 task `.resuming` payload，无 crossing 时应把 load 推迟到 reader 分组处，无 reader 时
-完全不 materialize；通用 register-value 的“continuation 处先 materialize load 成 def，再按
-crossing spill”会强制无 crossing/无 reader 也发提前 load，失去这两档的惰性收益。
-
-**三档模型（按 emitted reader）：**
-
-**AIR 形状：** `_ = @yield()` 仍产生 `.z_yield` 指令及其 `ResumeArg` 结果 ref，只是没有 emitted reader；`ResumeArg = void` 的 `@yield()` 仍产生 `.z_yield`，结果零宽进入 `resume_value_zero_width`，无任何 payload 材料。
-
-1. **无 reader**：continuation 不发 `load %task.payload`；无 store/load/ref 改写；也不发只为
-   materialize 服务的 state/payload 指针材料。`serveResumeValueReads` 先收集 emitted reader，0 reader 的
-   yield 直接跳过：不建 payload 指针、不建 frame slot；全部 yield 都无 reader 时连 `payloadStatePointer`
-   的 task/state access 也不发。`ResumeArg = void` 仍走 `resume_value_zero_width`，同样无 payload 材料。
-   钉子：`tests/zfn-resume-value-no-reader.zig` 与 `tests/zfn-resume-value-void.zig`；
-   `resume-value-load` 门读 pre-opt IR 断言无 task-field／payload 指针，`.direct` 对前者仍由
-   `resume-value-placement` 记 `total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`（后者不进该事件）。
-2. **有 reader 且全部非 crossing**：`.direct`；不在 continuation 发 load。每个
-   `SlotLoads.groupReaders` 组从 `.resuming` payload 发自己的 load（现有 `serveDirectResumeValueReads`
-   → `groupReaders`/`installGroupedLoads`），循环/分支/preheader 共享规则不变。
-3. **任一 reader crossing**：分配 `frame.locals` 槽（`FrameSlotSource.resume_value`）；
-   continuation 立即 `%v = load %task.payload; store %frame.locals[i], %v`（同 register-value
-   def-store：不能推迟到下一 segment，每次 drive 重新进入函数，SSA/寄存器 ref 不跨 drive 存活）。
-   然后走通用 `SlotLoads` 引擎：从 continuation 起同 segment 的 reader 组直接改写为 `%v`
-   （不再发 payload load）；只有 crossing 组的各 group 从 `frame.locals[i]` 发 load。当前由
-   `serveGroupedResumeValueReads` 分 `resume_value_save_readers`（经 `redirectSaveReaders` 指向 `%v`）与
-   `slot_readers`（分组 slot load），`emitResumeValueSave` 发 `%v` 与 store。
-
-同 segment 判定必须与 placement 的 crossing 判据同源（`SuspensionGraph.zInstResultStaysInSegment` 的 `.z_value`
-查询与 `resumeSaveReachesReader` 的 continuation 起点语义对齐），避免分派与槽决策漂移；
-`resume-value-load` 日志与 `resume-value-placement` 的 `direct`/`frame` 计数继续分别记录读者 load
-数与放置，frame 槽计入 `locals-placement`。
-
-**不做：** 不把 yield 并入 `SpillAnalysis` 的 `register_value`；不把 `.z_yield` 塞进
-`isRegisterValue`；不在无 reader/全非 crossing 时提前 load；不改 `zcall_result`（其跨函数结果槽
-与 `resume_value` 是不同来源，仅共享 `SlotLoads` 分组）。
-
-**验收：**
-
-- 新增/补充无 reader 的有运行期位 `_ = @yield()` 用例：`resume-value-placement` 记 `direct`、无
-  `resume-value-load` 行、IR 无 payload load/state-payload 指针材料（或至少无 load/store）、无帧
-  槽、帧字节不变；`ResumeArg = void` 的 `@yield()` 仍走 `resume_value_zero_width`，无任何 payload
-  材料。
-- 全非 crossing 多组（分支/循环/preheader）用例保持每组 load 从 payload、continuation 无提前
-  load；`resume-value-load` 的 `direct` pin 不变。
-- crossing 用例保持 continuation `%v` + frame store；同段 reader 直接引用 `%v`，仅 crossing 组
-  发 frame slot load；`resume-value-placement` `frame` 计数、`FrameSlotSource.resume_value`、
-  `locals-placement`、`frame-bytes`、`placement-reach`/`resume-value-load` 门与 pin 同步；现有
-  `tests/zfn-resume-value-load-*`、`tests/resume-value-placement.zig` 保持覆盖。
-- 文档同步：`docs/maintenance.md`（`serveResumeValueReads` 三档、无 reader 规则）、`docs/glossary.md`
-  （resume value 行）、`docs/discussions/2026-11-04-placement-family.md` 与结果位置讨论档；全量
-  `run-tests`/`run-reject`/`run-unit`/`gates` 绿，移除本条目时写明实现位置与读数。
+**验收：** Debug pre-opt AIR 中多个 framed yield 只保留一份 task/state access 派生；payload
+load、slot store/load、`resume-value-placement`/`resume-value-load` 与 `frame-bytes` 读数不变；
+无 reader 的 yield 仍不发任何 state/payload 材料；`run-tests`/`run-reject`/`run-unit`/`gates` 与
+相关 IR 门全绿。
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
