@@ -434,6 +434,11 @@ fn runGroupPipeline(
     // kept there has the shorter live range.
     try self.mergeBranchGroups(&groups, write);
     try self.mergeDeliveryGroups(&groups, write);
+    // A preheader or a synthetic point can land on an anchor another group already uses (two arms
+    // of an `if` inside one loop both move to the loop's container). Equal-anchor groups are safe
+    // to merge without moving either load: the shared anchor still precedes every member on every
+    // path, so leaving two loads there only duplicates the read.
+    try self.mergeSameAnchorGroups(&groups);
     if (entry_members.items.len != 0) {
         // One entry load serves every group, including the ones whose preheader proof succeeded:
         // the load is one instruction in the prologue material, before the entry dispatch, and the
@@ -915,6 +920,50 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
         group.members.clearRetainingCapacity();
         group.absorbed = true;
     }
+}
+
+/// Merge active groups that share one instruction anchor. `mergeForwardGroups` only merges into a
+/// strictly earlier anchor, so two groups promoted to the same cycle container (or a synthetic
+/// branch/delivery group landing on an existing reader group's anchor) would otherwise emit one
+/// identical load each. Merging into the lower-index group keeps the direction acyclic.
+fn mergeSameAnchorGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.Error!void {
+    var merged = true;
+    while (merged) {
+        merged = false;
+        for (groups.groups.items, 0..) |*group, index| {
+            if (group.absorbed) continue;
+            const anchor = group.anchor.instOrNull() orelse continue;
+            for (groups.groups.items[0..index]) |*target| {
+                if (target.absorbed) continue;
+                const target_anchor = target.anchor.instOrNull() orelse continue;
+                if (target_anchor != anchor) continue;
+                if (!self.anchorCoversSameAnchorGroup(anchor, group)) continue;
+                try target.members.appendSlice(self.gpa, group.members.items);
+                group.members.clearRetainingCapacity();
+                group.absorbed = true;
+                merged = true;
+                break;
+            }
+        }
+    }
+}
+
+/// Whether `anchor` covers every reader of `group` when two groups share that instruction anchor.
+/// The anchor's own read (a member equal to `anchor`) needs no position check: the load is laid
+/// down in front of the anchor instruction, so it runs before that read as well.
+fn anchorCoversSameAnchorGroup(self: SlotLoads, anchor: Air.Inst.Index, group: *const ReaderGroup) bool {
+    const pos_of = &self.emission_order.pos_of;
+    const anchor_node = self.emission_order.nodeOf(anchor) orelse
+        abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+    for (group.members.items) |member| {
+        if (member == anchor) continue;
+        const member_node = self.emission_order.nodeOf(member) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
+        if (anchor_node >= member_node) return false;
+        if (!self.emission_order.anchorDominatesReader(self.body_tree, anchor, member)) return false;
+        if (!self.graph.anchorReachesInSegment(pos_of, anchor, member)) return false;
+    }
+    return true;
 }
 
 /// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the
