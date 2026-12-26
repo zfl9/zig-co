@@ -2154,7 +2154,7 @@ test "a body whose entry the tables never recorded is a read failure" {
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
     try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
-    var order: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    var order = EmissionOrder.init(undefined, gpa);
     defer order.deinit();
     var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
@@ -2195,7 +2195,7 @@ test "a repeat whose loop body has no entry is not a legal back edge" {
     var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
     var sink: FailureChannel.FailureSink = .{};
-    var order: EmissionOrder = EmissionOrder.init(&sema, gpa);
+    var order = EmissionOrder.init(&sema, gpa);
     defer order.deinit();
     try order.build(.{
         .body_tree = &body_tree,
@@ -2213,7 +2213,7 @@ test "a repeat whose loop body has no entry is not a legal back edge" {
     try std.testing.expectEqual(@as(?u32, entry), repeatBackEdgeEntry(&order, 2));
     // A body id that names no body, and an order that never recorded the body, answer absence.
     try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, EmissionOrder.no_body));
-    var unrecorded: EmissionOrder = EmissionOrder.init(undefined, gpa);
+    var unrecorded = EmissionOrder.init(undefined, gpa);
     defer unrecorded.deinit();
     try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&unrecorded, 0));
 }

@@ -81,11 +81,10 @@ pub fn expand(
     }
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
-    const expansion_kind: InstLoc.ExpansionKind = .spawn;
     while (true) {
         // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
         // over where the site sits, so this round does not walk the body a second time.
-        const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;
+        const located = InstLoc.locateNextExpansion(sema, .spawn, &failed_expansions) orelse break;
         const z_inst = located.target;
         // A refusing site is marked and skipped rather than propagated at once: an ordinary body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
@@ -294,7 +293,7 @@ const SpawnSite = struct {
         // for 16 or more.
         const head_align = (try task_ty.abiAlignmentSema(pt)).toByteUnits() orelse return spawnRefusal("head-align-unresolved", null, sink);
         const frame_align = (try frame_ty.abiAlignmentSema(pt)).toByteUnits() orelse return spawnRefusal("frame-align-unresolved", null, sink);
-        const alloc_align: u64 = @max(head_align, frame_align);
+        const alloc_align = @max(head_align, frame_align);
         // The head stores the alignment in u16 bytes; A is a power of two, so 32768 is the last
         // representable value. Refuse above it here, before the frame offset is derived and before
         // the head store would need an @intCast. A larger alignment is a property of the user's
@@ -310,7 +309,7 @@ const SpawnSite = struct {
         // from the stored alignment, so the padding is decided once, here, where the frame
         // type is known (and both sides compute `alignForward(S, A)`, never the old
         // frame-align-only form).
-        const frame_start: u64 = std.mem.alignForward(u64, head_size, alloc_align);
+        const frame_start = std.mem.alignForward(u64, head_size, alloc_align);
         // The head stores the allocation size in 32 bits, so a task that does not fit has no
         // representation there: fail loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
@@ -340,7 +339,7 @@ const SpawnSite = struct {
         if (alloc_call.args.length() != 3) return spawnRefusal("alloc-call-arg-count", null, sink);
         // The expansion fills the size and alignment arguments in place below, so the whole
         // header-plus-args window, not just the count word, has to fit; the decode proved it.
-        const alloc_call_args: u32 = alloc_call.args.extraOffset();
+        const alloc_call_args = alloc_call.args.extraOffset();
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (AirView.typeOf(sema, alloc_ref).zigTypeTag(zcu) == .error_union) return spawnRefusal("alloc-type-still-error-union", null, sink);
@@ -589,7 +588,7 @@ fn expandSpawnOne(
     // (structural requirement: block arms must converge with a terminator, br carrying the block
     // result; writing the task value through `ret` is the counterexample).
     const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, site.drive_status_ty, ZFnAbi.DriveStatusIndex.yielded);
-    const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
+    const drive_status_ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{

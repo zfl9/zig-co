@@ -406,7 +406,7 @@ fn collectCallResults(
     const emission_order = &plan.emission_order;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
-    const caller_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
+    const caller_resolved = try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty);
     const caller_has_result = if (caller_resolved) |ty| ty.hasRuntimeBits(zcu) else false;
     // Each site writes directly into this transaction-private owner's policy tables. A failed
     // allocation or type resolution leaves only partial entries that Session.deinit releases with
@@ -437,7 +437,7 @@ fn collectCallResults(
             const reader = requirePresent(last_reader, "a delivery use without a reader: inst={d}", .{@intFromEnum(z_inst)});
             if (readerFollowsCallInBody(sema, emission_order, z_inst, reader)) {
                 if (caller_resolved) |caller_ty| {
-                    const callee_resolved: ?Type = try TypeFacts.resolveInferredErrorSetUnion(pt, site_ptr.callee_result_ty);
+                    const callee_resolved = try TypeFacts.resolveInferredErrorSetUnion(pt, site_ptr.callee_result_ty);
                     if (callee_resolved) |callee_ty| {
                         if (caller_ty.toIntern() == callee_ty.toIntern()) {
                             try self.call_result_delegated.putNoClobber(gpa, z_inst, {});

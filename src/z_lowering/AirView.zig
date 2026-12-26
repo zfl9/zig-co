@@ -209,7 +209,7 @@ pub const BodyRef = struct {
 /// corrupt the iteration. The cursor itself is pure offsets (no heap, no lifetimes); sema
 /// threads explicitly per call. pos reads the upcoming index (last yielded = pos - 1), so
 /// enumerate-style loops need no separate counter.
-pub const BodyCursor = struct {
+const BodyCursor = struct {
     body: BodyRef,
     /// Next member to read. Callers never inspect the counter directly: `memberIndex()` names the
     /// member just yielded, and `remaining()` covers the unread tail.

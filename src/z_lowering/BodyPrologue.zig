@@ -11,7 +11,6 @@ const InstView = @import("./InstView.zig");
 const InstWriter = @import("./InstWriter.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
-const CallSite = @import("./CallSite.zig");
 const CallSites = @import("./CallSites.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -182,7 +181,7 @@ pub fn emitEntryStorage(self: *BodyPrologue) FailureChannel.Error!void {
     self.flat_body.setCallResultStackAlloc(storage_alloc);
     for (self.call_sites.callResultRequests()) |z_inst| {
         if (!self.call_sites.isCallResultOnStack(z_inst)) continue;
-        const site: CallSite = requirePresent(
+        const site = requirePresent(
             self.call_sites.siteOf(z_inst),
             "call-result stack site without a call-site record: inst={d}",
             .{@intFromEnum(z_inst)},
@@ -845,8 +844,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
         // after proving it has runtime bits, and `Storage.build` assigns a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
-        const def_ty: Type = requirePresent(self.storage.spillTypeOf(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-        const slot: u32 = requirePresent(self.storage.spillSlotOf(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
+        const def_ty = requirePresent(self.storage.spillTypeOf(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        const slot = requirePresent(self.storage.spillSlotOf(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             try TypeFacts.naturalPtrRef(self.pt, def_ty),
             self.frame_ptr_inst.toRef(),
@@ -932,7 +931,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
     const engine = self.slotLoads();
     for (self.call_sites.callResultRequests()) |z_inst| {
-        const site: CallSite = requirePresent(
+        const site = requirePresent(
             self.call_sites.siteOf(z_inst),
             "a call-result request without a call-site record: inst={d}",
             .{@intFromEnum(z_inst)},
@@ -1212,7 +1211,7 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// fills that slot). A body whose yields all have zero readers never calls this helper, so it emits
 /// no task/state access material at all.
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
-    const task_ty: Type = requirePresent(
+    const task_ty = requirePresent(
         TaskAbi.publishedType(self.pt.zcu),
         "a yield payload read without a task type",
         .{},

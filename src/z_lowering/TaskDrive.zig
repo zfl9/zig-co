@@ -38,12 +38,11 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
-    const expansion_kind: InstLoc.ExpansionKind = .drive;
     while (true) {
         // The search hands over where the site sits, so this round does not walk the body a second
         // time to find out (each round rewrites the AIR; a bound slice would dangle past the first
         // expansion - use_after_growth).
-        const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;
+        const located = InstLoc.locateNextExpansion(sema, .drive, &failed_expansions) orelse break;
         const is_cancel = AirView.tagOf(sema, located.target) == .z_cancel;
         // A site that refuses is marked and skipped, not propagated: an ordinary body has no snapshot
         // to roll back, so the sites behind it still have to expand, or the set of z instructions

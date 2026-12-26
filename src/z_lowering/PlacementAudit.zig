@@ -12,7 +12,6 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
-const CallSite = @import("./CallSite.zig");
 const CallSites = @import("./CallSites.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatBody = @import("./FlatBody.zig");
@@ -209,7 +208,7 @@ const Placements = struct {
             while (delegated_it.next()) |z_inst| {
                 // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
                 // reading disagreeing; the size is the site's own delivered type.
-                const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+                const site = requirePresent(call_sites.siteOf(z_inst), "call-result delegated site without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 call.direct.count += 1;
@@ -218,7 +217,7 @@ const Placements = struct {
             var stack_max_bytes: u64 = 0;
             var stack_max_align: InternPool.Alignment = .none;
             for (call_sites.callResultRequests()) |z_inst| {
-                const site: CallSite = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+                const site = requirePresent(call_sites.siteOf(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                 const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
                 requested_bytes += result_bytes;
                 if (call_sites.isCallResultOnStack(z_inst)) {

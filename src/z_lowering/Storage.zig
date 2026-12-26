@@ -169,7 +169,7 @@ pub fn build(input: BuildInput) Zcu.SemaError!Storage {
     // for each and `emitSpills` can read the slot back. A miss is the analysis and this
     // assignment disagreeing.
     for (spill_record.frameRequests()) |request| {
-        const def_ty: Type = requirePresent(spill_record.typeOf(request.def), "a spilled definition without a type: inst={d}", .{@intFromEnum(request.def)});
+        const def_ty = requirePresent(spill_record.typeOf(request.def), "a spilled definition without a type: inst={d}", .{@intFromEnum(request.def)});
         const source: FrameSlotSource = switch (request.source) {
             .block_param => .block_param,
             .register_value => .register_value,

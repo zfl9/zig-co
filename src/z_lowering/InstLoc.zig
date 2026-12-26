@@ -57,7 +57,7 @@ pub fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
-pub const ExpansionKind = enum { drive, spawn };
+const ExpansionKind = enum { drive, spawn };
 
 fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
     return switch (expansion_kind) {
@@ -104,7 +104,7 @@ fn childWalk(owner: Air.Inst.Index, owner_tag: Air.Inst.Tag, body_kind: BodyKind
 /// same descent, so a caller never recovers the position by a second walk -- that duplicate is what
 /// `TaskDrive.expand`/`TaskSpawn.expand` would otherwise run per site, and it is the one walk the
 /// compiler cannot check for agreeing with this one.
-pub const LocatedExpansion = struct {
+const LocatedExpansion = struct {
     /// The z instruction to expand.
     target: Air.Inst.Index,
     /// The body that holds it, and the member's index inside that body.
@@ -466,7 +466,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
     defer rebuilt_body.deinit(gpa);
     // The loop form of the offset handle: each `next()` re-derives the base, so the appends into
     // the caller-built list below cannot dangle the iteration.
-    var owner_scan: AirView.BodyCursor = bodyContaining(sema, location).cursor();
+    var owner_scan = bodyContaining(sema, location).cursor();
     var inserted = false;
     while (owner_scan.next()) |member| {
         // `next` advanced past the member it just returned, so this is that member's index.

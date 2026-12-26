@@ -843,7 +843,7 @@ test "a body entry answers only what the recording filled" {
     try body_tree.scanBodies(&sema, @enumFromInt(0), AirView.mainBodyRef(&sema).get());
     var lowered_try_of: LoweredTry.Table = .{};
     defer lowered_try_of.deinit(gpa);
-    var order: EmissionOrder = EmissionOrder.init(&sema, gpa);
+    var order = EmissionOrder.init(&sema, gpa);
     defer order.deinit();
     try order.prepare(&body_tree);
     // Record only the two child bodies: body 1 is entered with no member, body 2 is entered with

@@ -238,7 +238,7 @@ pub fn assertMatches(self: *const FrameSignature, input: MatchInput) Zcu.SemaErr
     // position is not in the appended range. A caller that reports an index at or after capture
     // has confused the two sources, so the proof refuses it instead of scanning it twice.
     for (input.rewritten_insts) |inst| {
-        const inst_index: u32 = @intFromEnum(inst);
+        const inst_index = @intFromEnum(inst);
         if (inst_index >= self.air_len) {
             abortCompilation("spawn rewrite sits at or after the frame snapshot: inst={d}", .{
                 inst_index,
