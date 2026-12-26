@@ -313,12 +313,12 @@ const BodyWalk = enum { shape, ordinary_clean };
 /// the same helper the success-path asserts use, so this tripwire and those asserts cannot drift
 /// apart. A switch stores variable-width case records instead of fixed slots, so it expands through
 /// the typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. A z switch
-/// carries labels rather than nested bodies, but its case table still has variable width; walking
-/// the cases proves every window the backend reads. In `.ordinary_clean` mode a member carrying an
-/// inserted z tag is the violation, and the walk still descends through source containers and
-/// switch case bodies so a nested leak is caught too. `depth` is the recursion budget: past
-/// `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and a
-/// malformed body would otherwise recurse without bound.
+/// carries labels rather than nested bodies, but its case table still has variable width; the
+/// typed decode proves every window the backend reads before answering. In `.ordinary_clean` mode
+/// a member carrying an inserted z tag is the violation, and the walk still descends through
+/// source containers and switch case bodies so a nested leak is caught too. `depth` is the
+/// recursion budget: past `max_body_nesting` the walk stops, because the walkers report runaway
+/// nesting themselves and a malformed body would otherwise recurse without bound.
 fn walkBodies(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -355,10 +355,9 @@ fn walkBodies(
             continue;
         }
         if (tag == .z_switch_br) {
-            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
-            var case_iter = switch_payload.cases.caseCursor();
-            while (case_iter.next()) |_| {}
-            _ = switch_payload.cases.elseLabel();
+            // The typed decode proves the variable-width case table fits and hands out no child
+            // body: a z switch names labels, so there is nothing to descend into.
+            _ = InstView.payloadAs(sema, inst, .pl_op_z_switch);
             continue;
         }
         switch (InstView.childBodies(sema, inst)) {
