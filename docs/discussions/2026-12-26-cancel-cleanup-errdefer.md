@@ -161,7 +161,9 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   `"ZTaskCanceled"` intern 进 `string_bytes`/`string_table`，`src_tok` 取站点节点（`callExpr` 的 call
   node、`forExpr` 的 for node）的主 token。Sema 走既有 `zirErrorValue`：
   `getErrorValue` → `singleErrorSetType(name)` → intern `{ .err = { .ty, .name } }`，零新分支、零新
-  ZIR tag、`print_zir` 零改动。
+  ZIR tag、`print_zir` 零改动。`.error_value` 是 ZIR 指令，`zirErrorValue` 只返回 `Air.internedToRef`
+  的编译期常量，不调用 `block.addInst`，因此不产生 AIR 指令；cleanup body 若除它之外没有运行期成员
+  （如空体或只在 comptime 使用捕获），`attachZCallCleanup` 不写 payload range，guard 照常省略。
 - `cloneZDefers` 的调用点：`callExpr`（direct／field `zcall`）与 `forExpr` 的 condition 站点
   （`ForCond` 的 cleanup range）共用同一 helper，因此 `zfor` 条件站点的 cleanup 自动纳入
   header 作用域链上的 live errdefer；无需分别实现。
@@ -175,7 +177,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 
 - `zCallCleanupBody` 与 `attachZCallCleanup` **结构零改动**（仅同步注释）：分析 cleanup side sub-block，成员写
   `air_extra`，range 写到站点的 `Air.ZCall` payload。不新增 cleanup 专用分析分支、不检查
-  `fn_ret_ty` 是否 error union。
+  `fn_ret_ty` 是否 error union。只有站点作用域链上 live 的 errdefer 会进克隆 range；没有 live errdefer
+  的站点不触发这条分析，所有 zfn 都保持按站点按需分析。
 - `.error_value` 的既有 `zirErrorValue` 路径产生 interned error 常量；`.defer_err_code` 现有逻辑把
   placeholder 映射到该 cleanup 常量，再分析原 errdefer body；与普通错误退出完全同构。
 - 严禁把 `ZTaskCanceled` 加进 `sema.fn_ret_ty_ies` 或调用会把错误集并入函数返回集的 coercion
@@ -234,14 +237,17 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
     `@errorReturnTrace()` 走普通 AIR `err_return_trace` 语义，没有 cleanup 专用分支；defer 既有
     禁挂起/禁返回约束不变。
 11. **全局 error name**：`ZTaskCanceled` 写入 InternPool 全局 error name 表；用户若使用同名错误
-    与编译器的合成错误在名字上不可区分。选名以低碰撞为准，不做特殊保留。
+    与编译器的合成错误在名字上不可区分。选名以低碰撞为准，不做特殊保留。error set 只是全局名字的
+    逻辑集合，不改变运行时错误值：默认 `error_limit` 下错误值仍是 16 bit 的全局错误名表索引，
+    `@errorName` 运行时查同一张表（常量路径在 Sema 直接折叠）。
 12. **文档与测试同步**：`docs/z-spec.md` §5.3／§5.5／§6、`docs/glossary.md` 的 cancel cleanup、
     `docs/z-guide.md`、`docs/discussions/2026-10-28-defer-errdefer-lowering.md` §2/§3/§6/§7、
     `docs/discussions/2026-12-08-zcall-site-inline.md` §3/§4.2/§5/§7/§9、
     `docs/discussions/2026-11-16-iterator-protocol.md` 已更新为“取消 cleanup 含 plain defer 与
     errdefer、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
     errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer{,-erru}.zig` 与
-    `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
+    `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。`tests/zcall-tail-cleanup-noop.zig`
+    同时钉住无捕获空 errdefer 与只在 comptime 使用捕获的 `errdefer |err|` 都省略 guard。
 
 ## 6. 验收与测试建议
 
@@ -267,7 +273,9 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   `tests/zcall-tail-cancel-cleanup.zig`、`tests/zcall-tail-cleanup-noop.zig` 与门
   `check-zcall-tail-cancel.py`；内联钉在 `tests/zfn-inline.zig`／`tests/zfn-inline-cancel.zig`。
 - **空 errdefer body**：无运行期指令，行为无差异、不误触发额外 guard。钉在
-  `tests/zcall-tail-cleanup-noop.zig` 的 `errdefer_worker`。
+  `tests/zcall-tail-cleanup-noop.zig` 的 `errdefer_worker`；同一文件的
+  `errdefer_capture_worker` 用只在 comptime 读取 `@TypeOf(err)` 的 `errdefer |err|` 钉住带捕获的
+  编译期-only 清理同样省略 guard（`error.ZTaskCanceled` 常量不落 AIR 指令）。
 - **回归**：已翻转 `zfn-inline-cancel` 期望，新增用例进 `tests/` 与 `tests-reject/`；全量
   Debug `run-tests`／`run-reject`／`run-unit`／`gates` 与 IR 门（`zcall-tail-cancel` 等）均已重跑，
   读数见 `docs/open-issues.md` §2。

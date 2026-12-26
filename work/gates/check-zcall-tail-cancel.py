@@ -23,8 +23,9 @@ This gate reads the pre-optimization IR of six pins:
   * `tests/zcall-tail-zero-width-discard.zig` -- a discarded zero-width site followed by the
     implicit zero-width return elides the guard even though the ret operand is not the site;
   * `tests/zcall-tail-cleanup-noop.zig` -- a cleanup child whose body has only no-runtime records,
-    or an empty errdefer whose analysis leaves no cleanup range, elides the guard like a site with
-    no cleanup.
+    an empty errdefer whose analysis leaves no cleanup range, or a capturing errdefer whose body
+    only queries the capture at comptime (the synthetic `.error_value` is an interned constant,
+    not an AIR instruction) elides the guard like a site with no cleanup.
 
 A kept guard branch carries the arm form its site implies, and the gate asserts that form rather
 than "one of the two hints". A site with a live defer (plain or errdefer) gives the cancel arm its
@@ -90,6 +91,7 @@ EXPECT = {
     "zcall-tail-cleanup-noop": {
         "worker": (False, None),
         "errdefer_worker": (False, None),
+        "errdefer_capture_worker": (False, None),
     },
 }
 

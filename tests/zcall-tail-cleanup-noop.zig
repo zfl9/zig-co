@@ -1,7 +1,10 @@
 // A live plain defer whose body leaves only no-runtime debug records, or a live errdefer with an
 // empty body, still gives the zcall site a cleanup body (the latter analyzes to zero AIR members,
-// so no payload range is attached). Neither has anything observable to run on cancel, so the
-// pure-tail site may still elide its cancel guard; the runtime path stays identical.
+// so no payload range is attached). A capturing errdefer whose body only uses the capture at
+// comptime is the same shape: `.error_value("ZTaskCanceled")` is a ZIR instruction that Sema
+// turns into an interned Air error constant, not an AIR instruction, so the cleanup still has no
+// runtime member. None has anything observable to run on cancel, so the pure-tail site may still
+// elide its cancel guard; the runtime path stays identical.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -24,6 +27,15 @@ zfn worker() u32 {
 
 zfn errdefer_worker() u32 {
     errdefer {}
+    return zcall leaf();
+}
+
+zfn errdefer_capture_worker() u32 {
+    errdefer |err| {
+        comptime {
+            if (@TypeOf(err) != error{ZTaskCanceled}) @compileError("cleanup capture set must be ZTaskCanceled");
+        }
+    }
     return zcall leaf();
 }
 
@@ -61,4 +73,19 @@ pub fn main() !void {
     @cancel(err_canceled, {});
     while (err_canceled.state == .yielded) @resume(err_canceled, {});
     if (err_canceled.state != .canceled) return error.WantCanceledErr;
+
+    const capture_normal = try @spawn(alloc, errdefer_capture_worker, .{});
+    defer capture_normal.free(alloc);
+    while (capture_normal.state == .yielded) @resume(capture_normal, {});
+    switch (capture_normal.state) {
+        .done => |value| if (value != 42) return error.CaptureWant42,
+        else => return error.WantDoneCapture,
+    }
+
+    const capture_canceled = try @spawn(alloc, errdefer_capture_worker, .{});
+    defer capture_canceled.free(alloc);
+    if (capture_canceled.state != .yielded) return error.WantYieldedCapture;
+    @cancel(capture_canceled, {});
+    while (capture_canceled.state == .yielded) @resume(capture_canceled, {});
+    if (capture_canceled.state != .canceled) return error.WantCanceledCapture;
 }
