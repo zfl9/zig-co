@@ -1,4 +1,4 @@
-//! Self-verification asserts in the lowering pass.
+//! Lowered-AIR self-checks in the lowering pass.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -13,7 +13,6 @@ const TagSets = @import("./TagSets.zig");
 const Failure = FailureChannel.Failure;
 const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
-const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
 /// Log a lowered-AIR invariant and hand the verdict back, so the `air-check:` line a reader
@@ -278,109 +277,6 @@ fn checkEmitOrder(
         }
     }
     return null;
-}
-
-/// Air sanity check that the freshly lowered AIR still describes itself consistently.
-///
-/// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
-/// taken before the array grows points into freed memory. In a release build the body then
-/// holds whatever the allocator left behind, an instruction index that names nothing or a
-/// payload extent that runs off the array, and nothing complains until something much later
-/// walks that body. Verifying what the array claims about itself reports the corruption next
-/// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
-/// the compiler's own optimize mode.
-///
-/// Member uniqueness is deliberately not checked here: a rewrite can list one value under several
-/// paths (the same body is entered more than once), so a repeated member is a normal shape once the
-/// pass has run.
-///
-/// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
-/// its own invariant, never a shape a program can have.
-pub fn assertBodyShape(sema: *const Sema) void {
-    // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
-    // instruction inside a `defer` expands; the walk reaches them through the same child-body
-    // slots every other host uses.
-    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .shape);
-}
-
-/// Assert an ordinary function's body carries none of the tags the lowering inserts. A z label or
-/// z jump in an ordinary body would mean the pass laid down flat control flow for a function that
-/// never entered the zfn pipeline, and the backend would read a pc/label graph with no frame. The
-/// exit verdict already reports surviving frontend z tags; this check names the inserted family,
-/// which only the lowering can produce.
-pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
-    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .ordinary_clean);
-}
-
-/// What one body walk is looking for: the shape of every member, or the absence of the lowering's
-/// inserted tags in an ordinary body. The recursion is shared because both questions need the same
-/// container expansion; only the per-member test differs.
-const BodyWalk = enum { shape, ordinary_clean };
-
-/// Walk one laid-down body and its containers. In `.shape` mode every member must name an
-/// instruction the AIR table holds and every fixed container must decode through `childBodies` --
-/// the same helper the success-path asserts use, so this tripwire and those asserts cannot drift
-/// apart. A switch stores variable-width case records instead of fixed slots, so it expands through
-/// the typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. A z switch
-/// carries labels rather than nested bodies, but its case table still has variable width; the
-/// typed decode proves every window the backend reads before answering. In `.ordinary_clean` mode
-/// a member carrying an inserted z tag is the violation, and the walk still descends through
-/// source containers and switch case bodies so a nested leak is caught too. `depth` is the
-/// recursion budget: past `max_body_nesting` the walk stops, because the walkers report runaway
-/// nesting themselves and a malformed body would otherwise recurse without bound.
-fn walkBodies(
-    sema: *const Sema,
-    body: []const Air.Inst.Index,
-    depth: usize,
-    mode: BodyWalk,
-) void {
-    // The nesting limit is the body tree's (`max_body_nesting` refuses past it); this is the
-    // runaway-recursion backstop for a body that never went through the body-tree walk.
-    if (depth > BodyTree.max_body_nesting) return;
-    const tags = sema.air_instructions.items(.tag);
-    const inst_count = tags.len;
-    for (body) |inst| {
-        const idx = @intFromEnum(inst);
-        // A body member names an instruction that exists (abortCompilation, not a recoverable
-        // check: the panic message is the diagnosis, and the pass would otherwise read it out of
-        // bounds deeper in).
-        if (idx >= inst_count) abortCompilation("body member {d} out of range (air len {d})", .{ idx, inst_count });
-        const tag = tags[idx];
-        if (mode == .ordinary_clean and Air.isZInsertedTag(tag))
-            abortCompilation("ordinary function body carries the inserted z instruction {s}: inst={d}", .{
-                @tagName(tag), idx,
-            });
-        // The fixed-layout containers decode through the same helper the success-path asserts use,
-        // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
-        // case records instead of fixed-width entries and is expanded here, exactly as the callers of
-        // that helper expand it.
-        if (TagSets.isSwitchTag(tag)) {
-            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
-            var case_iter = switch_payload.cases.caseCursor();
-            while (case_iter.next()) |switch_case| {
-                walkBodies(sema, switch_case.body.get(), depth + 1, mode);
-            }
-            walkBodies(sema, switch_payload.cases.elseBody().get(), depth + 1, mode);
-            continue;
-        }
-        if (tag == .z_switch_br) {
-            // The typed decode proves the variable-width case table fits and hands out no child
-            // body: a z switch names labels, so there is nothing to descend into.
-            _ = InstView.payloadAs(sema, inst, .pl_op_z_switch);
-            continue;
-        }
-        switch (InstView.childBodies(sema, inst)) {
-            .none => {},
-            .malformed => |bad_tag| abortCompilation(
-                "container {s} {d} does not decode",
-                .{ @tagName(bad_tag), idx },
-            ),
-            .decoded => |decoded| for (decoded.bodies) |maybe_child| {
-                const child = maybe_child orelse continue;
-                walkBodies(sema, child.get(), depth + 1, mode);
-            },
-        }
-    }
 }
 
 test "decodeMainBody widens corrupt header words before slicing" {

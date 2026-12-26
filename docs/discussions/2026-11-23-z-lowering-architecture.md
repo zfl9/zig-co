@@ -85,7 +85,7 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 装配 | `TaskSpawn` | `@spawn` 展开 |
 | 装配 | `TaskAbi` | task head 解析、状态/取消/终态原语 |
 | 装配 | `Session` | per-zfn 事务根：snapshot、阶段驱动、发布/回滚、pipeline |
-| 装配 | `AirChecks` | lowered AIR 自检与 `assertBodyShape`/`checkEmitOrder` |
+| 装配 | `AirChecks` | lowered AIR 自检与 `checkLoweredAir`/`checkEmitOrder` |
 | 装配 | `Diagnostics` | 失败成文与 unlowered 扫描 |
 | 入口 | `Pass` | 计数、分类、普通函数展开、zfn 分派、终局报告 |
 
@@ -661,7 +661,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`TaskSpawn.zig`**
 - 职责：`@spawn` 展开：`Expansion{count,rewritten_insts,stack_allocs}`、`SpawnSite.decode`、
-  `expand`（逐站点循环、失败集、`assertBodyShape`）、`expandSpawnOne`、`emitSpawnHead`/`Ctx`/
+  `expand`（逐站点循环、失败集）、`expandSpawnOne`、`emitSpawnHead`/`Ctx`/
   `Frame`/`Params`/`ResultOperand`、`isExpansionInst`、`assertSpawnHeadFieldsWritten`。
 - 不做：帧版式（读 `zfn_frame_types` 已发布类型）；spawn 自身的 alloca 由 caller 登记。
 - 牵动：`spawn-*`、`zfn-abi-attrs`、`FrameSignature`。
@@ -683,10 +683,10 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 第一处：`runPipeline` 阶段表与 `prologue`。
 
 **`AirChecks.zig`**
-- 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）、
-  `assertBodyShape`（每 build mode 都跑）、`assertOrdinaryBodyClean`、`logViolation`。
+- 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）与
+  `logViolation`。
 - 不做：发射体语义检查（`EmittedBody`）、回滚（`Session`）。
-- 第一处：`checkLoweredAir` 与 `assertBodyShape` 的 doc。
+- 第一处：`checkLoweredAir` 的 doc。
 
 **`Diagnostics.zig`**
 - 职责：`reportFailure`（shape/internal 两族措辞不混）、`reportShapeFailure`/
@@ -695,7 +695,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`Pass.zig`**
 - 职责：pass 入口：计数、混合 z_yield/z_call 检查、zfn/普通分派、普通函数 drive/spawn 展开、
-  `AirChecks.assertBodyShape`、`exitVerdict`/最终报告。
+  `exitVerdict`/最终报告。
 - 不做：任何具体改写；`lowerFnBody` 的注释是把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
   写成契约的位置。
 

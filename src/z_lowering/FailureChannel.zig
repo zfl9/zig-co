@@ -34,8 +34,8 @@ pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 /// signature `abortCompilation` already has.
 ///
 /// Naming: `abortCompilation`, `alwaysAssert` and `requirePresent` are the exported assertion
-/// primitives, and higher-level helpers may keep the `assert*` prefix (`assertBodyShape`,
-/// `assertMatches`). `assert*` says "this must hold or the compiler is broken"; `check*` says
+/// primitives, and higher-level helpers may keep the `assert*` prefix (`assertMatches`,
+/// `assertGraphEdges`). `assert*` says "this must hold or the compiler is broken"; `check*` says
 /// "decide, and the caller answers with a failure on a no".
 pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
     if (!ok) abortCompilation(why, args);

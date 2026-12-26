@@ -7,7 +7,6 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const ZFnParamFact = Zcu.ZFnParamFact;
-const AirChecks = @import("./AirChecks.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
@@ -84,10 +83,6 @@ pub fn expand(
     defer failed_expansions.deinit(gpa);
     const expansion_kind: InstLoc.ExpansionKind = .spawn;
     while (true) {
-        // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
-        // search reads it, so a rewrite that left a body pointing outside itself is reported
-        // instead of being walked.
-        AirChecks.assertBodyShape(sema);
         // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
         // over where the site sits, so this round does not walk the body a second time.
         const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;

@@ -18,7 +18,7 @@
 
 `return false` 的处数包含大量普通谓词（`ValueRequests.classifyResumeValues` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
-`assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
+`assert*` 是高层具名断言（`assertMatches`、`assertGraphEdges` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
 
 ```
@@ -265,8 +265,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。**`.?` 是同一件事的另一种拼法**（`x.?` 即 `x orelse unreachable`），同样禁用：
 值位置写 `requirePresent`，其余写 `abortCompilation`/`alwaysAssert`；eager `abiSize`/`abiAlignment` 同样直接断言布局已解析并命中 `unreachable`，一律改走 `abiSizeSema`/`abiAlignmentSema`。门 `unwrap` 对整份 pass 源码
-钉住这些禁令（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。AIR 绊线
-（`AirChecks.assertBodyShape`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
+钉住这些禁令（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。
 
 构建模式：`work/build.sh` 把 stage3 钉在 ReleaseSafe（`-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`）：
 安全检查、`std.debug.assert`、panic 文本与调试符号都在，崩溃仍是带 file:line 的栈，而编译器

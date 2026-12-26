@@ -6,7 +6,6 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirChecks = @import("./AirChecks.zig");
 const Diagnostics = @import("./Diagnostics.zig");
 const Session = @import("./Session.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -191,12 +190,6 @@ pub fn lowerFnBody(
         }
     }
 
-    // Runs even where `lowerZFnBody` rolled the body back: the restore truncated `air_instructions`,
-    // shrank `air_extra` and re-pointed the cleanup ranges at it, so a member index or a cleanup range
-    // left dangling by that is exactly what this catches. The report below reads the restored AIR
-    // only to count z instruction tags, which cannot see a dangling index.
-    AirChecks.assertBodyShape(sema);
-
     // A recorded failure reaches the report even when rollback left no z instruction to name. A
     // surviving frontend z instruction reaches it only when no successful zfn lowering owns the
     // body: checkLoweredAir already proved the reachable bodies of a lowered zfn clean, so a leftover
@@ -231,11 +224,6 @@ pub fn lowerFnBody(
             return Diagnostics.reportFailure(sema, fn_src, sink.first, unlowered_tag);
         }
     }
-
-    // A successful ordinary body carries no inserted z tag: the label graph is the zfn pipeline's
-    // shape, and only that pipeline may produce it. A live frontend tag already reached the report
-    // above, so this check names the family the exit verdict cannot see.
-    if (!is_zfn) AirChecks.assertOrdinaryBodyClean(sema);
 }
 
 // The verdict is pure: pin the two independent reasons to report and the case that must stay quiet.

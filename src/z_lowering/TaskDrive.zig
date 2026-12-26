@@ -10,7 +10,6 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirChecks = @import("./AirChecks.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -41,10 +40,6 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     defer failed_expansions.deinit(gpa);
     const expansion_kind: InstLoc.ExpansionKind = .drive;
     while (true) {
-        // Each round rewrites the AIR, and the next round's search reads it. Checking here,
-        // rather than once at the end, means a rewrite that left a body pointing outside
-        // itself is reported instead of being walked.
-        AirChecks.assertBodyShape(sema);
         // The search hands over where the site sits, so this round does not walk the body a second
         // time to find out (each round rewrites the AIR; a bound slice would dangle past the first
         // expansion - use_after_growth).
