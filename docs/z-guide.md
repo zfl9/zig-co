@@ -128,13 +128,22 @@ pub const ZContext = struct {
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
 
 > **取消清理与 `errdefer`**：`zcall` 站点 cancel cleanup 包含站点处 live 的 plain `defer` 与 `errdefer`
-> （错误退出 cleanup 集合，内层先、同层逆声明序）。`errdefer |err|` 在取消 cleanup 展开里捕获编译期常量
+> （错误退出 cleanup 集合，内层先、同层逆声明序，直接复用上游 `genDefers` 的 scope 链遍历，无 cleanup
+> 专用排序）。Zig 只有 `defer` 与 `errdefer` 两种延后执行形式（后者可带 `|err|` 捕获），取消 cleanup
+> 复用这两者，不引入第三种清理原语。`errdefer |err|` 在取消 cleanup 展开里捕获编译期常量
 > `error.ZTaskCanceled`，类型是单元素错误集 `error{ZTaskCanceled}`；它不会进入任何 zfn 的返回错误集，
 > 也不沿 `zcall` 链传播错误值。普通错误返回站点的 errdefer 仍捕获真实错误。
 > 已有 errdefer 的副作用现在可能由取消触发；需要区分时写 `errdefer |err| if (err == error.ZTaskCanceled)`，
 > 或把操作数拓宽为 `@as(anyerror, err)` 后 `switch` 并带 `else`（直接 `switch (err)` 在 cleanup 展开只接受
-> `error{ZTaskCanceled}` 集合内的 case）。leaf 没有 `zcall` guard，它的 errdefer 仍只随真实错误返回执行；
-> leaf 被取消时应协作地返回一个合法哨兵结果（caller guard 会丢弃它），需要取消清理就用 plain `defer`。
+> `error{ZTaskCanceled}` 集合内的 case）。
+>
+> **leaf 的处理范式（协作式取消）**：leaf 没有 `zcall` guard，取消不会自动打断它；leaf 应在挂起点
+> 主动感知取消——读 `@task().canceling`，或用 `ResumeArg`（如 tagged union 的 `.task_cancel`）接收
+> cancel 通知。感知后按业务契约完成必要收尾/等待底层请求真正完成（例如事件循环里 `req.cancel()`
+> 后继续 yield 等 `.req_done` 回调），然后正常返回一个合法哨兵 `Result`（结果会被 caller guard 丢弃）；
+> plain `defer` 照常在 leaf 正常返回时执行。**不要**写 `return error.ZTaskCanceled` 来触发 leaf 自己的
+> `errdefer`：那会把一个取消时可能永远不可观察的错误塞进 leaf 的 UserRet/错误集，污染 caller 的静态
+> 错误处理；leaf 的 `errdefer` 只对应真实错误返回，取消清理用 plain `defer` 或显式协作代码。
 
 > **任务句柄的用户面边界** ✓：`@Task()` 是取**任务结构体类型**的内置接口，`@task()` 是取当前 zfn
 > 任务指针（`*@Task()`）的内置接口；嵌套 `zcall` 里 `@task()` 仍返回根任务，钉子

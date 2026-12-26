@@ -724,7 +724,9 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    协作式的** ✓：契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点 ✓。
    - **errdefer 属于取消 cleanup 集合**：取消在当前帧的资源拓扑上与错误退出同构——后续转移/交付
      代码被切断，资源仍归本帧。所以站点处 live 的 plain `defer` 与 `errdefer` 都进入 cancel cleanup，
-     顺序与普通错误退出一致（内层先、同层逆声明序）；`errdefer` 不再被排除。
+     顺序与普通错误退出一致（内层先、同层逆声明序）；`errdefer` 不再被排除。Zig 只有 `defer`
+     与 `errdefer` 两种延后执行形式（后者可带 `|err|` 捕获），取消 cleanup 复用这两者，不引入
+     第三种清理原语；其成员与顺序直接复用上游 `genDefers` 的 scope 链遍历，没有 cleanup 专用排序。
    - **`|err|` 捕获是合成错误常量**：cancel cleanup 是一个独立的合成错误退出站点，`errdefer |err|`
      在该展开里的 `err` 是编译期常量 `error.ZTaskCanceled`，类型为单元素错误集
      `error{ZTaskCanceled}`（与源码 `return error.Foo` 站点的按站点单元素绑定同构）。
@@ -735,9 +737,13 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    - **不污染类型系统**：`error.ZTaskCanceled` 只存在于 cleanup side-block 的 AIR 常量；`ZTaskCanceled`
      绝不进入任何 zfn 的 UserRet、`fn_ret_ty` 或推断/声明错误集，取消也不沿 zcall 链传播错误值。
      普通错误退出站点的 `errdefer |err|` 仍绑定该站点自己的真实错误值，永远看不到 `ZTaskCanceled`。
-   - **leaf 仍按协作式处理**：leaf 没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 正常
-     返回一个合法哨兵 `Result`（结果被 caller guard 丢弃），其 plain `defer` 照常运行，自己的
-     `errdefer` 只在真实错误返回路径上执行。leaf 不应为触发 errdefer 而返回 `error.ZTaskCanceled`。
+   - **leaf 仍按协作式处理**：leaf 没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 应
+     主动通过 `@task().canceling` 或 `ResumeArg`（如 tagged union 的 `.task_cancel`）感知取消，
+     按业务契约等待底层操作/回调真正完成后正常返回一个合法哨兵 `Result`（结果被 caller guard
+     丢弃），其 plain `defer` 照常运行，自己的 `errdefer` 只在真实错误返回路径上执行。leaf 不应
+     为触发 errdefer 而返回 `error.ZTaskCanceled`——那会向 leaf 的 UserRet/错误集注入一个取消时
+     不存在、caller 永远无法观察的静态错误并污染错误检查；leaf 的取消清理用 plain `defer` 或
+     显式协作代码。
    - **行为变化提示**：已有 `errdefer` 现在会在取消时执行，其副作用可能由取消触发；需要区分取消与
      真实错误时用 `errdefer |err|` 捕获并比较 `err == error.ZTaskCanceled`。此前因无错误出口而从未
      分析的 `errdefer` body，在 live 于 zcall 站点时会因 cleanup 展开而接受类型检查。
