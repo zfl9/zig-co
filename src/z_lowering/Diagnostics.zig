@@ -166,7 +166,7 @@ fn reportDecodeNote(
 /// not happen. `z_task` is named only when nothing else survived. The inserted
 /// `z_label`/`z_br`/`z_cond_br`/`z_switch_br` are the ones that do not count: they are what the
 /// pass leaves *for* codegen.
-pub const UnloweredScan = struct {
+const UnloweredScan = struct {
     count: usize,
     /// The tag the report names as its subject: the first frontend instruction other than
     /// `z_task`, or the first `z_task` when nothing else survived. A non-zero `count` always

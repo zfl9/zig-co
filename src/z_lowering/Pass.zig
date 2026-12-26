@@ -197,7 +197,7 @@ pub fn lowerFnBody(
     // spawn refusals happen before the rewrite, so the refused z instruction remains and names the
     // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
     // pure verdict below pins that rule.
-    const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
+    const unlowered = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
     const verdict = exitVerdict(record.is_zfn_lowered, unlowered.count, sink.first != null);
     if (verdict.needs_report) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
