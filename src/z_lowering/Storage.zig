@@ -31,7 +31,7 @@ const requirePresent = FailureChannel.requirePresent;
 /// never returns an owner pointer, a policy table, or an owner iterator: a consumer that needs a
 /// decision owner's policy reads that owner directly, and an audit that reconciles independent
 /// sources receives those owners explicitly through its own input struct. A final data record
-/// (such as `SpillRecord.FrameRequest`) may be returned by value: its fields are the storage
+/// (such as `SpillRecord.Def`) may be returned by value: its fields are the storage
 /// answer, not owner state to navigate. Keeping raw owner state out of the view keeps its table
 /// shapes and lifetimes from becoming cross-module contracts, and keeps the audit's two sides
 /// from collapsing into one facade answer.
@@ -296,10 +296,10 @@ pub fn spilledDefinitionCount(self: *const Storage) usize {
     return self.spill_record.frameRequests().len;
 }
 
-/// The spilled-definition request at `index`, in slot-assignment order: the definition and the
-/// slot source the analysis recorded for it. `FrameRequest` is a final data record; callers read
-/// its fields directly instead of a per-field getter.
-pub fn spilledDefinitionAt(self: *const Storage, index: usize) SpillRecord.FrameRequest {
+/// The spilled definition at `index`, in slot-assignment order: the definition and the slot
+/// source the analysis recorded for it. `Def` is a final data record; callers read its fields
+/// directly instead of a per-field getter.
+pub fn spilledDefinitionAt(self: *const Storage, index: usize) SpillRecord.Def {
     return self.spill_record.frameRequests()[index];
 }
 

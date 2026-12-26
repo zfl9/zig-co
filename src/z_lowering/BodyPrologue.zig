@@ -839,9 +839,9 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (0..self.storage.spilledDefinitionCount()) |spill_index| {
-        const request = self.storage.spilledDefinitionAt(spill_index);
-        const def = request.def;
-        const source = request.source;
+        const spilled_def = self.storage.spilledDefinitionAt(spill_index);
+        const def = spilled_def.def;
+        const source = spilled_def.source;
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
         // after proving it has runtime bits, and `Storage.build` assigns a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.

@@ -71,7 +71,7 @@ Session
 | `call_result_delegated`/`call_result_requests`/`call_result_stack_sites`/`call_result_frame_requests`/`call_result_stack_summary`/`call_result_zero_width`/`call_result_frame_slots`/`cancel_guard_elided`/`stack_param_merge_sites`/`child_slot_summary`/`stack_params_summary` | `CallSites` | 站点域策略与最终槽表；`settle` 在 post-emission settle 相位分发 `collectCallResults`/`collectCallTails` |
 | `alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width`/`alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`/`ret_location`/`RetLocation`/`ret_frame_slot` | `ValueRequests` | 源请求、分类判决与槽表；`build` 在首次 AIR 增长前，`settle` 入口在 emission 表之后分发三个分类步骤 |
 | `alloc_insts`（spawn 追加 `.alloc` 集合） | `SpawnAllocs` | expansion 生命周期，独立 Session 叶子；写操作在 owner，`Storage` 只读查询 |
-| `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出带 `DefSource` 的请求，布局遍历 `frameRequests()` 并用 `putSlot` 填槽 |
+| `SpillRecord.defs`（`Def` 列表）/`ty_of`/`slot_of` 与计数 | `SpillRecord`（`Plan` 持有） | `SpillAnalysis` 产出带 `DefSource` 的请求，布局遍历 `frameRequests()` 并用 `putSlot` 填槽 |
 | 帧槽列、组边界、`frame_ty` | `FrameLayout` | `FrameLayout.finish` 写入 `frame_ty` 并校验槽组 |
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_frame_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`/`param_stack_load_sites`/`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，由 `BodyPrologue.deinit` 释放 |

@@ -85,7 +85,7 @@ comptime {
 /// both: `users` and `pos_of` are complete, and the graph answers crossings over that same order.
 /// This step resets the record's derived fields and preserves the slot numbers the published frame
 /// reserved; it never assigns `slot_of` (the layout phase fills that through `SpillRecord`). Each
-/// admitted definition records its source in its `FrameRequest` entry in `defs` order, so layout
+/// admitted definition records its source in its `Def` entry in `defs` order, so layout
 /// and the prologue consume the recorded source without re-reading the AIR tag to classify it.
 /// A refusal names a definition the frame slot cannot carry and is recorded in `sink` for the
 /// body boundary to report.

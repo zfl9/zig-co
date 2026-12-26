@@ -11,7 +11,7 @@ const Type = @import("../Type.zig");
 /// path.
 ///
 /// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs` (each entry a
-/// `FrameRequest` carrying its `DefSource`) and `ty_of` and the totals, while `Storage.build`
+/// `Def` carrying its `DefSource`) and `ty_of` and the totals, while `Storage.build`
 /// assigns `slot_of` through the record's slot methods. Keeping the record a leaf lets the frame,
 /// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
@@ -20,7 +20,7 @@ const SpillRecord = @This();
 /// Every spilled definition in slot-assignment order, register values and block parameters
 /// together, paired with the source the analysis classified. The emitter iterates it to lay one
 /// store/load splice per definition; layout iterates `frameRequests()` for the source.
-defs: std.ArrayListUnmanaged(FrameRequest) = .empty,
+defs: std.ArrayListUnmanaged(Def) = .empty,
 /// The register-value subset of `defs`, in the same order; `register-value-placement` and
 /// `register-value-load` measure this class.
 register_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -60,10 +60,11 @@ pub const DefSource = enum {
     block_param,
 };
 
-/// One frame-slot request in `defs` order: the definition and the source the analysis classified.
-/// This is a final data record: callers read its fields directly (layout, `Storage`'s request
-/// query, and the prologue).
-const FrameRequest = struct {
+/// One spilled definition in `defs` order: the definition and the slot source the analysis
+/// classified. This is a final data record: callers read its fields directly (layout, `Storage`'s
+/// request query, and the prologue). `pub` because `Storage.spilledDefinitionAt` names it in its
+/// public signature.
+pub const Def = struct {
     def: Air.Inst.Index,
     source: DefSource,
 };
@@ -79,7 +80,7 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
 /// All spilled-definition frame requests, in slot-assignment order. The returned slice borrows
 /// the owner's list: it stays valid until the next `resetPreservingSlots`/`addDefinition` or
 /// `deinit`; after `SpillAnalysis.analyze` returns it is the read-only request face.
-pub fn frameRequests(self: *const SpillRecord) []const FrameRequest {
+pub fn frameRequests(self: *const SpillRecord) []const Def {
     return self.defs.items;
 }
 

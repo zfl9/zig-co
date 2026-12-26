@@ -144,7 +144,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 ### 2.2 `SpillAnalysis` 与 `Storage.build` 的阶段分工
 
 `SpillAnalysis.analyze` 是 `prepareEmission` 里的**纯派生**：输入是 `EmissionOrder.users`、
-`pos_of`、`SuspensionGraph`、`BlockParams`，输出是 `SpillRecord.defs`（`FrameRequest` 列表）/`ty_of` 以及
+`pos_of`、`SuspensionGraph`、`BlockParams`，输出是 `SpillRecord.defs`（`Def` 列表）/`ty_of` 以及
 `register_count`/`block_param_count` 等分母；它不分配槽（`slot_of` 由 `Storage.build` 通过
 `SpillRecord` 的方法填写），也不重定位或重发值。它和 `SuspensionGraph` 同批重建，这样
 `Plan.rebuild` 后（spawn 展开改体）能重新得到一致的 spill 集合，而帧槽号由
@@ -152,7 +152,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 
 投放判决在 `ParamFact.init` 之后的 settle 相位由各值族 owner 的单一入口完成：
 `ValueRequests.settle` 内部依次跑 ret-location/alloc/resume，再由 `CallSites.settle` 消费已定
-ret-location 并内部依次跑 call-result 策略与 cancel tail。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequests()` 的每个 `FrameRequest` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
+ret-location 并内部依次跑 call-result 策略与 cancel tail。各 owner 同时产出显式 frame 请求列表，`Storage.build` 是**纯布局阶段**：它只按固定顺序消费这些请求，把槽号写回 owner 的槽表并完成 `FrameLayout`；`spill_record.frameRequests()` 的每个 `Def` 同时给出 spill 的 `DefSource`，布局不再重读 AIR tag。`Storage` 返回值是借用各 owner 的只读查询视图，不持有帧槽表。call-result 的 delegated/stack/frame 分类与 stack size/align summary 归 `CallSites.collectCallResults`，共享 entry-zone AIR 材料由 `BodyPrologue.emitEntryStorage` 发射并存入 `FlatBody`。`Storage.build` 的顺序脚本本身就是布局契约。详见 `maintenance.md` §1.0 与 §1.2.9。
 
 ---
 
@@ -362,7 +362,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 不做：它由 `EmissionOrder.buildUsersIndex` 填充；查询只答"谁读"，不答"读在哪个执行点"。
 
 **`SpillRecord.zig`**
-- 职责：`defs`（`FrameRequest` 列表）/`register_defs`/`block_param_defs`、`register_count`/`bytes`、
+- 职责：`defs`（`Def` 列表）/`register_defs`/`block_param_defs`、`register_count`/`bytes`、
   `block_param_count`/`bytes`、`ty_of`、`slot_of`；`resetPreservingSlots` 保留槽号、清派生字段。
 - 不做：分析（`SpillAnalysis`）、槽分配（`Storage`）。
 
@@ -567,7 +567,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   统一回答 `isAllocOnStack`/`allocStackCount`/`allocFrameSlot`/`allocAnchor`/`callResultFrameSlot`/
   `isCallResultOnStack`/`isResumeValueDirect`/`resumeValueFrameSlot`/`hasResumeValuePlacement`/
   `isResumeValueZeroWidth`/`isSpawnStackAlloc`/`spillSlotOf`/`spillTypeOf`/`isSpilled`/
-  `spilledDefinitionCount`/`spilledDefinitionAt`（返回最终数据记录 `SpillRecord.FrameRequest`）/`isOutsideFrame`/`allocEmission` 及 `frameType`/
+  `spilledDefinitionCount`/`spilledDefinitionAt`（返回最终数据记录 `SpillRecord.Def`）/`isOutsideFrame`/`allocEmission` 及 `frameType`/
   `retLocation`/`retFrameSlot`；不暴露 owner 指针、策略表或 owner 迭代器（纯数据记录可直接返回值），需要
   策略或独立审计来源的消费者直接持有对应 owner（例如 `PlacementAudit.report` 的 `ReportInput`）。`Storage.build`
   直接按固定脚本消费各 owner 的显式 frame 请求

@@ -839,7 +839,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 
 **不判为接口缺口的形态**：
 
-- 直接读取纯数据记录的字段或上下文/身份字段（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`FrameRequest.def`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是值数据，不发生容器查询、派生或生命周期中转；
+- 直接读取纯数据记录的字段或上下文/身份字段（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`SpillRecord.Def.def`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是值数据，不发生容器查询、派生或生命周期中转；
 - 组合根或父对象读取直接子 owner 的对象字段并交给该子 owner 的方法（`session.plan`、`plan.body_tree`、`plan.spill_record`、`session.flat_body`）：这是对象图导航，不是字段封装缺口；子 owner 的内部状态仍按上面的 owner 规则经其 API 访问，不能把子对象的内部容器或阶段状态当作共享数据契约；
 - typed 解码层按公开契约返回记录后的单次字段读取（`InstView.dataAs(...).field`），以及拥有者自身文件内对自身字段的读写；
 - 作为算法参数整体传递的只读索引表（如 `&emission_order.pos_of`）：仅限整表交给分析函数的参数，不把按 key 查询、遍历或修改内部表当成合法用法；一旦出现后两种用法，仍按 owner API 收口；
