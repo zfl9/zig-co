@@ -9,20 +9,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const Failure = FailureChannel.Failure;
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// The two lines every internal failure opens with: the compiler-failed wording and the note that says
-/// the program is not at fault. Neither line names the case -- the caller adds one note naming the
-/// check or the unlowered instruction, because a failure that names itself in the opening line and one
-/// that names itself in a note are read (and grepped) differently.
-fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
-    const msg = try sema.errMsg(
-        fn_src,
-        "z lowering pass: internal compiler error",
-        .{},
-    );
-    try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
-    return msg;
-}
-
 /// Report a failure at the function's source. `first_failure` is the first failure the lowering
 /// recorded (the body boundary's `FailureSink.first`, read here under this name because no owner
 /// says which failure is meant); `unlowered_tag` is the fallback evidence of an unlowered frontend
@@ -91,7 +77,15 @@ fn reportInternalFailure(
     fn_src: Zcu.LazySrcLoc,
     internal: Failure.Internal,
 ) Zcu.SemaError!*Zcu.ErrorMsg {
-    const msg = try beginInternalError(sema, fn_src);
+    // The opening line and the compiler-bug note stay case-free: the caller adds one note naming
+    // the check or the unlowered instruction, because a failure that names itself in the opening
+    // line and one that names itself in a note are read (and grepped) differently.
+    const msg = try sema.errMsg(
+        fn_src,
+        "z lowering pass: internal compiler error",
+        .{},
+    );
+    try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
     switch (internal) {
         .check => |check| switch (check) {
             .emitted_body => |violation| try sema.errNote(
