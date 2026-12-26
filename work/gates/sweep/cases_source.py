@@ -100,6 +100,41 @@ const SliceReturnOwnedMapProbe = struct {
 
 
 @case
+def slice_return_map_shadow(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnMapShadowProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    other_items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    fn view(self: *const @This(), key: Air.Inst.Index, flag: bool) ?[]const Air.Inst.Index {
+        if (flag) {
+            const readers = self.map.get(key) orelse return null;
+            _ = readers.items.len;
+        }
+        const readers = self.other_items;
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_map_var(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnMapVarProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    fn view(self: *const @This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        var readers = self.map.get(key) orelse return null;
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def slice_return_foreign_map(ctx: Fixtures):
     root = _lowered_append(ctx, """
 const SliceReturnForeignMapOwned = struct {

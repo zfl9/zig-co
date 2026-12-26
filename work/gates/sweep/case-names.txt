@@ -46,6 +46,8 @@ slice_return_direct
 slice_return_indirect
 slice_return_owned
 slice_return_owned_map
+slice_return_map_shadow
+slice_return_map_var
 slice_return_foreign_map
 slice_return_foreign_field
 slice_return_anonymous_foreign_field

@@ -30,11 +30,12 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       optional of one) must prove every return is an owned pass container getter: the index's
       return facts and field facts must show `self.<owned-list-field>.items` from an
       `ArrayList`/`ArrayListUnmanaged` field of the function's own container (or its file-root
-      type), or `local.items` where that local was bound from
-      `self.<owned-map-list-field>.get(...)`/`getPtr(...)` on a map field of the same container
-      whose value type is an owned list. A body/extra/AIR borrow or any unproven return expression
-      is rejected; return a `BodyRef`/`Window` handle instead so callers cannot bind a slice across
-      a growth point.
+      type), or `local.items` where that local's nearest preceding declaration in the same
+      function is a top-level `const local = self.<owned-map-list-field>.get(...)`/`getPtr(...)`
+      on a map field of the same container whose value type is an owned list, with no block close,
+      reassignment, or nested-control binding between it and the return. A body/extra/AIR borrow or
+      any unproven return expression is rejected; return a `BodyRef`/`Window` handle instead so
+      callers cannot bind a slice across a growth point.
       The reviewed handle reads (BodyRef.get/Window.get) are allowlisted. Anonymous returned
       containers publish their own field window, so a method inside one is judged against that
       container's fields rather than the file root's same-named variables.
@@ -198,7 +199,8 @@ def main() -> int:
     record = source_set.record
     source = source_set.source
     raw = source.text.split("\n")
-    code = strip_comments(source.text).split("\n")
+    stripped_text = strip_comments(source.text)
+    code = stripped_text.split("\n")
     if len(code) != len(raw):
         print(f"borrow lifetimes: blanking changed the line count ({len(code)} != {len(raw)})")
         return 1
@@ -780,7 +782,64 @@ def main() -> int:
                     return sig[i + 1 :]
         return sig[start:]
 
-    def is_owned_slice_return(statement, optional_return, allowed_fields, allowed_map_fields, body_code):
+    functions_by_id = {function["id"]: function for function in record["functions"]}
+    nested_control_spans_by_function: dict[int, list[dict[str, int]]] = {}
+    for fact_kind in ("conditionals", "loops", "switches"):
+        for fact in record.get(fact_kind, ()):
+            fact_function = fact.get("function")
+            if isinstance(fact_function, int):
+                nested_control_spans_by_function.setdefault(fact_function, []).append(fact["span"])
+
+    def span_contains(span, offset):
+        return span["start"] <= offset < span["end"]
+
+    def is_owned_map_getter_binding(function_id, return_start, local_name, allowed_map_fields):
+        """Prove the returned `local.items` is the top-level const bound from an owned map field.
+
+        The binding has to be the nearest declaration of `local` before the return, in the same
+        function and outside nested functions and control-flow branches, with no block closing and no
+        reassignment between it and the return. A same-named binding in a closed branch or an
+        unrelated binding later in the function cannot prove the returned slice.
+        """
+        function = functions_by_id.get(function_id)
+        if function is None:
+            return False
+        body = function["body_span"]
+        if not (body["start"] <= return_start <= body["end"]):
+            return False
+        region = stripped_text[body["start"]:return_start]
+        declarations = list(re.finditer(
+            r"\b(?:const|var)\s+%s\b" % re.escape(local_name),
+            region,
+        ))
+        if not declarations:
+            return False
+        declaration = declarations[-1]
+        decl_start = body["start"] + declaration.start()
+        for other_id, other in functions_by_id.items():
+            if other_id != function_id and span_contains(other["body_span"], decl_start):
+                return False
+        for span in nested_control_spans_by_function.get(function_id, ()):
+            if span_contains(span, decl_start):
+                return False
+        prefix = stripped_text[decl_start:return_start]
+        # The binding must be a top-level const; a closed block between it and the return means the
+        # local went out of scope and the returned name belongs to another (or no) declaration.
+        binding = re.match(
+            r"const\s+%s\s*=\s*self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*(?:get|getPtr)\s*\("
+            % re.escape(local_name),
+            prefix,
+        )
+        if binding is None or binding.group(1) not in allowed_map_fields:
+            return False
+        if "}" in prefix:
+            return False
+        rest = prefix[binding.end():]
+        if re.search(r"(?<![.\w])%s\s*=(?!=)" % re.escape(local_name), rest):
+            return False
+        return True
+
+    def is_owned_slice_return(statement, optional_return, allowed_fields, allowed_map_fields):
         expr_span = statement["expr_span"]
         if expr_span["start"] == expr_span["end"]:
             return False
@@ -793,11 +852,12 @@ def main() -> int:
         local_match = OWNED_LOCAL_SLICE_GETTER_EXPR.fullmatch(expr)
         if not local_match:
             return False
-        binding = re.compile(
-            r"(?:const|var)\s+%s\s*=\s*self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*(?:get|getPtr)\s*\("
-            % re.escape(local_match.group(1))
+        return is_owned_map_getter_binding(
+            statement.get("function"),
+            statement["span"]["start"],
+            local_match.group(1),
+            allowed_map_fields,
         )
-        return any(found.group(1) in allowed_map_fields for found in binding.finditer(body_code))
 
     owned_slice_getters = 0
     for k, (name, s, e) in enumerate(scopes):
@@ -823,7 +883,7 @@ def main() -> int:
                 continue
             bad = next(
                 (statement for statement in statements if not is_owned_slice_return(
-                    statement, optional_return, allowed_fields, allowed_map_fields, body_text
+                    statement, optional_return, allowed_fields, allowed_map_fields
                 )),
                 None,
             )
