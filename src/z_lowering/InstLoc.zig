@@ -1,11 +1,12 @@
 //! Instruction location and write-back in the lowering pass.
 //!
-//! The locatable body set is `TagSets.body_host - {try, try_cold, try_ptr, try_ptr_cold}`: a try
-//! body is not a located instruction body -- its members belong to a path the emitter lays down
-//! from the try payload, and a write-back that guessed its header shape would rewrite a body
-//! nobody located -- and a cancel cleanup is hosted by the `z_call` site whose cancel arm enters
-//! it. Both walkers must reach exactly this set, which `check-body-container-lockstep.py` derives
-//! from `TagSets.body_host` rather than from a list an author maintains.
+//! The locatable body set is `TagSets.body_host`: every source container body (block/loop, cond
+//! arms, switch arms, try error bodies, inlined bodies) plus the cancel cleanup hosted by a
+//! `z_call` site. Each host's body is read and written through its own payload shape (blocks and
+//! inlined blocks, the try and try_ptr headers, the switch case table, the condition arms, and the
+//! site's cleanup range), and both walkers must reach exactly this set, which
+//! `check-body-container-lockstep.py` derives from `TagSets.body_host` rather than from a list an
+//! author maintains.
 //!
 //! Read-only up to `writeBodyAt`: locating hands out `InstLoc` values (plain offsets and enums),
 //! never a body slice, so a caller may append either AIR table between the location and the
@@ -291,9 +292,10 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 /// layouts: `dbg_inline_block` is the slot z instructions travel in when an `inline fn` is inlined
 /// into a caller, and its extra is `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` -
 /// one word more. A switch is a multi-body container whose arms are read one case at a time
-/// (`BodyTree.switchArmOf`), so it stays out of this helper. A `z_call` owns its cancel cleanup
-/// through `ZCall.cleanup_off/len`; an empty range means it hosts no body and the helper answers
-/// null.
+/// (`BodyTree.switchArmOf`), so it stays out of this helper. The try family (`try`/`try_cold`
+/// carrying an `Air.Try` header and `try_ptr`/`try_ptr_cold` an `Air.TryPtr` header) owns its error
+/// body as the trailing window. A `z_call` owns its cancel cleanup through
+/// `ZCall.cleanup_off/len`; an empty range means it hosts no body and the helper answers null.
 ///
 /// `InstView.childBodies` answers the same "which bodies does this host own" for the same tags, and
 /// `BodyTree.bodyRefById` answers it for every body it tabled. This helper exists because it is the
@@ -312,6 +314,14 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
             const body = InstView.payloadAs(sema, inst, .ty_pl_dbg_inline_block).body;
             return .{ .body_kind = .inline_body, .body = body };
         },
+        .@"try", .try_cold => {
+            const body = InstView.payloadAs(sema, inst, .pl_op_try).body;
+            return .{ .body_kind = .try_body, .body = body };
+        },
+        .try_ptr, .try_ptr_cold => {
+            const body = InstView.payloadAs(sema, inst, .ty_pl_try_ptr).body;
+            return .{ .body_kind = .try_body, .body = body };
+        },
         .z_call => {
             const body = InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup orelse return null;
             return .{ .body_kind = .cleanup_body, .body = body };
@@ -320,9 +330,9 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
     }
 }
 
-/// Members of the single body a body host owns: `block`, `loop`, `inline_block` or the cancel
-/// cleanup of a `z_call`. The kinds are the closed set `singleBodyWindow` accepts; every other
-/// owner reads its body through its own arm (cond arms, switch arms).
+/// Members of the single body a body host owns: `block`, `loop`, `inline_block`, a try's error
+/// body or the cancel cleanup of a `z_call`. The kinds are the closed set `singleBodyWindow`
+/// accepts; every other owner reads its body through its own arm (cond arms, switch arms).
 fn singleBodyHost(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return window.body;
@@ -331,8 +341,9 @@ fn singleBodyHost(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 /// Write back the single body a body host owns (new payload re-pointed, old body orphaned). The
 /// inline form keeps its `func`: it names the function the body came from for debug info, and
 /// `InstWriter.replaceInlineBody` carries it into the new record. The block and loop forms share
-/// `AirWriter.setBlockBody`; every encoder asserts that the replacement is caller-owned before the
-/// reservation can move it. A cancel cleanup re-points the owning site's `ZCall.cleanup_off/len`;
+/// `AirWriter.setBlockBody`; the try forms share `InstWriter.replaceTryBody` (`Air.Try` or
+/// `Air.TryPtr` header plus body); every encoder asserts that the replacement is caller-owned before
+/// the reservation can move it. A cancel cleanup re-points the owning site's `ZCall.cleanup_off/len`;
 /// that pair lives below any snapshot extra length, so a rollback restores the old range by
 /// restoring the prefix.
 fn writeSingleBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
@@ -341,6 +352,7 @@ fn writeSingleBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.
         .dbg_inline_block => return InstWriter.replaceInlineBody(sema, owner, replacement),
         .z_call => return InstWriter.setZCallCleanup(sema, owner, replacement),
         .block, .loop => return AirWriter.setBlockBody(sema, owner, replacement),
+        .@"try", .try_cold, .try_ptr, .try_ptr_cold => return InstWriter.replaceTryBody(sema, owner, replacement),
         else => abortCompilation("single-body host expected, found {s}: owner={d}", .{
             @tagName(owner_tag), @intFromEnum(owner),
         }),
@@ -376,7 +388,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             // before the handle is built.
             return AirView.mainBodyRef(sema);
         },
-        .block_body, .loop_body, .inline_body, .cleanup_body => return singleBodyHost(sema, bodyOwner(inst_loc)),
+        .block_body, .loop_body, .inline_body, .cleanup_body, .try_body => return singleBodyHost(sema, bodyOwner(inst_loc)),
         .then_body, .else_body => return condArmOf(sema, bodyOwner(inst_loc), inst_loc.body_kind),
         .case_body, .switch_else_body => {
             const owner = bodyOwner(inst_loc);
@@ -387,14 +399,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
                 .{ @tagName(inst_loc.body_kind), @intFromEnum(owner), case_idx },
             );
         },
-        .try_body => abortTryBodyNotLocatable(),
     }
-}
-
-/// The one statement of "a try body is not a located body". Both the read and the write refuse it,
-/// and the reason they give has to stay the same one (see the module doc).
-fn abortTryBodyNotLocatable() noreturn {
-    abortCompilation("try body is not a located instruction body", .{});
 }
 
 /// Write back one arm of a switch. `body_kind` must name a switch body (`.case_body` or
@@ -436,17 +441,13 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
             try writer.setMainBody(replacement);
             return;
         },
-        .block_body, .loop_body, .inline_body, .cleanup_body => {
+        .block_body, .loop_body, .inline_body, .cleanup_body, .try_body => {
             return writeSingleBody(sema, bodyOwner(location), replacement);
         },
         .then_body, .else_body => return writeCondArmBody(sema, bodyOwner(location), location, replacement),
         .case_body, .switch_else_body => {
             return writeSwitchBody(sema, bodyOwner(location), location.body_kind, switchCaseOf(location), replacement);
         },
-        // `singleBodyWindow` does not reach a try body, so the locator never names one; if a
-        // later walker widens the search it must also teach this write-back the try payload shape
-        // rather than silently rewriting it as a block.
-        .try_body => abortTryBodyNotLocatable(),
     }
 }
 

@@ -145,9 +145,9 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `TagSets.body_container`、`InstView.childBodies` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
-  `TagSets.body_host - {try, try_cold, try_ptr, try_ptr_cold}`。`try` body 不由
-  InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
-  由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
+  `TagSets.body_host`（含 `try`/`try_cold`/`try_ptr`/`try_ptr_cold` 的 try error body，写回走
+  `InstWriter.replaceTryBody`/`AirWriter.setTryBody`/`setTryPtrBody`；cleanup body 由 `z_call` 站点承载）；
+  同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
   `stand_in_body_of` 给按指令查询的同一答案；`recordBody` 必须下降到 emitter 会下降的每一个子体。
 - `SuspensionGraph.build`：为 tag 写后继边（body 首位、`join_label_of`、`repeat` 回边、`switch_dispatch`

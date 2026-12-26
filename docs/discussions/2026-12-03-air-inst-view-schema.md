@@ -293,8 +293,8 @@ switch (AirView.tagOf(sema, inst)) {
 |---|---|---|---|---|
 | `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | 私有视图构造 `airOf`；`tagOf`/`tagNameOf`；live 查询薄包装 `typeOf`/`typeOfIndex`/`valueOf`/`mustLower`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`/`extraData`/`stringSlice`（`assertHeaderFits` 是 `headerOf` 内的私有守卫）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
 | `InstView` | 顶层 Index/Ref u32 词布局 pin；`InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`（含 `z_call` cleanup slot）、`switchFold`；私有 `rawData`（唯一 raw 成员读） | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView` |
-| `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawn` 回填 Sema 预留位（门按函数钉住） |
-| `InstWriter` | `InstView` 解码出的旧载荷形状 | `setData`/`setTag`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
+| `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setInlineBlockBody`/`setTryBody`/`setTryPtrBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawn` 回填 Sema 预留位（门按函数钉住） |
+| `InstWriter` | `InstView` 解码出的旧载荷形状 | `setData`/`setTag`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`/`replaceTryBody`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
 
 依赖方向（单向，不允许反向边）：
 
@@ -562,8 +562,9 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   `Payload`/`payloadAs`/`Window`/`RefWindow`/`IndexWindow`/`Switch`/`SwitchCase`/
   `switchPayloadFits`/`switchFold`/`childBodies`/`dataMemberBytes`/`dataForm`/`windowAt`。
 - `src/z_lowering/InstWriter.zig`：`setData`/`setTag`、`replaceInlineBody`/`replaceCondArm`/
-  `replaceSwitchArm`、`setZCallCleanup`。
-- `src/z_lowering/AirWriter.zig`：构造面（typed appender/`setBlockBody`/`setMainBody`）、storage
+  `replaceSwitchArm`/`replaceTryBody`、`setZCallCleanup`。
+- `src/z_lowering/AirWriter.zig`：构造面（typed appender/`setBlockBody`/`setInlineBlockBody`/
+  `setTryBody`/`setTryPtrBody`/`setMainBody`）、storage
   原语（`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`）、`appendSwitchPayload`/`appendSwitchBr`、
   `assertOwned`。
 - `src/z_lowering/InstSchema.zig`：`DataForm`、`PayloadForm`、`rows`（含窄成员行的 writer

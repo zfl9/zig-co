@@ -29,11 +29,11 @@ whose elements a line scan cannot separate from the dotted paths around it.
 
 The two InstLoc walkers are a fifth consumer, not a fifth source of the set. They descend
 `Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new host there the way it
-catches a missing arm in an exhaustive switch. They must reach
-`TagSets.body_host - {try, try_cold, try_ptr, try_ptr_cold}`: try bodies are not located
-instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cleanup body is hosted
-by the `z_call` site through `singleBodyWindow` like any other single-body host. The walkers'
-conditions and the `singleBodyWindow` switch are read through expression facts, not line scans.
+catches a missing arm in an exhaustive switch. They must reach all of `TagSets.body_host`: the
+containers through `singleBodyWindow` (including the try family's error bodies) and the `cond_br` /
+switch tags through their own arms; a cleanup body is hosted by the `z_call` site through
+`singleBodyWindow` like any other single-body host. The walkers' conditions and the
+`singleBodyWindow` switch are read through expression facts, not line scans.
 
 The walks that ask `TagSets.isSwitchTag` instead of naming both tags are held to the same standard.
 The gate requires a branch whose *condition* is the predicate call -- the condition span comes from
@@ -74,9 +74,7 @@ RECORD_WALK = "recordBody"
 # if/else chains rather than a switch, so the compiler cannot catch a new container for them.
 INST_LOC_WALKS = ("locateNextExpansionRec", "locateInstRec")
 INST_LOC_HELPER = "singleBodyWindow"
-# Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
-# cleanup body has no tag of its own: its host is the z_call site, which is not a body container.
-INST_LOC_EXCLUDED = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
+# The cleanup body has no tag of its own: its host is the z_call site, which is not a body container.
 # The switch-payload decode every walk performs inside the branch the predicate decides. Requiring
 # it is what separates "the predicate decides this branch" from "the predicate is mentioned here".
 SWITCH_ARM_DECODE = "pl_op_switch"
@@ -367,7 +365,7 @@ def main() -> int:
             print("TagSets.body_host names tags that carry no body: %s" % ", ".join(extra))
         return 1
 
-    expected = listed - INST_LOC_EXCLUDED
+    expected = listed
     for name, reached in inst_loc_container_tags(record, source, helper_tags).items():
         missing = sorted(expected - reached)
         extra = sorted(reached - expected)

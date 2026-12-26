@@ -588,8 +588,8 @@ pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     const data_ptr = dataPtrOf(sema, inst);
     const tag = AirView.tagOf(sema, inst);
     switch (tag) {
-        .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
-        .cond_br, .@"try", .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
+        .block, .loop, .dbg_inline_block, .try_ptr, .try_ptr_cold => data_ptr.ty_pl.payload = payload,
+        .cond_br, .@"try", .try_cold, .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
         else => abortCompilation("setPayload on non-rewritable container tag: {s}", .{@tagName(tag)}),
     }
 }
@@ -632,6 +632,39 @@ pub fn setInlineBlockBody(
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
     const payload = sema.addExtraAssumeCapacity(Air.DbgInlineBlock{
         .func = func,
+        .body_len = @intCast(members.len),
+    });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
+    setPayload(sema, owner, payload);
+}
+
+/// Re-point a value `try`'s error body at freshly appended members. The header and body travel
+/// together so the declared length cannot disagree with the words behind it; the operand lives in
+/// the instruction's `pl_op` word and is untouched.
+pub fn setTryBody(writer: *AirWriter, owner: Air.Inst.Index, members: []const Air.Inst.Index) Zcu.SemaError!void {
+    const sema = writer.sema;
+    assertOwned(Air.Inst.Index, sema, members);
+    const payload_words = AirView.headerWordCount(Air.Try) + members.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.Try{ .body_len = @intCast(members.len) });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
+    setPayload(sema, owner, payload);
+}
+
+/// Re-point a `try_ptr`'s error body at freshly appended members, carrying its pointer operand into
+/// the new header; the result type lives in `ty_pl.ty` and is untouched.
+pub fn setTryPtrBody(
+    writer: *AirWriter,
+    owner: Air.Inst.Index,
+    ptr: Air.Inst.Ref,
+    members: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const sema = writer.sema;
+    assertOwned(Air.Inst.Index, sema, members);
+    const payload_words = AirView.headerWordCount(Air.TryPtr) + members.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.TryPtr{
+        .ptr = ptr,
         .body_len = @intCast(members.len),
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));

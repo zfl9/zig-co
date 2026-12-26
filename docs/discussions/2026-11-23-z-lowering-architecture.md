@@ -401,7 +401,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
   `appendBitOr`/`appendAdd`/`appendSetUnionTag`/`appendWrapOptional`/`appendIntcast`/
   `appendOptionalPayload`、`appendZLabel(id, ty)`、`appendZBr(id, arg)`、`appendZCondBr`、
   `appendSwitchBr`/`appendZSwitchBr`、`setTag`/`setData`/`setPayload`/`setExtraWord`、
-  `setBlockBody`/`setInlineBlockBody`/`setZCallCleanup`/`setMainBody`。
+  `setBlockBody`/`setInlineBlockBody`/`setTryBody`/`setTryPtrBody`/`setZCallCleanup`/`setMainBody`。
 - 不做：顺序与决策；它只保证一次 append 的载荷写全。`SwitchCasePlan`/`ZSwitchCasePlan` 保证 switch
   载荷字节布局。
 - 牵动：`air-data`、`dispatch-shape`、`body-containers`、`borrows`。
@@ -409,7 +409,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`InstWriter.zig`**
 - 职责：typed 原地写回：`setTag`/`setData`/`setZLabelId`/`setBody`/`setCondBr`/`setSwitchBr`/
-  `setPayload`/`setZCallCleanup` 等；先解码旧载荷、保留未改部分、经 `AirWriter` 预留/追加。
+  `setPayload`/`setZCallCleanup`/`replaceTryBody` 等；先解码旧载荷、保留未改部分、经 `AirWriter` 预留/追加。
 - 不做：判断是否该改写（调用方决定）。
 
 **`Operands.zig`**
@@ -649,7 +649,7 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 **`InstLoc.zig`**
 - 职责：任意 AIR 指令定位与原位写回：`locateBody`/`bodyContaining`/`writeBodyAt`/`spliceAtLoc`、
   `locateNextExpansion`（`.drive`/`.spawn`；`LocatedExpansion`）、`replaceZWithNoOp`、
-  cleanup/switch/cond arm 写回；可定位体集合 = `TagSets.body_host - {try*}`。
+  cleanup/switch/cond arm/try body 写回；可定位体集合 = `TagSets.body_host`。
 - 不做：判定该不该改写；只回答在哪及怎么写回。
 
 **`TaskDrive.zig`**

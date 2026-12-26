@@ -69,6 +69,30 @@ pub fn replaceInlineBody(
     try writer.setInlineBlockBody(owner, inline_block.func, replacement);
 }
 
+/// Re-point a `try`/`try_ptr` instruction's error body after appending its replacement members.
+/// The instruction's own `Data` word holds the result type and the `pl_op` operand (or the
+/// `try_ptr` pointer operand); only the payload header and trailing body are re-appended.
+pub fn replaceTryBody(
+    sema: *Sema,
+    owner: Air.Inst.Index,
+    replacement: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    var writer: AirWriter = .{ .sema = sema };
+    switch (InstView.dataForm(sema, owner)) {
+        .pl_op => {
+            _ = InstView.payloadAs(sema, owner, .pl_op_try);
+            try writer.setTryBody(owner, replacement);
+        },
+        .ty_pl => {
+            const try_ptr = InstView.payloadAs(sema, owner, .ty_pl_try_ptr);
+            try writer.setTryPtrBody(owner, try_ptr.ptr, replacement);
+        },
+        else => abortCompilation("try payload expected, found data form {s}: owner={d}", .{
+            @tagName(InstView.dataForm(sema, owner)), @intFromEnum(owner),
+        }),
+    }
+}
+
 /// Re-point one cond arm after appending its replacement members. Both arms are re-serialized
 /// because the replaced arm sits inline in front of the other; the untouched arm is copied out of
 /// the old payload before the reservation can move it.
