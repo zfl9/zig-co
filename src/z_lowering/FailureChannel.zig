@@ -229,7 +229,7 @@ pub const Failure = union(enum) {
         /// What a failed read was about. The origin token names the step that refused; the member
         /// names what the step was reading, because that half of the note is the part a reader
         /// cannot recover from the token.
-        pub const Decode = union(enum) {
+        const Decode = union(enum) {
             /// The body as the front end laid it out, and the tables the pass derived from it: a
             /// zcall site, a parameter list, a container body, a plan entry.
             air: []const u8,

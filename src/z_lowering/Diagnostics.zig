@@ -121,8 +121,14 @@ fn reportInternalFailure(
                 .{@tagName(tag)},
             ),
         },
-        // A failed read names what it could not read; the token alone is a place in the pass.
-        .decode => |decode| try reportDecodeNote(sema, fn_src, msg, decode),
+        // A failed read names what it could not read, then the step that refused: the origin
+        // names a place in the pass, and the note says which of the pass's reads failed there.
+        .decode => |decode| try sema.errNote(
+            fn_src,
+            msg,
+            "could not read {s} (`{s}`)",
+            .{ decode.subject(), decode.detail() },
+        ),
         // A z instruction nothing expanded: the pass's own bookkeeping is the only thing missing, so
         // the tag names what survived. A note, not the opening line, because the same opening must
         // read correctly for an ordinary function and for a zfn -- the side exit runs for both.
@@ -134,18 +140,6 @@ fn reportInternalFailure(
         ),
     }
     return msg;
-}
-
-/// Word a failed read: what it could not read, then the step that refused. Both halves are needed --
-/// the origin names a place in the pass, and the note says which of the pass's reads failed there.
-fn reportDecodeNote(
-    sema: *Sema,
-    fn_src: Zcu.LazySrcLoc,
-    msg: *Zcu.ErrorMsg,
-    decode: Failure.Internal.Decode,
-) Zcu.SemaError!void {
-    const subject = decode.subject();
-    try sema.errNote(fn_src, msg, "could not read {s} (`{s}`)", .{ subject, decode.detail() });
 }
 
 /// The exit check's answer about unlowered z instructions in one body: how many frontend tags
