@@ -254,6 +254,40 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
+### lowering 值语义与字节判据统一（候选）
+
+**优先级：低（长期一致性与防御性；当前受支持类型上没有已知实际失败）。**
+
+**当前状态：** lowering pass 混用 eager 的 `Type.hasRuntimeBits`、Sema 解析路径的
+`Type.hasRuntimeBitsSema` 与 `Type.abiSizeSema`。绝大多数值语义判断仍用 eager
+`hasRuntimeBits`，`SpillAnalysis` 对块参数/定义类型已改用 `hasRuntimeBitsSema`；尺寸与字节统计走
+`abiSizeSema`。`hasRuntimeBits` 是 eager API（内部 `catch unreachable`），对 struct/union 假定字段
+类型已解析；lowering 拿到的是 Sema 分析后的 AIR，但 Sema 对类型字段/layout 的解析是惰性的，AIR
+里的 interned `Type` 不保证全部已解析，所以这不是“post-Sema AIR”本身提供的强保证。
+
+正常受支持的 `Result`/`ResumeArg` 值类型上，`hasRuntimeBits` 与 `abiSizeSema != 0` 一致：
+`void`/`u0`/空 struct/单变体 enum/`[0]T`/`?noreturn` 两边都为零，普通运行期类型两边都为非零。
+边界形状会分叉：`anyopaque` 的 `hasRuntimeBits` 为 true 而 `abiSizeSema` 为 0，opaque 类型
+`hasRuntimeBits` 为 true 但 `abiSize` 不可测量，零错误位下的 error set/error union 也可能出现
+类似差异；这些不是正常可实例化运行期载荷，目前未触发实际失败。
+
+**约定方向：**
+
+1. 值语义判定（是否零宽、是否需要 result/resume 值或存储）长期统一用 `hasRuntimeBitsSema`，失败
+   作为 `SemaError` 传播，不新增 panic/断言路径；对确实已由前序 Sema 校验解析完、且不涉及惰性类型
+   的站点可保留 eager `hasRuntimeBits`，但要在调用点能看出这一前提。
+2. 内存字节判定与尺寸测量保留 `abiSizeSema`（及 `abiAlignmentSema`），错误按 `SemaError` 传播；
+   不用 `abiSizeSema != 0` 机械替换所有 `hasRuntimeBits`，因为后者对无布局类型会走到
+   `unreachable`，且它回答的是“类型有无运行期位”，不是“有多少 ABI 字节”。
+3. `TaskDrive.emitDriveResumeStore` 判断 `.resuming` union 字段是否有字节时保留
+   `abiSizeSema != 0`，并在该处注释说明这是 union 字段的 ABI 字节判据，不是值语义的
+   `hasRuntimeBits` 判据，避免后续误改。
+
+**验收：** 统一前后所有零宽/正常值类型行为不变；需要转换的站点在已有 `SemaError` 通道上传播
+失败，不引入新的 panic/不可达路径；`emitDriveResumeStore` 的注释到位；`gates` 的 `borrows`、
+`unused-decls`、`log-schema`、`source-doc-refs` 等门同步通过，并在下次构建时跑对应定向用例与
+全量水线。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `f49a63a49681b1a0ad292b0155e8e891a5cbbd0a5b44ec4ec925d592c27573d2`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与门读数属于该指纹的最近一次完整水线）。
