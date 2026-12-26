@@ -72,6 +72,7 @@ const DriveInput = struct {
     result_ty: Type, // The root zfn's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); std.co.DefaultContext when none is declared.
+    drive_status_ty: Type, // Compilation's DriveStatus enum, read once during decode.
 };
 
 /// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). The caller
@@ -118,6 +119,12 @@ fn decodeDriveInput(
     const state_tag_ty = head.state_tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
+    // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
+    // the flow type first, so a miss here means the front end changed that order. Reading it
+    // during decode keeps the refusal ahead of every append, so a refused site leaves no partial
+    // instruction behind in an ordinary body.
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
+        return sink.fail(.decodeDrive("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}));
     return .{
         .task_ref = task_ref,
         .arg_ref = arg_ref,
@@ -126,6 +133,7 @@ fn decodeDriveInput(
         .result_ty = result_ty,
         .entry_ty = entry_ty,
         .ctx_ty = task_ty.fieldType(TaskAbi.Layout.ctx, zcu),
+        .drive_status_ty = drive_status_ty,
     };
 }
 
@@ -133,9 +141,6 @@ fn decodeDriveInput(
 /// frame/result derivation + drive call + yielded/done native if. Return the instruction list;
 /// the caller handles splice + z instruction. All inputs value-copied through DriveInput (the
 /// entry type rides along; the entry itself is loaded at emission time).
-/// A missing published DriveStatus type (theoretically unreachable, decode already verified) is the
-/// one refusal the sequence itself can record.
-///
 /// The sequence is built in steps, and each step owns the instructions it creates: it appends them
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
 /// rather than of a line someone remembered to add. The list matters to both callers and they would
@@ -147,17 +152,9 @@ fn emitSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     drive_input: *const DriveInput,
-    sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!std.ArrayListUnmanaged(Air.Inst.Index) {
-    // Read-only, and before a single instruction exists: a refusal leaves the AIR untouched, so the
-    // caller can leave the z instruction unexpanded and keep the baseline body. The value is read
-    // once and carried: the slot is per compilation and another function's lowering may set it, so a
-    // second read late in the build could name a different zfn.
-    const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
-        // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
-        // the flow type first, so a miss would mean the front end changed that order.
-        return sink.fail(.decodeDrive("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_input.task_ref)}));
+) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Index) {
     const gpa = pt.zcu.gpa;
+    const drive_status_ty = drive_input.drive_status_ty;
     var writer: AirWriter = .{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     // The list hands over to the caller on success; an allocation error before that transfer still
@@ -515,7 +512,7 @@ fn expandResume(
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
     const drive_input = try decodeDriveInput(pt, sema, z_inst, sink);
-    var sequence = try emitSequence(pt, sema, &drive_input, sink);
+    var sequence = try emitSequence(pt, sema, &drive_input);
     defer sequence.deinit(gpa);
     try InstLoc.spliceAtLoc(sema, inst_loc, sequence.items);
     InstLoc.replaceZWithNoOp(sema, z_inst);
@@ -542,7 +539,7 @@ fn expandCancel(
     const cancel_ptr_inst = cancel.ptr_inst;
     const is_canceling_inst = cancel.load_inst;
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
-    var sequence = try emitSequence(pt, sema, &drive_input, sink);
+    var sequence = try emitSequence(pt, sema, &drive_input);
     defer sequence.deinit(gpa);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
