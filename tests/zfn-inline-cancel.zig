@@ -5,8 +5,8 @@
 //     yield and reports it through a global;
 //   * a compositor callee with two sites, where the first site's guard must cut the whole inlined
 //     tail (the side effect between the sites must not run);
-//   * a site with a live `errdefer`, which is denied the inline: its guard is what keeps the errdefer
-//     from running on the cancel path, and the error the canceled leaf returns must stay dead;
+//   * a site with a live `errdefer`, which is denied the inline: its guard runs the errdefer on
+//     the cancel path, and the error the canceled leaf returns must stay dead;
 //   * a `const` alias whose tail still runs caller code, which is denied the inline: its site's
 //     guard is what cuts that store on the cancel path, and the emitted-interval scan is what
 //     keeps the site a call.
@@ -176,7 +176,7 @@ pub fn main() !void {
         if (task.state != .yielded) return error.WantParked;
         @cancel(task, {});
         try driveCanceled(task);
-        if (errdefer_ran) return error.ErrdeferCancelMustNotRun;
+        if (!errdefer_ran) return error.ErrdeferCancelMustRun;
     }
 
     alias_store_ran = 0;

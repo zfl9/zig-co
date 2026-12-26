@@ -178,13 +178,14 @@ for (&it) |item| { ... }            // 从上次停下的元素之后继续
 }
 ```
 
-`defer` 覆盖该块的每一条退出路径：正常耗尽、`break`、`return`、错误传播。不要用 `errdefer`（只覆盖
-错误路径），也不要把 `defer` 放进循环体（每轮都执行，且在迭代器仍被使用时提前清理）。
+`defer` 覆盖该块的每一条退出路径：正常耗尽、`break`、`return`、错误传播与 `zfor` 站点取消。不要用
+`errdefer`：它只覆盖错误路径（以及 `zfor` 站点取消 cleanup 的合成错误退出），不覆盖正常耗尽/`break`/
+`return`。也不要把 `defer` 放进循环体（每轮都执行，且在迭代器仍被使用时提前清理）。
 
 `deinit` **不在协议内**：编译器不按名字探测、不隐式调用。把 `for` 降糖成
 `{ var it = expr; defer it.deinit(); ... }` 看似能消掉 `&`，但那对值操作数与指针操作数不成立，且
 「该不该 `deinit`」不是编译器能判断的事实。所有权矩阵没有唯一答案时，显式写法就是答案。
-`zfor` 站点的取消清理会执行同一条 `defer`（§3.5），取消路径不需要隐式析构。
+`zfor` 站点的取消清理会执行循环头作用域链上 live 的 plain `defer` 与 `errdefer`（§3.5），取消路径不需要隐式析构。
 
 ### 3.3 推断结果位置（不采用）
 
@@ -238,7 +239,7 @@ label: zfor (operand) |capture| { ... }
 | 条件处的调用 | 普通调用 | `zcall`，可能挂起 |
 | 用户形参数 | 声明的全部形参 | 声明的形参去掉隐藏的 task/frame/result/params 四参；必须恰好 1 个 |
 | 返回值类型 | `fn` 的返回类型 | 声明的**用户返回类型**（z 侧登记，机器返回类型是 `DriveStatus`） |
-| 取消清理 | 无（没有挂起点） | 站点携带循环头处仍然存活的 plain `defer` |
+| 取消清理 | 无（没有挂起点） | 站点携带循环头处仍然存活的 plain `defer` 与 `errdefer`（错误退出 cleanup 集合） |
 | 所在函数 | 任意 | compositor（`zfor` 与 `zcall` 一样置 `has_call`） |
 
 **配对。** 两个方向都报错，措辞以「用户要改的那一侧」为主语：
@@ -256,7 +257,9 @@ label: zfor (operand) |capture| { ... }
 **取消。** `next` 内部被取消时，callee 在 `canceling` 下清理并返回；`.z_call` 的 done 路先查
 `TaskAbi.Layout.canceling`，命中就跳 cleanup／done，**不执行续点**。因此 `zfor` 站点不会把未投递的 `?T`
 写进载荷槽、不进入循环体、不执行 `else`、不再调用 `next`；站点自己的取消清理（循环头处仍存活的
-plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与显式 `zcall` 一致。
+plain `defer` 与 `errdefer`）各跑一次，终态是 `.canceled`；`errdefer |err|` 在 cleanup 展开绑定
+`error.ZTaskCanceled`（单元素集 `error{ZTaskCanceled}`），与显式 `zcall` 一致。leaf 的 `@yield`
+取消驱动本身仍不触发 errdefer。
 
 **调用次数与驱动次数。** 逻辑调用次数仍是 `N+1`；一次逻辑调用可以经历多次 drive（`next` 内部挂起
 再恢复）。用户可见的是调用次数，不是 drive 次数。
@@ -336,10 +339,11 @@ plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与�
    纯 range 拒绝（排在既有的 `unbounded for loop` 之前，否则 `zfor (0..)` 会报成「无界循环」）、
    `inline`／comptime 拒绝、以及在循环头 `cloneZDefers` 取一次取消清理范围。
 
-`cloneZDefers` 是纯体生成函数（显式 `zcall` 与 `zfor` 条件共用）：按 `normal_only` 遍历作用域、追加 live
-plain defer 体、补上分析器要求的尾随 `break_inline`（没有显式 defer 体的 body 会走到范围之外），
-最后把成员写进 `astgen.extra` 的范围记录并返回 `{index, len}`。空的范围返回 `(0, 0)`，站点因此
-不写 range、不产生表项、不产生 splice——三层对「无 live plain defer ⇒ 无事可做」的约定一致。
+`cloneZDefers` 是纯体生成函数（显式 `zcall` 与 `zfor` 条件共用）：按错误退出 cleanup 集合遍历作用域、
+追加 live plain defer 与 errdefer 体（带 `|err|` 捕获的 errdefer 先发 `.error_value("ZTaskCanceled")`
+并用 `.defer_err_code` 绑定，无捕获条目直接 `addDefer`），补上分析器要求的尾随 `break_inline`
+（没有显式 defer 体的 body 会走到范围之外），最后把成员写进 `astgen.extra` 的范围记录并返回 `{index, len}`。
+空的范围返回 `(0, 0)`，站点因此不写 range、不产生表项、不产生 splice——三层对「无 live defer/errdefer ⇒ 无事可做」的约定一致。
 
 ### 4.4 Sema
 
@@ -432,7 +436,7 @@ return analyzeIsNull(next_val)
 `ZFieldCall`、`zfor` 条件的 `ForCond`；`expandZCall` 在站点建好后调 `attachZCallCleanup`，把清理
 体当普通 body 分析（尾随 `break_inline` 由 `error.ComptimeBreak` 收下），成员追加进 `air_extra`，并把
 `{off, len}` 写进**站点自己的** `Air.ZCall` 载荷——关系是 AIR-to-AIR，因此随指令一同回滚。
-merged site 的 payload 不可能带 range（tail 判据要求站点处没有 live plain defer），所以不存在
+merged site 的 payload 不可能带 range（tail 判据要求站点处没有 live plain defer 与 live errdefer），所以不存在
 “没有站点的 clone”这一档；`expandZCall` 在该矛盾出现时直接 panic。
 
 #### `zirForCapture`

@@ -16,6 +16,10 @@ const Zir = std.zig.Zir;
 const BuiltinFn = std.zig.BuiltinFn;
 const AstRlAnnotate = std.zig.AstRlAnnotate;
 
+/// z-dialect: error name bound to `errdefer |err|` captures inside a cancel cleanup body. It is
+/// a synthetic error-exit value scoped to the cleanup analysis and never joins any UserRet.
+const z_cancel_error_name = "ZTaskCanceled";
+
 gpa: Allocator,
 tree: *const Ast,
 /// The set of nodes which, given the choice, must expose a result pointer to
@@ -7279,10 +7283,10 @@ fn forExpr(
     var cond_scope = parent_gz.makeSubBlock(&loop_scope.base);
     defer cond_scope.unstack();
 
-    // z-dialect: the `zfor` condition is a `zcall` site, so it owns the live plain defers as its
-    // cancel cleanup. The clone is taken once, at the loop header: every iteration re-enters the
-    // same site, and a cleanup range belongs to the site, not to an iteration.
-    const cleanup: ZBodyRange = if (is_zfor) try cloneZDefers(parent_gz, scope) else .{};
+    // z-dialect: the `zfor` condition is a `zcall` site, so it owns the live defers (plain and
+    // error) as its cancel cleanup. The clone is taken once, at the loop header: every iteration
+    // re-enters the same site, and a cleanup range belongs to the site, not to an iteration.
+    const cleanup: ZBodyRange = if (is_zfor) try cloneZDefers(parent_gz, scope, tree.nodeMainToken(node)) else .{};
 
     // Check the condition. With an iterator operand the condition is produced by
     // calling `next`, so the shared length is not consulted; `for_len` returns a
@@ -10532,9 +10536,10 @@ fn callExpr(
     override_decl_literal_type: Zir.Inst.Ref,
     node: Ast.Node.Index,
     call: Ast.full.Call,
-    /// z-dialect: null for an ordinary call. For a `zcall` site, the live plain defers at the
-    /// site are cloned once and the range is written into the site's own payload; the range also
-    /// goes through this pointer so the caller's tail test sees exactly what the site carries.
+    /// z-dialect: null for an ordinary call. For a `zcall` site, the live defers (plain and
+    /// error) at the site are cloned once and the range is written into the site's own payload;
+    /// the range also goes through this pointer so the caller's tail test sees exactly what the
+    /// site carries.
     zcall_cleanup: ?*ZBodyRange,
     /// z-dialect: the call instruction's own ref, before `rvalue` may wrap it in an `as` node,
     /// and its position in the enclosing body's instruction list. The pure-tail test compares
@@ -10598,7 +10603,7 @@ fn callExpr(
     // depend on the argument analysis above; only the payload order does.
     var cleanup: ZBodyRange = .{};
     if (zcall_cleanup) |out| {
-        cleanup = try cloneZDefers(gz, scope);
+        cleanup = try cloneZDefers(gz, scope, astgen.tree.nodeMainToken(node));
         out.* = cleanup;
     }
 
@@ -10818,10 +10823,20 @@ const ZBodyRange = struct {
     len: u32 = 0,
 };
 
-/// z-dialect: clone the live plain defers at `scope` into a side sub-body appended to
-/// `astgen.extra`, and report its range. The live set is exactly the current scope stack, so the
-/// same `genDefers` call the normal exits use is reused verbatim (`normal_only`: a cancel is not
-/// an error return, so errdefers are excluded).
+/// z-dialect: clone the live defers at `scope` (plain `defer` and `errdefer`) into a side
+/// sub-body appended to `astgen.extra`, and report its range. This is the error-exit cleanup
+/// set: cancellation cuts the tail before result delivery, so the resources still held at the
+/// site unwind the way an error exit would. The live set is exactly the current scope stack, so
+/// the same `genDefers` walk the normal exits use determines membership and order.
+///
+/// Plain defers and errdefers without a `|err|` capture take the `.both_sans_err` path, which
+/// clones each body as a plain `.@"defer"`. When at least one live errdefer captures its error,
+/// a synthetic `.error_value` instruction for `error.ZTaskCanceled` is emitted first and handed
+/// to `genDefers` as the site's `err_code`; each `.defer_err_code` binds that constant into its
+/// independently analyzed body. The capture type is therefore `error{ZTaskCanceled}`, the same
+/// single-error-set type a `return error.Foo` exit site produces, without adding anything to
+/// the function's return error set. `src_tok` is the site's source token for the synthetic
+/// instruction's source location.
 ///
 /// `makeSubBlock` hands back a block whose `instructions` list *shares the caller's buffer*, and
 /// `unstack` re-winds only the sub-block's own length to the watermark taken here. An instruction
@@ -10831,16 +10846,23 @@ const ZBodyRange = struct {
 /// the splice must stay before the `unstack` (and before any caller append), or the slice it
 /// reads is already reused memory.
 ///
-/// An empty clone appends nothing at all: a site with no live plain defers must cost no extra
-/// words, no Sema table entry and no instruction.
-fn cloneZDefers(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
+/// An empty clone appends nothing at all: a site with no live plain defer and no live errdefer
+/// must cost no extra words, no Sema table entry and no instruction.
+fn cloneZDefers(gz: *GenZir, scope: *Scope, src_tok: Ast.TokenIndex) InnerError!ZBodyRange {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return .{};
     var cleanup_gz = gz.makeSubBlock(scope);
     defer cleanup_gz.unstack();
-    try genDefers(&cleanup_gz, &fn_gz.base, scope, .normal_only);
+    const defer_counts = countDefers(&fn_gz.base, scope);
+    if (!defer_counts.have_any) return .{};
+    const which_ones: DefersToEmit = if (defer_counts.need_err_code) blk: {
+        const err_name = try astgen.internString(z_cancel_error_name);
+        const err_code = try cleanup_gz.addStrTok(.error_value, err_name, src_tok);
+        break :blk .{ .both = err_code };
+    } else .both_sans_err;
+    try genDefers(&cleanup_gz, &fn_gz.base, scope, which_ones);
     // Checked before the closing break goes in: the break alone is not a defer, and a site with
-    // no live plain defers must stay free of both a body and a Sema table entry.
+    // no live defer must stay free of both a body and a Sema table entry.
     if (cleanup_gz.instructionsSlice().len == 0) return .{};
     // A body the analyzer walks ends only on a terminator, so the cleanup body needs the same
     // trailing break_inline a defer body gets; without it the walk runs off the end of the
@@ -10860,7 +10882,7 @@ fn cloneZDefers(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
 
 /// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.z_call{node = inner call}).
 /// The direct form emits `.z_call` with a `ZCall` payload, the field form `.z_field_call` with a
-/// `ZFieldCall` payload; both carry the live plain defers' clone, and Sema only marks the site (z
+/// `ZFieldCall` payload; both carry the live defers' clone, and Sema only marks the site (z
 /// lowering expands it).
 /// The callee may also be field syntax (`ns.helper(v)`, `self.child(v)`). AstGen cannot tell a
 /// namespace-qualified function from a method -- that depends on the resolved function's first
@@ -10889,10 +10911,10 @@ fn zCallExpr(
     // `callExpr` because that function reserves the call's slot before it emits them; the caller's
     // tail begins where the site's own emission ended.
     site.tail_pos = gz.astgen.instructions.len;
-    // The clone's emptiness is reused as the plain half of the inline-candidate shape test: the
-    // live set is the same walk `genDefers` performs, so asking it twice could drift from the
-    // cleanup the site actually carries. The flat emitter splices this range onto the cancel arm
-    // of the site's done path.
+    // The clone's emptiness is reused as the inline-candidate shape test: the live set is the
+    // same walk `genDefers` performs, so asking it twice could drift from the cleanup the site
+    // actually carries. The flat emitter splices this range onto the cancel arm of the site's done
+    // path.
     const fn_gz = gz.astgen.fn_block.?;
     const defer_counts = countDefers(&fn_gz.base, scope);
     const z_top = gz.astgen.zFnScopeTop().?;
@@ -12295,6 +12317,28 @@ fn identAsString(astgen: *AstGen, ident_token: Ast.TokenIndex) !Zir.NullTerminat
     const string_bytes = &astgen.string_bytes;
     const str_index: u32 = @intCast(string_bytes.items.len);
     try astgen.appendIdentStr(ident_token, string_bytes);
+    const key: []const u8 = string_bytes.items[str_index..];
+    const gop = try astgen.string_table.getOrPutContextAdapted(gpa, key, StringIndexAdapter{
+        .bytes = string_bytes,
+    }, StringIndexContext{
+        .bytes = string_bytes,
+    });
+    if (gop.found_existing) {
+        string_bytes.shrinkRetainingCapacity(str_index);
+        return @enumFromInt(gop.key_ptr.*);
+    } else {
+        gop.key_ptr.* = str_index;
+        try string_bytes.append(gpa, 0);
+        return @enumFromInt(str_index);
+    }
+}
+
+fn internString(astgen: *AstGen, bytes: []const u8) !Zir.NullTerminatedString {
+    assert(mem.indexOfScalar(u8, bytes, 0) == null);
+    const gpa = astgen.gpa;
+    const string_bytes = &astgen.string_bytes;
+    const str_index: u32 = @intCast(string_bytes.items.len);
+    try string_bytes.appendSlice(gpa, bytes);
     const key: []const u8 = string_bytes.items[str_index..];
     const gop = try astgen.string_table.getOrPutContextAdapted(gpa, key, StringIndexAdapter{
         .bytes = string_bytes,

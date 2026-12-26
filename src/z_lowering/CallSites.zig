@@ -567,8 +567,8 @@ fn callContinuationIsPureReturn(
 }
 
 /// Whether a cleanup child would emit any runtime instruction. A cleanup built from a live
-/// plain defer whose body left only no-runtime records (debug markers) has nothing to run on
-/// cancel, so it cannot require a guard; anything else stays on the conservative side.
+/// defer (plain or errdefer) whose body left only no-runtime records (debug markers) has nothing
+/// to run on cancel, so it cannot require a guard; anything else stays on the conservative side.
 fn cleanupBodyHasRuntimeEffect(
     sema: *const Sema,
     body_tree: *const BodyTree,

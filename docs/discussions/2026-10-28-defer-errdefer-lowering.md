@@ -22,9 +22,10 @@
    “展开成什么”由 Sema 的分析给出。
 2. **errdefer 的“条件”是编译期的**。退出点按种类被静态分成“只跑普通 defer”与“连 errdefer
    一起跑”两类，不存在运行时的 flag、计数或清理链表。
-3. **唯一的运行时判断**出现在 `return <可能出错的错误联合表达式>` 且站点上有活 errdefer 时：
+3. **普通错误出口里唯一的运行时判断**出现在 `return <可能出错的错误联合表达式>` 且站点上有活 errdefer 时：
    一次 tag test。`try` 上的 tag test 属于 `try` 自己的语义（先取 payload 才能继续），不计入
-   errdefer 的成本。
+   errdefer 的成本。z 方言的 `zcall` 站点另有独立的取消 guard（`task.canceling`）在运行期决定
+   cleanup 是否执行，见 §7。
 4. **代价是代码尺寸**：body 在每个能把错误带出函数的站点各复制一份。错误路径本身与手写代码
    同形——没有 unwind 表、landing pad，也没有 per-frame 记录。
 5. **`return f()` 不比 `return try f()` 慢**。两者在需要判断的站点都只测一次，但 `try` 还要
@@ -80,9 +81,14 @@ AstGen 阶段报告。
 error union 折成 true、静态必错折成 false、运行期 error union 才发 AIR tag test。因此“类型只有
 Sema 知道”不影响 errdefer 的正确性——AstGen 发的是保守检查，Sema 负责折叠或保留。
 
-普通 defer 在正常退出与错误退出**都**展开；errdefer 只出现在错误退出的分支里。顺序由 scope
-链天然给出：**内层先，同一 scope 内按声明逆序**。错误路径上普通 defer 与 errdefer 混在同一
-序列里按同一规则执行——`errdefer A; defer B;` 出错时先 B 后 A。
+普通 defer 在正常退出与错误退出**都**展开；errdefer 只出现在错误退出的分支（以及本仓的取消 cleanup
+展开）里。顺序由 scope 链天然给出：**内层先，同一 scope 内按声明逆序**。错误路径上普通 defer 与
+ errdefer 混在同一序列里按同一规则执行——`errdefer A; defer B;` 出错时先 B 后 A。
+
+本仓 z 方言的 `zcall` 站点 cancel cleanup 走同一次 `genDefers` 遍历，但它是独立的**合成错误退出站点**：
+站点处 live 的 plain `defer` 与 `errdefer` 都进入 clone body；有捕获的 errdefer 使用 `.both`，其
+`err_code` 是 clone body 里先发的一条 `.error_value("ZTaskCanceled")`，捕获类型为该站点的单元素错误集
+`error{ZTaskCanceled}`（§7）。这份 clone 不是普通函数 `ret`，不改变 `return f()` 的退出核算。
 
 ### 2.3 展开：Sema 在每个站点重新分析一遍
 
@@ -103,8 +109,9 @@ cancel cleanup。它是站点 payload 的克隆 range（§7），不是 AIR 的 
 这条表示对普通 `inline fn` 和 `zcall` 站点内联同样成立：两者都走 Sema 的 `Block.Inlining`，callee
 的 `ret` 只被改成到 inline merge 的 `br`；errdefer 的 `.@"defer"` / `.defer_err_code` 在源码 `ret`
 之前，Sema 已在 `ret` 变成 `br` 之前把 body 展开成普通 AIR。因此触发点仍是 callee 的错误出口；
-正常 return 与取消（cancel 不是 error 退出）都不跑 errdefer。错误 trace 的插入点会随 inline 变化，
-那是 trace/debug 的 shading，不是 errdefer 的触发条件。
+正常 return 不跑 errdefer。z 方言的取消 cleanup 也展开站点处 live 的 errdefer（合成错误退出，捕获
+`error.ZTaskCanceled`），但 leaf 的 `@yield` 或取消驱动本身仍不是 error 返回，不会触发 leaf 自己的
+errdefer。错误 trace 的插入点会随 inline 变化，那是 trace/debug 的 shading，不是 errdefer 的触发条件。
 
 ### 2.4 `outer_scope` 决定走到哪一层
 
@@ -119,7 +126,7 @@ cancel cleanup。它是站点 payload 的克隆 range（§7），不是 AIR 的 
 
 ## 3. errdefer 的站点集合
 
-生成 errdefer 的 `genDefers` 调用只有四类站点，本质都是“把一个错误值变成 `ret`”：
+生成 errdefer 的 `genDefers` 调用在普通函数的错误出口只有四类站点，本质都是“把一个错误值变成 `ret`”：
 
 1. `return error.Foo` —— 错误码就是字面量；
 2. `return <静态必错的表达式>` —— 错误值已取出；
@@ -136,7 +143,11 @@ error union，`zirRetIsNonErr` 给出编译期 `false`，`condbr` 折叠成只�
 - 块结束、`break`、`continue`；
 - `break :blk error.X` —— 带错误值退出的是 block，不是函数；
 - `noreturn` 调用、`@panic`、`unreachable`；
-- 本仓的取消清理（`zcall` 站点 payload 里的 cleanup range）—— 取消不是错误返回，只克隆普通 defer（§7）。
+- leaf 的 `@yield` 取消驱动本身（leaf 没有 zcall guard；其 errdefer 只随真实错误返回执行）。
+
+本仓 `zcall` 站点的 cancel cleanup 不是 `ret`，但 cleanup 展开按合成错误退出站点处理：站点处
+live 的 errdefer 会进入取消清理，`|err|` 绑定 `error.ZTaskCanceled`（§7）。它不写结果位置、不传播
+错误值，也不改变普通错误出口的站点集合。
 
 ## 4. 两种错误出口的形状
 
@@ -273,6 +284,10 @@ fn f() !u32 {
 `expected type 'u32', found '*const [8:0]u8'`。这是“按需展开”的直接推论，不是另一套规则；
 是否需要收紧属于语义决策，不在本文范围。
 
+本仓 zfn 的站点 cancel cleanup 是另一个独立展开站点：即使函数返回类型不是 error union，站点处 live
+的 errdefer 也会在 `zcall` 的取消 cleanup 里被 Sema 分析并做类型检查（捕获类型为
+`error.ZTaskCanceled`）。没有 live zcall 站点的 errdefer 仍按上述按需规则不分析。
+
 ## 7. 本仓（z 方言）的差异
 
 errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在这条链上加了三点。
@@ -283,8 +298,11 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
   直接报错。理由是清理代码内联在退出路径上，在其中挂起会劫持返回路径（`docs/z-spec.md` §2、
   §6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
   声明的新函数体不受外层限制。
-- **站点 payload 里的取消清理 range**：每个有活普通 defer 的 `zcall` 站点额外克隆一份 `.normal_only` 的
-  defer 序列（errdefer 不参与，取消不是错误返回）。空体不写 range（payload 里是 `(0, 0)`）；
+- **站点 payload 里的取消清理 range**：每个有活 plain defer 或 errdefer 的 `zcall` 站点额外克隆一份
+  错误退出 cleanup 序列（内层先、同层逆声明序）。无捕获条目走 `.@"defer"`；有 `|err|` 捕获的
+  errdefer 先在 clone body 发一条 `.error_value("ZTaskCanceled")`，再以 `.both` 的 `err_code` 参数
+  发 `.defer_err_code`，使 cleanup 展开绑定单元素错误集 `error{ZTaskCanceled}`；该名字只存在于此
+  cleanup side-block，不进入任何 UserRet 或返回错误集。空体不写 range（payload 里是 `(0, 0)`）；
   非空体由 AstGen 写进站点自己的 payload（direct `.z_call` → `Zir.Inst.ZCall`，field
   `.z_field_call` → `Zir.Inst.ZFieldCall`，`zfor` 条件 → `ForCond`），Sema 经
   `zCallCleanupBody` 解码、`expandZCall` 调 `attachZCallCleanup` 分析进侧块，成员以 `air_extra`
@@ -292,10 +310,11 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
   排序，并 splice 到该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前把
   splice 过的 cleanup body 数量与 body tree 里的数量对账，不等即 `abortCompilation`。
 
-三层约定（无活 defer ⇒ payload 里无 range ⇒ 无 AIR 表项 ⇒ 无 splice）由站点 payload 的
+三层约定（无 live defer/errdefer ⇒ payload 里无 range ⇒ 无 AIR 表项 ⇒ 无 splice）由站点 payload 的
 `(0, 0)` 与 Sema 的 `zCallCleanupBody`／`attachZCallCleanup` 共同维持；`z_defer_depth` 把
 “clone 的 live set 一定在站点作用域内”变成 AstGen 的本地判据。
-取消清理的完整分层（ZIR tag、产物类别、执行门控）见 `docs/glossary.md` 的“cancel cleanup”条。
+取消清理的完整分层（ZIR tag、产物类别、执行门控与 `|err|` 捕获语义）见 `docs/glossary.md` 的
+“cancel cleanup”条与 `docs/z-spec.md` §5.5。
 
 ## 8. 实践含义
 

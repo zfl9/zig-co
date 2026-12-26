@@ -8439,7 +8439,7 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
 /// z-dialect: decode the cancel cleanup range a zcall site's own payload carries. The direct and
 /// field `zcall` payloads (`Zir.Inst.ZCall` / `Zir.Inst.ZFieldCall`) and the `zfor` condition
 /// (`Zir.Inst.ForCond`) all name it as `{cleanup_index, cleanup_len}` and use a zero length for
-/// "the site had no live plain defer", so the reading rule lives in one place.
+/// "the site had no live defers (plain or error)", so the reading rule lives in one place.
 fn zCallCleanupBody(sema: *Sema, cleanup_index: u32, cleanup_len: u32) ?[]const Zir.Inst.Index {
     if (cleanup_len == 0) return null;
     return sema.code.bodySlice(cleanup_index, cleanup_len);
@@ -8700,8 +8700,8 @@ const ZCallSite = struct {
     /// this call, so that frame is still live.
     args_info: CallArgsInfo,
     /// z-dialect: the site's cancel cleanup body, decoded from its ZIR payload by the caller; null
-    /// when the site had no live plain defer. `expandZCall` analyzes it (never inline) and writes
-    /// the resulting member range into the site's own AIR payload.
+    /// when the site had no live defer (plain or errdefer). `expandZCall` analyzes it (never
+    /// inline) and writes the resulting member range into the site's own AIR payload.
     cleanup_body: ?[]const Zir.Inst.Index,
     /// z-dialect: AstGen's shape verdict from the site's ZIR payload. The current shape criterion
     /// is a pure tail site; the full inline decision also needs the callee and type conditions
@@ -8747,9 +8747,9 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // shape verdict with the callee/type conditions). There is no `z_call` and no inner `.call` to
     // cut: the callee body is already in this block, its `ret` became the inline block's value,
     // and the caller's return will store that value into the same result location. The current
-    // shape criterion requires the live plain defers at the site to be empty, so there is no
-    // cancel cleanup to attach; a range here would mean `inline_candidate` no longer describes
-    // the site.
+    // shape criterion requires the live defers (plain or errdefer) at the site to be empty, so
+    // there is no cancel cleanup to attach; a range here would mean `inline_candidate` no longer
+    // describes the site.
     if (sema.z_site_inlined) {
         if (site.cleanup_body != null)
             @panic("z-dialect: inlined zcall site carries a cancel cleanup");

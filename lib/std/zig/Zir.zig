@@ -2787,8 +2787,9 @@ pub const Inst = struct {
         /// first, then one `for_state` ref per non-range input.
         operands_len: u32,
         /// `extra` range of the cancel cleanup body cloned at the site, or `(0, 0)` when the loop
-        /// has no live plain defer. Only `zfor` ever clones one: the condition of a suspendable
-        /// loop is a `zcall` site, so it owns the same cancel cleanup an explicit `zcall` does.
+        /// has no live defer (plain or error). Only `zfor` ever clones one: the condition of a
+        /// suspendable loop is a `zcall` site, so it owns the same cancel cleanup an explicit
+        /// `zcall` does.
         cleanup_index: u32,
         cleanup_len: u32,
     };
@@ -3246,9 +3247,9 @@ pub const Inst = struct {
 
     /// z-dialect: payload of `.z_call`. Same flag and argument layout as `Call`, with the site's
     /// cancel cleanup range and inline-candidate shape flag at a fixed place ahead of the argument
-    /// starts. The range is a clone of the live plain defers at the site (errdefers excluded),
-    /// appended to `extra` by AstGen; `len == 0` means the site had no live plain defer, and
-    /// `index` is then meaningless.
+    /// starts. The range is a clone of the live defers at the site (plain defer and errdefer, the
+    /// error-exit cleanup set), appended to `extra` by AstGen; `len == 0` means the site had no
+    /// live defer, and `index` is then meaningless.
     /// A separate payload, not two more fields on `Call`: ordinary calls never carry a cleanup or
     /// an inline candidate.
     /// The implicit argument starts follow this struct exactly as they follow `Call`.
@@ -3261,8 +3262,8 @@ pub const Inst = struct {
         cleanup_len: u32,
         /// z-dialect: AstGen's shape verdict for this site, not the full inline decision. The
         /// current shape criterion is a pure tail site: one suspension-class z element in the
-        /// body, this site is the final `ret` operand, and the site has no live plain defer or
-        /// errdefer. Sema adds the callee/type conditions (UserRet identity, declaration
+        /// body, this site is the final `ret` operand, and the site has no live defer (plain or
+        /// error). Sema adds the callee/type conditions (UserRet identity, declaration
         /// boundaries) and decides whether to inline. AstGen writes the flag only when
         /// `cleanup_len == 0`; a true flag therefore never accompanies a cleanup range.
         inline_candidate: bool,

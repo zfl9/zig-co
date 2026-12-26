@@ -238,9 +238,9 @@ zfn void_wrapper(v: u32) void {
 }
 
 // Denied: the errdefer is live at the site. The callee's UserRet matches, so this is exactly the
-// shape that would become observable if the errdefer half of the predicate were dropped: on a
-// cancel-driven error return the inlined body would run the errdefer, while the ordinary path's
-// cancel guard cuts before it.
+// site shape where a live errdefer makes the cancel cleanup carry runtime instructions; the
+// current inline criterion still requires the site's live defer set (plain and error) to be
+// empty, and inlining would delete the site's guard/cleanup host.
 zfn live_errdefer(v: u32) error{OOM}!u32 {
     errdefer errdefer_ran = true;
     return zcall eu_leaf(v);

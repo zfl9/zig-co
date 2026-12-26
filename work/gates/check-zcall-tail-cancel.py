@@ -2,10 +2,10 @@
 """Check which zcall done paths keep the cancel guard, and that every kept guard is hinted.
 
 A `zcall` done path checks `task.canceling` before running the caller's continuation. The check is
-redundant when the continuation is a pure return with no live plain defer: both the cancel arm and
-the continuation reach the shared done exit, and the drive tail turns `.done` plus a set flag into
-`.canceled`. Every other site keeps the guard, because the tail has an observable effect or a live
-defer with runtime instructions to unwind.
+redundant when the continuation is a pure return with no live plain defer or errdefer: both the
+cancel arm and the continuation reach the shared done exit, and the drive tail turns `.done` plus
+a set flag into `.canceled`. Every other site keeps the guard, because the tail has an observable
+effect or a live defer/errdefer with runtime instructions to unwind.
 
 This gate reads the pre-optimization IR of six pins:
   * `tests/zcall-tail-cancel-pure.zig` -- the two admitted pure-return tail shapes are (1) a
@@ -16,22 +16,23 @@ This gate reads the pre-optimization IR of six pins:
     runs more calls after the first site; `store_tail` and `store_tail_ptr` are store-delivery
     negative controls: a filled store followed by a load plus `ret` keeps the guard, because the
     continuation contains caller instructions outside the two admitted shapes;
-  * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
+  * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` or `errdefer` keeps the guard;
   * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard;
   * `tests/zcall-tail-zero-width-field-runtime-result.zig` -- a zero-width site in a
     runtime-bit composite field initializer ends in a framed `.ret_load` copy, so the guard stays;
   * `tests/zcall-tail-zero-width-discard.zig` -- a discarded zero-width site followed by the
     implicit zero-width return elides the guard even though the ret operand is not the site;
-  * `tests/zcall-tail-cleanup-noop.zig` -- a cleanup child whose body has only no-runtime records
-    elides the guard like a site with no cleanup.
+  * `tests/zcall-tail-cleanup-noop.zig` -- a cleanup child whose body has only no-runtime records,
+    or an empty errdefer whose analysis leaves no cleanup range, elides the guard like a site with
+    no cleanup.
 
 A kept guard branch carries the arm form its site implies, and the gate asserts that form rather
-than "one of the two hints". A site with a live plain defer gives the cancel arm its own cleanup
-body: the marker stands at that label's entry (`llvm.assume` with the `cold` callsite attribute)
-and the edge carries no weights. A site without one targets the shared `done_label`, where the
-normal exit also enters the block, so only the synthesized `{1, 2000}` weights are safe (the cancel
-prong `.unlikely`, the continuation `.likely`). Pinning the form is what keeps either rule from
-sliding back into the other.
+than "one of the two hints". A site with a live defer (plain or errdefer) gives the cancel arm its
+own cleanup body: the marker stands at that label's entry (`llvm.assume` with the `cold`
+callsite attribute) and the edge carries no weights. A site without one targets the shared
+`done_label`, where the normal exit also enters the block, so only the synthesized `{1, 2000}`
+weights are safe (the cancel prong `.unlikely`, the continuation `.likely`). Pinning the form is
+what keeps either rule from sliding back into the other.
 
 Blind spots, by construction:
   * it reads six cases, so a site shape only another program reaches is not covered;
@@ -79,11 +80,17 @@ EXPECT = {
         "store_tail_ptr": (True, WEIGHTS_ARM),
         "root_pure": (True, WEIGHTS_ARM),
     },
-    "zcall-tail-cancel-cleanup": {"worker": (True, MARKER_ARM)},
+    "zcall-tail-cancel-cleanup": {
+        "worker": (True, MARKER_ARM),
+        "errdefer_worker": (True, MARKER_ARM),
+    },
     "zcall-tail-effect": {"worker": (True, WEIGHTS_ARM)},
     "zcall-tail-zero-width-field-runtime-result": {"worker": (True, WEIGHTS_ARM)},
     "zcall-tail-zero-width-discard": {"worker": (False, None)},
-    "zcall-tail-cleanup-noop": {"worker": (False, None)},
+    "zcall-tail-cleanup-noop": {
+        "worker": (False, None),
+        "errdefer_worker": (False, None),
+    },
 }
 
 

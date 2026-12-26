@@ -650,11 +650,11 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的
-   `defer`，也不跑 `errdefer`。`defer` 留到该作用域正常退出（return 或块结束）
-   或之后某个 zcall 站点的 cleanup；`errdefer` 只在 error 返回路径上执行。
-   cancel 落在 yield 上只是置 `canceling` + resume（协作式），yield 点不跑
-   cleanup；body 继续执行，defer 在之后正常退出其作用域时跑，或在某个 zcall
-   guard 的 cleanup 里跑。
+   `defer`，也不跑 `errdefer`。`defer` 与 `errdefer` 都留到该作用域正常/错误退出，
+   或之后某个 zcall 站点的取消 cleanup；其中 `errdefer` 在 error 返回路径与取消
+   cleanup（合成 error 退出）上执行。cancel 落在 yield 上只是置 `canceling` + resume
+   （协作式），yield 点不跑 cleanup；body 继续执行，defer/errdefer 在之后退出其作用域时跑，
+   或在某个 zcall guard 的 cleanup 里跑。
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
@@ -685,8 +685,9 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      无需单独 `if (@task().canceling)` 检查（代码更干净）。
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
-4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行
-   defer 链；**errdefer 不在此列**：取消不是 error 退出，没有 `|err|` 可绑定）→
+4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 或 errdefer 时先执行
+   错误退出 cleanup 集合：内层先、同层逆声明序；`errdefer |err|` 的 `err` 绑定为合成错误常量
+   `error.ZTaskCanceled`，类型是单元素错误集 `error{ZTaskCanceled}`，不并入函数返回错误集、不传播错误值）→
    逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（cleanup body 无运行期
    指令、结果经 caller-result 委托直写隐藏结果位置而本帧不读它，或站点结果零宽而返回不产生 store、
    且 `.ret_load` 仅限 caller ret location 为 `.none`）时，省略 canceling 检查与
@@ -718,16 +719,33 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      放弃它**不涉及资源** ✓ —— 与 §5.5 的「资源所有权陷阱」条“拥有资源的成功值”性质不同 ✓。
 7. **资源所有权陷阱（用户可见，必须强调 ✓）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
    该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查
-   `canceling`（据此决定**返回什么值** ✓），或用一个**按取消/所有权条件化**的释放（无条件 `defer`
-   会在正常路径也释放，交给 caller 的是悬空值）✓。defer 链在**正常返回路**上照常执行 ✓；
+   `canceling`（据此决定**返回什么值** ✓），或用一个**按取消/所有权条件化**的释放 ✓。defer 链在**正常返回路**上照常执行 ✓；
    取消回卷只切断 **caller** 的尾巴 ✗，不影响 callee 自己的返回路 ✓。⇒ **“返回什么值”本身就是
    协作式的** ✓：契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点 ✓。
-   - **errdefer 不参与**：取消不是 error 退出，cleanup 只跑 plain defer（无论 errdefer 有没有
-     `|err|` 捕获）；有捕获时也没有绑定值，且不应在 cancel 上伪造一个 error。
+   - **errdefer 属于取消 cleanup 集合**：取消在当前帧的资源拓扑上与错误退出同构——后续转移/交付
+     代码被切断，资源仍归本帧。所以站点处 live 的 plain `defer` 与 `errdefer` 都进入 cancel cleanup，
+     顺序与普通错误退出一致（内层先、同层逆声明序）；`errdefer` 不再被排除。
+   - **`|err|` 捕获是合成错误常量**：cancel cleanup 是一个独立的合成错误退出站点，`errdefer |err|`
+     在该展开里的 `err` 是编译期常量 `error.ZTaskCanceled`，类型为单元素错误集
+     `error{ZTaskCanceled}`（与源码 `return error.Foo` 站点的按站点单元素绑定同构）。
+     `@TypeOf(err) == error{ZTaskCanceled}`、`@errorName(err) == "ZTaskCanceled"`；
+     `err == error.X` 对任意错误名合法，并在 cleanup 展开里折成 true/false；`switch (err)`
+     按该单元素集合严格检查（case 必须在集合内，无 `else` 时必须覆盖集合；跨站点兼容可 widen 到
+     `anyerror` 并带 `else`，或改用 `==`）。`@errorCast` 不能逃逸到不含 `ZTaskCanceled` 的集合。
+   - **不污染类型系统**：`error.ZTaskCanceled` 只存在于 cleanup side-block 的 AIR 常量；`ZTaskCanceled`
+     绝不进入任何 zfn 的 UserRet、`fn_ret_ty` 或推断/声明错误集，取消也不沿 zcall 链传播错误值。
+     普通错误退出站点的 `errdefer |err|` 仍绑定该站点自己的真实错误值，永远看不到 `ZTaskCanceled`。
+   - **leaf 仍按协作式处理**：leaf 没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 正常
+     返回一个合法哨兵 `Result`（结果被 caller guard 丢弃），其 plain `defer` 照常运行，自己的
+     `errdefer` 只在真实错误返回路径上执行。leaf 不应为触发 errdefer 而返回 `error.ZTaskCanceled`。
+   - **行为变化提示**：已有 `errdefer` 现在会在取消时执行，其副作用可能由取消触发；需要区分取消与
+     真实错误时用 `errdefer |err|` 捕获并比较 `err == error.ZTaskCanceled`。此前因无错误出口而从未
+     分析的 `errdefer` body，在 live 于 zcall 站点时会因 cleanup 展开而接受类型检查。
    - **caller 的 post-call defer 不兜底**：`const res = zcall f(); defer res.free();` 的 defer
      在站点**之后**注册，不在站点 cleanup 的 live set（cleanup 取站点处 scope 链的快照）；
      站点 cancel 时 guard 直接切断站点之后的 tail，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
-     资源，defer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
+     资源，defer/errdefer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
+     所有权转移式 `errdefer`（成功时转移、失败/取消时释放）可直接写在调用之前。
 
 #### 取消切断边界（`zcall` 站点级，属 §5.5）
 
@@ -740,11 +758,13 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    yield 是**交出控制权**，不是一次可被取消的等待。
 2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
    “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 的「资源所有权陷阱」条）。
-3. **切断时唯一执行的 caller 代码是该站点的 cleanup body**（plain `defer` 的 live set）。
-   **“live set”的边界就是 `defer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的 plain `defer`
-   已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
+3. **切断时唯一执行的 caller 代码是该站点的 cleanup body**（站点作用域链上 live 的 plain `defer` 与
+   `errdefer`，按错误退出序执行；`errdefer` 是合成错误退出，`|err|` 绑定见 §5.5 的「资源所有权陷阱」条）。
+   **“live set”的边界就是 `defer`/`errdefer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的
+   plain `defer`/`errdefer` 已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
    它从未注册，不执行。两个方向都已钉：`tests/cancel-defer-unwind.zig`（`d1` 在调用前 ⇒ 跑、
-   `d2` 在调用后 ⇒ 不跑）、`tests/cancel-cleanup-reads-result-location.zig`（在调用前注册的
+   `d2` 在调用后 ⇒ 不跑）、`tests/cancel-cleanup-errdefer.zig`（取消 cleanup 的 errdefer 绑定、
+   所有权转移、嵌套序与 `zfor` 头条目）、`tests/cancel-cleanup-reads-result-location.zig`（在调用前注册的
    cleanup 读到的局部变量仍保持调用前的 7）。实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，
    cleanup 的 join 是 `done_label`：跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。
    没有 cleanup body 时 guard 的 cancel 分支直接进 `done_label`。
@@ -801,7 +821,10 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果位置不被读取/消费/defer；
-   cleanup 只含 plain defer，errdefer 不跑（见 §5.5 的「取消路径上的结果位置语义」条与 §5.5 的「资源所有权陷阱」条）
+   站点取消 cleanup 含 live plain `defer` 与 `errdefer`（错误退出 cleanup 集合），`errdefer |err|` 在
+   cleanup 展开绑定合成常量 `error.ZTaskCanceled`（单元素错误集 `error{ZTaskCanceled}`），不进入任何
+   UserRet/返回错误集；取消不传播错误值，leaf 的 errdefer 只随真实错误返回执行（见 §5.5 的「取消路径上的结果位置语义」条与
+   §5.5 的「资源所有权陷阱」条）
 7. **地址稳定性**（§4）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
    行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；

@@ -14,7 +14,8 @@
 * **协作式** ✓：取消是**请求标志** ✓ —— `@cancel` 置位并驱动一次 ✓，`zfn` 侧在**挂起点**自查并清理 ✓
   （终态 `.canceled` 与 `.done` 互斥 ✓）；不会强行打断 ✓。精确的切断点：只有 `zcall` 站点的
   done 路会被切（`@yield` 不会），切掉的是它之后的 caller 代码，唯一还会跑的用户代码是该站点的
-  `defer` 集合（cleanup body）；该站点的结果位置里是 last-write 值 —— 不是 undefined、不是 UB，
+  清理集合（cleanup body：站点处 live 的 plain `defer` 与 `errdefer`，按错误退出序执行）；
+  该站点的结果位置里是 last-write 值 —— 不是 undefined、不是 UB，
   但**不等于**一定是本次调用的结果（见 `z-spec.md` §5.5 之后的“取消切断边界”小节）；
 * **后端** ✓：只有 **LLVM** 后端支持 z 原语 ✓。发布构建（`dev.Env.llvm_only`）把其余后端
   编译期排除 ✓，选中它们只会触发开发环境断言 ✓；自建 `-Ddev=full` 即使包含那些后端，第一条
@@ -126,6 +127,15 @@ pub const ZContext = struct {
 | `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
 
+> **取消清理与 `errdefer`**：`zcall` 站点 cancel cleanup 包含站点处 live 的 plain `defer` 与 `errdefer`
+> （错误退出 cleanup 集合，内层先、同层逆声明序）。`errdefer |err|` 在取消 cleanup 展开里捕获编译期常量
+> `error.ZTaskCanceled`，类型是单元素错误集 `error{ZTaskCanceled}`；它不会进入任何 zfn 的返回错误集，
+> 也不沿 `zcall` 链传播错误值。普通错误返回站点的 errdefer 仍捕获真实错误。
+> 已有 errdefer 的副作用现在可能由取消触发；需要区分时写 `errdefer |err| if (err == error.ZTaskCanceled)`，
+> 或把操作数拓宽为 `@as(anyerror, err)` 后 `switch` 并带 `else`（直接 `switch (err)` 在 cleanup 展开只接受
+> `error{ZTaskCanceled}` 集合内的 case）。leaf 没有 `zcall` guard，它的 errdefer 仍只随真实错误返回执行；
+> leaf 被取消时应协作地返回一个合法哨兵结果（caller guard 会丢弃它），需要取消清理就用 plain `defer`。
+
 > **任务句柄的用户面边界** ✓：`@Task()` 是取**任务结构体类型**的内置接口，`@task()` 是取当前 zfn
 > 任务指针（`*@Task()`）的内置接口；嵌套 `zcall` 里 `@task()` 仍返回根任务，钉子
 > `tests/task-pointer.zig` ✓。两者都不需要经过标准库，用户代码**不应引用标准库里的 Task 模板** ✗：
@@ -181,12 +191,12 @@ zfn session(ctx: *Ctx) u32 {
   捕获列表随输入顺序），起点也可非零（`1..` 从 1 数起）；带**终点**的 range（`0..n`）不能与
   迭代器组合，理由与 `for` 相同——迭代器没有长度，等长规则无从检查 ✓。
   `else`/`break`/标签与 `for` 同义 ✓。
-* **`deinit` 不在协议内** ✓：资源拥有型迭代器写显式块作用域 + `defer`；
-  `zfor` 站点的取消清理跑的就是这条 `defer` ✓。迭代器不需要清理、也不需要循环后观察状态时，
+* **`deinit` 不在协议内** ✓：资源拥有型迭代器写显式块作用域 + `defer` 或 `errdefer`；
+  `zfor` 站点的取消清理跑的就是循环头作用域链上 live 的 plain `defer` 与 `errdefer` ✓。迭代器不需要清理、也不需要循环后观察状态时，
   直接写 `zfor (makeIterator())`，循环把值操作数复制进 `iterator_slot` ✓。
 * 取消：`next` 挂起期间 `@cancel`，站点在 `canceling` 下跳到取消臂 ⇒ 未投递的 `?T` 不会被
-  观察到，循环体与 `else` 都不跑，也不会再调 `next` ✓；站点处仍存活的 plain `defer` 各跑一次，
-  终态 `.canceled` ✓（`tests/zfor-cancel-cleanup.zig`）。
+  观察到，循环体与 `else` 都不跑，也不会再调 `next` ✓；站点处仍存活的 plain `defer` 与 `errdefer` 各跑一次，
+  终态 `.canceled` ✓（`tests/zfor-cancel-cleanup.zig`、`tests/cancel-cleanup-errdefer.zig`）。
 * 位置限制与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`/`errdefer`、comptime 块里；leaf
   与 `zfor` 互斥；`inline zfor` 拒绝（挂起循环不按索引展开）✓。
 
@@ -308,6 +318,8 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
   原始记录见 git 历史 ✓）。
 * **被取消的 body 不产生可观察结果，也不跑调用点之后的 tail** ✓（`tests/cancel-*.zig` ✓，spec §5.5 ✓）；
   取消臂上的内层 compositor 不写它给下一层的结果位置（frame 本身完好，字节也没被改成 undef）；
+  站点处 live 的 plain `defer` 与 `errdefer` 会以错误退出 cleanup 集合的顺序执行（`errdefer |err|`
+  捕获 `error.ZTaskCanceled`）；
   leaf 在 canceling 下正常 return 写出的值也是 dead store（spec §5.5 的「取消路径上的结果位置语义」条）✓；
   拥有资源的返回值由 callee 自己释放（spec §5.5 的「资源所有权陷阱」条）✓。取消者若持有错误（`error` 值 ✓）也一并被放弃 ✓
   （`tests/cancel-try-call.zig` ✓）。

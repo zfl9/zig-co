@@ -286,9 +286,9 @@ fn payload(self: InstView) Payload {
         .ty_pl_z_call => blk: {
             const ty_pl = self.tyPl();
             const z_call = AirView.headerOf(self.sema, Air.ZCall, self.inst, ty_pl.payload).data;
-            // An empty range means the site had no live plain defer, and the recorded offset is
-            // then meaningless; a null window keeps that contract instead of handing out a body
-            // handle into words the site never owned.
+            // An empty range means the site had no live defer (plain or errdefer), and the
+            // recorded offset is then meaningless; a null window keeps that contract instead of
+            // handing out a body handle into words the site never owned.
             const cleanup = if (z_call.cleanup_len == 0) null else AirView.borrowBody(
                 self.sema,
                 z_call.cleanup_off,
@@ -748,9 +748,9 @@ pub fn childBodies(sema: *const Sema, inst: Air.Inst.Index) ChildBodies {
             } };
         },
         // A `z_call` hosts its cancel cleanup as a terminal child body. An empty range is the
-        // site with no live plain defer: it hosts no body at all, so the walk has nothing to
-        // register and answers `none`. A range that does not fit the live table is the same
-        // named-audit downgrade as every other fixed container.
+        // site with no live defer (plain or errdefer): it hosts no body at all, so the walk has
+        // nothing to register and answers `none`. A range that does not fit the live table is the
+        // same named-audit downgrade as every other fixed container.
         .z_call => blk: {
             const payload_off = dataAs(sema, inst, .ty_pl).payload;
             if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.ZCall)))
@@ -1962,7 +1962,8 @@ test "the z call payload carries the call index and an optional cleanup body" {
     defer sema.air_extra.deinit(gpa);
 
     // z_call: ty_pl {ty, payload=0} + ZCall {args_len, inner_call, cleanup_off, cleanup_len}.
-    // An empty range is the site with no live plain defer, and the recorded offset is then
+    // An empty range is the site with no live defer (plain or errdefer), and the recorded offset
+    // is then
     // meaningless: the decode must answer null rather than hand out a body handle.
     try sema.air_extra.appendSlice(gpa, &.{ 2, 9, 0, 0 });
     try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{

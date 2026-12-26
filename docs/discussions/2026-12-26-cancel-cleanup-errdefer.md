@@ -1,12 +1,11 @@
 # zcall 取消 cleanup 纳入 errdefer 的设计
 
-> 记录日期：2026-12-26。状态：设计已定，待实现；现行实现与 `docs/z-spec.md` 仍是“取消 cleanup
-> 只含 plain defer、errdefer 不参与”。本文是设计记录与落地依据，实现时同步更新 spec、glossary、
-> 讨论档与测试；语义判据以落地后的 `z-spec.md` 与测试为准。
+> 记录日期：2026-12-26。状态：已实现；`docs/z-spec.md`、`docs/glossary.md`、相关讨论档与测试已同步。
+> 本文保留设计动机、语义模型与落地依据；现行语义判据以 `docs/z-spec.md` §5.5 与测试为准。
 
 ## 1. 背景与动机
 
-### 1.1 现行形状
+### 1.1 改造前形状
 
 - AstGen 在 `zcall` 站点用 `cloneZDefers` 克隆站点作用域链上 live 的普通 defer：它调用
   `genDefers(..., .normal_only)`，把结果写进站点自己的 `ZCall`／`ZFieldCall`／`ForCond` payload
@@ -19,9 +18,8 @@
   done 路铺 cancel guard；`task.canceling` 为真时跳 cleanup，清理后到 `done_label`，不执行站点
   之后的 caller tail，也不执行本帧自己的 `ret` 投递。`lowered zfn` 只返回 `.yielded`／`.done`，
   取消不沿调用链传播错误值；root drive tail 把 `canceling` 下的 `.done` 翻成 `.canceled`。
-- 据此，现行取消只跑站点处 live 的 plain defer；`errdefer` 在取消路径上被忽略（`z-spec.md`
-  §5.5、`docs/discussions/2026-10-28-defer-errdefer-lowering.md` §7、`2026-12-08-zcall-site-inline.md`
-  §4.2／§5）。
+- 改造前取消只跑站点处 live 的 plain defer；`errdefer` 在取消路径上被忽略——这正是本设计要修复的
+  缺口（§1.2）。
 
 ### 1.2 问题：errdefer 的所有权模式在取消路径上漏掉
 
@@ -152,23 +150,18 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 
 ### 4.1 AstGen
 
-- `cloneZDefers`（`lib/std/zig/AstGen.zig`）从 `genDefers(..., .normal_only)` 改为 cancel cleanup
-  模式：沿当前 scope 链克隆 live plain `defer` 与 `errdefer`，保持与普通错误退出相同的遍历顺序。
-  - plain defer：照旧 `addDefer`；
-  - 无捕获 errdefer：照旧 `addDefer`；
-  - 带 `|err|` 捕获的 errdefer：在 cleanup body 里发一条合成 error 常量 ZIR 指令，并用
-    `.defer_err_code` 指向它。
-- 合成错误码尽量复用上游既有 ZIR 表达，不造 cleanup 专用指令或 Sema 分析分支：
-  - 上游已有 `.error_value`（以及 `.ret_err_value_code`）走 `str_tok`；Sema 的 `zirErrorValue`
-    / `zirRetErrValueCode` 已经实现“取字符串 → `getErrorValue` → `singleErrorSetType(name)` →
-    intern `{ .err = { .ty, .name } }`”。AstGen 只需把固定名字 `"ZTaskCanceled"` intern 进
-    `string_bytes` 并发这条指令，Sema 无需新增分支；placeholder 仍由现有 `.defer_err_code`
-    映射到该 Air 常量。
-  - 若最终选择新增专用 ZIR tag/opcode，Sema 侧也必须调用同一段错误常量构造逻辑，不得引入
-    cleanup 专用的分析路径；`print_zir` 同步。当前推荐直接复用 `.error_value`／
-    `.ret_err_value_code`。
-  - `str_tok` 的 `src_tok` 需要一个合法 token 偏移；`zirErrorValue` 本身不读 token，仅
-    `print_zir` 显示源码位置，可选站点或语句上的合法 token。
+- `cloneZDefers`（`lib/std/zig/AstGen.zig`）改为 cancel cleanup 模式：先 `countDefers` 判断站点
+  作用域链上是否有 live defer/errdefer 以及是否至少有一个带 `|err|` 捕获的 errdefer；有则沿同一
+  scope 链克隆 live plain `defer` 与 `errdefer`，保持与普通错误退出相同的遍历顺序。
+  - plain defer 与无捕获 errdefer：走 `.both_sans_err`（每条都 `addDefer`）；
+  - 存在带 `|err|` 捕获的 errdefer 时：先在 cleanup body 发一条合成 `.error_value("ZTaskCanceled")`
+    指令，把该 ref 作为 `.both` 的 `err_code` 交给 `genDefers`；带捕获条目以其发
+    `.defer_err_code`，placeholder 映射到该常量，body 仍是同一份 errdefer body。
+- 合成错误码直接复用上游 `.error_value`（`str_tok`）：AstGen 新增 `internString` 把固定名字
+  `"ZTaskCanceled"` intern 进 `string_bytes`/`string_table`，`src_tok` 取站点节点（`callExpr` 的 call
+  node、`forExpr` 的 for node）的主 token。Sema 走既有 `zirErrorValue`：
+  `getErrorValue` → `singleErrorSetType(name)` → intern `{ .err = { .ty, .name } }`，零新分支、零新
+  ZIR tag、`print_zir` 零改动。
 - `cloneZDefers` 的调用点：`callExpr`（direct／field `zcall`）与 `forExpr` 的 condition 站点
   （`ForCond` 的 cleanup range）共用同一 helper，因此 `zfor` 条件站点的 cleanup 自动纳入
   header 作用域链上的 live errdefer；无需分别实现。
@@ -180,16 +173,16 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 
 ### 4.2 Sema
 
-- `zCallCleanupBody` 与 `attachZCallCleanup` 结构不变：分析 cleanup side sub-block，成员写
+- `zCallCleanupBody` 与 `attachZCallCleanup` **结构零改动**（仅同步注释）：分析 cleanup side sub-block，成员写
   `air_extra`，range 写到站点的 `Air.ZCall` payload。不新增 cleanup 专用分析分支、不检查
   `fn_ret_ty` 是否 error union。
-- `.defer_err_code` 现有逻辑把 placeholder 映射到 cleanup body 里的 `error.ZTaskCanceled`
-  常量，再分析原 errdefer body；与普通错误退出完全同构。
+- `.error_value` 的既有 `zirErrorValue` 路径产生 interned error 常量；`.defer_err_code` 现有逻辑把
+  placeholder 映射到该 cleanup 常量，再分析原 errdefer body；与普通错误退出完全同构。
 - 严禁把 `ZTaskCanceled` 加进 `sema.fn_ret_ty_ies` 或调用会把错误集并入函数返回集的 coercion
   路径；它只作为 cleanup side-block 内 Air 常量的类型存在。
 - 非 error union 返回的 zfn：正常返回处 errdefer 仍不展开（`nodeMayEvalToError` 折叠／
   `normal_only`），但 cleanup 由 `attachZCallCleanup` 直接分析，因此可以正常跑；此前可能从未被
-  类型检查的 errdefer body 现在会在含 live errdefer 的 zcall 站点被检查——这是正确的新行为。
+  类型检查的 errdefer 片段现在会在含 live errdefer 的 zcall 站点被检查——这是正确的新行为。
 
 ### 4.3 Lowering / codegen
 
@@ -231,55 +224,64 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
    header 作用域链上的 live errdefer，而不是循环体内部的 errdefer（后者在体内站点自己的
    cleanup 里捕获）；测试要覆盖。
 8. **guard 省略与站点内联**：live errdefer 的站点不得省略 cancel guard（cleanup 有运行期成员时
-   现有 veto 生效），也不得站点内联（`inline_site_clean` 的 `have_err` 半边保留）。要检查纯尾
-   但只有 live errdefer 的形状（例如 `zcall f(); return;` 结果零宽）在新语义下 guard 必须保留。
+   现有 veto 生效），也不得站点内联（`inline_site_clean` 的 `have_err` 半边保留）。纯尾但只有
+   live errdefer 的形状由 `tests/zcall-tail-cancel-cleanup.zig` 与 `check-zcall-tail-cancel.py`
+   钉住 guard 保留；空体 errdefer 由 `tests/zcall-tail-cleanup-noop.zig` 钉住照常省略。
 9. **不把 cleanup 前移到 Sema 普通控制流**：`docs/closed-issues.md` 已裁定不把 cancel cleanup
    前移到 Sema 生成普通 `if`／exit；本次只改 AstGen 克隆集合与 Sema 的 body 分析，不动
    cleanup child/guard 模型。
-10. **`errorReturnTrace` 等调试相关**：errdefer body 现在可能在 cleanup 展开运行；落地时确认
-    body 内 `@errorReturnTrace()` 与 error tracing 形态在这些展开下与普通 defer 一致或给出明确
-    边界；defer 既有禁挂起/禁返回约束不变。
+10. **`errorReturnTrace` 等调试相关**：errdefer body 现在可能在 cleanup 展开运行；cleanup 内
+    `@errorReturnTrace()` 走普通 AIR `err_return_trace` 语义，没有 cleanup 专用分支；defer 既有
+    禁挂起/禁返回约束不变。
 11. **全局 error name**：`ZTaskCanceled` 写入 InternPool 全局 error name 表；用户若使用同名错误
     与编译器的合成错误在名字上不可区分。选名以低碰撞为准，不做特殊保留。
-12. **现有 spec／测试与新决定相反，必须同批更新**：
-    - `docs/z-spec.md` §5.3 第 4 条（yield 不执行 defer/errdefer 仍成立，但取消清理点语义）、
-      §5.5 第 4/5/6/7 条（errdefer 不参与、资源所有权陷阱、结果位置语义）、§6 不变量 6；
-    - `docs/discussions/2026-10-28-defer-errdefer-lowering.md` §3/§7（取消只克隆 normal_only、
-      errdefer 不参与）；
-    - `docs/discussions/2026-12-08-zcall-site-inline.md` §4.2／§5（live errdefer 拒绝内联的
-      理由与取消路径不跑 errdefer 的描述）；
-    - `docs/glossary.md` 的 `cancel cleanup`／`cancel guard` 条目；
-    - `tests/zfn-inline-cancel.zig` 现在钉 `ErrdeferCancelMustNotRun`，应改为取消时 errdefer
-      必须运行；搜索并核对其它含 errdefer + cancel 的用例（`tests/errdefer-cancel-cross.zig`
-      等名字相近者要逐一看实际是否触发取消）。
+12. **文档与测试同步**：`docs/z-spec.md` §5.3／§5.5／§6、`docs/glossary.md` 的 cancel cleanup、
+    `docs/z-guide.md`、`docs/discussions/2026-10-28-defer-errdefer-lowering.md` §2/§3/§6/§7、
+    `docs/discussions/2026-12-08-zcall-site-inline.md` §3/§4.2/§5/§7/§9、
+    `docs/discussions/2026-11-16-iterator-protocol.md` 已更新为“取消 cleanup 含 plain defer 与
+    errdefer、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
+    errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer{,-erru}.zig` 与
+    `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
 
 ## 6. 验收与测试建议
 
-实现后至少覆盖：
+实现后至少覆盖（以下钉子已落地）：
 
 - **所有权转移模式**：局部资源 + live `errdefer` 在 `zcall` 前注册；正常成功路径不跑 errdefer、
   所有权转移；取消路径 errdefer 恰好跑一次并释放；cleanup 读到的局部仍是调用前最后一次写入。
+  钉子：`tests/cancel-cleanup-errdefer.zig`。
 - **嵌套链**：outer -> middle -> leaf；取消时每层 compositor 的 live errdefer 各跑一次，顺序与
   plain defer 混合仍按作用域链逆序；leaf 按协作式等 callback 返回哨兵，leaf 的 errdefer 不跑、
-  plain defer 跑；任务终态 `.canceled`，tail 与结果不可观察。
+  plain defer 跑；任务终态 `.canceled`，tail 与结果不可观察。钉子：同文件的 `order_*`。
 - **捕获观察**：cleanup 展开里 `err == error.ZTaskCanceled` 为 true、`err == error.Foo` 为
   false；普通错误退出展开里相反；`@errorName(err)`、`@TypeOf(err) == error{ZTaskCanceled}`；
   `switch (err)` 带 `error.ZTaskCanceled` 的合法形状、以及带集合外 case 的编译拒绝/需改写；
-  `@errorCast` 到窄集合被拒。
+  `@errorCast` 到窄集合被拒。钉子：`tests/cancel-cleanup-errdefer{-erru}.zig` 与
+  `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
 - **非 error union 返回的 zfn**：有 live `errdefer` 的 compositor 返回 `u32` 等，取消时 errdefer
-  运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。
+  运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。钉子在 `cancel-cleanup-errdefer.zig`。
 - **`zfor` 条件站点**：循环头 live errdefer 在条件站点取消时运行；循环体内的 errdefer 归体内
-  站点。
+  站点。钉子在 `cancel-cleanup-errdefer.zig` 的 `zfor_worker`。
 - **guard／内联钉子**：只有 live errdefer（无 plain defer）的站点取消 guard 仍存在，cleanup
-  child 被发射；站点内联仍被拒绝；无运行期成员的 cleanup 不破坏现有省略判定。
-- **空 errdefer body**：无运行期指令，行为无差异、不误触发额外 guard。
-- **回归**：翻转 `zfn-inline-cancel` 期望，新增用例进 `tests/`；全量 Debug `run-tests`／
-  `run-reject`／`run-unit`／`gates`；相关 IR 门（`zcall-tail-cancel` 等）与 placement 门按新
-  cleanup 成员重核。Release 档按改动面在收口时补跑。
+  child 被发射；站点内联仍被拒绝；无运行期成员的 cleanup 不破坏现有省略判定。钉子：
+  `tests/zcall-tail-cancel-cleanup.zig`、`tests/zcall-tail-cleanup-noop.zig` 与门
+  `check-zcall-tail-cancel.py`；内联钉在 `tests/zfn-inline.zig`／`tests/zfn-inline-cancel.zig`。
+- **空 errdefer body**：无运行期指令，行为无差异、不误触发额外 guard。钉在
+  `tests/zcall-tail-cleanup-noop.zig` 的 `errdefer_worker`。
+- **回归**：已翻转 `zfn-inline-cancel` 期望，新增用例进 `tests/` 与 `tests-reject/`；全量
+  Debug `run-tests`／`run-reject`／`run-unit`／`gates` 与 IR 门（`zcall-tail-cancel` 等）均已重跑，
+  读数见 `docs/open-issues.md` §2。
 
-## 7. 当前开放的实现细节（落地时确认）
+## 7. 落地确认（已关闭）
 
-- 合成 error 码的 ZIR 载体：推荐直接复用上游 `.error_value`／`.ret_err_value_code` + `string_bytes`
-  中的 `"ZTaskCanceled"`（Sema 零新分支），确认 `src_tok` 取合法 token 即可；若选新增 tag，
-  保证 Sema 只复用同一错误常量构造逻辑，不新增 cleanup 专用语义。
-- cleanup errdefer body 的 `@errorReturnTrace()` 行为在 error tracing 开启时的形状核对。
+- 合成 error 码选择上游 `.error_value` + `string_bytes` 中的 `"ZTaskCanceled"`：Sema 复用未改动的
+  `zirErrorValue`，没有新增 ZIR tag、AIR tag 或 `print_zir` 分支；`src_tok` 取 `callExpr`/`forExpr`
+  站点节点的主 token，合法且可打印。
+- 实现核对：`errdefer |err|` 在每个展开点独立分析，cleanup 展开得到编译期常量 `error.ZTaskCanceled`
+  与单元素集 `error{ZTaskCanceled}`；`tests/cancel-cleanup-errdefer.zig` 用 `comptime` 断言
+  `@TypeOf(err)`、`err == error.ZTaskCanceled` 与 `err == error.Other` 的 true/false 折叠，并验证同一
+  errdefer 站点在普通错误出口（`error{Bad}`）与取消 cleanup（`error{ZTaskCanceled}`）分别绑定；
+  `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig` 钉住集合外 case 与 `@errorCast`
+  拒绝。
+- cleanup errdefer body 内 `@errorReturnTrace()` 仍走普通 AIR `err_return_trace` 语义（无 cleanup
+  专用限制或分支）；现有 `@yield`/`zcall` 禁入 defer/errdefer 的约束不变。
