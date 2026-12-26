@@ -141,7 +141,7 @@ fn decodeDriveInput(
 /// the state field pointer, the loaded union value, and the tag extracted from it. The caller
 /// places all three instructions in the body list that owns the read; the cancel gate and a bare
 /// resume sequence root them in different bodies but use the same values.
-const DriveStateProbe = struct {
+const StateProbe = struct {
     ptr_inst: Air.Inst.Index,
     value_inst: Air.Inst.Index,
     tag_inst: Air.Inst.Index,
@@ -153,7 +153,7 @@ fn emitStateProbe(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     drive_input: *const DriveInput,
-) Zcu.SemaError!DriveStateProbe {
+) Zcu.SemaError!StateProbe {
     const state_ptr_inst = try writer.appendStructFieldPtr(
         try TypeFacts.naturalPtrRef(pt, drive_input.state_union_ty),
         drive_input.task_ref,
@@ -192,7 +192,7 @@ fn emitSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     drive_input: *const DriveInput,
-    probe: ?DriveStateProbe,
+    probe: ?StateProbe,
 ) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Index) {
     const gpa = pt.zcu.gpa;
     const drive_status_ty = drive_input.drive_status_ty;
@@ -288,7 +288,7 @@ fn emitDriveGuard(
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_input: *const DriveInput,
-    probe: DriveStateProbe,
+    probe: StateProbe,
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
