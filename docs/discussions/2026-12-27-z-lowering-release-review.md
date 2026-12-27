@@ -5,7 +5,7 @@
 > lowering 维护面在 `maintenance.md`。详细问题与修复内容记在本档，`open-issues.md` 只挂入口。
 >
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
-> 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 882/882、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
+> 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
 
 ## 0. 范围与顺序
 
@@ -25,11 +25,11 @@
 ### 1.1 `SlotLoads` 同锚点分组未合并，导致同一指令锚点上发射重复 load（已修，已验证）
 
 - **位置**：`src/z_lowering/SlotLoads.zig` `runGroupPipeline` / `mergeForwardGroups` / `mergeBranchGroups` / `mergeDeliveryGroups`。
-- **状态**：已修（`4138ecfd fix(z_lowering): merge same-anchor slot-load groups`），已通过 `./work/build.sh`（BUILD OK）、`run-unit` 162/162、`run-tests` 882/882、`run-reject` 152/152、`gates` 65/65、`sweep` 214/214；新增 `mergeSameAnchorGroups` + `anchorCoversSameAnchorGroup`，在 branch/delivery 合并后收口同锚点组。
+- **状态**：已修（`4138ecfd fix(z_lowering): merge same-anchor slot-load groups`），已通过 `./work/build.sh`（BUILD OK）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` 65/65、`sweep` 214/214；新增 `mergeSameAnchorGroups` + `anchorCoversSameAnchorGroup`，在 branch/delivery 合并后收口同锚点组。另加回归 pin `tests/zfn-register-value-load-loop-arms.zig` 并接入 `register-value-load` 门：pre-opt IR 中 `%21 = load i32, ptr %10` 位于循环 preheader，两臂分别用 `%21` 读值；`register-value-load` 行报 `readers=2 loads=1 anchor_kind=cycle_container`。
 - **现象**：多个组在 `preheaderFor` 中被提升到同一个循环容器锚点（例如循环体内 `if/else` 两臂各读一次同一寄存器值：`groupByBody` 形成两个 reader 锚点组，两者都通过 `preheaderFor` 改锚点为同一 `cycle_container`），`mergeForwardGroups` 只允许目标锚点**严格早于**源锚点（`earlier_node >= anchor_node` 跳过），同节点锚点的两个组永不合并，`installGroupedLoads` 会在同一容器前各铺一条 load，`load_count=2`、`readers=2`，而同位置共享一条 load 即可。
 - **同源形态**：`branchMergeAt` / `mergeDeliveryGroups` 新追加的合成锚点组若恰好与已有 reader 锚点组同一锚点，也会产生同锚点重复组。
 - **修复**：完成现有合并后增加同锚点合并：对同一指令锚点的未吸收组，若该锚点覆盖源组每个成员（成员等于锚点自身时不要求 `anchor_node < member_node`：load 本身就在锚点指令前发射），合并到确定的一个目标（按索引 tie-break 保证无环），然后才安装 load。吸收后保持 `load_count` 一致，不改变其他锚点/placement 计数。
-- **验证**：需 `./work/build.sh` 后跑 `run-unit` 与 `register-value-load`/`resume-value-load`/`call-result-load`/`block-param-load` 相关门与语料；预期同锚点重复 load 消失，帧字节不变。
+- **验证**：新增的 `tests/zfn-register-value-load-loop-arms.zig` 与 `check-register-value-load.py` pin 钉住“`if` 两臂均在循环内、v 跨 `@yield` 后两臂各读一次”：pre-opt IR 在循环 preheader 只有一条 `load i32, ptr %10`，两臂共用；日志为 `register-value-load ... readers=2 loads=1 anchor_kind=cycle_container`，同锚点合并由门逐轮验证。
 - **备注**：该修复不改变语义，只减少重复 load；若现有 gate 对某 shape 的精确 `loads` 计数发生预期变化，以本档记录逐条对账。
 
 ### 1.2 `Operands.walk` 的 `ok=false` 在 `.collect` 与可写 `.replace` 上不可达（待确认是否收口）
