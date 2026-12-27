@@ -43,6 +43,39 @@
 - **验收**：`./work/run-reject.sh spawn-ctx-init`、`./work/run-tests.sh spawn-ctx-init` 全绿；
   有 `init` 的 `@spawn` 省略第四参必须优雅拒绝（不得 panic），无 `init` 带第四参继续拒绝。
 
+### `zcall` 返回 `?void` 后接 `orelse` 触发 lowering ICE
+
+**优先级：高（本次 chinadns-ng 迁移命中；最小复现已在 `tests-bug`）。**
+
+**当前状态：** 指纹 `83a166eeb610bc9e36798bcaa0f2bb18975885a031ad8604ec5825af402ebc9a` 上，
+`tests-bug/bug-zcall-optional-void-orelse.zig` 在 Debug 构建时 `rc=134`：
+`z_lowering ICE: z_br to void label N must carry .void_value`
+（`src/z_lowering/EmittedBody.zig:530`，由 `Session.verify` 抛出）。同一程序把
+`res orelse foo();` 改为 `if (res == null) foo();` 即编译通过。
+
+**最小形状：** `zfn leaf() ?void`（内部含 `@yield()`），compositor 中
+`const res = zcall leaf(); res orelse foo();`，其中 `foo() void`。
+普通表达式 `?void` 不触发，问题落在 `zcall` 的零宽 optional 结果参与 `orelse` join 时
+生成的 `z_br` 操作数/void merge label 不匹配。
+
+**待查方向：** 检查 `zcall` 结果作为 `?void` optional payload 时的结果槽/分支实参 lowering，
+`orelse` 的 else 臂/join label 是否按 void 类型发 `.void_value`；修复后把 exhibit 从
+`tests-bug/` 移出，并补 `?void` 的 `orelse` 正例。迁移侧已临时改用 `if (res == null)` 规避。
+
+### normal fn 以结构体字段默认值形式引用带 `@resume` 的函数，测试构建触发 `drive-status-missing`
+
+**优先级：中（本次 chinadns-ng 迁移观察；尚未最小化到单文件）。**
+
+**现象：** `Req.callback` 字段默认值为 `on_req_done`（普通函数，内部 `@resume(task, ...)`）；
+`-Dtest=true` 构建时在 `on_req_done` 报 `z lowering pass: internal compiler error` /
+`could not read the @resume or @cancel drive (drive-status-missing)`，引用链经过
+`Req` 的字段默认值；同配置下把默认值移到 `Req.init` 内显式赋值后构建通过。
+普通非测试构建当时未复现；具体触发条件待最小化。
+
+**规避：** 结构体字段默认值不直接引用带 `@resume` 的函数，改由构造函数赋值。
+**待查方向：** 模块反射/测试构建路径强制分析默认字段值时的 lowering 上下文是否丢失 root
+`ZContext` / drive status 解析。
+
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
