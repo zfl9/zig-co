@@ -7,6 +7,54 @@
 
 ## 1. 当前 open 条目
 
+### 删除 `resume` / `suspend` 关键字，保留 `nosuspend` 为 no-op
+
+**优先级：中（语法清理；可最小改动完成，但需同步 parser/format 测试；`@resume` 等内置不受影响）。**
+
+**提案（2026-12-27）：** 只从 tokenizer 关键字表删除 `resume` 与 `suspend`，让它们恢复为普通
+identifier；`nosuspend` 不动（0.15.2 中已是 no-op，继续兼容 std 使用）。
+
+**背景：**
+
+- Zig 0.15.2 已无 async/await，但 `tokenizer.zig` 的 `Token.keywords` 仍保留 `resume` /
+  `suspend` / `nosuspend`；旧 `suspend {}` 路径进入 Sema 仍报
+  `async has not been implemented in the self-hosted compiler yet`。
+- 保留 `resume` 关键字会妨碍把 `resume` 用作 enum tag / 字段名。chinadns-ng 迁移中
+  `ResumeArg = enum { @"resume", cancel }` 就是被迫用 `@"resume"` 转义的实际案例。
+- `nosuspend` 不需要改动：在 0.15.2 中它已经是 no-op，且 std 源码仍在用（例如
+  `lib/std/log.zig`、`lib/std/debug.zig`、`lib/std/debug/SelfInfo.zig`、`lib/std/Io/tty.zig`），
+  继续保留关键字和既有解析/格式化路径即可。
+
+**最小改动方案：**
+
+- 在 `lib/std/zig/tokenizer.zig` 的 `Token.keywords` 中删除 `resume` 与 `suspend` 两项；
+  两者随即被 tokenize 为 `.identifier`。
+- 其余 `keyword_resume` / `keyword_suspend` token tag、`Parse.zig` / `AstGen.zig` / `Ast.zig` /
+  `Sema.zig` / `Render.zig` / `ZonGen.zig` 中的旧 suspend/resume 路径不再被 tokenizer 产出，
+  自动成为不可达死代码；可先保留，后续再按死代码清理（也可一并删除 token tag 与分支）。
+- `@resume` / `@cancel` / `@yield` / `@spawn` 是 zig-co 内置原语，按 `@name` 词法识别，
+  不依赖 `keyword_resume`；删除关键字不影响它们。
+- `nosuspend` 关键字与现有解析路径完全不动（兼容 std 源码；0.15.2 中已是 no-op）。
+
+**其余旧 async 残留评估（不改）：** `anyframe` 关键字、`@frame` / `@Frame`（当前 Sema 均报
+async 未实现）、`@frameAddress`（std.debug 栈回溯仍在使用，必须保留）、
+`std.builtin.CallingConvention.async`、`CallModifier.no_suspend`（普通 call / no-op）、
+`Type.Frame` / `AnyFrame`、`UnwindTables.async`（DWARF async unwind tables，无关）以及内部旧
+AST/ZIR/AIR/InternPool/codegen 路径均不影响普通代码与 z-dialect，按“没影响就不动”保留；
+`@asyncCall` / `@await` / `@frameSize` 已不存在。`@resume` 是 zig-co 任务原语，与关键字无关。
+
+**影响与测试：**
+
+- `lib/std/zig/parser_test.zig` 中把旧语法当合法用例的测试需更新/删除：
+  `zig fmt: resume from suspend block`、`recovery: missing block after suspend`。
+- `work/rename-identifiers.py` 中的 Zig 关键字清单应同步移除 `resume` / `suspend`，避免测试
+  生成器仍把可用标识符当保留字。
+- 新增正例：`const E = enum { resume, suspend };`、字段/变量/函数参数使用 `resume` 或
+  `suspend` 均可编译；`@resume` 原语回归通过；`nosuspend` 的 std 编译、formatter/parser 测试通过。
+- 旧源码若仍写 `suspend {}` / `resume @frame()` 应自然变成解析错误（该语法本已不可用）。
+- 搜索确认没有其他编译器阶段在 identifier 路径上假设这两词必为 keyword；若有 tokenizer
+  关键字表以外的硬编码检查，则一并移除。
+
 ### `@spawn` 第四参数显式化：有 `ZContext.init` 必传，无 `init` 禁传
 
 **优先级：中（语言语义变更；编译器、规范/指南与测试尚未同步；ZLS 0.15.2 fork 已按本规则适配）。**
