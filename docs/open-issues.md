@@ -7,6 +7,42 @@
 
 ## 1. 当前 open 条目
 
+### `@spawn` 第四参数显式化：有 `ZContext.init` 必传，无 `init` 禁传
+
+**优先级：中（语言语义变更；编译器、规范/指南与测试尚未同步；ZLS 0.15.2 fork 已按本规则适配）。**
+
+**决定（2026-12-27）：** 第四参数的位置元组完全由 root `ZContext` 是否声明有效的 `pub fn init` 决定：
+
+- 声明有效 `pub fn init` 时，`@spawn` **必须**给出第四参数元组；即使 `init` 没有额外参数
+  （`pub fn init(self: *@This()) void`），也必须显式写 `.{}`，不能用省略第四参代替。
+- 未声明 `init` 时，`@spawn` **不得**给出第四参数；上下文按 `ZContext` 各字段默认值构造
+  （缺默认值的字段同时按既有规则报错）。
+- “有效 `init`”沿用现行校验：`pub` 普通函数、非 `zfn`、首参精确 `*@This()`（mutable）、返回
+  `void`、无 `comptime`/泛型参数、非变参；无效声明按未声明处理并由既有合同校验报错。
+
+**现状差异：** 目前 AstGen 允许 `@spawn` 写 3 或 4 个参数，Sema 只拒绝“无 `init` 却写第 4 参”；
+有 `init` 时写 3 个参数会被当作零个 init 实参接受（`tests/spawn-ctx-init-noargs.zig` 明确钉住
+省略与 `.{}` 等价），而 `init` 有额外参数时省略第 4 参不会报 tuple 缺字段，反而落入 codegen
+`airCall` 越界 panic。`z-guide.md` 与 `z-spec.md` §5.1 的“`.{}` ≡ 省略”描述也需要按本决定反转。
+
+**待落地：**
+
+- **编译器**：`AstGen`/`Sema` 按 root `ZContext` 是否存在有效 `init` 决定参数个数：有 `init` 时
+  3 参报错（含零尾参 `init`），4 参按 `init` 尾随参数 tuple 校验；无 `init` 时 3 参正常、4 参报错。
+  零尾参 `init` 的 `.{}` 与带尾参 `init` 的完整 tuple 走同一强制规则，参数个数错误不再落到 lowering。
+- **测试**：把 `tests/spawn-ctx-init-noargs.zig` 改为只保留显式 `.{}` 正例；新增省略第 4 参的
+  期望拒绝用例（覆盖零尾参与有尾参 `init`），并复核既有 `rej-spawn-ctx-init-*`、`rej-spawn-operand-count`
+  的报错分类与文案。
+- **文档**：更新 `z-guide.md`（§3 的 `init` 分岔与第 4 参说明、§4 速查表）和 `z-spec.md`
+  （§1.2、§5.1）删除“省略 ≡ `.{}` / 第 4 参可选”的旧表述，明确“有 `init` 必传 `.{}`、无 `init`
+  禁传”。同步检查示例与说明中的 `@spawn` 调用。
+- **ZLS 适配（已完成）**：`@spawn` 的签名、hover、签名帮助、inlay hints 与补全 snippet 在存在有效
+  `init` 时始终显示必需的第四参元组（零尾参为 `init_args: struct {}`，snippet 仍带第 4 个
+  placeholder），不存在 `init` 时只显示 3 个参数；静态 `langref` 签名与 `config_gen` 不再需要
+  `[, ...]` 可选参数语法。
+- **验收**：`./work/run-reject.sh spawn-ctx-init`、`./work/run-tests.sh spawn-ctx-init` 全绿；
+  有 `init` 的 `@spawn` 省略第四参必须优雅拒绝（不得 panic），无 `init` 带第四参继续拒绝。
+
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
