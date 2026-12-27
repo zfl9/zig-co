@@ -19,6 +19,9 @@ definition cost one load per reader. The placement rule now groups readers by wh
     share one load in front of that branch when some path reads the slot through both groups; two
     arms that each read once and reach nothing else keep one load each, because every path through
     the branch already paid one load and merging them would only lengthen the live range;
+  * groups whose final anchors are the same instruction (two arm groups promoted to one loop
+    container, or a synthetic branch/delivery anchor matching an existing reader anchor) merge
+    into one load there when the shared anchor covers every member;
   * anything those steps cannot prove keeps one load per reader.
 
 An anchor is only admissible when no suspend point stands between it and every reader it serves: a
@@ -27,7 +30,7 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of nine corpus cases plus the `register-value-load` count
+This gate reads the pre-optimization IR of ten corpus cases plus the `register-value-load` count
 lines of their compile logs:
 
   * two readers of one value in one segment: one same-body load for both;
@@ -36,6 +39,8 @@ lines of their compile logs:
   * two readers in the two arms of an `if`: two loads must stay, because neither rule covers readers
     of different bodies with no shared container;
   * two readers in a loop body: one preheader load for the drive, not one load per iteration;
+  * two readers in the two arms of an `if` inside a loop: both arm groups are promoted to the
+    loop container preheader and share one load there, so the same-anchor merge is pinned;
   * a value defined inside the loop body and read there: the load must stay behind its own store,
     i.e. at a reader inside the loop, not at the loop's preheader, where the second iteration would
     read the first one's bytes;
@@ -103,6 +108,7 @@ CASES = (
     ("zfn-register-value-load-zcall-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
     ("zfn-register-value-load-if-arms", ((2, 2),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-loop-body", ((2, 1),), {"cycle_container"}, "preheader"),
+    ("zfn-register-value-load-loop-arms", ((2, 1),), {"cycle_container"}, "preheader"),
     ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-branch-merge", ((2, 1),), {"branch"}, "branch"),
