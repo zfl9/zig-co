@@ -125,15 +125,12 @@ pub const Head = struct {
                 abortCompilation("Task head field 'entry' hidden parameter '{s}' has the wrong type", .{@tagName(role)});
             }
         }
-        // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
-        // before any zfn declaration rewrote its return type, and the drive refuses that case by
-        // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
-        // yielded/done comparison is built from, so a different return here would type that
-        // comparison against the wrong enum.
-        if (ZFnAbi.publishedDriveStatusType(zcu)) |expected_drive_status_ty| {
-            if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
-                abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
-            }
+        // Sema publishes DriveStatus with the task types before lowering any body, and the drive's
+        // yielded/done comparison is built from that published type; a different return here would
+        // type the comparison against the wrong enum.
+        const expected_drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu);
+        if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
+            abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
         }
         return .{
             .state_union_ty = state_union_ty,

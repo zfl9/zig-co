@@ -4,7 +4,9 @@ const std = @import("std");
 const Air = @import("../Air.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
+const abortCompilation = FailureChannel.abortCompilation;
 /// z-dialect hidden parameter count and roles, read from the producer's definition in AstGen so
 /// the compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and usize contexts,
 /// avoiding @as/@intCast.
@@ -57,19 +59,21 @@ pub fn hiddenParamType(pt: Zcu.PerThread, role: ZHiddenParam) Zcu.SemaError!Type
 }
 
 /// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
-/// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
-/// from std.co, so a reorder fails compilation instead of silently swapping the returns.
+/// part of the contract: Sema proves the two by name when it resolves the type from std.co, so a
+/// reorder fails compilation instead of silently swapping the returns.
 pub const DriveStatusIndex = struct {
     pub const yielded: u32 = 0;
     const done: u32 = 1;
 };
 
-/// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
-/// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
-pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
+/// DriveStatus type Sema resolved for this compilation. Sema publishes it with the task types
+/// before any task site reaches lowering; a missing slot here is a compiler invariant break, not
+/// a fallback.
+pub fn publishedDriveStatusType(zcu: *Zcu) Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_drive_status_ty == .none) return null;
+    if (zcu.z_drive_status_ty == .none)
+        abortCompilation("DriveStatus type was not published before lowering", .{});
     return .fromInterned(zcu.z_drive_status_ty);
 }
 

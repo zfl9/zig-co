@@ -320,12 +320,10 @@ const SpawnSite = struct {
             } }, sink);
         }
         const head = try TaskAbi.Head.resolve(pt, task_ty);
-        // The first drive's yielded comparison needs the compilation's DriveStatus enum. Read it
-        // here with the other decoded types: a miss is a refusal before the first append, so an
-        // ordinary body never keeps a prologue whose state branch was never built. A second read in
-        // the emit half could also name a type another function published in between.
-        const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-            return spawnRefusal("drive-status-type-missing", null, sink);
+        // The first drive's yielded comparison needs the compilation's DriveStatus enum. Sema
+        // publishes it with the task types before lowering; read it here with the other decoded
+        // types so the state branch is typed before any append.
+        const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.

@@ -119,12 +119,9 @@ fn decodeDriveInput(
     const state_tag_ty = head.state_tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
-    // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite sets
-    // the flow type first, so a miss here means the front end changed that order. Reading it
-    // during decode keeps the refusal ahead of every append, so a refused site leaves no partial
-    // instruction behind in an ordinary body.
-    const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu) orelse
-        return sink.fail(.decodeDrive("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}));
+    // Sema publishes DriveStatus with the task types before any task site reaches lowering;
+    // reading it during decode keeps the decoded type set complete before the first append.
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(zcu);
     return .{
         .task_ref = task_ref,
         .arg_ref = arg_ref,

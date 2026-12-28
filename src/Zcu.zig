@@ -372,8 +372,9 @@ zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmana
 // no lock; `z_task_ty` and `z_drive_status_ty` take `comp.mutex` because readers outside the
 // publishing site go through accessors (`zTaskType` for codegen, `publishedDriveStatusType` for
 // the pass). Each field's doc states its publication order.
-/// z-dialect: the `std.co.DriveStatus` type (lazily evaluated once, shared by all z_fns).
-/// Guarded by `comp.mutex`: `getZDriveStatusType` writes it, `publishedDriveStatusType` reads it.
+/// z-dialect: the `std.co.DriveStatus` type (published with the task types by `getZTypes`,
+/// shared by all z_fns). Guarded by `comp.mutex`: `getZDriveStatusType` writes it,
+/// `publishedDriveStatusType` reads it.
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). `getZTypes`
 /// publishes it under `comp.mutex`; the analysis thread reads the slot directly when it only needs

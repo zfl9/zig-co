@@ -123,7 +123,6 @@ FIELD_KEYS = {
     "type_tag",
     "ptr_tag",
     "value_tag",
-    "task_ref",
     "z_inst",
     # body extent read back from the AIR tables
     "body_len",

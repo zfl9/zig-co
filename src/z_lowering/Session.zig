@@ -530,8 +530,7 @@ fn prologue(self: *Session) FailureChannel.Error!void {
     const pt = self.pt;
     const sema = self.sema;
     const gpa = self.gpa;
-    const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu) orelse
-        return self.failure_sink.fail(.decodeAir("plan-drive-status-missing"));
+    const drive_status_ty = ZFnAbi.publishedDriveStatusType(pt.zcu);
     self.flat_body.base_refs = try ZFnAbi.BaseRefs.derive(pt, drive_status_ty, self.plan.label_tables.pc_ty);
     const frame_ty = self.frame_layout.frameType();
     const frame_ptr_ty_ref = try TypeFacts.naturalPtrRef(pt, frame_ty);

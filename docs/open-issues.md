@@ -110,25 +110,6 @@ AST/ZIR/AIR/InternPool/codegen 路径均不影响普通代码与 z-dialect，按
 `orelse` 的 else 臂/join label 是否按 void 类型发 `.void_value`；修复后把 exhibit 从
 `tests-bug/` 移出，并补 `?void` 的 `orelse` 正例。迁移侧已临时改用 `if (res == null)` 规避。
 
-### normal fn 以结构体字段默认值形式引用带 `@resume` 的函数，测试构建触发 `drive-status-missing`
-
-**优先级：高（已最小化到 `tests-bug/bug-drive-status-field-default-resume.zig`；修复方向见下方最高优先级 `std.co.DriveStatus` 同步发布条目）。**
-
-**现象：** `Req.callback` 字段默认值为 `on_req_done`（普通函数，内部 `@resume(task, ...)`）；
-`-Dtest=true` 构建时在 `on_req_done` 报 `z lowering pass: internal compiler error` /
-`could not read the @resume or @cancel drive (drive-status-missing)`，引用链经过
-`Req` 的字段默认值；同配置下把默认值移到 `Req.init` 内显式赋值后构建通过。
-
-**最小复现：** `tests-bug/bug-drive-status-field-default-resume.zig` 在普通 `build-exe` 下即可复现，
-测试构建/反射路径并非必要条件：字段默认值引用 `on_req_done`，`main` 只执行 `_ = Req{};`；
-在 stage3 指纹 `358b7a938284de84927e8604a538bfbac45dd1969824255550b2ff0a0c442175` 上，
-`ZIG_CO_ALLOW_STALE=1 ./work/run-bug.sh bug-drive-status-field-default-resume` 报 CRASH 1/1，
-错误落在 `on_req_done`，note 为 `could not read the @resume or @cancel drive (drive-status-missing)`。
-
-**规避：** 结构体字段默认值不直接引用带 `@resume` 的函数，改由构造函数赋值。
-**待查方向：** 与下方 `std.co.DriveStatus` 同步发布条目同源；DriveStatus 同步发布落地后
-需用该最小复现回归，并把用例转正到 `tests/`。
-
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
@@ -610,34 +591,6 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
   `zfn-pruned-frame` 的 escaping cell 留栈且 placement 日志仍完整报 direct 分母；`build`/CFG/
   edge-check 与有挂起点体的所有 crossing、placement 读数保持不变。
 
-### `std.co.DriveStatus` 与 z 契约/任务类型同步发布（消除 `drive-status-missing` 例外）
-
-**优先级：最高（可能直接修复 `normal fn ... drive-status-missing` bug；同时消除 lowering 的发布时序例外并简化代码）。**
-
-**最小复现（2026-12-28）：** `tests-bug/bug-drive-status-field-default-resume.zig`；普通
-`build-exe` 下，普通函数的 `@resume` 因结构体字段默认值被提前分析，在无 zfn 声明发布
-`DriveStatus` 时进入 lowering，`ZIG_CO_ALLOW_STALE=1 ./work/run-bug.sh
-bug-drive-status-field-default-resume` 报 CRASH 1/1（`drive-status-missing`）。
-
-**问题（2026-12-28）：** `lib/std/co.zig` 的顶层 pub decl 中：
-
-- `spawn_alloc` 在 Sema 的 `@spawn` 路径中按名同步查找并构造调用；
-- `DefaultContext` 与 `Task` 在 Sema 的 `getZTypes` 中按名同步查找/实例化，任何需要 z 契约或 `@Task()` 类型的 z 语法都会触发；
-- 只有 `DriveStatus` 的发布入口是 `Sema.getZDriveStatusType`，目前只在 `funcCommon` 分析 zfn 声明时调用。`@resume`/`@cancel` 等任务 site 走 `getZContract` → `getZTypes`，这条路径不会发布 `DriveStatus`。
-
-因此在某个普通函数体含 `@resume`/`@cancel`（或被测提前分析的函数）先于任何 zfn 声明进入 lowering 时，`zcu.z_drive_status_ty` 仍为 `.none`：`TaskAbi.Head.resolve` 只能跳过 `entry` 返回类型与 `DriveStatus` 的核对，随后 `TaskDrive.decodeDriveInput`/`TaskSpawn.decode`/`Session` 以 `drive-status-missing` 拒绝。上方 `normal fn 以结构体字段默认值形式引用带 @resume 的函数，测试构建触发 drive-status-missing` 很可能就是这个时序缺口的真实触发；具体是否还叠加测试构建的 root `ZContext` 解析问题，需用最小复现确认。
-
-`Task` 的 `entry` 字段虽然引用了 `DriveStatus`，但字段解析不会走 `getZDriveStatusType` 的枚举校验/发布，不能视为已同步发布。`Task.Result`/`Task.ResumeArg` 只是由 `getZTypes` 从 root `ZContext` 得到的别名，`Task.from_ctx`/`Task.free` 则和普通 std 方法一样在用户引用时按普通 Sema 路径分析；它们不需要 lowering 侧的全局发布时间点。
-
-**方案（最小复现已落地，待实施修复）：** 在 Sema 的任务契约发布路径上同步解析/发布 `DriveStatus`，使任何会进入 lowering 的 z 任务 site 都保证它已存在：
-
-- 首选在 `getZContractInner` 取得 `z_types` 之后（或在 `getZTypes` 发布 `Task` 类型时一并）调用 `getZDriveStatusType(block, src)`；选择一个唯一发布点，利用其已有的 mutex 缓存，避免每个 site 重复查找。`getZDriveStatusType` 不能在持有 `comp.mutex` 时调用，且要检查 std 模块分析/错误诊断与 `getZTypes`/`getZContract` 的重入和成环；`DriveStatus` 的枚举名/顺序校验语义保持不变。
-- 覆盖 `@resume`/`@cancel`/`@spawn`/`@yield`/`@task` 及 `@Task()` 类型注解和 zfn 声明路径，确认没有只在 zfn 声明才会发布 `DriveStatus` 的入口。
-- 发布前置完成后：`TaskAbi.Head.resolve` 不再需要可选的 `publishedDriveStatusType` 分支，统一核对 `entry` 返回类型；同时评估把 `TaskDrive.decodeDriveInput`/`TaskSpawn.decode`/`Session` 的 `drive-status-missing` 拒绝收敛为不可能状态或保留必要的 fail-closed 断言，并同步 `docs/failure-handling.md`、失败分类/日志门与相关测试。
-- 不把 `TaskAbi.Head.resolve` 缓存混进本条；缓存见独立的 `TaskAbi.Head.resolve 结果缓存` 条目。
-
-**实施提醒：** 先用现有 `tests-bug/bug-drive-status-field-default-resume.zig` 作为修复前 exhibit，再改发布点；验证普通函数含 `@resume`/`@cancel`、`@spawn`、zfn 声明/generic 实例、仅有 `@Task()` 类型注解、测试构建反射路径、`std.co.DriveStatus` 缺失或枚举顺序错误等拒绝用例；确认无重入、锁顺序、错误缓存或提前发布导致的诊断差异。修复后把该 bug 从 `tests-bug/` 转正到 `tests/` 并补回归。
-
 ### 普通函数 z expansion 的重复遍历与自检开销（优化提案）
 
 **优先级：中低（普通函数带 `@spawn`/`@resume`/`@cancel` 时的编译期性能优化；不改语义；按下列顺序推进，先测量后落地；第 4 项默认暂不实施）。**
@@ -677,7 +630,7 @@ bug-drive-status-field-default-resume` 报 CRASH 1/1（`drive-status-missing`）
 
 **归属：** `Head.resolve` 不提前搬进 Sema：它依赖的 `TaskAbi.Layout`/`StateIndex`/`ZFnAbi` 属于 lowering ABI 契约；即使 Sema 可以更早解析，也不把 lowering ABI 的事实归属上移。`@Task()` 每编译只有一个类型，resolve 结果是 compilation-wide 固定事实，所有 zfn/普通函数 site 共用同一头形状；因此在 lowering 侧首次成功后缓存（Zcu 或 PerThread）更自然，后续 site 直接复用 `Head` 的四个类型字段与已完成校验，首次字段解析/布局核对仍需支付一次。
 
-**边界：** 缓存必须处理 `DriveStatus` 可能尚未发布时的 entry 返回类型校验（不能把跳过校验的首次结果永久当完整校验；等其发布后补检）、`resolveFields`/union 首次解析、`z_task_ty` 发布与多线程读锁，不能跳过延迟校验或缓存失败结果。若 `std.co.DriveStatus` 同步发布条目先落地，`Head.resolve` 的这项例外可一起消除，缓存就不需要 unvalidated 标记；否则缓存需显式保存待补校验状态。不要先于普通函数 z expansion 的第 1–3 项做。
+**边界：** `DriveStatus` 已由 `getZTypes` 与任务类型同步发布，`Head.resolve` 不再有可选的延迟校验；缓存只需处理 `resolveFields`/union 首次解析、`z_task_ty` 发布与多线程读锁，不能跳过校验或缓存失败结果。不要先于普通函数 z expansion 的第 1–3 项做。
 
 ## 2. 当前水线（唯一基准）
 

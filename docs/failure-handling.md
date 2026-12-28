@@ -319,7 +319,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
   进 `shape.spawn`：`frame-too-large` 带分配/帧/上限三个字节数，`alignment-too-large` 带对齐与上限；
-  其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
+  其余 30 处调用（28 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
 - `air-check: <violation> ...` —— lowered 体的八条不动量自检失败。只有不变量真的破了才打。
   `violation` 是封闭 token：`LoweredAirViolation` 的八个 token（统一带 `lowered-*` 族前缀）——由
   `AirChecks.logViolation` 一个助手写出并原样返回
@@ -563,10 +563,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 处无尺寸调用（29 个不同 origin）、`decodeDrive` 的 3 个、
+- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 30 处无尺寸调用（28 个不同 origin）、`decodeDrive` 的 2 个、
   `decodeCallee` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAir` /
-  `decodeAirFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
-  个，所以运行期是 45 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
+  `decodeAirFmt` 的 39 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
+  个，所以运行期是 44 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的四参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；

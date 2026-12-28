@@ -7563,8 +7563,10 @@ const ZContract = struct {
     init_param_tys: []const Type,
 };
 
-/// z-dialect: resolve the `std.co.DriveStatus` type (lazily cached in `Zcu.z_drive_status_ty`,
-/// guarded by comp.mutex). Called by funcCommon (rewriting zfn declared return types).
+/// z-dialect: resolve the `std.co.DriveStatus` type (cached in `Zcu.z_drive_status_ty`,
+/// guarded by comp.mutex). Called while deriving the task types (`getZTypes`) so every z type or
+/// task contract path publishes it before lowering; `funcCommon` also uses it for a zfn's machine
+/// return type.
 pub fn getZDriveStatusType(
     sema: *Sema,
     block: *Block,
@@ -7936,8 +7938,9 @@ fn getZTaskHeadType(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Ty
 
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
 /// `std.co.DefaultContext` when none is declared (pure type derivation: no hook
-/// validation here). The derived result, resume and head types are published before returning;
-/// the context is published by `getZContract` after it validates the hooks, so this tuple cannot
+/// validation here). The derived result, resume and head types, together with `std.co.DriveStatus`,
+/// are published before returning; the context is published by `getZContract` after it validates
+/// the hooks, so this tuple cannot
 /// be answered before that: a re-entrant call during the validation, or a compilation that never
 /// validates a contract, re-derives. Identity-only callers ask `getZTaskHeadType` instead, so a
 /// hit here means the contract was validated. The head slot's other reader is the reserved-field
@@ -8076,6 +8079,12 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
         zcu.z_resume_arg_ty = resume_arg_ty.toIntern();
         zcu.z_task_ty = task_ty.toIntern();
     }
+
+    // Publish DriveStatus with the task type tuple after the head slot is visible to re-entry:
+    // any z task site or ordinary function carrying a drive/spawn must see it before lowering,
+    // even when no zfn declaration has been analyzed yet. Calling here also covers type-only
+    // @Task() paths; getZDriveStatusType caches the result.
+    _ = try sema.getZDriveStatusType(block, src);
 
     return .{
         .task_ty = task_ty,
