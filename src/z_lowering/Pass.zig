@@ -116,6 +116,13 @@ pub fn lowerFnBody(
         }
     }
 
+    // Fast path: an ordinary body with no frontend z tag is untouched by this pass. Nothing
+    // below can change it (there is no expansion to run), the second scan would find nothing to
+    // report, and the ordinary-body audit would only re-walk AIR Sema already produced. The scan
+    // above still checked every tag for the zfn-only assertion first. A zfn body never takes this
+    // exit even when all its z constructs were pruned: Session must publish its frame and layout.
+    if (!is_zfn and z_inst_count == 0) return;
+
     log.debug("z-inst-counts: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_task={d} z_spawn={d} z_resume={d} z_cancel={d}", .{
         @intFromEnum(func_index), is_zfn,                z_inst_count,
         record.z_yield_count,     record.z_call_count,   record.z_task_count,
