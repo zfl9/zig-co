@@ -13,6 +13,7 @@ const TagSets = @import("./TagSets.zig");
 const Failure = FailureChannel.Failure;
 const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
+const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
 /// Log a lowered-AIR invariant and hand the verdict back, so the `air-check:` line a reader
@@ -178,6 +179,48 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?LoweredAirViolation {
     const missed_refs = try Operands.scanMissedRefs(sema, gpa);
     defer gpa.free(missed_refs);
     return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_refs, 0);
+}
+
+/// Walk one lowered body graph and abort when a body member names no instruction or an ordinary
+/// body carries one of the inserted z tags. The ordinary body has no zfn transaction or commit
+/// gate behind it, so its expansion exit keeps this always-on self-check; the walk descends
+/// through every child body the emitter would reach, switches included.
+fn assertOrdinaryWalk(sema: *const Sema, body: []const Air.Inst.Index, depth: usize) void {
+    if (depth > BodyTree.max_body_nesting) return;
+    const tags = sema.air_instructions.items(.tag);
+    for (body) |inst| {
+        const inst_idx = @intFromEnum(inst);
+        if (inst_idx >= tags.len) abortCompilation("body member {d} out of range (air len {d})", .{ inst_idx, tags.len });
+        const tag = tags[inst_idx];
+        if (Air.isZInsertedTag(tag)) abortCompilation(
+            "ordinary function body carries the inserted z instruction {s}: inst={d}",
+            .{ @tagName(tag), inst_idx },
+        );
+        if (TagSets.isSwitchTag(tag)) {
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+            var case_iter = switch_payload.cases.caseCursor();
+            while (case_iter.next()) |switch_case| {
+                assertOrdinaryWalk(sema, switch_case.body.get(), depth + 1);
+            }
+            assertOrdinaryWalk(sema, switch_payload.cases.elseBody().get(), depth + 1);
+            continue;
+        }
+        switch (InstView.childBodies(sema, inst)) {
+            .none => {},
+            .malformed => |bad_tag| abortCompilation("container {s} {d} does not decode", .{ @tagName(bad_tag), inst_idx }),
+            .decoded => |decoded| for (decoded.bodies) |maybe_child| {
+                const child = maybe_child orelse continue;
+                assertOrdinaryWalk(sema, child.get(), depth + 1);
+            },
+        }
+    }
+}
+
+/// Assert an ordinary function's body carries none of the tags the lowering inserts and that every
+/// reachable body member names a live instruction. The exit verdict already reports surviving
+/// frontend z tags; this check names the inserted family, which only the lowering can produce.
+pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
+    assertOrdinaryWalk(sema, AirView.mainBodyRef(sema).get(), 0);
 }
 
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.

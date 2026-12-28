@@ -142,7 +142,9 @@ fn locateNextExpansionRec(
     if (depth > BodyTree.max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     for (body, 0..) |inst, pos| {
-        const inst_tag = tags[@intFromEnum(inst)];
+        const inst_idx = @intFromEnum(inst);
+        if (inst_idx >= tags.len) abortCompilation("body member {d} out of range (air len {d})", .{ inst_idx, tags.len });
+        const inst_tag = tags[inst_idx];
         if (needsExpansionTag(expansion_kind, inst_tag) and !failed_expansions.contains(inst)) {
             return .{
                 .target = inst,
@@ -215,7 +217,9 @@ fn locateInstRec(
     }
     const tags = sema.air_instructions.items(.tag);
     for (body) |inst| {
-        const inst_tag = tags[@intFromEnum(inst)];
+        const inst_idx = @intFromEnum(inst);
+        if (inst_idx >= tags.len) abortCompilation("body member {d} out of range (air len {d})", .{ inst_idx, tags.len });
+        const inst_tag = tags[inst_idx];
         if (inst_tag == .cond_br) {
             const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
             const then_arm = childWalk(inst, inst_tag, .then_body, .none);

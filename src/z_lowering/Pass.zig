@@ -6,6 +6,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
+const AirChecks = @import("./AirChecks.zig");
 const Diagnostics = @import("./Diagnostics.zig");
 const Session = @import("./Session.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -224,6 +225,12 @@ pub fn lowerFnBody(
             return Diagnostics.reportFailure(sema, fn_src, sink.first, unlowered_tag);
         }
     }
+
+    // A successful ordinary body carries no inserted z tag: the label graph is the zfn pipeline's
+    // shape, and only that pipeline may produce it. A live frontend tag already reached the report
+    // above, so this check names the family the exit verdict cannot see and validates the body
+    // member indices the ordinary path has no commit gate for.
+    if (!is_zfn) AirChecks.assertOrdinaryBodyClean(sema);
 }
 
 // The verdict is pure: pin the two independent reasons to report and the case that must stay quiet.

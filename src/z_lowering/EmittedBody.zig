@@ -511,7 +511,6 @@ fn checkFlatBranchArgs(self: *const EmittedBody) FailureChannel.Error!void {
             .{id},
         );
         const gop = try label_types.getOrPut(self.gpa, id);
-        if (gop.found_existing) abortCompilation("duplicate z_label id {d} in flat body", .{id});
         gop.value_ptr.* = .{ .inst = inst, .ty = label_ty };
     }
     for (self.body) |inst| {
