@@ -158,6 +158,17 @@ pub const ZContext = struct {
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
 zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响；`ResumeArg` 取 `void` 使 `@yield()` 可直接作语句，无需 `_ =` 丢弃。
 
+#### 1.4 特殊导入名
+`@import` 在模块依赖表之前识别保留名 `std`、`root`、`builtin`、`this`：
+- `std`：标准库；
+- `root`：当前编译的编译根；
+- `builtin`：当前 module 的 builtin 反射模块；
+- `this`：当前文件所属 module（current module）自身的源文件 namespace。
+
+`@import("this")` 按 current module 解析；`@This()` 保持上游语义（当前容器类型），与它无关。
+`@embedFile` 对这四个保留名解析到对应 module 自身的源文件；没有源文件的 module 对
+`@import("this")` 走普通模块缺失诊断。保留名不能通过 `--dep` 改名覆盖，`this` 也不能用 `-M` 定义模块名。
+
 ### 2. 类型层（编译器合成）
 
 ```zig

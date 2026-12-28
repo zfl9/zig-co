@@ -354,45 +354,6 @@ pass 内正例。
 - 仅修改 `lib/`（std/test_runner）与相关文档/测试；`src/` 编译器源码保持无需改动；caller 在不同 module options
   （不同 `builtin.fuzz`）下实例化行为正确。
 
-### `@import("this")`：按 importer module 解析当前模块根源文件（提案）
-
-**优先级：中（模块系统能力补全；改动集中在模块解析层；支持模块级自配置与解耦 `@import("root")` 依赖）。**
-
-**背景：** 当前特殊导入名只有 `std`/`root`/`builtin`：
-
-- `std` → `zcu.std_mod`；
-- `root` → `zcu.root_mod`（编译根；`zig test` 下为 test_runner，build runner 编译下为 build_runner）；
-- `builtin` → 按 importer module 的 Builtin 选项哈希取/生成的反射模块。
-
-缺少“当前文件所属 module 的根源文件”这一语言级原语。项目里需要访问本模块根的声明时，只能用相对路径写死根文件名（如 `@import("main.zig")`），依赖文件名/位置，且 `@import("root")` 会解析到 test_runner/build_runner 而不是本模块根。
-
-**提案（2026-12-28）：** 增加保留导入名 `this`：`@import("this")` 返回**发起 import 的文件所属 module 的根源文件**对应的文件根 struct/namespace。
-
-- 同一 module 内任意文件（包含被相对路径 import 的文件）拿到同一个 module root；依赖 module 拿到它自己的根；根源文件自身 import 返回自身。
-- 与 `@This()` 区分：`@This()` 是当前容器类型；`@import("this")` 是当前 module 的根源文件 namespace。
-- 与 `@import("root")` 区分：`root` 仍是编译根（Zcu 级），`this` 是 importer 所属 module 的根（module 级）；普通构建中两者通常相同（`root_mod == main_mod`），标准 `zig test` 中 `root` 为 test_runner 而 `this` 为被测 module 的根；依赖 module 中 `this` 为自己的根。
-- 用途：module-level 自配置（模块根导出 `module_options`/hooks/mock 开关，内部文件统一 `@import("this")` 读取，切换行为只需替换 module 根/配置）；项目代码 `EvLoop.zig` 可用 `@import("this").call_module_fn(...)` 摆脱对 `@import("root")` 的依赖。
-
-**实现落点：**
-
-1. `Zcu/PerThread.zig`：
-   - `doImport()` 在查 `deps` 之前处理 `import_string == "this"`：取 `importer.mod.?`（`doImport` 前提已设置 `file.mod`），通过 `zcu.module_roots` 取该 module 的 root source file index；返回 `.file = root_file, .module_root = mod`；
-   - 若 module 无根源文件（marker module / `root_src_path` 为空），优雅返回 `ModuleNotFound` 或明确错误，不得 panic；
-   - 现有 import 路径会做 `ensureFileAnalyzed`/`fileRootType`，无需额外特判；`embedFile("this")` 按需做一致性处理。
-2. 保留名/冲突：
-   - 将 `this` 加入 CLI `--dep` 冲突检查（与 `root`/`builtin` 同列），必要时拒绝 `-Mthis` 或明确特殊名优先；更新帮助/文档里的保留导入名说明。
-3. 可见性/语义：
-   - 访问根文件声明仍遵循正常 `pub` 规则；
-   - **不要**把 Zcu 级单一契约（如 `ZContext`）改为按 `this` 取，否则不同 module 会看到不同上下文；`this` 只用于 module 内部根 namespace/自配置。
-4. 文档/测试：
-   - 增加模块解析与使用测试：同 module 内各文件一致、根源文件自身、依赖 module 各自根、无根源文件 module 错误、保留名冲突报错、`@import("this")` 与 `@import("root")` 在不同构建模式下分别指向的对比。
-
-**验收：**
-
-- 普通 build/run 下 `@import("this")` 指向当前 module 根源文件；标准 `zig test` 下主模块内指向项目根（不是 test_runner）；依赖 module 指向自身根；
-- `EvLoop` 类用法（`@import("this").call_module_fn`）在普通构建和标准测试构建下均可编译；
-- 无根源文件的 module 不 panic；保留名不能通过 `--dep` 覆盖；现有 `std`/`root`/`builtin` 语义不变；文档同步。
-
 ### 无挂起点 zfn 中 `address_escape` 不再提升进帧（提案）
 
 **优先级：低（减少无挂起点体的帧槽与帧字节；不改变挂起安全性；需同步帧版式/日志门与无挂起点用例）。**

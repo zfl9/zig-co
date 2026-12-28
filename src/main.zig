@@ -460,6 +460,7 @@ const usage_build_generic =
     \\  --libc [file]             Provide a file which specifies libc paths
     \\  -x language               Treat subsequent input files as having type <language>
     \\  --dep [[import=]name]     Add an entry to the next module's import table
+    \\                            Reserved import names: std, root, builtin, this
     \\  -M[name][=src]            Create a module based on the current per-module settings.
     \\                            The first module is the main module.
     \\                            "std" can be configured by omitting src
@@ -1078,7 +1079,7 @@ fn buildOutputType(
                                 key,
                             });
                         }
-                        for ([_][]const u8{ "root", "builtin" }) |name| {
+                        for ([_][]const u8{ "root", "builtin", "this" }) |name| {
                             if (mem.eql(u8, key, name)) {
                                 fatal("unable to import as '{s}': conflicts with builtin module", .{
                                     key,
@@ -3000,6 +3001,10 @@ fn buildOutputType(
             .zig_test => "test",
             .build, .cc, .cpp, .translate_c, .zig_test_obj, .run => fs.path.stem(fs.path.basename(src_path)),
         };
+        // z-dialect: "this" is a reserved import name and cannot define a module.
+        if (mem.eql(u8, name, "this")) {
+            fatal("unable to add module '{s}': conflicts with reserved import name", .{name});
+        }
 
         try create_module.modules.put(arena, name, .{
             .root_path = fs.path.dirname(src_path) orelse ".",
@@ -7575,6 +7580,10 @@ fn handleModArg(
     rc_source_files_owner_index: *usize,
     cssan: *ClangSearchSanitizer,
 ) !void {
+    // z-dialect: "this" is a reserved import name and cannot define a module.
+    if (mem.eql(u8, mod_name, "this")) {
+        fatal("unable to add module '{s}': conflicts with reserved import name", .{mod_name});
+    }
     const gop = try create_module.modules.getOrPut(arena, mod_name);
 
     if (gop.found_existing) {

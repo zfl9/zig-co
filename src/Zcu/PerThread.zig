@@ -1988,6 +1988,8 @@ pub fn doImport(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const imported_mod: ?*Module = m: {
+        // z-dialect: `@import("this")` selects the current module's own source namespace.
+        if (mem.eql(u8, import_string, "this")) break :m importer.mod.?;
         if (mem.eql(u8, import_string, "std")) break :m zcu.std_mod;
         if (mem.eql(u8, import_string, "root")) break :m zcu.root_mod;
         if (mem.eql(u8, import_string, "builtin")) {
@@ -2374,6 +2376,8 @@ pub fn embedFile(
     const gpa = zcu.gpa;
 
     const opt_mod: ?*Module = m: {
+        // z-dialect: `@embedFile("this")` resolves the current module's source file.
+        if (mem.eql(u8, import_string, "this")) break :m cur_file.mod.?;
         if (mem.eql(u8, import_string, "std")) break :m zcu.std_mod;
         if (mem.eql(u8, import_string, "root")) break :m zcu.root_mod;
         if (mem.eql(u8, import_string, "builtin")) {

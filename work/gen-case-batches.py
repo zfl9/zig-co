@@ -248,10 +248,10 @@ def classify(path: Path, record, source: SourceText) -> dict:
     if re.search(r"\bpub\s+const\s+panic\b", code) or "@cImport" in code or "std_options" in code:
         return result
     # The raw text is searched, not `code`: strip_comments blanks string literals, so a builtin
-    # spelled `@import("root")` would never match there. A comment or string that mentions it only
-    # costs a legacy classification, which is the safe direction. The `@` is not a word character,
-    # so the pattern must not use a leading `\b`.
-    if re.search(r"@import\s*\(\s*\"root\"\s*\)", text):
+    # spelled `@import("root")` or `@import("this")` would never match there. A comment or string
+    # that mentions one only costs a legacy classification, which is the safe direction. The `@`
+    # is not a word character, so the pattern must not use a leading `\b`.
+    if re.search(r"@import\s*\(\s*\"(?:root|this)\"\s*\)", text):
         return result
     if re.search(r"(?m)^\s*(?:export|extern)\s+", code):
         return result

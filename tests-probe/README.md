@@ -176,6 +176,10 @@ two-module control is run directly from the repository root:
 stops inlining, which needs a two-module compilation per arm. Its `README.md` holds the commands,
 the readings, and the `-M` flag-order pitfall that decides the optimize mode.
 
+`import-this/` is a manual fixture for `@import("this")` across a dependency module and standard
+`zig test`, plus the reserved-name CLI rejections. `README.md` holds the commands; the same-module
+positive case runs in `tests/import-this-module-root.zig`.
+
 ## Triage flow
 
 1. Reproduce with `./work/run-probe.sh <keyword>`; never hand-build the compiler command line.

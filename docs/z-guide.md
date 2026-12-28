@@ -59,6 +59,9 @@ pub fn main() !void {
 把原语组合成真实程序的完整范例（事件循环库 + 应用、多任务、取消、`on_finish` 收尾）见
 `docs/event-loop-example.md` ✓；代码就是 `tests/event-loop-task-contract.zig` 与 `tests/lib/event_loop.zig`。
 
+`@import("this")` 返回当前文件所属 module（current module）自身的源文件 namespace，`@embedFile("this")`
+读取该源文件；`this` 是保留导入名（不能作为 `--dep` 导入别名或 `-M` 模块名）。详见 `z-spec.md` §1.4。
+
 ## 3. 声明钩子：`ZContext`
 
 在**主模块（`main_mod`）根源文件**声明 ✓（**固定名字 + 运行时字段；下面四个 decl 之外的声明不是方言钩子** ✓）
