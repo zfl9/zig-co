@@ -167,6 +167,38 @@ const SliceReturnMapMutatedProbe = struct {
 
 
 @case
+def slice_return_map_ensure_capacity(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnMapEnsureCapacityProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    fn view(self: *@This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        const readers = self.map.getPtr(key) orelse return null;
+        self.map.ensureUnusedCapacity(std.heap.page_allocator, 1) catch {};
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_map_put_assume_capacity(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnMapPutAssumeCapacityProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    fn view(self: *@This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        const readers = self.map.getPtr(key) orelse return null;
+        self.map.putAssumeCapacity(key, .empty);
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def slice_return_foreign_map(ctx: Fixtures):
     root = _lowered_append(ctx, """
 const SliceReturnForeignMapOwned = struct {

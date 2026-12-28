@@ -118,9 +118,11 @@ pub fn lowerFnBody(
 
     // Fast path: an ordinary body with no frontend z tag is untouched by this pass. Nothing
     // below can change it (there is no expansion to run), the second scan would find nothing to
-    // report, and the ordinary-body audit would only re-walk AIR Sema already produced. The scan
-    // above still checked every tag for the zfn-only assertion first. A zfn body never takes this
-    // exit even when all its z constructs were pruned: Session must publish its frame and layout.
+    // report, and the ordinary-body exit check covers the expansion boundary rather than pristine
+    // Sema AIR: no expansion means no inserted z tag and no member-index rewrite to audit, so the
+    // body returns to Sema unchanged. The scan above still checked every tag for the zfn-only
+    // assertion first. A zfn body never takes this exit even when all its z constructs were pruned:
+    // Session must publish its frame and layout.
     if (!is_zfn and z_inst_count == 0) return;
 
     log.debug("z-inst-counts: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_task={d} z_spawn={d} z_resume={d} z_cancel={d}", .{
@@ -233,10 +235,12 @@ pub fn lowerFnBody(
         }
     }
 
-    // A successful ordinary body carries no inserted z tag: the label graph is the zfn pipeline's
-    // shape, and only that pipeline may produce it. A live frontend tag already reached the report
-    // above, so this check names the family the exit verdict cannot see and validates the body
-    // member indices the ordinary path has no commit gate for.
+    // A successful ordinary body that reached here expanded at least one frontend z tag, so its
+    // rewrite must carry no inserted z tag or broken member index: the label graph is the zfn
+    // pipeline's shape, and only that pipeline or a refused expansion may touch an ordinary body.
+    // A live frontend tag already reached the report above (and a body with no frontend z tag took
+    // the entry fast path before any expansion), so this check names the family the exit verdict
+    // cannot see and validates the member indices the ordinary path has no commit gate for.
     if (!is_zfn) AirChecks.assertOrdinaryBodyClean(sema);
 }
 

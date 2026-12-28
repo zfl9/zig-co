@@ -6,7 +6,7 @@
 //! validation and the published type slots.
 //!
 //! `@Task()` is the head type Sema builds by instantiating `Task(ZContext, Result, ResumeArg)`
-//! from the validated root context and the payload types it derived from that context.
+//! from the validated main-module `ZContext` and the payload types it derived from that context.
 //! The user handle is only `*@Task()`; there is no value form or variant. A task is one
 //! allocation: task head followed by the root frame, with the head carrying the alignment
 //! and byte length `Task.free` needs once the task settles to `.done` or `.canceled`. A
@@ -60,7 +60,7 @@ pub const DriveStatus = enum {
 /// hooks, no constructor or terminal call runs.
 pub const DefaultContext = struct {};
 
-/// Task head template instantiated by Sema. `Context` is the validated root context
+/// Task head template instantiated by Sema. `Context` is the validated main-module `ZContext`
 /// (or `DefaultContext`); `ResultType` and `ResumeArgType` are the payload types Sema
 /// derived from that context. The template declares no discovery rules: the head below
 /// is the ABI, and the two type aliases publish the payloads for library-side checks.

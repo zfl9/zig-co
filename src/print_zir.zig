@@ -651,8 +651,8 @@ const Writer = struct {
         try self.writeInstRef(stream, extra.data.callee);
         try stream.writeAll(", ");
         try self.writeInstRef(stream, extra.data.args);
-        // The fourth argument is optional: print it only when the call carried one, so the dump of
-        // a three-argument spawn reads exactly as it was written.
+        // The fourth argument is present only when the call carried one (and is mandatory exactly
+        // when ZContext declares init): print it only when present, so the dump reads as written.
         if (extra.data.ctx_init_args != .none) {
             try stream.writeAll(", ");
             try self.writeInstRef(stream, extra.data.ctx_init_args);

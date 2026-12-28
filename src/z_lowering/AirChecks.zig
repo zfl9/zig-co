@@ -216,9 +216,12 @@ fn assertOrdinaryWalk(sema: *const Sema, body: []const Air.Inst.Index, depth: us
     }
 }
 
-/// Assert an ordinary function's body carries none of the tags the lowering inserts and that every
-/// reachable body member names a live instruction. The exit verdict already reports surviving
-/// frontend z tags; this check names the inserted family, which only the lowering can produce.
+/// Assert an ordinary function's expansion exit carries none of the tags the lowering inserts and
+/// that every reachable body member names a live instruction. `Pass.lowerFnBody` calls this for
+/// successful ordinary bodies that expanded a frontend z tag; a body with none returns through
+/// the entry fast path untouched, so there is no expansion boundary to audit. The exit verdict
+/// already reports surviving frontend z tags; this check names the inserted family, which only
+/// the lowering can produce, and the hardened member indices after a rewrite.
 pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
     assertOrdinaryWalk(sema, AirView.mainBodyRef(sema).get(), 0);
 }

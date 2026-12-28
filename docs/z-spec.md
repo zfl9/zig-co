@@ -129,7 +129,7 @@ pub const ZContext = struct {
 | `ZContext` | 无声明（或 `main_mod` 无根源文件）⇒ `std.co.DefaultContext`（它不声明两个类型名，逐名回退后均为 `void`，无钩子） | 主模块根源文件里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTypes`；其命名空间是下四项的查找范围 |
 | `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | `pub` 类型声明；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；`@Task().Result`（库内自检） |
 | `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | `pub` 类型声明；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；`@Task().ResumeArg`（库内自检） |
-| `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`），不是空壳钩子 | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并把函数值与余下形参交给 spawn 头；第 4 个 `@spawn` 实参元组在分配后、首驱前转发给它 |
+| `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`），不是空壳钩子 | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并把函数值与余下形参交给 spawn 头；有 `init` 时第 4 个 `@spawn` 实参元组必传（零尾参写 `.{}`），在分配后、首驱前转发给它 |
 | `on_finish` | 无该 decl ⇒ 不插入终态调用 | `pub` 普通函数 `fn (*@This(), *@Task()) void`：两参精确匹配，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并发布 nav + 指针类型；lowering pass 在每条终态路线上先提交 tag、再调它，之后不再访问 task（语义见 §5.1） |
 
 除了主模块声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点，不是用户可替换的钩子；钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。`Task` 是纯实例化模板 `Task(Context, Result, ResumeArg)`：Sema 传入已推导并校验过的三个类型，模板不再按名读取任何声明。
@@ -167,7 +167,9 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 
 `@import("this")` 按 current module 解析；`@This()` 保持上游语义（当前容器类型），与它无关。
 `@embedFile` 对这四个保留名解析到对应 module 自身的源文件；没有源文件的 module 对
-`@import("this")` 走普通模块缺失诊断。保留名不能通过 `--dep` 改名覆盖，`this` 也不能用 `-M` 定义模块名。
+`@import("this")` 走普通模块缺失诊断。保留名在依赖表之前解析，不能通过 `--dep` 的导入别名覆盖；
+模块自身可以命名为 `this`（`-Mthis=...` 或 `this.zig` 的隐式模块名），它只能经其他导入别名引用，
+`@import("this")` 始终指向当前文件所属 module。
 
 ### 2. 类型层（编译器合成）
 

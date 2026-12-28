@@ -841,8 +841,8 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .import, .Task => return false,
         // z-dialect primitive instructions. `@task` and `@yield` take no argument at all. `@resume`
         // and `@cancel` hand the task an ordinary expression and the argument a type without a
-        // pointer, the way `@as` does; `@spawn` does the same for its optional fourth
-        // (context-init) argument. The type itself comes from an instruction AstGen emits, so
+        // pointer, the way `@as` does; `@spawn` does the same for its fourth (context-init)
+        // argument when supplied. The type itself comes from an instruction AstGen emits, so
         // `type_only` -- there is a type, there is no pointer -- is the whole of what a
         // syntax-level pass can say about it.
         .task, .yield => return false,

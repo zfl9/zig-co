@@ -1075,13 +1075,13 @@ fn buildOutputType(
                         const key = it.first();
                         const value = if (it.peek() != null) it.rest() else key;
                         if (mem.eql(u8, key, "std") and !mem.eql(u8, value, "std")) {
-                            fatal("unable to import as '{s}': conflicts with builtin module", .{
+                            fatal("unable to import as '{s}': conflicts with reserved import name", .{
                                 key,
                             });
                         }
                         for ([_][]const u8{ "root", "builtin", "this" }) |name| {
                             if (mem.eql(u8, key, name)) {
-                                fatal("unable to import as '{s}': conflicts with builtin module", .{
+                                fatal("unable to import as '{s}': conflicts with reserved import name", .{
                                     key,
                                 });
                             }
@@ -3001,11 +3001,6 @@ fn buildOutputType(
             .zig_test => "test",
             .build, .cc, .cpp, .translate_c, .zig_test_obj, .run => fs.path.stem(fs.path.basename(src_path)),
         };
-        // z-dialect: "this" is a reserved import name and cannot define a module.
-        if (mem.eql(u8, name, "this")) {
-            fatal("unable to add module '{s}': conflicts with reserved import name", .{name});
-        }
-
         try create_module.modules.put(arena, name, .{
             .root_path = fs.path.dirname(src_path) orelse ".",
             .root_src_path = fs.path.basename(src_path),
@@ -7580,10 +7575,6 @@ fn handleModArg(
     rc_source_files_owner_index: *usize,
     cssan: *ClangSearchSanitizer,
 ) !void {
-    // z-dialect: "this" is a reserved import name and cannot define a module.
-    if (mem.eql(u8, mod_name, "this")) {
-        fatal("unable to add module '{s}': conflicts with reserved import name", .{mod_name});
-    }
     const gop = try create_module.modules.getOrPut(arena, mod_name);
 
     if (gop.found_existing) {

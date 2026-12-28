@@ -1,7 +1,7 @@
 // error: @spawn requires a fourth argument when ZContext declares init
-// A valid init hook makes the fourth argument mandatory even when init takes no trailing
-// parameters: the explicit empty tuple is what selects the constructor shape, and omitting it
-// must reject at the spawn site instead of treating it as no arguments.
+// A valid init hook with zero trailing parameters makes the fourth argument mandatory: the
+// explicit empty tuple is what selects the constructor shape, and omitting it must reject at the
+// spawn site instead of treating it as no arguments.
 const std = @import("std");
 
 pub const ZContext = struct {

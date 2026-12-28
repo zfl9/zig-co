@@ -402,6 +402,12 @@ gate build-config "$G/check-build-config.sh"
 # silent successful build is the upstream shape, so every other gate stays green while the default
 # that this fork documents is gone (work/gates/check-build-summary-default.sh).
 gate build-summary "$G/check-build-summary-default.sh"
+# Main-module context and reserved import names: `zig test` uses test_runner as root_mod while
+# the tested module is main_mod, so ZContext must still come from main_mod; every module resolves
+# `@import("this")` to itself, a module may be named this, and only the `--dep` alias is reserved.
+# The gate compiles and runs the zig test and multi-module fixtures, and checks the reserved-alias
+# diagnostic (work/gates/check-main-module-context.sh).
+gate main-module-context "$G/check-main-module-context.sh"
 # Formatting has one judge: a stock formatter rewrites the fork's quoted z keywords into source the
 # fork cannot parse. The check covers the compiler sources, the build script, the source bridge and
 # the fork's own test corpora; tests-reject/ is out of scope because some cases are intentionally

@@ -1,8 +1,8 @@
 // [coroutine cost: ctx growth] Head size as the inline ZContext body grows 0..32 bytes.
-// The root @Task() type is one per compilation, so the staircase instantiates the same
+// The @Task() type is one per compilation, so the staircase instantiates the same
 // `std.co.Task` template the compiler uses, with one context type per row and the two type
 // arguments the compiler derives from it; the first row cross-checks the template against
-// @Task() for the empty root context.
+// @Task() for the empty main-module context.
 // Run: ./work/run-coroutine-cost.sh head-ctx-growth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §4.3.
 const std = @import("std");

@@ -558,7 +558,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 把它们当成漏钉：
 
 - **库契约**（`std.co` 缺失、`std.co.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
-  不是 `(yielded, done)`、root source file 缺失、`@Task()` 建不出来）。这些说的是"发行版里的 std 被换掉
+  不是 `(yielded, done)`、`@Task()` 建不出来）。这些说的是"发行版里的 std 被换掉
   了"，本 fork 的完整发行版里写不出来；要钉得让 reject 矩阵能换掉 `std` 模块，而那属于 run 脚本的
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
@@ -567,7 +567,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `decodeCallee` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAir` /
   `decodeAirFmt` 的 39 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 44 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
-  隐藏实参、`spawn_alloc` 的四参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
+  隐藏实参、`spawn_alloc` 的四参调用）或 pass 自己派生的 plan／体树表；DriveStatus 已由 Sema 在
+  任务类型派生时发布，不再由 drive 读取时兜底命名。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
   剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），

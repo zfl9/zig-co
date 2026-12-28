@@ -60,7 +60,7 @@ pub fn main() !void {
 `docs/event-loop-example.md` ✓；代码就是 `tests/event-loop-task-contract.zig` 与 `tests/lib/event_loop.zig`。
 
 `@import("this")` 返回当前文件所属 module（current module）自身的源文件 namespace，`@embedFile("this")`
-读取该源文件；`this` 是保留导入名（不能作为 `--dep` 导入别名或 `-M` 模块名）。详见 `z-spec.md` §1.4。
+读取该源文件；`this` 是保留导入名，不能作为 `--dep` 的导入别名覆盖（模块自身仍可命名为 `this`，只能经其他别名引用）。详见 `z-spec.md` §1.4。
 
 ## 3. 声明钩子：`ZContext`
 
@@ -92,7 +92,8 @@ pub const ZContext = struct {
   * **有 `init`**（`pub fn init(self: *@This(), ...) void`）⇒ spawn **分配后**用它构造该字段，首参是
     `&task.ctx`；这是**自引用构造**唯一可行的通道（`prev = next = self` 需要先有地址）✓。
     第 4 参**必须**给出，是 `init` 的**位置实参元组**（零尾参写 `.{}`，省略 ⇒ 编译错 ✓，
-    `tests-reject/rej-spawn-ctx-init-missing-fourth{,-args}.zig` ✓），在 spawn 处求值后转发 ✓。
+    `tests-reject/rej-spawn-ctx-init-missing-fourth-zero-tail.zig`、
+    `tests-reject/rej-spawn-ctx-init-missing-fourth-with-params.zig` ✓），在 spawn 处求值后转发 ✓。
     签名被 Sema **严格**校验（首参必须是 `*@This()`、返回 `void`、非泛型、无 `comptime` 形参）——
     因为 pass 只组装 call，不重读签名 ⇒ 拒绝钉子 `tests-reject/rej-spawn-ctx-init-*.zig` ✓。
     头在 `@spawn` **返回前**已构造完（hook 在首次 lowered zfn 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
@@ -118,7 +119,8 @@ pub const ZContext = struct {
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-operand-count.zig` ✓）；
   有 `init` 却省略第 4 参 ⇒ `@spawn requires a fourth argument when ZContext declares init` ✓
-  （`tests-reject/rej-spawn-ctx-init-missing-fourth{,-args}.zig` ✓）。
+  （`tests-reject/rej-spawn-ctx-init-missing-fourth-zero-tail.zig`、
+  `tests-reject/rej-spawn-ctx-init-missing-fourth-with-params.zig` ✓）。
 
 ## 4. 原语速查
 

@@ -38,6 +38,7 @@ mode_scope_marker
 mode_scope_typo
 mode_scope_duplicate
 mode_scope_near_miss
+case_batch_reserved_imports
 annot
 dup
 borrow
@@ -50,6 +51,8 @@ slice_return_owned_map_utf8
 slice_return_map_shadow
 slice_return_map_var
 slice_return_map_mutated
+slice_return_map_ensure_capacity
+slice_return_map_put_assume_capacity
 slice_return_foreign_map
 slice_return_foreign_field
 slice_return_anonymous_foreign_field

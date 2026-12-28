@@ -108,10 +108,50 @@ PRIMITIVES = {
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 CONTEXT_NAME = "ZContext"
 CONTEXT_FIELDS = ("Result", "ResumeArg")
+# A case compiled inside a batch root is imported into a generated module, so a builtin that
+# resolves the compilation root or the current module's source would observe the batch root
+# instead of the case file. Raw text is searched (comments and strings only cost speed), and the
+# local-import walk below follows helpers that spell these builtins.
+RESERVED_BUILTIN_CALL = re.compile(r"@(?:import|embedFile)\s*\(\s*\"(?:root|this)\"\s*\)")
+LOCAL_ZIG_IMPORT = re.compile(r"@import\s*\(\s*\"([^\"]+\.zig)\"\s*\)")
 # The declaration that introduces a context container. The container's own span starts at `struct`,
 # so the prefix -- which carries the name -- has to be located separately when a scan has to ignore
 # the declaration as a whole.
 CONTEXT_DECL = re.compile(r"(?:pub\s+)?const\s+ZContext\s*=\s*")
+
+
+def mentions_reserved_builtin(path: Path, text: str, visited: set[Path] | None = None) -> bool:
+    """Return true when `text` or a locally imported `.zig` file names a root/this builtin.
+
+    The import path is only followed as a text-level conservative check: every relative `.zig`
+    import is read and scanned in turn, with a visited set so a cycle terminates. Any literal
+    that does not resolve to a real file under the repository root is ignored; comments and
+    strings are not stripped on purpose because a false positive only costs batch speed.
+    """
+    if RESERVED_BUILTIN_CALL.search(text):
+        return True
+    if visited is None:
+        visited = set()
+    resolved = path.resolve()
+    if resolved in visited:
+        return False
+    visited.add(resolved)
+    repo_root = REPO_ROOT.resolve()
+    for match in LOCAL_ZIG_IMPORT.finditer(text):
+        target = (resolved.parent / match.group(1)).resolve()
+        try:
+            target.relative_to(repo_root)
+        except ValueError:
+            continue
+        if not target.is_file():
+            continue
+        try:
+            imported_text = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if mentions_reserved_builtin(target, imported_text, visited):
+            return True
+    return False
 
 
 def context_contract(record, source: SourceText) -> tuple[str, str] | None:
@@ -248,10 +288,10 @@ def classify(path: Path, record, source: SourceText) -> dict:
     if re.search(r"\bpub\s+const\s+panic\b", code) or "@cImport" in code or "std_options" in code:
         return result
     # The raw text is searched, not `code`: strip_comments blanks string literals, so a builtin
-    # spelled `@import("root")` or `@import("this")` would never match there. A comment or string
-    # that mentions one only costs a legacy classification, which is the safe direction. The `@`
-    # is not a word character, so the pattern must not use a leading `\b`.
-    if re.search(r"@import\s*\(\s*\"(?:root|this)\"\s*\)", text):
+    # spelled `@import("root")`/`@import("this")`/`@embedFile(...)` would never match there. A
+    # comment or string that mentions one only costs a legacy classification, which is the safe
+    # direction; local helper imports are followed for the same conservative reason.
+    if mentions_reserved_builtin(path, text):
         return result
     if re.search(r"(?m)^\s*(?:export|extern)\s+", code):
         return result

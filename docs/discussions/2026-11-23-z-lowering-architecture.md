@@ -684,7 +684,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`AirChecks.zig`**
 - 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）、
-  `assertOrdinaryBodyClean`（普通函数出口检查 inserted z tag 与 body 成员边界）与 `logViolation`。
+  `assertOrdinaryBodyClean`（普通函数 expansion 出口检查 inserted z tag 与 body 成员边界；无
+  frontend z tag 的普通体在入口 fast path 返回，不经过该检查）与 `logViolation`。
 - 不做：发射体语义检查（`EmittedBody`）、回滚（`Session`）。
 - 第一处：`checkLoweredAir` 与 `assertOrdinaryBodyClean` 的 doc。
 
@@ -695,7 +696,8 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 
 **`Pass.zig`**
 - 职责：pass 入口：计数、混合 z_yield/z_call 检查、zfn/普通分派、普通函数 drive/spawn 展开、
-  `exitVerdict`/最终报告、普通函数出口的 `AirChecks.assertOrdinaryBodyClean`。
+  `exitVerdict`/最终报告、普通函数出口的 `AirChecks.assertOrdinaryBodyClean`；无 frontend z tag 的
+  普通函数在入口扫描后直接返回（无 expansion，无需经过出口检查）。
 - 不做：任何具体改写；`lowerFnBody` 的注释是把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
   写成契约的位置。
 

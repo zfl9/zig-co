@@ -3306,12 +3306,12 @@ pub const Inst = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
-        /// The optional fourth argument: when `ZContext` declares `init`, the arguments to
+        /// The fourth `@spawn` argument when supplied: with `ZContext.init`, the arguments to
         /// call it with, formed by AstGen against the `z_ctx_init_args_ty` instruction so that Sema can
-        /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
-        /// means the type declares no `init` (so the head field takes the context type's default
-        /// value, and a fourth argument here is refused) or that `init` takes nothing beyond its
-        /// receiver.
+        /// name the tuple from `init`'s signature. `.none` only when the declaration has no `init`
+        /// (the head field takes the context type's default value and a fourth argument is
+        /// refused); when `init` exists, omitting the argument is rejected, and a receiver-only
+        /// `init` still requires the explicit empty tuple.
         ctx_init_args: Ref,
     };
 

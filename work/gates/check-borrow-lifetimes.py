@@ -160,6 +160,33 @@ OWNED_MAP_LIST_FIELD_TYPE = re.compile(
 )
 OWNED_SLICE_GETTER_EXPR = re.compile(r"^self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*items$")
 OWNED_LOCAL_SLICE_GETTER_EXPR = re.compile(r"^([A-Za-z_]\w*)\s*\.\s*items$")
+# Methods that only observe a map; any other call on the borrowed map after the getter binding is
+# treated as a mutation because insertion/growth paths can rehash or replace the entry the slice
+# borrows. A whitelist stays safe when the map grows a new mutating method; an explicit mutator list
+# would silently reopen the hazard (for example ensureUnusedCapacity or putAssumeCapacity).
+MAP_READ_ONLY_METHODS = frozenset({
+    "capacity",
+    "clone",
+    "cloneWithAllocator",
+    "cloneWithAllocatorAndContext",
+    "cloneWithContext",
+    "contains",
+    "containsAdapted",
+    "count",
+    "get",
+    "getAdapted",
+    "getEntry",
+    "getEntryAdapted",
+    "getKey",
+    "getKeyAdapted",
+    "getKeyPtr",
+    "getKeyPtrAdapted",
+    "getPtr",
+    "getPtrAdapted",
+    "iterator",
+    "keyIterator",
+    "valueIterator",
+})
 
 
 def classify_owned_field(field_type):
@@ -849,15 +876,15 @@ def main() -> int:
         rest = prefix[binding.end():]
         if re.search(r"(?<![.\w])%s\s*=(?!=)" % re.escape(local_name), rest):
             return False
-        # A getter slice borrows the map entry (or the list behind it). Mutating the same map after
-        # the binding can rehash and move the entry, or replace the list the slice points into.
-        if re.search(
-            r"\bself\s*\.\s*%s\s*\.\s*(?:put|putNoClobber|getOrPut|getOrPutAdapted|remove|"
-            r"fetchRemove|swapRemove|orderedRemove|clearRetainingCapacity|clearAndFree)\s*\("
-            % re.escape(map_field),
+        # A getter slice borrows the map entry (or the list behind it). Any non-read-only call on
+        # the same map after the binding can rehash and move the entry, replace the list the slice
+        # points into, or grow capacity (the ensure*Capacity and *AssumeCapacity families).
+        for method in re.finditer(
+            r"\bself\s*\.\s*%s\s*\.\s*([A-Za-z_]\w*)\s*\(" % re.escape(map_field),
             rest,
         ):
-            return False
+            if method.group(1) not in MAP_READ_ONLY_METHODS:
+                return False
         if re.search(r"\bself\s*\.\s*%s\s*=(?!=)" % re.escape(map_field), rest):
             return False
         return True
