@@ -772,8 +772,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
                 }
             }
             visibility.setUse(@intCast(block), @intCast(pos));
-            const result = try Operands.walk(&walker, inst, .{ .check = .{ .visibility = &visibility } });
-            if (!result.ok) {
+            if (!try Operands.check(&walker, inst, .{ .visibility = &visibility })) {
                 const failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst);
                 return self.failure_sink.fail(failure);
             }
@@ -806,8 +805,7 @@ fn explainInvisibleOperand(
     for (0..self.sema.air_instructions.len) |candidate_usize| {
         const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
         if (visibility.contains(candidate)) continue;
-        const hit = try Operands.walk(walker, inst, .{ .find = candidate });
-        if (!hit.found) continue;
+        if (!try Operands.find(walker, inst, candidate)) continue;
         // A store names two operands and the walker may read only one of them, so the shape it was
         // handed has to be on the record: a low AIR index is a source instruction, one past the end
         // of the body at plan time is material the pass built that captured an operand before the
@@ -974,11 +972,7 @@ fn assertStackUsesOf(
     inst: Air.Inst.Index,
 ) Zcu.SemaError!void {
     collected.clearRetainingCapacity();
-    const outcome = try Operands.walk(walker, inst, .{ .collect = collected });
-    if (!outcome.ok) abortCompilation(
-        "the emitted body holds a tag the operand walk cannot read: tag={s}",
-        .{AirView.tagNameOf(sema, inst)},
-    );
+    try Operands.collect(walker, inst, collected);
     for (collected.items) |operand| {
         if (!storage.isAllocOnStack(operand)) continue;
         // The two verdicts ask different questions: only an instruction the emitter laid down has

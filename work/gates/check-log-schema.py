@@ -65,7 +65,6 @@ EVENTS = {
     "plan",
     "plan-audit-fail",
     "unlowered",
-    "rewrite-unmodeled",
     "rollback",
     "air-check",
     "register-value-placement",
@@ -74,12 +73,10 @@ EVENTS = {
     "ret-location-placement",
     "call-result-load",
     "debug-drop",
-    "spill-rewrite",
     "spawn-refusal",
     "body-tree",
     "block-param-load",
     "block-param-placement",
-    "walk-unmodeled",
     "resume-value-placement",
     "z-inst-counts",
 }
@@ -170,7 +167,6 @@ FIELD_KEYS = {
     "alloca_bytes",
     "alloca_align",
     # promotion and placement detail
-    "context",
     "existing",
     "incoming",
     "state",

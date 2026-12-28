@@ -119,8 +119,8 @@ REF_VISIT_HELPER = "visitRefs"
 # an arm that names the wrong record shows up as an offset mismatch against the row.
 FIXED_RECORD_HELPER = "visitFixedRefs"
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("visitMemberOperands", "visitOperand", REF_VISIT_HELPER,
-                  FIXED_RECORD_HELPER, "visitCallArgs", "writableRef", "writableExtra")
+WALKER_METHODS = ("visitMemberOperands", "visitOperand", "visitRefOperand",
+                  "visitExtraOperand", REF_VISIT_HELPER, FIXED_RECORD_HELPER, "visitCallArgs")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -607,25 +607,9 @@ def calls_walker(expressions, span):
     return any(expressions.calls_named(span, method) for method in WALKER_METHODS)
 
 
-def declares_result(expressions, span, ok_value, found_value=None):
-    """Return whether the span builds a result literal with these two designator values.
-
-    A covering arm returns the walker's result directly; a skip arm returns the constant
-    that says it walked nothing, and the unmodeled arm the one that says the operands are
-    unmodeled. The designators and their values come from the literal itself, so a comment
-    describing such an arm cannot pass for one. `found_value` defaults to the opposite of
-    `ok_value`, which is what the skip arms build; the unmodeled arm passes
-    `found_value="false"`.
-    """
-    other = found_value if found_value is not None else (
-        "false" if ok_value == "true" else "true"
-    )
-    for fact in expressions.of_kind(span, "struct_literal"):
-        designators = dict(zip(expressions.names(fact["parts"]),
-                               [expressions.text(value) for value in fact["values"]]))
-        if designators == {"ok": ok_value, "found": other}:
-            return True
-    return False
+def returns_identity(expressions, span):
+    """Return whether the span returns the mode's identity, the typed skip-arm answer."""
+    return bool(expressions.calls_named(span, "identity"))
 
 
 def helper_call(source, span, helpers):
@@ -736,7 +720,7 @@ def data_half_forms(lower_file):
         if len(names) > 1:
             sys.exit(f"FAIL: one {WALK_DATA_FUNCTION} prong reads several members: "
                      f"{', '.join(names)}")
-        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
+        skip = not calls_walker(lower_file.expr, span) and returns_identity(lower_file.expr, span)
         for form in forms:
             if form in reflected or form in skipped:
                 sys.exit(f"FAIL: form {form} appears in multiple {WALK_DATA_FUNCTION} prongs")
@@ -767,7 +751,7 @@ def extra_half_arms(lower_file, air_file):
         record = fixed_record_named(lower_file, span)
         if record is not None:
             offsets |= leading_ref_offsets(air_struct_fields(air_file.record, record))
-        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
+        skip = not calls_walker(lower_file.expr, span) and returns_identity(lower_file.expr, span)
         for form in forms:
             if form in arms:
                 sys.exit(f"FAIL: form {form} appears in multiple {WALK_EXTRA_FUNCTION} prongs")
@@ -864,8 +848,6 @@ def main(argv: list[str]) -> int:
     for helper in (WALK_DATA_FUNCTION, WALK_EXTRA_FUNCTION):
         if not visit_source.expr.calls_named(visit_span, helper):
             problems.append(f"{WALK_REFUSAL_FUNCTION}: does not decode through {helper}()")
-    if declares_result(visit_source.expr, visit_span, "false", found_value="false"):
-        problems.append(f"{WALK_REFUSAL_FUNCTION}: refuses a tag; every tag has a schema form")
     extra_arms = extra_half_arms(lower_file, air_file)
     extra_skip_forms = {form for form, arm in extra_arms.items() if arm["skip"]}
     live_prongs = indexed_prongs(live_file, "analyzeInst")
@@ -1088,8 +1070,9 @@ def main(argv: list[str]) -> int:
     ref_reads = trailing_chains(ref_source, ref_span)
     if ref_reads != ["start+k"]:
         problems.append(f"{REF_VISIT_HELPER}: reads {ref_reads}, pin says ['start+k']")
-    if not ref_source.expr.calls_named(ref_span, "visitOperand"):
-        problems.append(f"{REF_VISIT_HELPER}: never calls visitOperand")
+    if not (ref_source.expr.calls_named(ref_span, "visitOperand") or
+            ref_source.expr.calls_named(ref_span, "visitExtraOperand")):
+        problems.append(f"{REF_VISIT_HELPER}: never visits an operand")
 
     for name, pin in sorted(TRAILING_TABLE.items()):
         scopes = [("ours", pin["ours"])] + [("theirs", scope) for scope in pin["theirs"]]

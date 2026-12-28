@@ -230,7 +230,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
      `id = plan.label_tables.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
-   - 用 `Operands.walk` 的 `.replace` 把所有把容器
+   - 用 `Operands.replace` 把所有把容器
      当作值操作的 Ref 改成 `label_inst.toRef()`（`CallSite` 不缓存实参 ref，发射时从 live
      inner `.call` 读取）。`br.block_inst` 等结构目标字段不改；
      调试记录中的值引用一并重指，但需检查记录位置是否支配 label（见 §4.5）。
@@ -578,7 +578,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - **`z_br` 的 `pl_op` vs `ty_pl` 加 extra Ref**：前者复用现有 `operand` 走查与
   `pl_op` schema 形态，后者避免改 DataForm/文档但要在 extra 增加 Ref 位置并扩展
   `ty_pl_z_br` 的扫描与 lockstep 约定。推荐前者；若希望减少 schema/文档改动，后者是
-  等价的备选，但同样必须让 `Operands.walk` 看见分支实参。
+  等价的备选，但同样必须让 `Operands.collect`/`Operands.find` 等走查看见分支实参。
 - **预物化 label + 重指读者 vs 继续用容器指令作为值定义 ref**：后者不用重写读者，
   但容器指令在发射体里不存在、位置在 child body 之前，无法作为真实 def 参与
   dominance/spill/`UsersIndex`，只能继续为容器写专门分析；这与“块参数是普通值 ref”
@@ -809,7 +809,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - **`BlockParams.zig`**：`Plan` 持有 `BlockParams` 表，跨越 spawn rebuild 保留；`Plan.prepareEmission`
   在开头调用 `materialize`（初始构建传入 `CallSites.stackParamMergeSites()`，rebuild 传 `null`）：对 `.block`/`.loop`/
   `.dbg_inline_block` 中结果类型不是 `noreturn` 的容器追加 `z_label(T)`（`ty` 原样保留，含 void/
-  零宽），`id = plan.label_tables.join_label_of[container]`；`Operands.walk(.replace)` 把容器值读者重指到 label，
+  零宽），`id = plan.label_tables.join_label_of[container]`；`Operands.replace` 把容器值读者重指到 label，
   结构字段 `br.block_inst` 不改；`CallSite` 不缓存实参 ref/`callee_ref`，emitter 发射站点时
   经 `loadLiveOperands` 从 live inner `.call` 读取。rebuild 时 `Plan.prepareEmission` 再物化新容器（spawn 状态分支的
   void `.block`）并从新 plan 刷新全部 label id（`InstWriter.setZLabelId`）；`label_by_id` 映射随

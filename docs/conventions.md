@@ -779,7 +779,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 被多个文件独立引用的类型才单独成文件。
 
 **import 风格**：模块一律作为 namespace 导入，写成 `const AirView = @import("./AirView.zig");`，调用点写
-`AirView.tagOf(...)`、`Operands.walk(...)`，让 owner 在阅读处可见。只有名字本身已经足够自明、namespace 只是
+`AirView.tagOf(...)`、`Operands.find(...)`，让 owner 在阅读处可见。只有名字本身已经足够自明、namespace 只是
 噪音的原语可以保留直接 alias：`abortCompilation`、`alwaysAssert`、`log`。大写类型与类型构造器
 可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureSink = FailureChannel.FailureSink;`，因为类型名本身就是契约；
 其余 `const tagOf = ...`、`const airViewOf = ...` 这类函数 alias 不再使用。
@@ -791,7 +791,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 `InstLoc.sameBody(a, b)` 没有“操作 a”的不对称 receiver 语义，点号写成 `a.sameBody(b)` 反而让 b 退居次席；
 这类两元关系保持 `Type.method(a, b)` 的 namespace 调用。静态入口与输入结构同理：`Type.eql(a, b, zcu)`、
 `PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.build(input)`。模块级自由函数
-（如 `Operands.walk(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改成方法，必须先改声明归属，
+（如 `Operands.find(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改成方法，必须先改声明归属，
 不属本条。上游既有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本条执行。
 
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig

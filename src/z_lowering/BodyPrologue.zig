@@ -53,18 +53,19 @@ const log = FailureChannel.log;
 ///
 /// | phase | operand entry | `z_call` argument table |
 /// |---|---|---|
-/// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body | no `walk`; the inner `.call` is its own body member |
-/// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
-/// | `emitSpills` | `EmissionOrder.readersOf`, then `redirectRead`'s `walk` | yes |
-/// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
-/// | `serveResumeValueReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
-/// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
+/// | `rewriteStorage` rewrite | `Operands.replaceOwnPayload` (`WritableWalker`) over the original body | no call-aware entry; the inner `.call` is its own body member |
+/// | `rewriteStorage` audit | `Operands.find` (`ReadOnlyWalker`) | yes |
+/// | `emitSpills` | `EmissionOrder.readersOf`, then `redirectRead`'s `replace` | yes |
+/// | `serveCallResultReads` | `groupReaders` + `redirectRead`'s `replace` | yes |
+/// | `serveResumeValueReads` | `groupReaders` + `redirectRead`'s `replace` | yes |
+/// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `replace` | yes |
 ///
 /// `redirectUses` and `auditUses` differ on purpose: the rewrite visits each instruction's own
 /// payload, because the reference it replaces lives in the instruction, while the audit uses
-/// `walk` to include the `z_call` argument table. A rewrite that used `walk` would visit the inner
-/// call twice; an audit that used `visitOwnPayload` would miss the table. `Operands.walk` is the
-/// complete operand entry, so a phase that claims completeness must use it.
+/// `Operands.find` to include the `z_call` argument table. A rewrite that used `Operands.replace`
+/// would visit the inner call twice; an audit that used `Operands.checkOwnPayload` would miss the
+/// table. The call-aware entries are the complete operand entry, so a phase that claims
+/// completeness must use them.
 ///
 /// Debug records (`emitDebugInfo`) run last and only read the finished storage placement; they redirect no
 /// operand and therefore do not appear in the table. The slot-load phases add their own evidence
@@ -276,7 +277,7 @@ fn rewriteParamReaders(
         if (outcome.reason) |reason| reason.token() else null,
     );
     if (summary.entry_load) |load| {
-        try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
+        try self.redirectUses(inst_count, arg_inst, load.toRef());
     } else {
         try self.auditUses(inst_count, arg_inst);
     }
@@ -400,7 +401,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             ),
         );
         try self.flat_body.appendEmitted(self.gpa, slot_ptr);
-        try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), .alloc_rewrite);
+        try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef());
     }
     // A return pointer names the caller's result location. When the pre-layout analysis found an
     // access that can reach a suspension or a pointer escape, the placeholder points at the callee's
@@ -423,20 +424,20 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                 try self.flat_body.appendEmitted(self.gpa, slot_ptr);
                 self.flat_body.setRetFrameSlotPtr(slot_ptr);
                 for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
-                    try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef(), .ret_ptr_rewrite);
+                    try self.redirectUses(inst_count, ret_ptr_inst, slot_ptr.toRef());
                 }
             },
             .none, .direct => abortCompilation("a frame ret slot exists without a frame ret-location decision", .{}),
         }
     } else if (self.result_ptr) |result_ptr| {
         for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
-            try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, .ret_ptr_rewrite);
+            try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref);
         }
     } else {
         for (self.value_requests.retPtrInsts()) |ret_ptr_inst| {
             const scratch = try self.writer.appendAlloc(InstView.dataAs(self.sema, ret_ptr_inst, .ty));
             try self.flat_body.appendEmitted(self.gpa, scratch);
-            try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
+            try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef());
         }
     }
 }
@@ -520,7 +521,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
                 @as(u32, 1),
             });
             for (loads.items[1..]) |load| {
-                try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
+                try self.redirectUses(inst_count, load, source.toRef());
                 try self.flat_body.markAllocLoadForwarded(gpa, load);
             }
         }
@@ -571,7 +572,7 @@ fn hoistAllocLoad(
     });
     try self.flat_body.markAllocLoadForwarded(gpa, source);
     for (loads[1..]) |load| {
-        try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
+        try self.redirectUses(inst_count, load, source.toRef());
         try self.flat_body.markAllocLoadForwarded(gpa, load);
     }
 }
@@ -744,43 +745,16 @@ fn blocksAllocLoadForward(self: *BodyPrologue, inst: Air.Inst.Index) bool {
     return AirView.mustLower(self.sema, inst);
 }
 
-/// Which redirect the prologue is performing. The value names the rewrite in the debug log and
-/// keeps the redirect call sites from spelling their own label.
-const RewriteContext = enum {
-    param_rewrite,
-    alloc_load_forward,
-    alloc_rewrite,
-    ret_ptr_rewrite,
-    ret_ptr_scratch,
-
-    fn token(self: RewriteContext) []const u8 {
-        return switch (self) {
-            .param_rewrite => "param-rewrite",
-            .alloc_load_forward => "alloc-load-forward",
-            .alloc_rewrite => "alloc-rewrite",
-            .ret_ptr_rewrite => "ret-ptr-rewrite",
-            .ret_ptr_scratch => "ret-ptr-scratch",
-        };
-    }
-};
-
 /// Swap every use of `old` for `new` among the body's first `inst_count` instructions. A
 /// reference still in place afterwards is one the walk did not see, and the body cannot be laid
-/// down with it left behind. `context` names the rewrite in the debug log.
-fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: RewriteContext) FailureChannel.Error!void {
+/// down with it left behind. Reads only each instruction's own payload so the `z_call` argument
+/// table, which is visited as its own member, is not rewritten twice.
+fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref) FailureChannel.Error!void {
     var walker: WritableWalker = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
-        const outcome = try walker.visitOwnPayload(user, .{
-            .replace = .{ .old = old, .new = new },
-        });
-        if (!outcome.ok) {
-            log.debug("rewrite-unmodeled: func={d} context={s} use_inst={d}", .{
-                @intFromEnum(self.func_index), context.token(), @intFromEnum(user),
-            });
-            return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
-        }
+        _ = try Operands.replaceOwnPayload(&walker, user, old, new);
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
             return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d} payload_kind={s} payload_offset={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old), location.sourceToken(), location.offset,
@@ -803,11 +777,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         // The users index only carries instructions the emission order recorded; an instruction
         // outside every walked body is never emitted and owes no redirect here.
         if (!self.emission_order.hasNode(user) or !InstView.isEmittedRead(self.sema, old, user)) continue;
-        const outcome = try Operands.walk(&walker, user, .{ .find = old });
-        if (!outcome.ok) {
-            return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
-        }
-        if (outcome.found) {
+        if (try Operands.find(&walker, user, old)) {
             return self.failure_sink.fail(.emittedBody(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
                 AirView.tagNameOf(self.sema, user), @intFromEnum(user), @intFromEnum(old),
             }));
@@ -829,8 +799,6 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
 /// they serve. The two numbers are the acceptance surface for load sharing: with one load per
 /// reader they are equal, and the gap is exactly the sharing that happened.
 ///
-/// An operand walk that cannot model a reader returns `error.ZLoweringFail` through the failure
-/// sink; an allocation failure keeps travelling unchanged.
 pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failure_sink.fail(.decodeAir("prologue-body-entry"));
@@ -879,7 +847,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         if (readers.items.len == 0) continue;
         var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
-        const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
+        const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups);
         switch (source) {
             .block_param => log.debug("block-param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
                 @intFromEnum(self.func_index),
@@ -899,16 +867,6 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             }),
         }
     }
-}
-
-/// Report the reader a spilled definition's rewrite could not decode, then hand the failure back.
-/// `spill-rewrite` is the only event that can name the use: the operand walk fails per instruction,
-/// and `SlotLoads.installGroupedLoads` is where that instruction is in hand.
-fn refuseSpillRewrite(func_index: InternPool.Index, reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error {
-    if (err == error.ZLoweringFail) log.debug("spill-rewrite: func={d} use_inst={d}", .{
-        @intFromEnum(func_index), @intFromEnum(reader),
-    });
-    return err;
 }
 
 /// A call result lands in the caller-side slot the frame reserved for it (`frame`) or in the
@@ -967,7 +925,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             entry_root,
         );
         defer groups.deinit(self.gpa);
-        const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
+        const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups);
         log.debug("call-result-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(z_inst),
@@ -1102,7 +1060,7 @@ fn serveGroupedResumeValueReads(
     // (`rej-mix-yield-zcall`), so a cleanup clone never holds a resume reader.
     var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
-    const summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
+    const summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups);
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
     log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1170,7 +1128,7 @@ fn serveDirectResumeValueReads(
     }
     var groups = try engine.groupReaders(.{ .at = inst }, readers, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
+    const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups);
     log.debug("resume-value-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(self.func_index),
         @intFromEnum(inst),

@@ -17,7 +17,6 @@ const UsersIndex = @import("./UsersIndex.zig");
 const LoweredTry = @import("./LoweredTry.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
-const log = FailureChannel.log;
 
 /// The emitted body's emission order, and the tables keyed by it. Once the structured control flow
 /// is flattened, the order in which the emitter lays its members down is what positions every
@@ -799,11 +798,7 @@ fn buildUsersIndex(
             }
         }
         collected.clearRetainingCapacity();
-        const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
-        if (!outcome.ok) {
-            log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
-        }
+        try Operands.collect(&walker, user, &collected);
         // A user reads a definition once whatever its operand list says: the placement passes lay
         // down one load per user, not per mention, so a repeated operand must not become a repeated
         // edge.

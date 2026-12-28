@@ -580,16 +580,7 @@ const Flow = struct {
 
     fn trackedOperandState(self: *Flow, user: Air.Inst.Index) Zcu.SemaError!?State {
         self.collected.clearRetainingCapacity();
-        const outcome = try Operands.walk(&self.walker, user, .{ .collect = &self.collected });
-        // `buildUsersIndex` refuses the whole body when this walk cannot read an instruction, so a
-        // reader the index reported cannot fail here. Degrading to a bare address would claim the
-        // local's isolation is unproven in a direction the analysis cannot justify; the invariant
-        // break is loud instead.
-        if (!outcome.ok) {
-            abortCompilation("operand walk refused a reader the users index reported: tag={s}", .{
-                AirView.tagNameOf(self.sema, user),
-            });
-        }
+        try Operands.collect(&self.walker, user, &self.collected);
         var found: ?State = null;
         for (self.collected.items) |operand| {
             const state = self.states.get(operand) orelse continue;

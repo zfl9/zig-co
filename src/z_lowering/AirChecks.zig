@@ -283,8 +283,7 @@ fn checkEmitOrder(
                 });
             }
         }
-        const outcome = try walker.visitOwnPayload(inst, .{ .check = .{ .set = seen } });
-        if (!outcome.ok) {
+        if (!try Operands.checkOwnPayload(walker, inst, .{ .set = seen })) {
             return logViolation(
                 .dangling_or_out_of_order_use,
                 "tag={s} inst={d}",

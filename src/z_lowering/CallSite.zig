@@ -334,11 +334,8 @@ test "loadLiveOperands follows a rewrite of the live inner call arguments" {
     try std.testing.expectEqual(ZFnParamFact.PassingMode.frame, live.items[0].passing_mode);
 
     var walker: Operands.WritableWalker = .{ .sema = &sema };
-    const outcome = try Operands.walk(&walker, inner_call, .{
-        .replace = .{ .old = old_arg, .new = new_arg.toRef() },
-    });
-    try std.testing.expect(outcome.ok);
-    try std.testing.expect(outcome.found);
+    const found = try Operands.replace(&walker, inner_call, old_arg, new_arg.toRef());
+    try std.testing.expect(found);
     try std.testing.expectEqual(callee_ref, try site.loadLiveOperands(&sema, z_inst, gpa, &live));
     try std.testing.expectEqual(new_arg.toRef(), live.items[0].ref);
     try std.testing.expectEqual(Type.fromInterned(.u32_type), live.items[0].param_ty);

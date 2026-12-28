@@ -392,7 +392,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `check-air-data-lockstep.py` | 对账 `Air.zig` 文档、schema 行、walker arm、writer citation；`data_readers`/`payload_readers`/`switch_readers`/`append_inst_literals`/`writer_ownership`/`module_dependencies` 守住调用层 |
 | `check-walk-lockstep.py` | schema form vs 上游 liveness/`Air.zig`；trailing 表由 schema 的窗口角色表达；空槽由 `Sema.zig` 的 writer 证明 |
 | `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 窗口由 `dataMemberBytes` 定界，extra operand/trailing 窗口由 schema 枚举；日志带 `payload_kind`/`u32` word offset（见 §6） |
-| `AirChecks.checkLoweredAir` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk`；拒绝点与日志 origin 不变 |
+| `AirChecks.checkLoweredAir` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands` 的模式化走查；拒绝点与日志 origin 不变 |
 | `PointerFlow.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口由 schema 的 `IndexWindow`/`Switch` 提供；语义容器集合仍由 `TagSets` 决定 |
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |

@@ -138,7 +138,6 @@ pub fn materialize(
     body_tree: *const BodyTree,
     label_tables: *const LabelTables,
     stack_param_merge_sites: ?[]const Air.Inst.Index,
-    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = sema.gpa;
     const live_count: usize = sema.air_instructions.len;
@@ -188,7 +187,7 @@ pub fn materialize(
         }
     }
     for (added.items) |entry| {
-        try replaceRefs(sema, live_count, entry.owner, entry.label, sink);
+        try replaceRefs(sema, live_count, entry.owner, entry.label);
     }
     try self.refreshLabelIds(sema, label_tables);
 }
@@ -243,15 +242,13 @@ fn replaceRefs(
     live_count: usize,
     old: Air.Inst.Index,
     label_inst: Air.Inst.Index,
-    sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     var walker: Operands.WritableWalker = .{ .sema = sema };
     const replacement = label_inst.toRef();
     for (0..live_count) |idx| {
         const user: Air.Inst.Index = @enumFromInt(idx);
         if (user == old) continue;
-        const outcome = try Operands.walk(&walker, user, .{ .replace = .{ .old = old, .new = replacement } });
-        if (!outcome.ok) return sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
+        _ = try Operands.replace(&walker, user, old, replacement);
     }
 }
 

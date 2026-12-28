@@ -289,7 +289,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   覆盖 `carrier_field` 的跨段一侧。
 - **门槛顺序**：新增 tag 先让 `role-coverage` 红（未分类），再补两表与正反钉恢复；门绿而语料红是
   两表对上了但方向错了，不能靠改语料收口。
-- 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 `InstSchema.rows`（walker 按 form
+- 如果 tag 的载荷字段超出 `Operands` 共用走查已知的窗口，先更新 `InstSchema.rows`（walker 按 form
   读，不另加 tag arm）与 `check-air-data-lockstep.py`；
   漏参考审计的 extra 扫描只对 `InstView` 标为 operand 的 payload form 做类型化解码；无标签块的
   `data = undefined` 预留槽位不能进入 `Data` 联合体读取。

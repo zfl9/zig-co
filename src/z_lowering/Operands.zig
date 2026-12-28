@@ -11,40 +11,55 @@ const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const log = FailureChannel.log;
 
-/// What one walk is asked. `check` and `collect` are one pass over the instruction's whole operand
-/// list; `find` and `replace` ask about one target.
-const VisitContext = union(enum) {
-    find: Air.Inst.Index,
-    replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
-    // self-check assertion: verify operand reference integrity (visibility miss =
-    // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
-    check: CheckScope,
-    // Enumeration: append every operand field to the list instead of answering about one
-    // target, so one walk yields the instruction's whole operand list. `found` has no target to
-    // answer about here and stays false.
-    collect: *std.ArrayListUnmanaged(Air.Inst.Index),
-};
+/// What one walk is asked of an instruction's operand list. The mode is a compile-time parameter
+/// so every entry point carries only the answer its caller consumes: `find` and `replace` answer
+/// whether the target was seen; `check` answers whether every operand is visible in the check
+/// scope; `collect` appends the operand list and answers nothing, leaving allocation failure on
+/// the error channel. Only `WritableWalker` exposes `replace`, so a read-only walk cannot ask for
+/// a write.
+const Mode = enum { find, replace, check, collect };
 
-/// One walk's answer. `ok` is the walk's verdict: in `.check`, every operand reference is
-/// inside the visible set; in `.replace`, every operand was modeled and a write was
-/// permitted; `.find` and `.collect` answer true because they have no integrity question.
-/// `found` alone says whether the target was seen, and therefore whether a replace wrote.
-const VisitResult = struct {
-    ok: bool,
-    found: bool,
+fn Context(comptime mode: Mode) type {
+    return switch (mode) {
+        .find => Air.Inst.Index,
+        .replace => struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+        .check => CheckScope,
+        .collect => *std.ArrayListUnmanaged(Air.Inst.Index),
+    };
+}
 
-    /// The identity of `merge`: a walk that has refused nothing and seen nothing yet.
-    const clean: VisitResult = .{ .ok = true, .found = false };
+/// Collect has no verdict to combine; its accumulator is an empty record so the traversal stays
+/// one generic arm list without exposing a bool to callers.
+const CollectDone = struct {};
 
-    /// The verdict of two walks of the same instruction. Both halves have to hold, and
-    /// either walk may have seen the target, so the combination is spelled once here: a
-    /// new arm cannot invert half of it while the other arms keep the old conjunction.
-    fn merge(lhs: VisitResult, rhs: VisitResult) VisitResult {
-        return .{ .ok = lhs.ok and rhs.ok, .found = lhs.found or rhs.found };
-    }
-};
+fn Result(comptime mode: Mode) type {
+    return switch (mode) {
+        .collect => CollectDone,
+        .find, .replace, .check => bool,
+    };
+}
 
-/// Operand-integrity scope of a `.check` walk. The emit-order audit walks containers in the
+/// The identity of `merge` for one mode: a check has refused nothing yet; a find/replace has not
+/// seen the target; collect has nothing to combine. `check` combines with `and`, `find`/`replace`
+/// with `or`, so a new traversal arm cannot invert one half while the other arms keep the old
+/// conjunction.
+fn identity(comptime mode: Mode) Result(mode) {
+    return switch (mode) {
+        .check => true,
+        .find, .replace => false,
+        .collect => CollectDone{},
+    };
+}
+
+fn merge(comptime mode: Mode, lhs: Result(mode), rhs: Result(mode)) Result(mode) {
+    return switch (mode) {
+        .check => lhs and rhs,
+        .find, .replace => lhs or rhs,
+        .collect => CollectDone{},
+    };
+}
+
+/// Operand-integrity scope of a check walk. The emit-order audit walks containers in the
 /// order they are laid down, so it fills a set as it goes; the emitted body answers the same
 /// question from its own structure, because a set holding every definition visible in a block
 /// costs one entry per block and per instruction.
@@ -66,11 +81,10 @@ const CheckScope = union(enum) {
 /// extra words the schema's payload form names, each arm proving its window against the declaration
 /// it decodes. Both halves key on the schema, so no tag is refused: a builtin whose writer leaves
 /// the operand slot `.none` reads as nothing to visit (an over-read would only keep a value live
-/// longer), and a tag that reuses a form adds no arm here. `ok=false` is therefore the walk's own
-/// guard, not a construct the program can avoid: a dangling operand in the `check` context, or a
-/// `.replace` ctx handed to the read-only walker. A failed allocation while collecting operands
-/// belongs to the environment, so it leaves on the error channel as `error.OutOfMemory` rather than
-/// being reported as the program's shape.
+/// longer), and a tag that reuses a form adds no arm here. The only mode that can answer false is
+/// a check walk finding an operand outside its visibility scope; a failed allocation while
+/// collecting operands belongs to the environment, so it leaves on the error channel as
+/// `error.OutOfMemory` instead of being reported as the program's shape.
 /// Constraints: no AIR-table appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
@@ -79,14 +93,10 @@ const CheckScope = union(enum) {
 /// lengths, widths). Which member is active, and which extra shape follows it, comes from
 /// `InstSchema`; the walk keeps no tag directory of its own, so a new tag that reuses a form is a
 /// schema row and nothing here changes.
-/// The walker is parameterized by `access` so one arm list serves both instances. The read-only
-/// instance never *offers* a writable address: `writableRef` and `writableExtra` prune to null at
-/// comptime, and a `.replace` ctx arriving with null fails loudly in `visitOperand` instead of
-/// silently skipping the write. That is a gate this file keeps, not type safety:
-/// `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a `[]T`
-/// field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand write
-/// must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself writes
-/// unchecked.
+/// The walker is parameterized by `access` so one arm list serves both instances. The rewrite
+/// entry points are exposed only on `WritableWalker`; `ReadOnlyWalker` has no replace method, so
+/// a write cannot be requested through the read-only instance. Every operand write goes through
+/// `visitExtraOperand`/`visitRefOperand`, the two places that hand out a slot address.
 fn OperandWalker(comptime access: enum { read_only, writable }) type {
     const read_only = access == .read_only;
     const SemaPtr = if (read_only) *const Sema else *Sema;
@@ -94,78 +104,94 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
     return struct {
         sema: SemaPtr,
 
-        /// Mutable-address supplier for replace writes (const side prunes to null).
-        fn writableRef(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
-            if (read_only) return null;
-            return ptr;
-        }
-
-        fn writableExtra(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
-            if (read_only) return null;
-            return @ptrCast(ptr);
-        }
-
+        /// Visit one operand slot. `ptr` is the address of the slot and is read only by replace;
+        /// the other modes pass an empty tuple and never touch it.
         fn visitOperand(
             walker: *@This(),
             value_ref: Air.Inst.Ref,
-            ptr: ?*Air.Inst.Ref,
-            ctx: VisitContext,
-        ) Zcu.SemaError!VisitResult {
+            ptr: anytype,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             // `.none` is a legal operand value (see the `.z_spawn` arm): it names no instruction, so
             // every visit mode treats it as nothing to read. `toIndex` asserts instead.
-            const operand_inst = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
-            switch (ctx) {
-                .find => |target| return .{ .ok = true, .found = operand_inst == target },
-                .check => |scope| {
-                    if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
+            const operand_inst = value_ref.toIndexAllowNone() orelse return identity(mode);
+            switch (mode) {
+                .find => return operand_inst == ctx,
+                .check => {
+                    if (ctx.contains(operand_inst)) return true;
                     // Index only: the index is what the caller follows up on. It is in bounds
                     // because every operand index names an AIR instruction; it is not evidence
                     // that the definition is visible, so the log line does not name it.
                     log.debug("operand-walk: dangling-operand inst=%{d}", .{operand_inst});
-                    return .{ .ok = false, .found = false };
+                    return false;
                 },
-                .collect => |list| {
+                .collect => {
                     // A failed allocation is the environment's, not the program's: it goes up the error
-                    // channel so the caller reports out-of-memory. Folding it into `ok = false` would
-                    // hand it to wording that says this construct cannot be read, and the two callers
-                    // that answer an unreadable instruction by aborting would turn a malloc failure
-                    // into an ICE. A fixed operand buffer is not the alternative: it would bound the
-                    // walk's reach and start dropping operands silently.
-                    try list.append(walker.sema.gpa, operand_inst);
-                    return .{ .ok = true, .found = false };
+                    // channel so the caller reports out-of-memory instead of an unreadable instruction.
+                    try ctx.append(walker.sema.gpa, operand_inst);
+                    return CollectDone{};
                 },
-                .replace => |replacement| {
-                    if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
-                    const dest_ptr = ptr orelse {
-                        log.debug("operand-walk: replace-on-read-only-walker inst=%{d}", .{operand_inst});
-                        return .{ .ok = false, .found = false };
-                    };
-                    dest_ptr.* = replacement.new;
-                    return .{ .ok = true, .found = true };
+                .replace => {
+                    if (read_only) @compileError("read-only walker cannot replace operands");
+                    if (operand_inst != ctx.old) return false;
+                    const dest_ptr: *Air.Inst.Ref = ptr;
+                    dest_ptr.* = ctx.new;
+                    return true;
                 },
             }
         }
 
+        /// Visit one operand stored in a `Data` member field. Only replace hands its address to
+        /// `visitOperand`; the other modes pass an empty tuple so the read-only side never exposes
+        /// a writable slot.
+        fn visitRefOperand(
+            walker: *@This(),
+            value_ref: Air.Inst.Ref,
+            ptr: anytype,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
+            if (mode == .replace) {
+                if (read_only) @compileError("read-only walker cannot replace operands");
+                return walker.visitOperand(value_ref, @as(*Air.Inst.Ref, ptr), mode, ctx);
+            }
+            return walker.visitOperand(value_ref, {}, mode, ctx);
+        }
+
+        /// Visit one operand stored as a raw u32 word in `air_extra`. The word is always read as a
+        /// `Ref`; only replace casts its address to a writable slot.
+        fn visitExtraOperand(
+            walker: *@This(),
+            extra_ptr: *u32,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
+            const value_ref: Air.Inst.Ref = @enumFromInt(extra_ptr.*);
+            if (mode == .replace) {
+                if (read_only) @compileError("read-only walker cannot replace operands");
+                const dest_ptr: *Air.Inst.Ref = @ptrCast(extra_ptr);
+                return walker.visitOperand(value_ref, dest_ptr, mode, ctx);
+            }
+            return walker.visitOperand(value_ref, {}, mode, ctx);
+        }
+
         /// Visit `count` consecutive `air_extra` words beginning at `start` as `Ref`s: the single
-        /// place a ref window is indexed, so the writable-pointer convention stays with
-        /// `writableExtra` and every window has the same `(start, count)` shape. Every caller proves
-        /// the window (`AirView.assertExtraWindowFits`) before it hands the pair over; this helper
-        /// only walks the words it was given. The lockstep gate reads that shape, so a new arm must
-        /// hand its window over here rather than index the table itself.
+        /// place a ref window is indexed, so every window has the same `(start, count)` shape.
+        /// Every caller proves the window (`AirView.assertExtraWindowFits`) before it hands the
+        /// pair over; this helper only walks the words it was given. The lockstep gate reads that
+        /// shape, so a new arm must hand its window over here rather than index the table itself.
         fn visitRefs(
             walker: *@This(),
             start: usize,
             count: usize,
-            ctx: VisitContext,
-        ) Zcu.SemaError!VisitResult {
-            var outcome = VisitResult.clean;
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
+            var outcome = identity(mode);
             for (0..count) |k| {
                 const ref_ptr = &walker.sema.air_extra.items[start + k];
-                outcome = outcome.merge(try walker.visitOperand(
-                    @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
-                    walker.writableExtra(ref_ptr),
-                    ctx,
-                ));
+                outcome = merge(mode, outcome, try walker.visitExtraOperand(ref_ptr, mode, ctx));
             }
             return outcome;
         }
@@ -180,10 +206,11 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
             inst: Air.Inst.Index,
             payload: u32,
             comptime Header: type,
-            ctx: VisitContext,
-        ) Zcu.SemaError!VisitResult {
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             AirView.assertExtraWindowFits(walker.sema, inst, payload, AirView.headerWordCount(Header));
-            return walker.visitRefs(payload, leadingRefCount(Header), ctx);
+            return walker.visitRefs(payload, leadingRefCount(Header), mode, ctx);
         }
 
         /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
@@ -191,18 +218,23 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
-        fn visitMemberOperands(walker: *@This(), member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitMemberOperands(
+            walker: *@This(),
+            member_ptr: anytype,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
-                return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
+                return walker.visitRefOperand(member_ptr.*, member_ptr, mode, ctx);
             }
-            var outcome = VisitResult.clean;
+            var outcome = identity(mode);
             switch (@typeInfo(Member)) {
                 .@"struct" => |struct_info| {
                     inline for (struct_info.fields) |field| {
                         if (field.type != Air.Inst.Ref) continue;
                         const field_ptr = &@field(member_ptr.*, field.name);
-                        outcome = outcome.merge(try walker.visitOperand(field_ptr.*, walker.writableRef(field_ptr), ctx));
+                        outcome = merge(mode, outcome, try walker.visitRefOperand(field_ptr.*, field_ptr, mode, ctx));
                     }
                 },
                 else => {},
@@ -218,34 +250,36 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
             walker: *@This(),
             idx: Air.Inst.Index,
             form: InstSchema.PayloadForm,
-            ctx: VisitContext,
-        ) Zcu.SemaError!VisitResult {
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             switch (form) {
                 // The whole payload is the member; `visitDataHalf` answered for it.
-                .data => return .{ .ok = true, .found = false },
+                .data => return identity(mode),
                 // Bin shape {lhs, rhs}. The ty_pl family is the TyPlBin group, pl_op the
                 // select/mul_add pair, and vector_store_elem's trailing record is the same Bin
                 // (its vector pointer rides the member).
-                .ty_pl_bin => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Bin, ctx),
-                .pl_op_bin => return walker.visitFixedRefs(idx, walker.plOp(idx).payload, Air.Bin, ctx),
+                .ty_pl_bin => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Bin, mode, ctx),
+                .pl_op_bin => return walker.visitFixedRefs(idx, walker.plOp(idx).payload, Air.Bin, mode, ctx),
                 .vector_store_elem_bin => return walker.visitFixedRefs(
                     idx,
                     walker.vectorStoreElem(idx).payload,
                     Air.Bin,
+                    mode,
                     ctx,
                 ),
                 // VectorCmp {lhs, rhs, op}: the two operands are its leading fields, and the
                 // scalar tail belongs to the record, so the window this proves is the whole
                 // record instead of a two-word prefix shared with Bin.
-                .ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.VectorCmp, ctx),
-                .ty_pl_struct_field => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.StructField, ctx),
-                .ty_pl_field_parent_ptr => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.FieldParentPtr, ctx),
+                .ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.VectorCmp, mode, ctx),
+                .ty_pl_struct_field => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.StructField, mode, ctx),
+                .ty_pl_field_parent_ptr => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.FieldParentPtr, mode, ctx),
                 // ptr, expected and new are the leading references; `flags` closes the record.
-                .ty_pl_cmpxchg => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Cmpxchg, ctx),
-                .pl_op_atomic_rmw => return walker.visitFixedRefs(idx, walker.plOp(idx).payload, Air.AtomicRmw, ctx),
+                .ty_pl_cmpxchg => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Cmpxchg, mode, ctx),
+                .pl_op_atomic_rmw => return walker.visitFixedRefs(idx, walker.plOp(idx).payload, Air.AtomicRmw, mode, ctx),
                 // TryPtr: the operand is the leading ptr field; the trailing body is an index
                 // table, skipped.
-                .ty_pl_try_ptr => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.TryPtr, ctx),
+                .ty_pl_try_ptr => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.TryPtr, mode, ctx),
                 // UnionInit spells {field_index: u32, init: Ref}: its reference is the second
                 // word, so this record's operand is not a leading field.
                 .ty_pl_union_init => {
@@ -253,11 +287,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     const payload = walker.tyPl(idx).payload;
                     AirView.assertExtraWindowFits(walker.sema, idx, payload, AirView.headerWordCount(Air.UnionInit));
                     const extra_ptr = &items[payload + 1];
-                    return walker.visitOperand(
-                        @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
-                        walker.writableExtra(extra_ptr),
-                        ctx,
-                    );
+                    return walker.visitExtraOperand(extra_ptr, mode, ctx);
                 },
                 // ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the record: its five Refs are leading fields,
@@ -275,8 +305,8 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     const spawn_extra = AirView.headerOf(walker.sema, Air.ZSpawn, idx, payload);
                     const init_args_len: usize = spawn_extra.data.init_args_len;
                     AirView.assertExtraWindowFits(walker.sema, idx, spawn_extra.end, init_args_len);
-                    var outcome = try walker.visitFixedRefs(idx, payload, Air.ZSpawn, ctx);
-                    outcome = outcome.merge(try walker.visitRefs(spawn_extra.end, init_args_len, ctx));
+                    var outcome = try walker.visitFixedRefs(idx, payload, Air.ZSpawn, mode, ctx);
+                    outcome = merge(mode, outcome, try walker.visitRefs(spawn_extra.end, init_args_len, mode, ctx));
                     return outcome;
                 },
                 // ZCall{args_len, inner_call, cleanup_off, cleanup_len}: the record carries an
@@ -284,7 +314,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 // fields are not operand words. The inner call's argument table is walked by
                 // `visitCallArgs`, which the caller runs after this arm (the site owns no operand
                 // of its own: both the callee and its arguments live in that inner table).
-                .ty_pl_z_call => return .{ .ok = true, .found = false },
+                .ty_pl_z_call => return identity(mode),
                 // The elements are one Ref each, counted by the aggregate type (struct fields /
                 // array / vector len; see InternPool.aggregateTypeLen). Struct literals land
                 // here, so leaving this form to the skip group would reject every function that
@@ -293,7 +323,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     const ty_pl = walker.tyPl(idx);
                     const elem_count: usize = @intCast(ty_pl.ty.toType().arrayLen(walker.sema.pt.zcu));
                     AirView.assertExtraWindowFits(walker.sema, idx, ty_pl.payload, elem_count);
-                    return walker.visitRefs(ty_pl.payload, elem_count, ctx);
+                    return walker.visitRefs(ty_pl.payload, elem_count, mode, ctx);
                 },
                 // The Ref operands live in the extra record (output pointers first, then input
                 // values). The clobber value is an interned constant and the source strings
@@ -304,7 +334,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
                         asm_extra.data.inputs_len;
                     AirView.assertExtraWindowFits(walker.sema, idx, asm_extra.end, ref_count);
-                    return walker.visitRefs(asm_extra.end, ref_count, ctx);
+                    return walker.visitRefs(asm_extra.end, ref_count, mode, ctx);
                 },
                 // The mask is a plain u32 table (ShuffleOneMask / ShuffleTwoMask), never Refs,
                 // and the runtime operands follow it right after; the mask length is the result
@@ -319,7 +349,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     AirView.assertExtraWindowFits(walker.sema, idx, start, mask_len);
                     AirView.assertExtraWindowFits(walker.sema, idx, start + mask_len, 1);
                     const operand_ptr = &walker.sema.air_extra.items[start + mask_len];
-                    return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
+                    return walker.visitExtraOperand(operand_ptr, mode, ctx);
                 },
                 .ty_pl_shuffle_two => {
                     const ty_pl = walker.tyPl(idx);
@@ -329,9 +359,9 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     AirView.assertExtraWindowFits(walker.sema, idx, start + mask_len, 2);
                     const a_ptr = &walker.sema.air_extra.items[start + mask_len];
                     const b_ptr = &walker.sema.air_extra.items[start + mask_len + 1];
-                    const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
-                    const b_result = try walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
-                    return a_result.merge(b_result);
+                    const a_result = try walker.visitExtraOperand(a_ptr, mode, ctx);
+                    const b_result = try walker.visitExtraOperand(b_ptr, mode, ctx);
+                    return merge(mode, a_result, b_result);
                 },
                 // The func rides the member; this walks the args table the call's record counts.
                 .pl_op_call_args => {
@@ -339,7 +369,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     const call_extra = AirView.headerOf(walker.sema, Air.Call, idx, pl_op.payload);
                     const args_len: usize = call_extra.data.args_len;
                     AirView.assertExtraWindowFits(walker.sema, idx, call_extra.end, args_len);
-                    return walker.visitRefs(call_extra.end, args_len, ctx);
+                    return walker.visitRefs(call_extra.end, args_len, mode, ctx);
                 },
                 // Containers, conditional arms, try bodies and switch case tables hold index
                 // lists, u32 bags and comptime case items, never operand slots; the consumers
@@ -356,7 +386,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .ty_pl_z_label,
                 .pl_op_z_br,
                 .pl_op_z_cond_br,
-                => return .{ .ok = true, .found = false },
+                => return identity(mode),
             }
         }
 
@@ -385,19 +415,20 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
             walker: *@This(),
             idx: Air.Inst.Index,
             form: InstSchema.DataForm,
-            ctx: VisitContext,
-        ) Zcu.SemaError!VisitResult {
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             const data = &walker.sema.air_instructions.items(.data)[@intFromEnum(idx)];
             return switch (form) {
-                .un_op => walker.visitMemberOperands(&data.un_op, ctx),
-                .bin_op => walker.visitMemberOperands(&data.bin_op, ctx),
-                .ty_op => walker.visitMemberOperands(&data.ty_op, ctx),
-                .br => walker.visitMemberOperands(&data.br, ctx),
-                .pl_op => walker.visitMemberOperands(&data.pl_op, ctx),
-                .atomic_load => walker.visitMemberOperands(&data.atomic_load, ctx),
-                .prefetch => walker.visitMemberOperands(&data.prefetch, ctx),
-                .reduce => walker.visitMemberOperands(&data.reduce, ctx),
-                .vector_store_elem => walker.visitMemberOperands(&data.vector_store_elem, ctx),
+                .un_op => walker.visitMemberOperands(&data.un_op, mode, ctx),
+                .bin_op => walker.visitMemberOperands(&data.bin_op, mode, ctx),
+                .ty_op => walker.visitMemberOperands(&data.ty_op, mode, ctx),
+                .br => walker.visitMemberOperands(&data.br, mode, ctx),
+                .pl_op => walker.visitMemberOperands(&data.pl_op, mode, ctx),
+                .atomic_load => walker.visitMemberOperands(&data.atomic_load, mode, ctx),
+                .prefetch => walker.visitMemberOperands(&data.prefetch, mode, ctx),
+                .reduce => walker.visitMemberOperands(&data.reduce, mode, ctx),
+                .vector_store_elem => walker.visitMemberOperands(&data.vector_store_elem, mode, ctx),
                 .no_op,
                 .ty,
                 .arg,
@@ -407,7 +438,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .ty_nav,
                 .inferred_alloc,
                 .inferred_alloc_comptime,
-                => .{ .ok = true, .found = false },
+                => identity(mode),
             };
         }
 
@@ -416,39 +447,42 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
         /// reaches its arguments, and the z instruction stands in for it without duplicating a ref
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
-        /// see the call site's arguments asks for them here (`walk`).
+        /// see the call site's arguments asks for them here (`find`/`collect`/`check`/`replace`).
         ///
         /// The inner call's callee is deliberately not visited: `CallSite.decode` resolves it with
         /// `resolveValue` and refuses anything that is not a function value, so the callee is an
         /// interned ref, which `visitOperand` reads as nothing to read in all four modes.
-        fn visitCallArgs(walker: *@This(), z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitCallArgs(
+            walker: *@This(),
+            z_inst: Air.Inst.Index,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             const tags = walker.sema.air_instructions.items(.tag);
-            if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
+            if (tags[@intFromEnum(z_inst)] != .z_call) return identity(mode);
             const inner_call_inst = InstView.payloadAs(walker.sema, z_inst, .ty_pl_z_call).inner_call;
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
-                else => return .{ .ok = true, .found = false },
+                else => return identity(mode),
             }
-            return walker.visitExtraHalf(inner_call_inst, .pl_op_call_args, ctx);
+            return walker.visitExtraHalf(inner_call_inst, .pl_op_call_args, mode, ctx);
         }
 
         /// Walk one instruction's own payload: the `Data` member the schema names, then the extra
         /// words the same row's payload form names. The tag is read for the two schema lookups
         /// only; no arm keys on it, so a tag that reuses a form is a schema row, not an
         /// operand-walk edit, and no tag is refused.
-        fn visit(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visit(
+            walker: *@This(),
+            idx: Air.Inst.Index,
+            comptime mode: Mode,
+            ctx: Context(mode),
+        ) Zcu.SemaError!Result(mode) {
             const tag = AirView.tagOf(walker.sema, idx);
-            const member = try walker.visitDataHalf(idx, InstSchema.dataForm(tag), ctx);
-            const extra = try walker.visitExtraHalf(idx, InstSchema.payloadForm(tag), ctx);
-            return member.merge(extra);
-        }
-
-        /// Public spelling of the payload-only walk. Use it only when the caller already sweeps
-        /// every AIR instruction (and therefore visits a `z_call`'s inner call itself) or when the
-        /// body cannot hold a frontend z instruction; otherwise use `walk`.
-        pub fn visitOwnPayload(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
-            return walker.visit(idx, ctx);
+            const member = try walker.visitDataHalf(idx, InstSchema.dataForm(tag), mode, ctx);
+            const extra = try walker.visitExtraHalf(idx, InstSchema.payloadForm(tag), mode, ctx);
+            return merge(mode, member, extra);
         }
     };
 }
@@ -467,14 +501,12 @@ fn leadingRefCount(comptime Header: type) usize {
     return count;
 }
 
-/// The rewrite instance: `.replace` may write an operand, through the addresses the suppliers hand
-/// `visitOperand`. The other three contexts behave exactly as they do for `ReadOnlyWalker`.
+/// The rewrite instance: `Operands.replace` and `Operands.replaceOwnPayload` accept this walker
+/// and may write an operand. The find, collect and check entries accept either instance.
 pub const WritableWalker = OperandWalker(.writable);
 
-/// The read-only instance: find, collect and check all answer about operand fields without writing
-/// one, so they take the walker whose writable-address suppliers prune to null at comptime. A
-/// replace added to one of them fails loudly in `visitOperand` (it arrives with no address) rather
-/// than skipping the write.
+/// The read-only instance: find, collect and check answer about operand fields without writing
+/// one, and the replace entry points do not accept this type.
 pub const ReadOnlyWalker = OperandWalker(.read_only);
 
 /// The `Air.Inst.Data` fields the operand reflection in `visitMemberOperands` cannot reach, named as
@@ -724,8 +756,8 @@ pub fn findPayloadRefIn(
         if (std.mem.indexOfScalar(Air.Inst.Index, reported, candidate.target) != null) continue;
         return .{ .target = candidate.target, .location = candidate.location };
     }
-    const Context = FindPayloadRefInContext(@TypeOf(targets));
-    var finder: Context = .{ .targets = targets, .reported = reported };
+    const FinderContext = FindPayloadRefInContext(@TypeOf(targets));
+    var finder: FinderContext = .{ .targets = targets, .reported = reported };
     try InstView.forEachExtraOperandRef(sema, user, live_count, &finder, Context.record);
     return finder.found;
 }
@@ -750,8 +782,7 @@ const MissedRefScan = struct {
         target: Air.Inst.Index,
         location: InstView.PayloadLocation,
     ) Zcu.SemaError!void {
-        const found = try walk(self.walker, user, .{ .find = target });
-        if (!found.ok or found.found) return;
+        if (try find(self.walker, user, target)) return;
         if (self.missed_refs[self.inst_idx] == null) {
             self.missed_refs[self.inst_idx] = .{ .target = target, .location = location };
         }
@@ -797,22 +828,69 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
     return missed_refs;
 }
 
-/// Walk `user`'s operands under `ctx` (find, replace, check, collect), the argument table of the
-/// call a `z_call` owns included. The flat path reads a call site's operands from the call its z
-/// instruction owns, so a value that reaches one has to be visible here; `visitOwnPayload` stops
-/// at the z instruction because it answers for that instruction's own payload (see
-/// `visitCallArgs`), so this walk asks twice.
+/// Walks `user`'s operands, the argument table of the call a `z_call` owns included. The flat
+/// path reads a call site's operands from the call its z instruction owns, so a value that
+/// reaches one has to be visible here; the own-payload entries stop at the z instruction because
+/// they answer for that instruction's own payload (see `visitCallArgs`), so the call-aware entries
+/// ask twice.
 /// Choosing between the two is a correctness decision: two checks over the same body have to ask
-/// the same question. Use `visitOwnPayload` only when the caller already sweeps every AIR
-/// instruction (the inner call is then visited on its own) or when the body cannot hold a frontend
-/// z instruction; otherwise a `z_call` argument is a use that only `walk` reports.
-/// The find, check and collect call sites hand this the read-only instance: they answer about
-/// operand fields and never rewrite one.
-pub fn walk(walker: anytype, user: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
-    const direct = try walker.visit(user, ctx);
-    if (!direct.ok) return direct;
-    const args = try walker.visitCallArgs(user, ctx);
-    return direct.merge(args);
+/// the same question. Use `checkOwnPayload`/`replaceOwnPayload` only when the caller already
+/// sweeps every AIR instruction (the inner call is then visited on its own) or when the body
+/// cannot hold a frontend z instruction; otherwise a `z_call` argument is a use only the
+/// call-aware entries report.
+/// Whether any operand of `user` (including the `z_call` argument table) names `target`.
+pub fn find(walker: *ReadOnlyWalker, user: Air.Inst.Index, target: Air.Inst.Index) Zcu.SemaError!bool {
+    const direct = try walker.visit(user, .find, target);
+    const args = try walker.visitCallArgs(user, .find, target);
+    return merge(.find, direct, args);
+}
+
+/// Append every operand of `user` (including the `z_call` argument table) to `list`; only an
+/// allocation failure leaves through the error channel.
+pub fn collect(
+    walker: *ReadOnlyWalker,
+    user: Air.Inst.Index,
+    list: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!void {
+    _ = try walker.visit(user, .collect, list);
+    _ = try walker.visitCallArgs(user, .collect, list);
+}
+
+/// Whether every operand of `user` (including the `z_call` argument table) is visible in `scope`.
+pub fn check(walker: *ReadOnlyWalker, user: Air.Inst.Index, scope: CheckScope) Zcu.SemaError!bool {
+    if (!try walker.visit(user, .check, scope)) return false;
+    return walker.visitCallArgs(user, .check, scope);
+}
+
+/// Rewrite every occurrence of `old` to `new` in `user`'s operands (including the `z_call`
+/// argument table); answers whether at least one operand matched.
+pub fn replace(
+    walker: *WritableWalker,
+    user: Air.Inst.Index,
+    old: Air.Inst.Index,
+    new: Air.Inst.Ref,
+) Zcu.SemaError!bool {
+    const ctx = .{ .old = old, .new = new };
+    const direct = try walker.visit(user, .replace, ctx);
+    const args = try walker.visitCallArgs(user, .replace, ctx);
+    return merge(.replace, direct, args);
+}
+
+/// Whether every operand in `inst`'s own payload (not its `z_call` argument table) is visible in
+/// `scope`.
+pub fn checkOwnPayload(walker: *ReadOnlyWalker, inst: Air.Inst.Index, scope: CheckScope) Zcu.SemaError!bool {
+    return walker.visit(inst, .check, scope);
+}
+
+/// Rewrite every occurrence of `old` in `inst`'s own payload (not its `z_call` argument table) to
+/// `new`; answers whether at least one operand matched.
+pub fn replaceOwnPayload(
+    walker: *WritableWalker,
+    inst: Air.Inst.Index,
+    old: Air.Inst.Index,
+    new: Air.Inst.Ref,
+) Zcu.SemaError!bool {
+    return walker.visit(inst, .replace, .{ .old = old, .new = new });
 }
 
 /// Answers "is the definition this operand names visible at this use" for one laid-down body. A
@@ -917,8 +995,7 @@ test "a builtin with a vacant operand slot walks as modeled" {
     var walker: ReadOnlyWalker = .{ .sema = &sema };
     var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer operands.deinit(gpa);
-    const vacant = try walk(&walker, @enumFromInt(0), .{ .collect = &operands });
-    try std.testing.expect(vacant.ok);
+    try collect(&walker, @enumFromInt(0), &operands);
     try std.testing.expectEqual(@as(usize, 0), operands.items.len);
 
     // A live reference in the same slot is reported: the walk reads the member the schema names,
@@ -928,8 +1005,7 @@ test "a builtin with a vacant operand slot walks as modeled" {
         .operand = @enumFromInt(live_ref),
         .payload = 0,
     } } });
-    const filled = try walk(&walker, @enumFromInt(1), .{ .collect = &operands });
-    try std.testing.expect(filled.ok);
+    try collect(&walker, @enumFromInt(1), &operands);
     try std.testing.expectEqualSlices(
         Air.Inst.Index,
         &.{@as(Air.Inst.Index, @enumFromInt(1))},

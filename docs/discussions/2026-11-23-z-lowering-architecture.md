@@ -259,8 +259,9 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
    fail-closed（读不懂的 use 让局部进帧，代价是帧字节不是错码）；`TagSets.non_register` 的补集
    与 `SpillAnalysis` 的类型表有编译期审计；普通谓词不匹配返回 `false`。
 3. **读取点晚于定义点的隐藏操作数**：`UsersIndex` 只回答"哪条指令的 operands 读某个定义"，并把
-   读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走 `Operands.walk`
-   而不是只走 `visitOwnPayload`；`SlotLoads` 负责把跨挂起读回接到读者锚点。
+   读记在指令自己的发射位置；`z_call` 的实参表在 inner `.call` 的 extra 里，必须走
+   `Operands.find`/`collect`/`check`/`replace` 而不是只走 `checkOwnPayload`/`replaceOwnPayload`；
+   `SlotLoads` 负责把跨挂起读回接到读者锚点。
 4. **顺序敏感的"空表"**：`ValueRequests.settle` 先在 `ParamFact.init` 后的 settle 相位运行（内部先 ret-location，再 alloc/resume），随后 `CallSites.settle` 消费已定 ret-location（内部先 call-result 策略，再 cancel tail）；它们要等 `EmissionOrder.readersOf` 与发射图就绪；`collectCallTails` 等 `ret_location` 与 call-result 策略定稿后运行；`FrameSignature.capture`
    必须在 `TaskSpawn.expand` 前；`PlacementAudit.report` 必须在 `Plan.rebuild` 与 `Session.prologue`（entry-zone 发射）之后。空表通常答 `null`
    而不报错，方向安全但会静默丢掉优化或漏项，因此依赖检查放在表的 owner/入口。
@@ -413,9 +414,9 @@ inline `test` 块只钉纯逻辑与边界形状（`SuspensionGraph` 的四态/�
 - 不做：判断是否该改写（调用方决定）。
 
 **`Operands.zig`**
-- 职责：`OperandWalker(read_only/writable)`、`VisitContext`（find/replace/check/collect）、
-  `VisitResult`/`DefinitionVisibility`、`walk`（含 `z_call` 内层 call 的实参表）、
-  `visitOwnPayload`、`scanMissedRefs`、`findRefPayloadOffset`/`findPayloadRefIn`。
+- 职责：按模式分派的走查入口 `find`/`collect`/`check`/`replace`（含 `z_call` 内层 call 的实参表）
+  与只走自身载荷的 `checkOwnPayload`/`replaceOwnPayload`、`ReadOnlyWalker`/`WritableWalker`、
+  `DefinitionVisibility`、`scanMissedRefs`、`findRefPayloadOffset`/`findPayloadRefIn`。
 - 不做：决定一个 use 的角色（`PointerFlow`）；走查按 `InstSchema` 的 form 而非 tag 分派。
 - 牵动：`walk`、`air-data`、`role-coverage`、`borrows`。
 - 第一处：`visit`/`visitExtraHalf` 与 `DefinitionVisibility.contains`。

@@ -137,23 +137,15 @@ pub fn lower(
     for (0..live_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         collected.clearRetainingCapacity();
-        const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
-        if (!collected_outcome.ok) {
-            return failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
-        }
+        try Operands.collect(&walker, user, &collected);
         for (collected.items) |operand| {
             if (operand == user) continue; // a self-reference is not a use the rewrite could drop
             const lowered = lowered_try_of.get(operand) orelse continue;
-            const outcome = try Operands.walk(&rewriter, user, .{
-                .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
-            });
-            if (!outcome.ok) {
-                return failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(sema, user)));
-            }
+            const replaced = try Operands.replace(&rewriter, user, operand, lowered.payload_inst.toRef());
             // The collect walk just reported this operand, so the replace walk has to find it: the
             // two walks share one arm list, and an answer that differed would send the rewrite to a
             // different instruction than the one that was read.
-            alwaysAssert(outcome.found, "a collected operand was not replaced: use_inst={d} def_inst={d}", .{
+            alwaysAssert(replaced, "a collected operand was not replaced: use_inst={d} def_inst={d}", .{
                 @intFromEnum(user), @intFromEnum(operand),
             });
         }

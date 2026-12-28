@@ -446,11 +446,8 @@ fn redirectSaveReaders(
     const readers = self.flat_body.resumeValueSaveReaders(inst) orelse return;
     var walker: Operands.WritableWalker = .{ .sema = self.sema };
     for (readers) |reader| {
-        const outcome = try Operands.walk(&walker, reader, .{
-            .replace = .{ .old = inst, .new = payload_load.toRef() },
-        });
-        if (!outcome.ok) return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, reader)));
-        alwaysAssert(outcome.found, "a resume save reader holds no reference to the yield: reader={d}", .{
+        const replaced = try Operands.replace(&walker, reader, inst, payload_load.toRef());
+        alwaysAssert(replaced, "a resume save reader holds no reference to the yield: reader={d}", .{
             @intFromEnum(reader),
         });
     }

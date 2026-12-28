@@ -16,7 +16,7 @@
 //! | `insertSlotLoads` | `.before_body` | `.def_reader` | `at_entry = true` |
 //! | `groupReaders` | `.at` | `.def_reader` or `.continuation` | -- |
 //! | `groupByBody` | -- | `.def_reader` | internal body-grouping half |
-//! | `installGroupedLoads` | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
+//! | `installGroupedLoads` | -- | every kind the groups carry | -- |
 //! | `installContinuationSnapshot` | -- | `.continuation` | one direct resume snapshot at the delivery point |
 //! | `serveReads` | -- | -- | `ReadSource.slot` or `.single` |
 //! | `collectEmittedReaders` | -- | -- | the shared reader population |
@@ -477,7 +477,7 @@ pub fn insertSlotLoads(
         spec.availability.at_entry,
     );
     defer result.groups.deinit(self.gpa);
-    const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &result.groups, null);
+    const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &result.groups);
     // A cycle-container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
     const reason: ?PreheaderVerdict = switch (load.kind) {
@@ -1058,18 +1058,14 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
 
 /// Lay down one load per group and point every member at it.
 ///
-/// Every grouped source hands in the same shape (`groupReaders`), so the emission is one loop and only the
-/// callers' report lines differ. A caller that has to name the reader it failed on passes
-/// `on_refuse`; `emitSpills` is the only one that does, because `spill-rewrite` reports the use the
-/// operand walk could not decode and the walk is per reader. The hook returns the error it was
-/// handed, so the caller's rewrite failure keeps travelling unchanged.
+/// Every grouped source hands in the same shape (`groupReaders`), so the emission is one loop and
+/// only the callers' report lines differ.
 pub fn installGroupedLoads(
     self: SlotLoads,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     groups: *const ReaderGroups,
-    on_refuse: ?*const fn (func_index: InternPool.Index, reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
 ) FailureChannel.Error!LoadSummary {
     var walker: WritableWalker = .{ .sema = self.sema };
     const load_ty_ref = Air.internedToRef(def_ty.toIntern());
@@ -1086,9 +1082,7 @@ pub fn installGroupedLoads(
             .inst => |anchor| try self.loads_before.add(self.gpa, anchor, load),
         }
         for (group.members.items) |user| {
-            self.redirectRead(&walker, user, def, load.toRef()) catch |err| {
-                return if (on_refuse) |hook| hook(self.func_index, user, err) else err;
-            };
+            try redirectRead(&walker, user, def, load.toRef());
         }
     }
     const first = groups.firstGroup(self.emission_order) orelse abortCompilation(
@@ -1162,7 +1156,7 @@ pub fn installContinuationSnapshot(
                 .{ @intFromEnum(anchor), @intFromEnum(reader) },
             );
         }
-        try self.redirectRead(&walker, reader, def, load.toRef());
+        try redirectRead(&walker, reader, def, load.toRef());
     }
     return .{
         .anchor = anchor,
@@ -1224,7 +1218,7 @@ pub fn installStackParamLoads(
         try self.loads_before.add(self.gpa, anchor, load);
         try sites.append(self.gpa, .{ .anchor = anchor, .load = load });
         for (group.members.items) |user| {
-            try self.redirectRead(&walker, user, def, load.toRef());
+            try redirectRead(&walker, user, def, load.toRef());
         }
     }
     const first_group = groups.groups.items[first_index];
@@ -1256,7 +1250,7 @@ fn loadRedirect(
         slot_ptr.toRef(),
     );
     try self.loads_before.add(self.gpa, user, load);
-    return self.redirectRead(walker, user, def, load.toRef());
+    return redirectRead(walker, user, def, load.toRef());
 }
 
 /// Point one reader at `replacement`, and require that the rewrite landed. The
@@ -1269,23 +1263,20 @@ fn loadRedirect(
 /// instructions that hold the definition, so the miss can only come from this pass rewriting one
 /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
 fn redirectRead(
-    self: SlotLoads,
     walker: *WritableWalker,
     user: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
 ) FailureChannel.Error!void {
-    const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
-    if (!outcome.ok) return self.failure_sink.fail(.operandWalk("operand-walk", AirView.tagOf(self.sema, user)));
-    alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
+    const replaced = try Operands.replace(walker, user, def, replacement);
+    alwaysAssert(replaced, "reader holds no reference to the value being redirected", .{});
 }
 
 /// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the
 /// value has no runtime bits, at the type's one possible value named by `source.single`. A load
 /// takes the read's own place, so it shares the arm with its consumer and no join can route around
 /// it; only an instruction the walk lays down can dangle, and a `br` into a container is that
-/// container's delivery, not a read of its result. The unmodeled tag goes into the recorded failure
-/// so the user-visible wording can name the construct instead of the stage.
+/// container's delivery, not a read of its result.
 ///
 /// `source` decides which of the two paths this is, so neither call site can ask for a load
 /// without storage or a single value without saying where the question came from.
@@ -1322,7 +1313,7 @@ pub fn serveReads(
     try self.collectEmittedReaders(def, &readers);
     for (readers.items) |user| {
         if (single) |value| {
-            try self.redirectRead(&walker, user, def, value);
+            try redirectRead(&walker, user, def, value);
         } else {
             try self.loadRedirect(
                 &walker,

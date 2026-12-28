@@ -221,9 +221,6 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 的唯一性与 sticky 守卫，以及 `.failure` 值返回与 `FailureOr` 不得复现；新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
-拒绝点的细节行（`rewrite-unmodeled …`、`walk-unmodeled …`、`spill-rewrite …`）不带
-`failure:` 事件头：它们是同一个失败记录的旁注，不是另一个 failure。
-
 ## 借用纪律：AIR 表 append 会搬家
 
 本 pass 边读 AIR 表边改它，表一长就重新分配，所以 append 之前借出来的体切片在 append 之后就是
@@ -329,9 +326,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `lowered-structural-ref-absent`、`lowered-z-inst-remaining`、`lowered-operand-walk-missed-ref`、
   `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`lowered-operand-walk-missed-ref` 另带
   `target_inst=`／`payload_kind=`／`payload_offset=`（来自 `Operands.scanMissedRefs` 的记录）。
-- `operand-walk: <violation> inst=...` —— 操作数走查自身的不变量检查：`dangling-operand`（`check`
-  可见性作用域不包含该操作数）与 `replace-on-read-only-walker`（没有可写槽却收到替换）。它和 lowered
-  AIR 的 `air-check:` 分开；失败仍由调用方的 `Failure` 通道拒绝。
+- `operand-walk: dangling-operand inst=...` —— 操作数走查自身的不变量检查：`check`
+  可见性作用域不包含该操作数。它和 lowered AIR 的 `air-check:` 分开；失败仍由调用方的
+  `Failure` 通道拒绝。
 - `rollback: func=...` —— zfn 事务回滚通知：`Session.rollback` 在 `lowerZFnBody` 的任一错误出口写一行，
   随即将快照还原（体回到降级前的形态）并 drop publication。拒绝、`OutOfMemory`／`AnalysisFail`、
   `AirChecks.checkLoweredAir` 与 `EmittedBody.check`／`EmittedBody.checkSlotAlign`／`Plan.checkPlan` 共用这一条路径，
@@ -545,11 +542,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   看 tag 就知道是哪一类。同一 alloc 的每个逃逸 use 各一行；不合并成计数，因为“哪条 use”正是
   要查的东西。
 
-### 细节追踪
-
-- `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: func=... context=... use_inst=...` / `spill-rewrite: func=... use_inst=...` ——
-  走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
-
 <!-- log-schema-table: end -->
 
 ## 没有夹具的守卫：不可达与内部态
@@ -609,9 +601,7 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 - `Zcu.SemaError!T` / `!?T`：对外的可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
   `AnalysisFail`，绝不是形状不匹配（形状走 `error.ZLoweringFail`，且 `ZLoweringFail` 不在
   `Zcu.SemaError` 里，所以漏出边界是编译错误）。这里的 `?T` 仍按上一条解释。
-  操作数走查的 `ok = false` 只回答程序形状；四条 visit 返回 `SemaError!VisitResult`，caller 先 `try`
-  后判 `ok`。没有能驱动走查的 Sema 级夹具来测 `failing_allocator` 路径，OOM 通道由类型系统与
-  调用顺序保证。
+  操作数走查按模式返回类型化结果：`check`/`checkOwnPayload` 返回 `SemaError!bool`（false 只回答可见性检查），`find`/`replace`/`replaceOwnPayload` 返回 `SemaError!bool`（只回答目标是否命中），`collect` 返回 `SemaError!void`（分配失败留在 error 通道）。只读 walker 没有 replace 入口，caller 先 `try` 再对 check 的 false 走失败账本。没有能驱动走查的 Sema 级夹具来测 `failing_allocator` 路径，OOM 通道由类型系统与调用顺序保证。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
 - `abortCompilation`：`noreturn`，不是返回值，也不是可恢复的 error；只用于编译器自己的不变量。

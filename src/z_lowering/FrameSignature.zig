@@ -94,14 +94,7 @@ const UseCheck = struct {
     /// container and the read too.
     fn check(self: *UseCheck, inst: Air.Inst.Index) Zcu.SemaError!void {
         self.operands.clearRetainingCapacity();
-        const outcome = try Operands.walk(&self.walker, inst, .{ .collect = &self.operands });
-        // An instruction the proof checks is one the operand walk knows, so an abstention means
-        // the walk regressed and an operand it skips could hide a crossing.
-        if (!outcome.ok) {
-            abortCompilation("frame proof checks a {s} instruction the operand walk does not read", .{
-                AirView.tagNameOf(self.sema, inst),
-            });
-        }
+        try Operands.collect(&self.walker, inst, &self.operands);
         // An instruction the walk records is one the body lays down; the graph answers
         // `unknown` for anything else, which would read as a crossing. The walk is also what
         // says the operand is laid down at all, so a superseded index on either side is skipped.

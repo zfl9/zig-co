@@ -210,7 +210,6 @@ pub fn prepareEmission(plan: *Plan, stack_param_merge_sites: ?[]const Air.Inst.I
         body_tree,
         &plan.label_tables,
         stack_param_merge_sites,
-        plan.failure_sink,
     );
     const build_input: EmissionOrder.BuildInput = .{
         .body_tree = body_tree,
