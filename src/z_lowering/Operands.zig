@@ -19,10 +19,12 @@ const log = FailureChannel.log;
 /// a write.
 const Mode = enum { find, replace, check, collect };
 
+const ReplaceRequest = struct { old: Air.Inst.Index, new: Air.Inst.Ref };
+
 fn Context(comptime mode: Mode) type {
     return switch (mode) {
         .find => Air.Inst.Index,
-        .replace => struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+        .replace => ReplaceRequest,
         .check => CheckScope,
         .collect => *std.ArrayListUnmanaged(Air.Inst.Index),
     };
@@ -758,7 +760,7 @@ pub fn findPayloadRefIn(
     }
     const FinderContext = FindPayloadRefInContext(@TypeOf(targets));
     var finder: FinderContext = .{ .targets = targets, .reported = reported };
-    try InstView.forEachExtraOperandRef(sema, user, live_count, &finder, Context.record);
+    try InstView.forEachExtraOperandRef(sema, user, live_count, &finder, FinderContext.record);
     return finder.found;
 }
 
@@ -870,7 +872,7 @@ pub fn replace(
     old: Air.Inst.Index,
     new: Air.Inst.Ref,
 ) Zcu.SemaError!bool {
-    const ctx = .{ .old = old, .new = new };
+    const ctx: ReplaceRequest = .{ .old = old, .new = new };
     const direct = try walker.visit(user, .replace, ctx);
     const args = try walker.visitCallArgs(user, .replace, ctx);
     return merge(.replace, direct, args);
