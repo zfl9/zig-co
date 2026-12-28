@@ -7,6 +7,7 @@
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
 > 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
 > 复核日期 2026-12-28：§2.1 已裁定取消 `SpillAnalysis` 早退、保留完整 placement 分母，Graph 暂不加无 crossing 快路径；§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.358b7a93...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=217 fail=0 skip=0。
+> 收口验证（2026-12-28，fingerprint `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`）：`./work/build.sh` BUILD OK（`0.15.2+co.78a7f9bd...`）、`run-unit` 163/163（含新增 flat-yield 审计单测）、`run-tests` 888/888、`run-reject` 154/154、`gates` pass=66 red=0 skip=0、`gates/sweep` pass=220 fail=0 skip=0。
 
 ## 0. 范围与顺序
 
@@ -51,8 +52,8 @@
   可写 `.replace` 调用点的不可达 `!ok` 分支，以及 `replace-on-read-only-walker`、`rewrite-unmodeled`、
   `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的 `on_refuse` hook；同步
   `failure-handling.md`/`maintenance.md`/`conventions.md`/架构讨论档与 `log-schema`/`walk-lockstep` 门。
-- **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`），已过
-  `./work/gates.sh --preflight`（pass=24 red=0 skip=0）；最终 build/test 见本轮收口读数。
+- **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`，类型修正
+  `6d225dd0`），已通过本轮 build/unit/tests/reject/gates/sweep（见头部读数）。
 - **备注**：不建议只删个别分支，否则 `Failure`/origin 封闭集合仍留死名字。
 
 ### 1.3 `EmittedBody.verify` 检查顺序使 `label_id_duplicate` 失败通道不可达（已修，已验证）
@@ -75,7 +76,7 @@
   `SuspensionGraph` 的 no-crossing 快路径暂不引入；`failure-handling.md`、`maintenance.md`、
   `glossary.md`、`z-spec.md` 与 placement 家族档保持“分母覆盖全部有运行期位定义”的口径。
 
-### 2.2 `EmittedBody` 帧槽 call-result 指针在 prologue 与 call-site 各派生一次（观察）
+### 2.2 frame 槽 call-result 指针在 prologue 与 call-site 各派生一次（观察，已记录到 open-issues）
 
 - **处理**：已在 `docs/open-issues.md` 记录为独立候选条目（`frame call-result 帧槽指针在 prologue 与 call-site 各派生一次`），等待确认复用或补注释关闭。
 - **位置**：`BodyPrologue.serveCallResultReads` 为 frame call-result 发射一次 `struct_field_ptr` 供 reader load 使用；`Emitter.callResultLocation` 又在 call-site 重新发射一次同型 `struct_field_ptr` 作为 callee 的 result 指针参数。
@@ -86,13 +87,13 @@
 
 - **位置**：`BodyTree.scanBodies` 逐 `z_yield` 线性搜索 `yield_sites`。
 - **性质**：可用 `body_of.get(yield_inst)` + 访问计数（或临时位图）降为线性；只在大体量/多 yield 时才有成本，非正确性问题。
-- **处理**：已修（`cd08f76a perf(z_lowering): audit flat yields in linear time`）：新增 `auditFlatYields`，以 `DynamicBitSetUnmanaged` 标记 `yield_sites` 后单遍扫描 tag 表，保留 `complete` 守卫与一次 `.yield_table` downgrade；补 inline 单测覆盖完整表与缺失 yield 两项。已过 `./work/gates.sh --preflight`；最终 build/test 见本轮收口读数。
+- **处理**：已修（`cd08f76a perf(z_lowering): audit flat yields in linear time`）：新增 `auditFlatYields`，以 `DynamicBitSetUnmanaged` 标记 `yield_sites` 后单遍扫描 tag 表，保留 `complete` 守卫与一次 `.yield_table` downgrade；补 inline 单测覆盖完整表与缺失 yield 两项。已通过本轮 build/unit/tests/reject/gates/sweep（见头部读数）。
 
 ## 3. 已核对无问题（摘要）
 
 - 组 1（`FailureChannel`/`Diagnostics`/`TagSets`/`TypeFacts`/`ZFnAbi`）：失败分档与封闭 switch、tag 集合 comptime 审计、类型派生 helper 未见正确性问题。
-- 组 2（`AirView`/`InstSchema`/`InstView`/`AirWriter`/`InstWriter`/`Operands`/`InstTable`/`UsersIndex`）：schema 锁步表、窗口边界检查、switch 解码/重写、操作数走查的模型一致；仅记录 §1.2 的不可达 `ok` 分支族。
-- 组 3（`BodyTree`/`LabelTables`/`BlockParams`/`EmissionOrder`/`SuspensionGraph`）：图构造/边覆盖、标签编号、块参数物化、用户索引与静态图边检查逻辑核对，暂未发现确定性缺陷。`BodyTree.scanBodies` 末尾的 yield_sites 自审是 O(yields²) 线性搜索（可用 `body_of` 或计数改进），但当前仅为性能观察，暂不列为必改项。
+- 组 2（`AirView`/`InstSchema`/`InstView`/`AirWriter`/`InstWriter`/`Operands`/`InstTable`/`UsersIndex`）：schema 锁步表、窗口边界检查、switch 解码/重写、操作数走查的模型一致；§1.2 的不可达 `ok` 分支族已按 Option B 收口。
+- 组 3（`BodyTree`/`LabelTables`/`BlockParams`/`EmissionOrder`/`SuspensionGraph`）：图构造/边覆盖、标签编号、块参数物化、用户索引与静态图边检查逻辑核对，暂未发现确定性缺陷；`BodyTree.scanBodies` 的 yield_sites 自审已在 §2.3 改为线性审计。
 - 组 4（`PointerFlow`/`SpillRecord`/`SpillAnalysis`/`SlotLoads`/`SpliceTables`/`OriginMarks`）：除 §1.1/§2.1 外，指针状态格 join/fail-closed 规则、spill 记录与布局接口核对无确定性问题。
 - 组 5（`ValueRequests`/`CallSite`/`CallSites`/`ParamFact`/`SpawnAllocs`/`FrameLayout`/`Storage`）：值族判决/slot 表、call-site 解码与委托策略、参数事实、帧布局组序与对齐断言核对无确定性问题。
 - 组 6（`TaskAbi`/`TaskDrive`/`TaskSpawn`/`FrameSignature`）：ABI 字段按名解析、drive/spawn 展开、发布前拒绝与重建签名证明核对无确定性问题。
