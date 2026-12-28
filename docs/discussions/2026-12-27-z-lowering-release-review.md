@@ -6,7 +6,7 @@
 >
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
 > 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
-> 复核日期 2026-12-28：§2.1 已裁定（无挂起点体两个 spill placement 分母同步早退），§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.94b1c201...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=217 fail=0 skip=0。
+> 复核日期 2026-12-28：§2.1 已裁定取消 `SpillAnalysis` 早退、保留完整 placement 分母，Graph 暂不加无 crossing 快路径；§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.358b7a93...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=217 fail=0 skip=0。
 
 ## 0. 范围与顺序
 
@@ -58,12 +58,13 @@
 
 ### 2.1 `SpillAnalysis.analyze` 无挂起点时的放置分母（已裁定）
 
-- **位置**：`src/z_lowering/SpillAnalysis.zig` `analyze` 中
+- **位置**：`src/z_lowering/SpillAnalysis.zig` `analyze` 中原来的
   `if (emission_order.suspendPoints().len == 0) return;`。
-- **决定（用户裁定，2026-12-28）**：无挂起点的体没有跨挂起放置，`block-param-placement` 与
-  `register-value-placement` 两个 spill 放置族都在计数前同步早退，分母都保持 0、都不打印事件。
-  早退不再夹在 `block_param` 计数与 `register_value` 计数之间；`failure-handling.md`、`maintenance.md`、
-  `glossary.md`、`z-spec.md` 与 placement 家族档同步说明该口径。
+- **决定（用户裁定，2026-12-28）**：取消该无挂起点早退。`block-param-placement` 与
+  `register-value-placement` 两个 spill 放置分母在所有体上按定义完整统计（无挂起点体全部为
+  `direct`、`frame=0`，但仍打印事件）；`SpillAnalysis` 仍只在 `needs_slot` 为真时写 spill 记录。
+  `SuspensionGraph` 的 no-crossing 快路径暂不引入；`failure-handling.md`、`maintenance.md`、
+  `glossary.md`、`z-spec.md` 与 placement 家族档保持“分母覆盖全部有运行期位定义”的口径。
 
 ### 2.2 `EmittedBody` 帧槽 call-result 指针在 prologue 与 call-site 各派生一次（观察）
 

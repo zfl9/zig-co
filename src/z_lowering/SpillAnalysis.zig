@@ -103,14 +103,11 @@ pub fn analyze(
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
     spill_record.resetPreservingSlots(gpa);
-    // No suspend point means no value can cross a suspension: neither block parameters nor
-    // register values can need a spill slot. Leave both placement denominators at zero together,
-    // so the two spill-placement events stay consistent for suspension-free bodies.
-    if (emission_order.suspendPoints().len == 0) return;
     // The block-parameter placement denominator covers every materialized `z_label(T)` with
     // runtime bits, whether a source container join or a synthetic loop-switch/stack-merge
-    // label. Synthetic labels have no source readers, so only laid-down source labels reach the
-    // spill loop below.
+    // label. Count it for every body, including suspension-free ones whose values are all
+    // direct, so the two spill placement denominators stay complete. Synthetic labels have no
+    // source readers, so only laid-down source labels reach the spill loop below.
     var block_param_count: u32 = 0;
     var block_param_bytes: u64 = 0;
     for (block_params.materializedEntries()) |entry| {

@@ -486,12 +486,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。`crosses_suspend` 的比较锚点可以是支配其余
   use 的直接初始化 store（否则仍是 `.alloc`），见 `docs/z-spec.md` §3.1。
 - `register-value-placement: func=... total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
-  存在挂起点的落成帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在
-  分母里，它永远拿不到槽），以及它们各自的去处：`direct` 是读者直接读产生它的那条指令（不额外分配
-  任何存储 —— 与 `call-result` / `resume-value` 的 `direct` 同一个意思），`frame` 是跨挂起时它停车
-  的帧槽（`locals` 组里 `FrameSlotSource.register_value` 那些）。**没有 `stack`**：寄存器值没有
-  entry-zone alloca 这个可能的终点，只有"自己的指令"或"帧"。无挂起点的体没有跨挂起放置，本事件与
-  `block-param-placement` 都不打印、两者分母都为零。这行记在**落槽**的地方，不记在分析跑的地方：
+  每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`；零宽定义不在分母里，
+  它永远拿不到槽），以及它们各自的去处：`direct` 是读者直接读产生它的那条指令（不额外分配任何存储
+  —— 与 `call-result` / `resume-value` 的 `direct` 同一个意思），`frame` 是跨挂起时它停车的帧槽
+  （`locals` 组里 `FrameSlotSource.register_value` 那些）。**没有 `stack`**：寄存器值没有 entry-zone
+  alloca 这个可能的终点，只有"自己的指令"或"帧"。这行记在**落槽**的地方，不记在分析跑的地方：
   计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
 - `call-result-placement: func=... total=... direct=... stack=... frame=... direct_bytes=... stack_bytes=...
   frame_bytes=... alloca=... alloca_bytes=... alloca_align=...` /
@@ -508,10 +507,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `stack_bytes` 区分。无 reader 站点仍计入 `stack`/`frame`。`ret-location-placement` 记一个
   zfn 自己的 `ret_ptr` 结果位置：`direct` 是直接重定向到 caller 隐藏结果位置（0 槽 0 copy），
   `frame` 是 `frame.locals` 的 `ret_frame_slot` 槽加终态 `ret_load` 复制；没有 runtime-bit
-  `ret_ptr` 的体不进入该事件。`block-param-placement` 在存在挂起点的体上以 `BlockParams` 物化的
-  全部有运行期位标签为分母：源容器 join、合成 loop-switch head 与 stack 参数 merge；无挂起点体与
-  `register-value-placement` 同步早退、分母为零且不打印事件。后两者没有源读者，必为 `direct`，
-  不产生 `block-param-load` 或帧槽。
+  `ret_ptr` 的体不进入该事件。`block-param-placement` 的分母覆盖 `BlockParams` 物化的全部有
+  运行期位标签：源容器 join、合成 loop-switch head 与 stack 参数 merge；后两者没有源读者，
+  必为 `direct`，不产生 `block-param-load` 或帧槽。
 - `live-across-suspend: func=... kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**

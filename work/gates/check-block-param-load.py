@@ -3,9 +3,8 @@
 
 A source `.block(T)`/`.dbg_inline_block(T)` join becomes a `z_label(T)` defining the block
 parameter value and each `z_br` carries the branch argument. The placement event
-`block-param-placement` reports every materialized block parameter with runtime bits on bodies
-with a suspend point (source joins plus the synthetic loop-switch heads and stack-parameter
-merges); suspension-free bodies report neither spill-placement event: `direct` when readers name
+`block-param-placement` reports every materialized block parameter with runtime bits (source
+joins plus the synthetic loop-switch heads and stack-parameter merges): `direct` when readers name
 the label/SSA value directly, `frame` when a read crosses a suspension and the label spills into a
 `FrameSlotSource.block_param` frame slot. `block-param-load` reports the grouped loads for the
 frame case, one line per spilled definition. These nine source cases have no synthetic labels, so

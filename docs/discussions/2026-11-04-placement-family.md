@@ -40,10 +40,10 @@
 | `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：caller-result 委托（写 caller 隐藏结果位置，不建槽）；`stack`：共享 entry-zone alloca 中的站点指针；`frame`：`locals` 槽 |
 | `ret-location-placement` | 所有有运行期位 `ret_ptr` 结果的 zfn（每个 zfn 一个决定） | `direct` / `frame` | `direct`：写 caller 隐藏结果位置（0 槽 0 copy）；`frame`：`locals` 组的 `ret_frame_slot` 槽，终态 `ret_load` 复制到隐藏结果 |
-| `block-param-placement` | 含挂起点体上所有有运行期位的物化 `z_label(T)` 块参数（源容器 join 与合成 loop-switch head）；无挂起点体不计数 | `direct` / `frame` | `direct`：块参数值/phi；`frame`：跨挂起 spill 的 `locals` 槽；loop-switch head 无源读者，恒为 `direct` |
+| `block-param-placement` | 所有有运行期位的物化 `z_label(T)` 块参数（源容器 join 与合成 loop-switch head） | `direct` / `frame` | `direct`：块参数值/phi；`frame`：跨挂起 spill 的 `locals` 槽；loop-switch head 无源读者，恒为 `direct` |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload（无 reader 时不读、不发 state／payload 指针）；`frame`：`locals` 槽 |
 | `locals-placement` | 六个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
-| `register-value-placement` | 含挂起点体上有运行期位的寄存器值定义；无挂起点体不计数 | `direct` / `frame` | `direct`：读者直接读产生它的指令；`frame`：`locals` 组的槽 |
+| `register-value-placement` | 有运行期位的寄存器值定义 | `direct` / `frame` | `direct`：读者直接读产生它的指令；`frame`：`locals` 组的槽 |
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
