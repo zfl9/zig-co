@@ -317,6 +317,228 @@ pass 内正例。
 `ok=false` 分支是否收口（§1.2）。帧槽 load 同锚点合并另由 `tests/zfn-register-value-load-loop-arms.zig` 与
 `register-value-load` 门 pin 钉住。
 
+### 正常构建的 self-root 测试模式开关（`--test`，提案）
+
+**优先级：中（面向 root 契约较重的应用/混合 C 构建；初版只需 CLI/Build 透传与 `src/main.zig` 改动，无需改收集核心）。**
+
+**背景：** `zig test` 的编译根 `root_mod` 固定为 test_runner（内置 `compiler/test_runner.zig` 或 `--test-runner`），
+被测试的源文件只是 `main_mod`。对于把编译根当作单一事实来源的项目，这会同时劫持/替换 root 上的契约：
+
+- z 方言的 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 只在 `root_mod` 查；测试构建会退回 `DefaultContext`
+  （该点另有独立提案改为按 `main_mod` 查找，见下条 `ZContext` 查找改用 `zcu.main_mod`）；
+- `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，而非项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
+- `std.start` 调用 test_runner 的 `main()`，项目 `main()` 的应用初始化（分配器、事件循环、module_init 等）不会执行。
+
+这些冲突对简单纯 Zig 库无碍，但在 root 承载 z 契约、且混编 C 对象/第三方库的项目里会破坏 root 单一事实来源。
+
+**提案（2026-12-28）：** 新增编译器 CLI 开关 `--test`（放在 CLI 帮助的 Test Options 组末尾）：
+
+- 仅用于正常构建/运行模式（`build-exe` / `build-lib` / `build-obj` / `run`）；不改变 `arg_mode`、`root_mod`、`main_mod`；
+- 等价于把本次 `Compilation.Config.is_test` 置为 true（复用现有 `is_test` 语义，不新增独立配置字段）；
+- 因此仍由用户 root（如 `src/main.zig`）作为编译根，`std.start` 调用其 `main()`；不创建 test_runner、不启用 `--listen=-` server 协议；
+- test 收集沿用现有机制：Sema 在 `is_test && file.mod == main_mod` 且 namespace 被扫描时登记 `test` 声明，
+  分析结束后由 `Compilation.zig` 的 `populateTestFunctions()` 填充 `builtin.test_functions` 并 `linkTestFunctionsNav`；
+- 用户代码在 root 的 `main()` 中按 `builtin.is_test` 分支遍历 `builtin.test_functions` 执行测试；执行输出、
+  `error.SkipZigTest` 处理、失败退出码、是否使用 `std.testing.allocator` 泄漏检查均由用户自己的测试入口实现；
+- 仅收集主模块（`main_mod`）内文件（含其相对路径 import 文件）的 test decl；`std`、`builtin` 及 `-M`/`--dep` 依赖模块的 test 不收集（`file.mod != main_mod`）。
+
+**与现有语义的一致性：** `is_test` 是 Zcu/Compilation 级编译模式标记，所有 module（含依赖库）的 `builtin.is_test` 都为 true，
+依赖库可条件编译 mock/关闭真实 I/O；这与现有 `zig test` 行为一致，不构成新增副作用。`builtin.test_functions` 是只读入口表
+（`[]const std.builtin.TestFn`，含 `name`/`func`），编译器保证表内测试函数 body 被分析并 codegen，不负责执行。
+
+**初版支持范围：**
+
+- 支持 `--test-filter [text]`（可重复，FQN 子串 OR 匹配，沿用现有 `test_filters` 管线；不匹配的 test 不登记、不分析 body；
+  无名 `test {}` 不受 filter 影响）；
+- 与 `--test` 组合时，Test Options 中初版**只允许** `--test-filter`（可重复）；其他 Test Options
+  （`--test-name-prefix`、`--test-cmd`、`--test-cmd-bin`、`--test-no-exec`、`--test-runner`、`--test-evented-io`）
+  一律显式报错拒绝（不支持/语义冲突），不静默忽略。
+- 禁止范围仅限上述 `--test-*` Test Options；`-ffuzz` 与构建系统内部传给编译器的 `--listen=-`/`--seed=`/`--cache-dir=`
+  等通用/协议参数不做检查（`Step.Compile` 始终会传 `--listen=-`，不能与 `--test` 冲突）。
+- **`-ffuzz` 允许与 `--test` 自由组合**，编译器不做硬限制或额外检查：`-ffuzz` 是 per-module 的插桩/运行时开关，
+  与 `--test`（打开 `is_test`）正交。组合后 exe/run 会正常插桩并为 exe/dynlib 链接 `lib/fuzzer.zig` 运行时；
+  是否在项目自己的 root（如 `src/main.zig`）提供 `pub fn fuzz`、`fuzzer_init`/`fuzzer_set_name`/`fuzzer_start` 宿主逻辑，
+  由项目自行决定。若不提供 `root.fuzz` 且测试调用 `std.testing.fuzz`，会得到普通的缺少声明编译错误；若只是编译插桩程序
+  而不驱动 fuzz 运行时，则仅多出插桩与链接成本，不影响 `--test` 的基本收集/执行语义。
+- `zig test` 原有行为保持不变：`zig test` 本身已是 `is_test` 且 root 为 test_runner，
+  额外传 `--test` 直接报冲突错误拒绝（例如 `error: '--test' conflicts with 'zig test'` / 提示 `zig test` 已内置测试模式），
+  不做 no-op。
+
+**实现落点（最小改动）：**
+
+1. `src/main.zig`：
+   - Test Options 帮助组末尾增加 `--test`，解析为布尔开关；建议描述：
+     `--test                        Enable test mode for build/run (keep main module as root)`；
+   - 解析 `--test` 时若 `arg_mode` 为 `.zig_test`/`.zig_test_obj`，直接报冲突错误拒绝（如
+     `error: '--test' conflicts with 'zig test'`，并提示 `zig test` 已内置测试模式）；
+   - 追踪与 `--test` 不兼容的 Test Options（`--test-name-prefix`、`--test-cmd`、`--test-cmd-bin`、
+     `--test-no-exec`、`--test-runner`、`--test-evented-io`），
+     在解析完成后若 `--test` 同时出现则显式 fatal（提示该选项不支持与 `--test` 组合）；放行的组合是
+     `--test-filter` 与 `-ffuzz`（后者以及 `--listen`/`--seed`/`--cache-dir` 等通用/协议参数不进入限制检查）；
+   - 在 `create_module.opts.is_test` 的初始赋值/解析后置位处（当前按 `arg_mode` 初始化的位置）让该 flag 对
+     `build-*/run` 模式也置 `is_test = true`；不改 `root_mod` 选择分支（仍仅 `zig_test`/`zig_test_obj` 使用 test_runner）；
+   - 现有 `!have_zcu && is_test` 校验可保留，错误文案可泛化为非 `zig test` 专用。
+2. Build API 透传（小改）：
+   - 在 `std.Build.Module` 或 `Compile`/`CompileOptions` 增加 `test_mode: bool = false`（建议按编译步骤/Module 配置均可，
+     语义是“本 Compilation 以测试模式编译”）；
+   - `Step.Compile` 生成 `zig_args` 时若为 true 追加 `--test`；
+   - `Run` 仍按普通可执行文件运行（不调用 `enableTestRunnerMode`）；
+   - chinadns-ng 这类“main.zig 单独 `addObject`、C 对象各自 `addObject`、最后 link exe”的结构，开关只需加在包含
+     main/root 源文件的 Zig 编译步骤上，C 对象与最终链接步骤不加。
+3. 核心编译器无需改动：`Builtin.zig` 的 `test_functions` 生成、`PerThread.scanDecl`/`Zcu` 的 test 登记与过滤、
+   `Compilation.queue_test_analysis`/`populateTestFunctions`/`linkTestFunctionsNav` 均已以 `config.is_test` 为开关；
+   复用后自动生效。
+
+**注意事项：**
+
+- root 侧 `main()` 对 `builtin.test_functions` 的引用必须处于 `if (builtin.is_test)` 等编译期死分支内（普通构建下该声明不存在）；
+  且该引用须被 Sema 分析到，否则 `populateTestFunctions()` 会因 builtin 声明未分析而保持空占位；
+- `main_mod` 内相对路径 import 文件里的 test 只有在 namespace 被 Sema 扫描时才登记；必要时在测试入口用显式激活
+  （如引用 `modules.module_list`）保证各文件 namespace 被扫描；
+- 依赖模块 test 不收集，但 `builtin.is_test` 全局为 true（与 `zig test` 同）；
+- `Zcu/PerThread.zig` 中 test_functions 的增量编译 TODO（filter/重扫可能重复）仍然存在；若带增量模式使用需先验证/修复，
+  初版可按非增量构建验收；
+- `--test` 只设置 `is_test` 全局语义，link producer string、Windows Console 子系统等少量 `is_test` 附带影响与
+  `zig test` 相同，可接受。
+
+**验收：**
+
+- 不带 flag 的普通 build/run 产物与行为不变，且不含 `builtin.test_functions` 引用；
+- `zig build-exe/run ... --test` 下：root 仍是 `src/main.zig`，`ZContext`/`std_options`/`panic`/`@import("root")` 与
+  正常构建一致，应用初始化流程照常执行；`main()` 能看到并遍历 `builtin.test_functions`，测试函数 body 被 codegen，
+  失败时测试入口返回非 0 退出码；
+- `--test-filter` 单个/多个过滤匹配 FQN 子串、无名 test 不过滤，行为与 `zig test` 的收集期过滤一致；
+- 依赖 module（`-M`/`--dep`/std/builtin）的 test 不进入列表；同 module 内相对 import 文件的 test 在 namespace 被扫描后进入列表；
+- Build API 的 `test_mode` 能透传到上述编译步骤；`zig test` 原有测试运行路径与 test_runner 行为不受影响。
+
+### 抽取 test_runner 通用纯函数到 std（待完善）
+
+**优先级：低/待完善（后续 todo；与 `--test` 的 `-ffuzz` 复用相关；仅动 `lib/`，不动编译器 `src/` 本体）。**
+
+**背景：** `test_runner` 位于 `lib/compiler/test_runner.zig`，不在标准库内，目前只能作为 `zig test` 的编译根（`root_mod`）使用。
+它包含一些有复用价值的逻辑（尤其是 `pub fn fuzz`、`fuzzer_*` extern 包装、corpus smoke、allocator/leak/错误处理口径），
+但也有 `root` 专属内容（`main`、`std_options.logFn`、`builtin.test_functions` 遍历、server 协议等）。
+在 `--test` 模式下 root 是用户自己的 `main.zig`，`std.testing.fuzz` 仍通过 `@import("root").fuzz` 找 root 声明；
+若用户不实现 fuzz 宿主，`--test -ffuzz` 仅编译/链接插桩运行时，无法真正 fuzz。
+
+**决定（2026-12-28）：** 不把 `test_runner` 做成编译器特殊可 import 模块（那会新增保留导入名/模块选项继承，且与 per-module
+`builtin.fuzz` 语义冲突），而是把其**纯函数/可复用代码抽取到 `lib/std`**（如 `std.testing` 下的 fuzz 宿主 helper），
+按需通过正常 std 路径 import。这样无需改 `src/` 编译器本体，仅改 `lib/std` 与 `lib/compiler/test_runner.zig`。
+
+**约束/待完善点：**
+
+- **必须解决 per-module `builtin` 问题**：`fuzz` 依赖 `builtin.fuzz` 决定走真 fuzz 还是仅跑 corpus/smoke；`std` 模块有自己的
+  `builtin`，不能直接读调用方（main）模块的 `builtin.fuzz`。方案应让调用方把 `@import("builtin").fuzz`（以及必要的
+  backend/target 等 comptime 信息）作为 comptime 参数传入 helper，例如
+  `std.testing.fuzzHost(comptime fuzzing: bool, context, comptime testOne, options)`；
+  非 fuzz 分支不得引用 `fuzzer_*` extern 符号。
+- **root 仍需薄声明**：`std.testing.fuzz` 的 `@import("root").fuzz` 查找约定保持不变；stock `test_runner` 与 `--test` 的
+  用户 `main.zig` 都需要提供 `pub fn fuzz`（可仅转发到 std helper）。可考虑在 std 提供 `FuzzerSlice`/`fuzzer_init`/
+  `fuzzer_set_name`/`fuzzer_init_corpus_elem`/`fuzzer_start` 的类型安全包装，避免项目重复声明 extern 与结构布局；
+  这些 extern 仅在 `comptime fuzzing == true` 的实例化里引用。
+- **`@disableInstrumentation` 可用性**：抽取后的 helper 若保留 `@disableInstrumentation`，需确认在 std 模块/generic 实例中可用
+  且不引入对 fuzzer 的引用；如不可用则调整实现方式并记录。
+- **状态/日志口径分离**：test_runner 的 `is_fuzz_test`、`log_err_count`、`fba`、`std_options.logFn` 属于 runner 状态；
+  纯函数 helper 需显式接收或返回这些状态，不假设存在 root 全局；`--test` 调用方负责自己 tests loop 的日志/退出码/泄漏检查。
+- **fuzzer 链接边界**：`lib/fuzzer.zig` 仍由 `Compilation` 在 exe/dynlib 且 `any_fuzz` 时链接；`build-obj` 或未开 `-ffuzz`
+  不应产生 extern 引用。`test_runner.zig` 应重构为调用 std helper，消除与 `--test` 项目的两套实现。
+- **兼容性**：`zig test` 与 `zig test -ffuzz` 的现有行为/输出/server 协议路径保持不变；
+  `tests.main()` 仍需在 `builtin.fuzz` 时调用 `fuzzer_init(cache_dir)`、每个测试前 `fuzzer_set_name(...)` 等 runner 生命周期。
+
+**验收：**
+
+- `lib/std` 增加可复用 helper 后，`zig test` 与 `zig test -ffuzz` 现有测试/行为不变；`--test -ffuzz` 的项目 root 只需薄包装
+  `pub fn fuzz` 并实现必要的 `fuzzer_init`/`fuzzer_set_name` 调用即可驱动 fuzz；
+- 未开 `-ffuzz` 的普通构建/测试不引用任何 `fuzzer_*` 符号，开 `-ffuzz` 的 exe/run 正常链接 `lib/fuzzer.zig`；
+- 仅修改 `lib/`（std/test_runner）与相关文档/测试；`src/` 编译器源码保持无需改动；caller 在不同 module options
+  （不同 `builtin.fuzz`）下实例化行为正确。
+
+### `@import("this")`：按 importer module 解析当前模块根源文件（提案）
+
+**优先级：中（模块系统能力补全；改动集中在模块解析层；支持模块级自配置与解耦 `@import("root")` 依赖）。**
+
+**背景：** 当前特殊导入名只有 `std`/`root`/`builtin`：
+
+- `std` → `zcu.std_mod`；
+- `root` → `zcu.root_mod`（编译根；`zig test` 下为 test_runner，build runner 编译下为 build_runner）；
+- `builtin` → 按 importer module 的 Builtin 选项哈希取/生成的反射模块。
+
+缺少“当前文件所属 module 的根源文件”这一语言级原语。项目里需要访问本模块根的声明时，只能用相对路径写死根文件名（如 `@import("main.zig")`），依赖文件名/位置，且 `@import("root")` 会解析到 test_runner/build_runner 而不是本模块根。
+
+**提案（2026-12-28）：** 增加保留导入名 `this`：`@import("this")` 返回**发起 import 的文件所属 module 的根源文件**对应的文件根 struct/namespace。
+
+- 同一 module 内任意文件（包含被相对路径 import 的文件）拿到同一个 module root；依赖 module 拿到它自己的根；根源文件自身 import 返回自身。
+- 与 `@This()` 区分：`@This()` 是当前容器类型；`@import("this")` 是当前 module 的根源文件 namespace。
+- 与 `@import("root")` 区分：`root` 仍是编译根（Zcu 级），`this` 是 importer 所属 module 的根（module 级）；普通构建中两者通常相同（`root_mod == main_mod`），标准 `zig test` 中 `root` 为 test_runner 而 `this` 为被测 module 的根；依赖 module 中 `this` 为自己的根。
+- 用途：module-level 自配置（模块根导出 `module_options`/hooks/mock 开关，内部文件统一 `@import("this")` 读取，切换行为只需替换 module 根/配置）；项目代码 `EvLoop.zig` 可用 `@import("this").call_module_fn(...)` 摆脱对 `@import("root")` 的依赖。
+
+**实现落点：**
+
+1. `Zcu/PerThread.zig`：
+   - `doImport()` 在查 `deps` 之前处理 `import_string == "this"`：取 `importer.mod.?`（`doImport` 前提已设置 `file.mod`），通过 `zcu.module_roots` 取该 module 的 root source file index；返回 `.file = root_file, .module_root = mod`；
+   - 若 module 无根源文件（marker module / `root_src_path` 为空），优雅返回 `ModuleNotFound` 或明确错误，不得 panic；
+   - 现有 import 路径会做 `ensureFileAnalyzed`/`fileRootType`，无需额外特判；`embedFile("this")` 按需做一致性处理。
+2. 保留名/冲突：
+   - 将 `this` 加入 CLI `--dep` 冲突检查（与 `root`/`builtin` 同列），必要时拒绝 `-Mthis` 或明确特殊名优先；更新帮助/文档里的保留导入名说明。
+3. 可见性/语义：
+   - 访问根文件声明仍遵循正常 `pub` 规则；
+   - **不要**把 Zcu 级单一契约（如 `ZContext`）改为按 `this` 取，否则不同 module 会看到不同上下文；`this` 只用于 module 内部根 namespace/自配置。
+4. 文档/测试：
+   - 增加模块解析与使用测试：同 module 内各文件一致、根源文件自身、依赖 module 各自根、无根源文件 module 错误、保留名冲突报错、`@import("this")` 与 `@import("root")` 在不同构建模式下分别指向的对比。
+
+**验收：**
+
+- 普通 build/run 下 `@import("this")` 指向当前 module 根源文件；标准 `zig test` 下主模块内指向项目根（不是 test_runner）；依赖 module 指向自身根；
+- `EvLoop` 类用法（`@import("this").call_module_fn`）在普通构建和标准测试构建下均可编译；
+- 无根源文件的 module 不 panic；保留名不能通过 `--dep` 覆盖；现有 `std`/`root`/`builtin` 语义不变；文档同步。
+
+### `ZContext` 查找改用 `zcu.main_mod`（提案）
+
+**优先级：中（z 方言契约；避免 `ZContext` 被 test_runner/build_runner 劫持；普通构建行为等价）。**
+
+**背景：** `Sema.getZTypes()` 目前用 `pt.doImport(file_scope, "root")` 找到 `zcu.root_mod` 的根源文件 namespace，再查
+`ZContext`/`Result`/`ResumeArg`/`init`/`on_finish`。在 `zig test` 下 `root_mod` 是 test_runner，在编译器 build runner 编译下
+`root_mod` 是 build_runner，导致位于 `main_mod` 的项目 z 代码拿不到自己的 `ZContext`（回退 `DefaultContext`，丢 `on_finish`
+等 hook）；即使主模块源码本身定义了 `pub const ZContext` 也一样。
+
+**提案（2026-12-28）：** z 方言的 root 声明查找不再写死 `@import("root")`，而是直接从 `zcu.main_mod` 取 module root
+file/namespace：
+
+- `Sema.getZTypes()`（及后续同类 root 查找）改为解析 `zcu.main_mod` 的根源文件（`zcu.module_roots` → root source file index
+  → `ensureFileAnalyzed` → `fileRootType` → namespace），在该 namespace 查 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish`；
+  `lookupZDecl`/签名校验逻辑保持不变。
+- 效果：
+  - 普通 `build-exe`/`build-lib`/`run`：`main_mod == root_mod`，行为完全等价；
+  - 新的 `--test` 模式：`main_mod == root_mod == src/main.zig`，同样等价；
+  - 标准 `zig test`：`main_mod` 是被测试 module，ZContext 从被测项目根取，test_runner 不再劫持；
+  - build runner 编译：`main_mod` 是用户 `build.zig` module，若其中使用 z 方言也取 `build.zig` 的 ZContext（而非 build_runner）；
+  - 测试 `std` 等 `main_mod` 无 `ZContext` 时仍按缺省回退 `DefaultContext`。
+- **Scope：** 只改变 z 方言的 ZContext/上下文契约查找；`std_options`、`panic`、`@import("root")`、
+  `@import("root").fuzz` 等 std/编译器 root 约定仍指向 `root_mod`（如需完全 self-root，仍用 `--test` 模式）。
+- 始终保持每个 Zcu 只有一个生效 ZContext（来自单一 `main_mod`）；不要按 importer module 取（不要用 `@import("this")` 做
+  ZContext 查找）。
+
+**实现落点/注意：**
+
+1. `Sema.getZTypes()` 当前 `pt.doImport(file_scope, "root")` 路径替换为 `zcu.main_mod` 根源文件获取：
+   - 需先 `ensureFileAnalyzed(root_file)`，并处理 `main_mod` 无根源文件（marker/root_src_path 为空）的 fallback：
+     可回退旧 root 或按缺省 `DefaultContext`；不得 panic；
+   - `main_mod` 是 Zcu 全局字段，不依赖 z 站点所在文件/module。
+2. 同步更新 `docs/z-spec.md` / `docs/z-guide.md` 中“只认编译根 root 模块里的 ZContext”的表述：改为 z 方言上下文取自
+   `main_mod`（普通构建即 root；标准测试下为被测模块）；说明其他 root 声明（std_options/panic/fuzz）不随之改变。
+3. 测试：
+   - 普通 exe/obj（`main_mod == root_mod`）现有 `ZContext` 行为不变；
+   - `zig test`（root=test_runner）下 `main_mod` 定义 `ZContext` 生效（`Result`/`ResumeArg`/`init`/`on_finish`），
+     依赖 module 的 `ZContext` 不生效；
+   - `--test` 模式下行为不变；`main_mod` 无根源文件/无 ZContext 优雅回退；
+   - 编译器 build runner 编译不回归；相关 z 测试/文档 grep 更新。
+
+**验收：**
+
+- 普通 build/run 与 `--test` 下行为等价；标准 `zig test` 中 `ZContext` 不再被 test_runner 替换；
+- `std_options`/`panic`/`@import("root")` 仍按原 `root_mod` 语义工作（未意外改变）；
+- 文档与测试同步；无根源文件 fallback 不 panic。
+
 ### 无挂起点 zfn 中 `address_escape` 不再提升进帧（提案）
 
 **优先级：低（减少无挂起点体的帧槽与帧字节；不改变挂起安全性；需同步帧版式/日志门与无挂起点用例）。**
