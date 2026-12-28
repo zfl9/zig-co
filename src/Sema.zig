@@ -8539,14 +8539,15 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
     return Air.internedToRef(contract.resume_arg_ty.toIntern());
 }
 
-/// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
-/// context declaration lives in the compilation root, and the expected type follows from whether
-/// it declares `init`: with one, the argument is that function's parameters (a positional tuple,
-/// so a literal shapes itself into the right argument count and a wrong value fails as a coercion error at
-/// the argument itself); without one, the spawn site does not accept the argument at all, and the
-/// head field falls back to the context type's own default field values. AstGen points the argument
-/// expression at this node either way, exactly as the ResumeArg node does, because neither
-/// the context type nor `init`'s signature is nameable before Sema runs.
+/// `@spawn`'s fourth argument needs a result location when present, and only Sema can name it. The
+/// context declaration lives in the main module, and the expected type follows from whether it
+/// declares `init`: with one, the argument is mandatory and is that function's parameters (a
+/// positional tuple, so a literal shapes itself into the right argument count and a wrong value
+/// fails as a coercion error at the argument itself); without one, the spawn site does not accept
+/// the argument at all, and the head field falls back to the context type's own default field
+/// values. AstGen points the argument expression at this node when supplied, exactly as the
+/// ResumeArg node does, because neither the context type nor `init`'s signature is nameable before
+/// Sema runs.
 fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -9091,9 +9092,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const contract = try sema.getZContract(block, src);
     // The ctx field, two shapes decided by the context type:
     //
-    //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
-    //    at the `z_ctx_init_args_ty` node, which names the tuple from `init`'s signature), and the
-    //    head field is built by the pass calling `init` with `&task.ctx` in front of these
+    //  - `init` declared: the fourth argument is mandatory and is that function's parameter tuple
+    //    (AstGen pointed it at the `z_ctx_init_args_ty` node, which names the tuple from `init`'s
+    //    signature); even an `init` with no trailing parameters requires the explicit empty tuple,
+    //    because the spawn site must distinguish a constructor call from the default-value shape.
+    //    The head field is built by the pass calling `init` with `&task.ctx` in front of these
     //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
     //  - no `init`: the spawn site takes three arguments, and the field takes the context type's
     //    own default field values -- the very value a literal of that type with no field named
@@ -9107,6 +9110,14 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     var ctx_ref: Air.Inst.Ref = .none;
     var init_args: []Air.Inst.Ref = &.{};
     if (contract.init_fn != .none) {
+        if (extra.ctx_init_args == .none) {
+            return sema.fail(
+                block,
+                src,
+                "@spawn requires a fourth argument when ZContext declares init",
+                .{},
+            );
+        }
         // Referencing the declaration is not enough to give it a definition: on a single-shot
         // compilation an uncalled function is never analyzed, and the pass's call would land on
         // a declaration with no body to emit. Bring it up to date the way a call site does, so
@@ -9119,17 +9130,15 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const init_func = zcu.intern_pool.unwrapCoercedFunc(init_func_index);
         try sema.addReferenceEntry(block, src, .wrap(.{ .func = init_func }));
         try pt.ensureFuncBodyUpToDate(init_func);
-        if (extra.ctx_init_args != .none) {
-            // The node typed this argument as `init`'s parameter tuple, so its shape is already
-            // fixed: a literal of the wrong argument count, or a value of another type, failed there at the
-            // expression itself. All that is left is to unpack it in declaration order.
-            const init_args_ref = try sema.resolveInst(extra.ctx_init_args);
-            const init_args_ty = sema.typeOf(init_args_ref);
-            std.debug.assert(init_args_ty.isTuple(zcu));
-            init_args = try sema.arena.alloc(Air.Inst.Ref, contract.init_param_tys.len);
-            for (init_args, 0..) |*arg, index| {
-                arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
-            }
+        // The node typed this argument as `init`'s parameter tuple, so its shape is already
+        // fixed: a literal of the wrong argument count, or a value of another type, failed there at the
+        // expression itself. All that is left is to unpack it in declaration order.
+        const init_args_ref = try sema.resolveInst(extra.ctx_init_args);
+        const init_args_ty = sema.typeOf(init_args_ref);
+        std.debug.assert(init_args_ty.isTuple(zcu));
+        init_args = try sema.arena.alloc(Air.Inst.Ref, contract.init_param_tys.len);
+        for (init_args, 0..) |*arg, index| {
+            arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
         }
     } else if (extra.ctx_init_args != .none) {
         const ctx_src = block.builtinCallArgSrc(inst_data.src_node, 3);

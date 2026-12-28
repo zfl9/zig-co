@@ -97,9 +97,12 @@ zfn name(params) T { body }
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 UserRet 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
-- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ZContext` 各字段默认值
-  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ZContext`** ⇒ 字面量直接成该类型
-  （省略字段取默认值）、类型不符报**实参自身**的强转错误；参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments`
+- @spawn 第 4 参由主模块 `ZContext` 是否声明有效 `init` 决定（2026-12-27 用户决策）：有 `init` 时
+  **必须**给出，即使 `init` 无尾随参数也须显式写 `.{}`；该实参是 `init` 尾随参数的**位置实参元组**，
+  类型不符报实参自身错误，省略则报 `@spawn requires a fourth argument when ZContext declares init`。
+  无 `init` 时**不得**给出，上下文取 `ZContext` 默认字段值（无默认值的字段 ⇒ 编译错），写了则报
+  `@spawn takes a fourth argument only when ZContext declares init`；参数个数不是 3/4 ⇒
+  `@spawn expects 3 or 4 arguments`
 - zcall callee 返回无限制（任何普通 fn 加 zfn 标记即可协程化）；**不设 Result 门** ——
   同一 zfn 经 zcall 使用时 UserRet 任意，只有作为 @spawn 目标时才比较
 
@@ -471,6 +474,8 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
+
+第 4 参是否存在由主模块 `ZContext` 是否声明有效 `init` 决定：有 `init` 必传，无 `init` 禁传。
 1. Sema 检查：f 是 zfn 且返回 == Result；主模块的 `ZContext` 若声明 `init` / `on_finish`，其签名必须是
    `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
    否则编译错。**零尺寸 ctx 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
@@ -480,10 +485,11 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    （entry label 的逻辑地址，整数零，caller 直接写）
 4. **构造 ctx 字段**（两分岔，由上下文声明决定）：
    - 无 `init` ⇒ 取上下文类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
-     —— 此时 `@spawn` **不接第 4 参** ✓
-   - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
-     （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
-     值必须先落在头上，hook 才拿得到它的地址 ✓。**头在 `@spawn` 返回前已构造完** ✓
+     —— 此时 `@spawn` **禁传第 4 参** ✓
+   - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参**必须**给出，是 `init` 的**位置实参元组**
+     （在 spawn 处求值；零尾参也必须显式写 `.{}`，省略 ⇒ 编译错）✓。这是**自引用构造**
+     （`prev = next = self`）唯一可行的通道：值必须先落在头上，hook 才拿得到它的地址 ✓。
+     **头在 `@spawn` 返回前已构造完** ✓
 4. **传递用户参数**（一次性，判据见 §3.1）：`frame` 参数 store 进 `frame.params` 槽；`stack` 参数
    打包进该 spawn 站点自持的栈上 `StackParams` tuple（普通栈 `.alloc`，不复用宿主的 zcall 槽），
    把 tuple 指针擦成 `?*const anyopaque` 作为第四实参；没有 `stack` 参数时第四实参是 typed null。

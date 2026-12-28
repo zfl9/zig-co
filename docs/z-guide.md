@@ -88,10 +88,10 @@ pub const ZContext = struct {
     `tests/spawn-ctx-write.zig` ✓。
   * **有 `init`**（`pub fn init(self: *@This(), ...) void`）⇒ spawn **分配后**用它构造该字段，首参是
     `&task.ctx`；这是**自引用构造**唯一可行的通道（`prev = next = self` 需要先有地址）✓。
-    第 4 参是 `init` 的**位置实参元组**（`.{}` ≡ 省略 ✓），在 spawn 处求值后转发 ✓。
+    第 4 参**必须**给出，是 `init` 的**位置实参元组**（零尾参写 `.{}`，省略 ⇒ 编译错 ✓，
+    `tests-reject/rej-spawn-ctx-init-missing-fourth{,-args}.zig` ✓），在 spawn 处求值后转发 ✓。
     签名被 Sema **严格**校验（首参必须是 `*@This()`、返回 `void`、非泛型、无 `comptime` 形参）——
-    因为 pass 只组装 call，不重读签名 ⇒ 六条 reject 钉子 `tests-reject/rej-spawn-ctx-init-{required,bad-receiver,
-    returns-value,comptime-param,extra-field,arg-type}.zig` ✓。
+    因为 pass 只组装 call，不重读签名 ⇒ 拒绝钉子 `tests-reject/rej-spawn-ctx-init-*.zig` ✓。
     头在 `@spawn` **返回前**已构造完（hook 在首次 lowered zfn 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
     正例 `tests/spawn-ctx-init-{selfref,noargs,runtime-args}.zig` ✓。
     * **hook 里怎么写才不白拷**（上游 RLS 规则，源码依据 `lib/std/zig/AstGen.zig`）：
@@ -113,14 +113,16 @@ pub const ZContext = struct {
 
 * `@spawn` 的目标**必须**是 `zfn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
-  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-operand-count.zig` ✓）。
+  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-operand-count.zig` ✓）；
+  有 `init` 却省略第 4 参 ⇒ `@spawn requires a fourth argument when ZContext declares init` ✓
+  （`tests-reject/rej-spawn-ctx-init-missing-fourth{,-args}.zig` ✓）。
 
 ## 4. 原语速查
 
 | 原语 | 可用位置 | 语义 |
 |---|---|---|
 | `zfn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield`、`zcall` 或 `zfor` ✓；**不**能 `@yield` 与 `zcall`/`zfor` 混用 ✓ |
-| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZContext.init` 的实参元组 |
+| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZContext.init` 的实参元组：有 `init` 必传（零尾参写 `.{}`），无 `init` 禁传 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；前提：`t` 有效且不是当前 task 自己（自取消 = UB ✗），也不与其他 drive 未同步并发 ✗；`canceling` 已置位或终态任务 = no-op ✓（幂等，不追溯改判 ✓） |
 | `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |

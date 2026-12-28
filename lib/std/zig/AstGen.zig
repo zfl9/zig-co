@@ -9669,10 +9669,10 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .spawn => {
-            // The fourth argument is optional, so the fixed-count check that every builtin with a
-            // non-null param_count gets cannot apply here: "@spawn" declares none and validates the
-            // count itself, first thing in the branch, so a wrong call hears about the count before
-            // anything else in it is even looked at.
+            // Whether the fourth argument is required depends on the main module's ZContext, so
+            // the fixed-count check that every builtin with a non-null param_count gets cannot
+            // apply here: "@spawn" declares none and accepts 3 or 4 syntactically, validating the
+            // count first thing in the branch. Sema enforces the contract-dependent arity.
             if (params.len != 3 and params.len != 4) {
                 return astgen.failNode(node, "@spawn expects 3 or 4 arguments, found {d}", .{params.len});
             }
@@ -9680,12 +9680,12 @@ fn builtinCall(
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
             // The fourth argument carries the `ZContext.init` arguments, and only Sema can
-            // name their type: the context declaration lives in the compilation root, and when it
+            // name their type: the context declaration lives in the main module, and when it
             // declares `init` the expected type is that function's parameter tuple. The argument
             // is handed a result location through an instruction, exactly as the @resume argument gets
             // the ResumeArg type, so a literal forms directly as that tuple and a value of the
-            // wrong type is refused by the expression's own coercion. Sema decides what a missing
-            // fourth argument means (no arguments for `init`, versus no `init` at all).
+            // wrong type is refused by the expression's own coercion. Sema also rejects omitting
+            // the fourth argument when `init` exists and supplying it when `init` does not.
             const ctx_init_args: Zir.Inst.Ref = if (params.len == 4) blk: {
                 const ctx_init_args_ty = try gz.addUnNode(.z_ctx_init_args_ty, .void_value, node);
                 break :blk try expr(gz, scope, .{ .rl = .{ .ty = ctx_init_args_ty } }, params[3]);
