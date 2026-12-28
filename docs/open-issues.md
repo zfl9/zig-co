@@ -317,6 +317,43 @@ pass 内正例。
 `ok=false` 分支是否收口（§1.2）。帧槽 load 同锚点合并另由 `tests/zfn-register-value-load-loop-arms.zig` 与
 `register-value-load` 门 pin 钉住。
 
+### 无挂起点 zfn 中 `address_escape` 不再提升进帧（提案）
+
+**优先级：低（减少无挂起点体的帧槽与帧字节；不改变挂起安全性；需同步帧版式/日志门与无挂起点用例）。**
+
+**背景：** 目前 `PointerFlow.Flow.decide()` 把 `address_escape` 或 `crosses_suspend` 任一命中都判为
+`.frame`。`address_escape` 与挂起无关：普通调用、返回、原子操作、opaque asm、未建模 tag、state join
+冲突等都会把局部地址判成逃逸。没有挂起点的 zfn（例如 `tests/zfn-pruned-frame.zig` 的 `pruned` /
+`pruned_call`）一次 drive 内跑完，却仍因把 `&cell` 交给普通函数得到
+`alloc-promotion reason=address_escape` 与 `frame-bytes locals=4`；`.ret_ptr` 根同样可能因
+`address_escape` 落到 `.frame`（生成 `ret_slot`）。
+
+**建议规则（2026-12-28）：** 在判定为 `escape` 后追加“当前 zfn 是否有挂起点”的条件：
+`address_escape` 只有在 `suspend_points` 非空时才构成进帧依据；没有挂起点时保持 `.stack` /
+`.direct`，不分配 `alloc`（及 `ret_slot`）的 frame 槽。`alloc-escape` 事件可保留用于解释分析看到了什么，
+但不再触发 `alloc-promotion` / frame request；`RetLocation` 在无挂起点且无真正 crossing 时走 `.direct`。
+这不改变另一条独立规则：`SuspensionGraph.classifyFromStart` 对不可达/未知 reader 的 fail-closed
+crossing 仍可能影响 params 或 spill（若出现）。
+
+**依据与边界：** 无挂起点意味着该 zfn 只有一次 drive、没有跨挂起保存地址的合法需求；普通函数调用、
+原子操作或 opaque holder 需要的是同步期间地址有效，栈局部在该 drive 内已经有效。把 `&local` 交给外部并在
+zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语义保证。该规则只收紧 `PointerFlow` 的
+`address_escape` 判定，不放宽 `useRole`/state join 的 fail-closed 分类本身。
+
+**落地注意：**
+
+- 在 `PointerFlow.Flow.decide()` 的 `address_escape` 分支加 `has_suspend_points` 条件（由 `Flow` 从
+  emission order/graph 取得），或把 flag 收进 `FlowInput`，保持单一判定点；不要在 alloc、ret_ptr
+  两个调用方各写一份。
+- 同步更新 `docs/failure-handling.md`、`docs/maintenance.md`、`docs/glossary.md`、`docs/discussions/`
+  中关于 `address_escape` 进帧的表述与 `check-alloc-placement-reach.py` 相关说明。
+- `tests/zfn-pruned-frame.zig` 的预期帧布局/注释与相关精确计数 pin 需按新规则更新（`cell` 留栈，
+  `params=0 child=0`，`locals` 不再为 `cell` 留槽）；新增一个无挂起点 `address_escape` 的反例 pin，
+  确认 `alloc-promotion` 不出现且 `frame-bytes` 对应减少。
+- 验证：`run-tests.sh zfn-pruned`、全量 `run-tests.sh`/`run-reject.sh`/`gates.sh`/`gates/sweep.sh`；
+  Release 定向重跑并复核受影响的 placement/frame-bytes 读数；确保有挂起点体的 `address_escape`
+  提升行为保持不变。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `358b7a938284de84927e8604a538bfbac45dd1969824255550b2ff0a0c442175`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与门读数属于该指纹的最近一次完整水线）。
