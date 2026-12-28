@@ -300,8 +300,8 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `Storage.build` 的 spill 布局段只遍历 `SpillRecord.frameRequests()` 的请求（`block_param` 走 `appendLocalSlot(..., .block_param)`，
   其余走 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
 - `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
-  direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
-  类型有运行期位的 `z_label` 数，`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
+  direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。体含挂起点时，`total` 取物化 `BlockParams` 中
+  类型有运行期位的 `z_label` 数（无挂起点体与 `register-value-placement` 一样不计数），`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
   余数；`bytes` 由各块参数类型计算。`direct` 表示块参数值直接作为 SSA/phi 使用、没有槽；
   `frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack` 成员（不再有 entry-zone 容器 alloca）。
   零宽/void 块参数不进此账；
@@ -1182,8 +1182,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   空子体视为 terminal，避免图凭空派生一条不可兑现的直落边；未知物化 label 的
   `Emitter.emitChild` 回退分支删除。`checkFlatBranchArgs`
   除存在性与入边外，还要求每个表项的指令 index 就是 body 中该 id 的 `z_label` 指令本身。
-- **账目**：`SpillAnalysis` 直接以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
-  分母，不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
+- **账目**：`SpillAnalysis` 在含挂起点的体上以 `BlockParams` 全部有运行期位表项作为 `block-param-placement`
+  分母，无挂起点体与 `register-value-placement` 同步早退为零；不再分扫 emission order + loop-switch 表；只有 emission order 中的源容器 label 会进入
   跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`CallSites`
   记录 `stack_param_merge_sites`；`Plan.prepareEmission` 首次物化传入该列表，rebuild 传 `null` 并保留已有 call_merge 条目。
 - **命名/文档/门**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`

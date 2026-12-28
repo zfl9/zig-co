@@ -389,9 +389,10 @@ const Placements = struct {
         /// directly by its readers (`direct`, no slot) or parked in a frame slot when a read crosses a
         /// suspension (`frame`, source `FrameSlotSource.block_param`). The denominator is every
         /// materialized entry in `BlockParams` with runtime bits -- source container joins, loop-switch
-        /// heads and stack-parameter merges; the frame half is derived from `blockParamDefs()`, with
-        /// `direct` as the remainder, and `report` checks that frame counter against the layout's
-        /// `FrameSlotSource.block_param` record.
+        /// heads and stack-parameter merges -- on a body that has at least one suspend point (a
+        /// suspension-free body leaves both spill-placement denominators at zero); the frame half is
+        /// derived from `blockParamDefs()`, with `direct` as the remainder, and `report` checks that
+        /// frame counter against the layout's `FrameSlotSource.block_param` record.
         fn blockParam(
             pt: Zcu.PerThread,
             func_index: InternPool.Index,
@@ -444,10 +445,11 @@ const Placements = struct {
         ///
         /// The group is counted from the spill record's own sets rather than from the layout: the `direct`
         /// half has no table to walk, because a value that never needed a slot left no record. The
-        /// denominator is `SpillRecord.registerCount()`, which counts definitions that have runtime bits -- a
-        /// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half is
-        /// derived from `registerDefs()` and `SpillRecord.typeOf`, and `report` checks that counter against the
-        /// layout's `FrameSlotSource.register_value` record.
+        /// denominator is `SpillRecord.registerCount()`, which counts definitions that have runtime bits on
+        /// a body with at least one suspend point -- a zero-width value can never take a slot, and a
+        /// suspension-free body leaves both spill-placement denominators at zero -- so `direct` is the
+        /// remainder. The `frame` half is derived from `registerDefs()` and `SpillRecord.typeOf`, and
+        /// `report` checks that counter against the layout's `FrameSlotSource.register_value` record.
         ///
         /// Reported here rather than in `SpillAnalysis.analyze` because a plan rebuild re-runs that analysis with an
         /// equal set: logging there would count one body twice.

@@ -103,10 +103,14 @@ pub fn analyze(
     // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
     // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
     spill_record.resetPreservingSlots(gpa);
+    // No suspend point means no value can cross a suspension: neither block parameters nor
+    // register values can need a spill slot. Leave both placement denominators at zero together,
+    // so the two spill-placement events stay consistent for suspension-free bodies.
+    if (emission_order.suspendPoints().len == 0) return;
     // The block-parameter placement denominator covers every materialized `z_label(T)` with
     // runtime bits, whether a source container join or a synthetic loop-switch/stack-merge
-    // label. Count it first so a suspension-free body still reports its placements. Synthetic
-    // labels have no source readers, so only laid-down source labels reach the spill loop below.
+    // label. Synthetic labels have no source readers, so only laid-down source labels reach the
+    // spill loop below.
     var block_param_count: u32 = 0;
     var block_param_bytes: u64 = 0;
     for (block_params.materializedEntries()) |entry| {
@@ -116,7 +120,6 @@ pub fn analyze(
         block_param_bytes += try label_ty.abiSizeSema(pt);
     }
     spill_record.setBlockParamTotals(block_param_count, block_param_bytes);
-    if (emission_order.suspendPoints().len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
