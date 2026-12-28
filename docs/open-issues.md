@@ -354,6 +354,35 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
   Release 定向重跑并复核受影响的 placement/frame-bytes 读数；确保有挂起点体的 `address_escape`
   提升行为保持不变。
 
+**补充（2026-12-28）：给暂停图的 crossing 查询加无挂起点通用 fast path（与 `address_escape` 条件互补）。**
+
+- **规则：** zfn 没有挂起点时，定义→读 crossing 查询直接判定“没有跨”，不再走
+  `classifyFromStart`/`ensureScratch` 的可达性优先路径（那条路径会把不可达/未知 reader 当作
+  `.forward`/`.back_edge` crossing）。这样 `ParamFact.argCrossesSuspend`、
+  `SpillAnalysis.needs_slot`、`PointerFlow` 的 `.alloc` `crosses_suspend` 在无挂起点体上统一为
+  false；`reachesSuspendFrom` 也应在有效节点上同步返回 false。
+- **位置与时机：** 快路径应收在 `SuspensionGraph` 的定义→读分类入口（`classifyCrossing` /
+  `classifySuspendCrossing` 共用处，或 `crossesSuspend`/`liveAcrossSuspend` 的共同私有 helper），
+  并且要在 `pos_of`/`availabilityPoint` 的节点校验之后生效，保留缺失节点/坏引用的 fail-closed
+  `unknown` 语义；不要把判断散到 `ParamFact`、`SpillAnalysis`、`PointerFlow` 等消费者各写一遍。
+  `reachesSuspendFrom` 若加速，也放在 `pos_of` 校验命中之后。
+- **不要碰图的 CFG 用途：** `SuspensionGraph.build`、`initFields`、`successors`、
+  `inCycle`、`driveRootsAtOrBefore`、`anchorReachesInSegment`、`isSameSegment` 仍必须构建并查询
+  真实 CFG/可达性；无挂起点不能直接让 `anchorReachesInSegment` 返回 true（它还承担
+  `SlotLoads`/`BodyPrologue` 的支配与可达性证明）。最多只能在这些读→读查询里跳过 suspend row
+  计算，不能跳过 reach 证明；`build` 继续构造 CFG 与反向边。
+- **互补关系与最终形态：** 暂停图 fast path 堵住“不可达/未知 reader 被当成 crossing”这一路，
+  `address_escape` 条件堵住“无挂起点仍因地址逃逸提升”这一路；`params` 的 `.frame`、`alloc`
+  的 `.frame`、`block_param`/`register_value` spill 都只会来自这两个来源；`call_result`、
+  `resume_value` 需要 `z_call`/`z_yield`，`child` 需要 `z_call`，无挂起点时结构性不存在。
+  两者都落地后，对合法无挂起点 zfn，frame 只剩始终存在的 `pc` 槽：`pcSlotType(0) == u8`，
+  值恒为 0（入口零写入，无 yield/pc 更新），`params=0`、`locals=0`、`child=0`；`Storage.build`
+  仍保留 pc 槽，不因常量 0 删除入口 dispatch 或 pc。
+- **验收补充：** 增加无挂起点图的 `crossesSuspend`/`liveAcrossSuspend` 单测（含不可达节点仍保持
+  校验/未知语义）以及无挂起点 zfn 的 frame pin（`pc=1 params=0 locals=0 child=0`），确认
+  `zfn-pruned-frame` 的 escaping cell 留栈且 placement 日志仍完整报 direct 分母；`build`/CFG/
+  edge-check 与有挂起点体的所有 crossing、placement 读数保持不变。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `358b7a938284de84927e8604a538bfbac45dd1969824255550b2ff0a0c442175`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与门读数属于该指纹的最近一次完整水线）。
