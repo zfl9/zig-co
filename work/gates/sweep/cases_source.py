@@ -715,8 +715,8 @@ AIR_DATA_REPLACES = {
                       ".{ .tag = .neg_optimized, .data_form = .un_op }, // writer: addUnOp shared with neg, Sema.zig",
                       ".{ .tag = .neg_optimized, .data_form = .un_op },", "carries no writer citation"),
     "airdata_form": ("z_lowering/Operands.zig",
-                     ".un_op => walker.visitMemberOperands(&data.un_op, ctx),",
-                     ".un_op => walker.visitMemberOperands(&data.bin_op, ctx),",
+                     ".un_op => walker.visitMemberOperands(&data.un_op, mode, ctx),",
+                     ".un_op => walker.visitMemberOperands(&data.bin_op, mode, ctx),",
                      "operand walk reads bin_op"),
     "airdata_raw": ("z_lowering/TaskDrive.zig",
                     "    const drive_input = InstView.payloadAs(sema, z_inst, .ty_pl_bin);",
@@ -807,8 +807,8 @@ def airdata_data_raw(ctx: Fixtures):
 @case
 def walk(ctx: Fixtures):
     root = _lowered_replace(ctx, "z_lowering/Operands.zig",
-                            "                .ty_op => walker.visitMemberOperands(&data.ty_op, ctx),\n",
-                            "                .ty_op => .{ .ok = true, .found = false },\n")
+                            "                .ty_op => walker.visitMemberOperands(&data.ty_op, mode, ctx),\n",
+                            "                .ty_op => identity(mode),\n")
     return ExpectRed("skips form ty_op .*liveness reads operands",
                      ctx.gate("check-walk-lockstep.py", root / "z_lowering.zig",
                               ctx.repo / "src/Air.zig", ctx.repo / "src/Air/Liveness.zig",
@@ -819,8 +819,8 @@ def walk(ctx: Fixtures):
 def walk_record(ctx: Fixtures):
     root = _lowered_replace(
         ctx, "z_lowering/Operands.zig",
-        ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.VectorCmp, ctx),",
-        ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Bin, ctx),")
+        ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.VectorCmp, mode, ctx),",
+        ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Bin, mode, ctx),")
     return ExpectRed("ty_pl_vector_cmp: extra arm names Bin, VectorCmp requires VectorCmp",
                      ctx.gate("check-walk-lockstep.py", root / "z_lowering.zig",
                               ctx.repo / "src/Air.zig", ctx.repo / "src/Air/Liveness.zig",
