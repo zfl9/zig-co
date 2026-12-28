@@ -57,7 +57,7 @@ import tempfile
 ZIG_KEYWORDS = frozenset("""
 addrspace align allowzero and anyframe anytype asm async await break callconv catch comptime
 const continue defer else enum errdefer error export extern fn for if inline noalias noinline
-nosuspend opaque or orelse packed linksection pub resume return struct suspend switch test
+nosuspend opaque or orelse packed linksection pub return struct switch test
 threadlocal try union unreachable usingnamespace var volatile while
 """.split())
 

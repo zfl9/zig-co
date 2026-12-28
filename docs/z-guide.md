@@ -217,7 +217,7 @@ zfn session(ctx: *Ctx) u32 {
 `Self`/`*const Self`、取消、资源 `defer`、`?E!T`）与 `tests-reject/rej-zfor-*.zig`（18 例）、
 `rej-for-next-zfn.zig`。
 
-> `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
+> `nosuspend` 关键字是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗（裸 `resume`/`suspend` 已是普通标识符）：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`
 > 照常挂起 ✓（2026-10-22 实测）。判断“这段挂不挂起”只看 `@yield`/`zcall` 本身 ✓。
 

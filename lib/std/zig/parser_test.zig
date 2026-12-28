@@ -2661,12 +2661,13 @@ test "zig fmt: union(enum(u32)) with assigned enum values" {
     );
 }
 
-test "zig fmt: resume from suspend block" {
+test "zig fmt: resume and suspend identifiers" {
     try testCanonical(
-        \\fn foo() void {
-        \\    suspend {
-        \\        resume @frame();
-        \\    }
+        \\const resume = 1;
+        \\const suspend = 2;
+        \\const Action = enum { resume, suspend };
+        \\fn suspend(resume: u32) u32 {
+        \\    return resume + 1;
         \\}
         \\
     );
@@ -6326,14 +6327,12 @@ test "recovery: invalid comptime" {
     });
 }
 
-test "recovery: missing block after suspend" {
+test "recovery: missing block after nosuspend" {
     try testError(
         \\fn foo() void {
-        \\    suspend;
         \\    nosuspend;
         \\}
     , &[_]Error{
-        .expected_block_or_expr,
         .expected_block_or_expr,
     });
 }
