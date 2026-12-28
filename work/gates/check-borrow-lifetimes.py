@@ -33,9 +33,9 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       type), or `local.items` where that local's nearest preceding declaration in the same
       function is a top-level `const local = self.<owned-map-list-field>.get(...)`/`getPtr(...)`
       on a map field of the same container whose value type is an owned list, with no block close,
-      reassignment, or nested-control binding between it and the return. A body/extra/AIR borrow or
-      any unproven return expression is rejected; return a `BodyRef`/`Window` handle instead so
-      callers cannot bind a slice across a growth point.
+      reassignment, map-field mutation, or nested-control binding between it and the return. A
+      body/extra/AIR borrow or any unproven return expression is rejected; return a
+      `BodyRef`/`Window` handle instead so callers cannot bind a slice across a growth point.
       The reviewed handle reads (BodyRef.get/Window.get) are allowlisted. Anonymous returned
       containers publish their own field window, so a method inside one is judged against that
       container's fields rather than the file root's same-named variables.
@@ -155,7 +155,8 @@ BORROW_SRC = re.compile(
 OWNED_SLICE_FIELD_TYPE = re.compile(r"\b(?:std\.)?(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b")
 OWNED_MAP_LIST_FIELD_TYPE = re.compile(
     r"\b(?:std\.)?(?:AutoHashMap|AutoHashMapUnmanaged|HashMap|HashMapUnmanaged)\b"
-    r".*\b(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b"
+    r".*\b(?:ArrayList|ArrayListUnmanaged|MultiArrayList)\b",
+    re.S,
 )
 OWNED_SLICE_GETTER_EXPR = re.compile(r"^self\s*\.\s*([A-Za-z_]\w*)\s*\.\s*items$")
 OWNED_LOCAL_SLICE_GETTER_EXPR = re.compile(r"^([A-Za-z_]\w*)\s*\.\s*items$")
@@ -793,13 +794,19 @@ def main() -> int:
     def span_contains(span, offset):
         return span["start"] <= offset < span["end"]
 
+    def stripped_source_span(start, end):
+        """Return comment-blanked source for a byte span, preserving its own character offsets."""
+        return strip_comments(source.slice({"start": start, "end": end}))
+
     def is_owned_map_getter_binding(function_id, return_start, local_name, allowed_map_fields):
         """Prove the returned `local.items` is the top-level const bound from an owned map field.
 
         The binding has to be the nearest declaration of `local` before the return, in the same
-        function and outside nested functions and control-flow branches, with no block closing and no
-        reassignment between it and the return. A same-named binding in a closed branch or an
-        unrelated binding later in the function cannot prove the returned slice.
+        function and outside nested functions and control-flow branches, with no block closing,
+        reassignment, or map-field mutation between it and the return. A same-named binding in a
+        closed branch or an unrelated binding later in the function cannot prove the returned
+        slice. Spans are byte offsets; the slice for a span is taken through `SourceText.slice`
+        and any character offset inside it is converted back to bytes before comparing with spans.
         """
         function = functions_by_id.get(function_id)
         if function is None:
@@ -807,7 +814,8 @@ def main() -> int:
         body = function["body_span"]
         if not (body["start"] <= return_start <= body["end"]):
             return False
-        region = stripped_text[body["start"]:return_start]
+        region_source = source.slice({"start": body["start"], "end": return_start})
+        region = strip_comments(region_source)
         declarations = list(re.finditer(
             r"\b(?:const|var)\s+%s\b" % re.escape(local_name),
             region,
@@ -815,14 +823,15 @@ def main() -> int:
         if not declarations:
             return False
         declaration = declarations[-1]
-        decl_start = body["start"] + declaration.start()
+        decl_char = declaration.start()
+        decl_start = body["start"] + len(region_source[:decl_char].encode("utf-8"))
         for other_id, other in functions_by_id.items():
             if other_id != function_id and span_contains(other["body_span"], decl_start):
                 return False
         for span in nested_control_spans_by_function.get(function_id, ()):
             if span_contains(span, decl_start):
                 return False
-        prefix = stripped_text[decl_start:return_start]
+        prefix = stripped_source_span(decl_start, return_start)
         # The binding must be a top-level const; a closed block between it and the return means the
         # local went out of scope and the returned name belongs to another (or no) declaration.
         binding = re.match(
@@ -830,12 +839,26 @@ def main() -> int:
             % re.escape(local_name),
             prefix,
         )
-        if binding is None or binding.group(1) not in allowed_map_fields:
+        if binding is None:
+            return False
+        map_field = binding.group(1)
+        if map_field not in allowed_map_fields:
             return False
         if "}" in prefix:
             return False
         rest = prefix[binding.end():]
         if re.search(r"(?<![.\w])%s\s*=(?!=)" % re.escape(local_name), rest):
+            return False
+        # A getter slice borrows the map entry (or the list behind it). Mutating the same map after
+        # the binding can rehash and move the entry, or replace the list the slice points into.
+        if re.search(
+            r"\bself\s*\.\s*%s\s*\.\s*(?:put|putNoClobber|getOrPut|getOrPutAdapted|remove|"
+            r"fetchRemove|swapRemove|orderedRemove|clearRetainingCapacity|clearAndFree)\s*\("
+            % re.escape(map_field),
+            rest,
+        ):
+            return False
+        if re.search(r"\bself\s*\.\s*%s\s*=(?!=)" % re.escape(map_field), rest):
             return False
         return True
 

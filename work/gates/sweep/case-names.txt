@@ -46,8 +46,10 @@ slice_return_direct
 slice_return_indirect
 slice_return_owned
 slice_return_owned_map
+slice_return_owned_map_utf8
 slice_return_map_shadow
 slice_return_map_var
+slice_return_map_mutated
 slice_return_foreign_map
 slice_return_foreign_field
 slice_return_anonymous_foreign_field
@@ -149,6 +151,7 @@ log_schema_promotion
 log_schema_operand_kind
 source_ast_stock
 source_ast_fork
+source_ast_raw_anonymous_fields
 graph_arm_extra
 graph_arm_missing
 graph_arm_dup

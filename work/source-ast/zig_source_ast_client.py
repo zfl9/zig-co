@@ -366,13 +366,14 @@ def fields_for_container(record: dict[str, Any], container: dict[str, Any]) -> l
     window without checking it would let a range that does not match the fields behind it
     pass as an empty or borrowed field set, so the window has to name this container's
     fields and nothing else. Anonymous returned containers window `anonymous_fields` and own
-    ids in that array's separate namespace; `containers_for_span_ownership` keeps the original
-    anonymous id under `source_id` when it shifts the owner id.
+    ids in that array's separate namespace; a container taken from
+    `containers_for_span_ownership` carries its original anonymous id under `source_id` when
+    its owner id was shifted, while the raw fact already holds that id in `id`.
     """
     anonymous = "function" in container and "parent" not in container
     pool_name = "anonymous_fields" if anonymous else "fields"
     owner_key = "anonymous_container_id" if anonymous else "container_id"
-    owner_id = container.get("source_id") if anonymous else container["id"]
+    owner_id = container.get("source_id", container["id"]) if anonymous else container["id"]
     start = container.get("field_start")
     count = container.get("field_count")
     if not isinstance(start, int) or not isinstance(count, int) or start < 0 or count < 0:

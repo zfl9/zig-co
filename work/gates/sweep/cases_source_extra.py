@@ -338,6 +338,27 @@ def source_ast_fork(ctx: Fixtures):
 
 
 @case
+def source_ast_raw_anonymous_fields(ctx: Fixtures):
+    script = ctx.write(
+        "check_raw_anonymous_fields.py",
+        "import json, pathlib, sys\n"
+        "sys.path.insert(0, sys.argv[2])\n"
+        "from zig_source_ast_client import anonymous_containers, containers_for_span_ownership, fields_for_container\n"
+        "record = json.loads(pathlib.Path(sys.argv[1]).read_text())[\"files\"][0]\n"
+        "raw = anonymous_containers(record)[0]\n"
+        "assert [field[\"name\"] for field in fields_for_container(record, raw)] == [\"ready\"]\n"
+        "shifted = containers_for_span_ownership(record)[-1]\n"
+        "assert [field[\"name\"] for field in fields_for_container(record, shifted)] == [\"ready\"]\n",
+    )
+    return ExpectGreen(ctx.command(
+        "python3",
+        script,
+        ctx.repo / "work/source-ast/testdata/zig-source-ast-baseline.json",
+        ctx.tools.parent / "source-ast",
+    ))
+
+
+@case
 def graph_arm_extra(ctx: Fixtures):
     root = ctx.clone_pass()
     ctx.replace_once(root / "z_lowering/SuspensionGraph.zig",

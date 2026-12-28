@@ -100,6 +100,22 @@ const SliceReturnOwnedMapProbe = struct {
 
 
 @case
+def slice_return_owned_map_utf8(ctx: Fixtures):
+    text = (
+        "\n// caf" + chr(0xE9) + " non-ASCII comment: spans after it are still byte offsets.\n"
+        "const SliceReturnOwnedMapUtf8Probe = struct {\n"
+        "    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,\n"
+        "    fn view(self: *const @This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {\n"
+        "        const readers = self.map.get(key) orelse return null;\n"
+        "        return readers.items;\n"
+        "    }\n"
+        "};\n"
+    )
+    root = _lowered_append(ctx, text)
+    return ExpectGreen(ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
 def slice_return_map_shadow(ctx: Fixtures):
     root = _lowered_append(ctx, """
 const SliceReturnMapShadowProbe = struct {
@@ -126,6 +142,22 @@ const SliceReturnMapVarProbe = struct {
     map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     fn view(self: *const @This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
         var readers = self.map.get(key) orelse return null;
+        return readers.items;
+    }
+};
+""")
+    return ExpectRed("slice_return CHECK!",
+                     ctx.gate("check-borrow-lifetimes.py", root / "z_lowering.zig"))
+
+
+@case
+def slice_return_map_mutated(ctx: Fixtures):
+    root = _lowered_append(ctx, """
+const SliceReturnMapMutatedProbe = struct {
+    map: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    fn view(self: *@This(), key: Air.Inst.Index) ?[]const Air.Inst.Index {
+        const readers = self.map.getPtr(key) orelse return null;
+        self.map.put(key, .empty) catch {};
         return readers.items;
     }
 };
