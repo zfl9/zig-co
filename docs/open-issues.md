@@ -605,6 +605,37 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
   `zfn-pruned-frame` 的 escaping cell 留栈且 placement 日志仍完整报 direct 分母；`build`/CFG/
   edge-check 与有挂起点体的所有 crossing、placement 读数保持不变。
 
+### 普通函数 z expansion 的重复遍历与自检开销（优化提案）
+
+**优先级：中低（普通函数带 `@spawn`/`@resume`/`@cancel` 时的编译期性能优化；不改语义；按下列顺序推进，先测量后落地）。**
+
+**定位：这是优化编译器编译普通函数时的性能，不是降低 lowering 安全网的强度；所有 always-on 自检的安全覆盖与失败语义保持不变。**
+
+**背景（2026-12-28）：** 无 frontend z tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含 z 指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。
+
+**优化顺序：**
+
+1. **`SpawnSite.decode` 的重复 `InstLoc.locateBody` 合并为 owning body 单次扫描。**
+   现状：每个 spawn 分别从 main body 全树 `locateBody` 找 `alloc_unwrap_inst`、`inner_call_inst`，并对每个 user arg 再 `locateBody` 一次（`TaskSpawn.zig` 的 `SpawnSite.decode`）。
+   方案：利用 `inst_loc`/`InstLoc.bodyContaining` 取 owning body，一次遍历该 body 得到 alloc、inner call 与同 body user arg 的位置并求 `task_init_pos`；跨 body 的外层参数继续按既有语义跳过。Sema 保证 alloc/inner call 与 `z_spawn` 同 body 且 `alloc < first_call < z_inst`；扫描不到时仍保留明确的 refusal/断言兜底。decode 必须保持只读，不得让借用 slice 跨后续 append；`BodyRef`/`BodyCursor` 读法遵守现有借用纪律。
+   待验证：多 user arg、参数在嵌套块/外层 body、同 body 多个 spawn 的顺序与生成 AIR 不变；错误分类与日志不变。
+
+2. **`InstLoc.locateNextExpansion` 的多 site 重复全树扫描。**
+   现状：`TaskDrive.expand`/`TaskSpawn.expand` 每轮成功 expansion 后都从 main body 重新 DFS 找下一个 site；k 个 site 会重复遍历 body tree，且每次 expansion 又追加指令，放大后续扫描成本。
+   方案：改为一次遍历/可恢复游标收集或按 body 分批定位，避免每个 site 从根重走；同时保持 AIR append 引起切片搬家后的安全（使用 `BodyRef`/`BodyCursor` 或稳定索引，不能持有跨 append 的裸切片）。expansion 会改写 body/插入成员，原位置会偏移；覆盖范围必须保持 main/block/loop/try/inline/cond arm/switch 各 arm 以及 cancel cleanup，并保持 site 处理顺序、失败集合跳过语义与“拒绝顺序不改变残留 tag 集合”的既有约定。
+   待验证：同 body 多 site、跨嵌套 body/switch/cond、混合 spawn+drive、一个 site 拒绝后其余继续展开、单测与 IR 回归。
+
+3. **spawn prologue 字段/参数槽自检改单次遍历。**
+   现状：`assertSpawnHeadFieldsWritten` 对每个 head field 调 `findPrologueStoreTarget`，`FrameLayout.assertPrologueSlotsWritten` 对 pc/每个参数槽又各调一次并再查类型；每次都在 `prologue_insts` 上重扫，参数多时达到 O(fields × prologue)。
+   方案：一次遍历 prologue 收集/匹配目标指针、字段号与字段类型，再一次性核对所有必需 head fields 与 pc/参数槽；检查仍 always-on，失败分类、诊断文本与覆盖范围不打折。
+   待验证：空/多字段 ctx、多参数 spawn、自定义 `ZContext.init`、stack tuple 与 frame slots 全部覆盖；不改变生成 AIR。
+
+4. **最后再测量评估：body 重写批处理与 `TaskAbi.Head.resolve` 缓存。**
+   现状：`InstLoc.spliceAtLoc`/`writeBodyAt` 与 `TaskSpawn.expandSpawn` 的 `new_body` 每个 site 重建所属 body；cond arm 会重写两臂、switch arm 会重序列化整个 switch payload，同 body 多 site 时重复复制。`TaskAbi.Head.resolve` 在每个 drive/spawn site 重复解析同一个 compilation-wide `@Task()` head：类型每编译只有一个，解析包含按名扫描 head 字段与 state 变体、若干类型解析/比较以及 `publishedDriveStatusType` 的互斥锁读；按操作量是小型固定开销，单 site 相对 expansion 的 AIR 构造/数组分配很小，只有单函数多 site 重复调用时才值得缓存。
+   边界：body 批处理需按 body/owner 收集所有 site 的编辑后统一重建，处理位置偏移、拒绝 site 保留、部分失败/OOM 原子性（普通函数没有 Session snapshot）、跨 append 的 extra/handle 失效、嵌套 body 自底向上更新；复杂度和正确性风险高，等第 1–3 项落地并测量后再决定。`Head.resolve` 缓存必须处理 `DriveStatus` 可能尚未发布时的 entry 返回类型校验、`resolveFields`/union 首次解析、`z_task_ty` 发布与多线程读锁，不能跳过延迟校验或缓存失败结果；也不要先于第 1–3 项做。
+
+**正确性约束（实施前必读）：** 不改变无 frontend z 指令普通函数的 fast path 和 zfn 的 Session 路径；保留 `Diagnostics.scanUnlowered` 的独立全表检查（它防的是 `locateNextExpansion` 漏掉 body 类型，而不是 Sema 产出非法 AIR），也保留普通函数退出自检与所有 lowering 输出自检。失败一律走既有 `FailureSink`/诊断路径，内部不可能状态使用 `abortCompilation`/`alwaysAssert`/`requirePresent`，不要在 lowering 引入 `unreachable`/`.?`。重写 body 时不得跨 append 持有借用切片，保持位置/顺序契约（alloc < first_call < z_inst、`task_init_pos` 为同 body user arg 最大位置、拒绝 site 留在原地）；每一步补单测和精确 IR/诊断回归，最后再跑相关测试、结构门与 Release 定向验证。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `358b7a938284de84927e8604a538bfbac45dd1969824255550b2ff0a0c442175`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与门读数属于该指纹的最近一次完整水线）。
