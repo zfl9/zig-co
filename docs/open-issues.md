@@ -633,6 +633,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 4. **`TaskAbi.Head.resolve` 缓存（低优先级，测量后评估）。**
    现状：每个 drive/spawn site 重复解析同一个 compilation-wide `@Task()` head：类型每编译只有一个，解析包含按名扫描 head 字段与 state 变体、若干类型解析/比较以及 `publishedDriveStatusType` 的互斥锁读；按操作量是小型固定开销，单 site 相对 expansion 的 AIR 构造/数组分配很小，只有单函数多 site 重复调用时才值得缓存。
    边界：缓存必须处理 `DriveStatus` 可能尚未发布时的 entry 返回类型校验、`resolveFields`/union 首次解析、`z_task_ty` 发布与多线程读锁，不能跳过延迟校验或缓存失败结果；不要先于第 1–3 项做。
+   归属（2026-12-28）：`Head.resolve` 不提前搬进 Sema：它依赖的 `TaskAbi.Layout`/`StateIndex`/`ZFnAbi` 属于 lowering ABI 契约，且 Sema 发布 `z_task_ty` 时 `z_ctx_ty`/`DriveStatus` 的发布时序尚未完成。`@Task()` 每编译只有一个类型，resolve 结果是 compilation-wide 固定事实，所有 zfn/普通函数 site 共用同一头形状；因此在 lowering 侧首次成功后缓存（Zcu 或 PerThread）更自然，后续 site 直接复用 `Head` 的四个类型字段与已完成校验，首次字段解析/布局核对仍需支付一次。
 
 5. **body 重写批处理：暂缓，默认暂不实施。**
    现状：`InstLoc.spliceAtLoc`/`writeBodyAt` 与 `TaskSpawn.expandSpawn` 的 `new_body` 每个 site 重建所属 body；cond arm 会重写两臂、switch arm 会重序列化整个 switch payload，同 body 多 site 时重复复制。
