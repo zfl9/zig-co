@@ -27,5 +27,14 @@ zero-bit switch operand stays runtime in an ordinary function and panics in `air
 `tests/zst-loop-switch-*` pins the folded shape inside the pass. The file already asserts
 `machine() == 1`, so a fix promotes it to `tests/` unchanged rather than to `tests-reject/`.
 
+`bug-drive-status-field-default-resume.zig` is a normal `build-exe` reproduction (the test-build
+reflection path in the field-default report is not required). A struct field default value
+references an ordinary function containing `@resume`; instantiating `Req{}` resolves the default
+and reaches that function before any zfn declaration publishes `std.co.DriveStatus`, so
+`z_lowering` fails with `could not read the @resume or @cancel drive (drive-status-missing)`.
+`./work/run-bug.sh bug-drive-status-field-default-resume` reports CRASH 1/1. The fix belongs in
+Sema's task contract/type publication path; after it lands, promote the case to `tests/` and
+delete the exhibit from this pool.
+
 An empty pool is not a green run: the engine reports `no cases matched in tests-bug/` with rc=2,
 which keeps a mistyped keyword from reading as a clean suite.
