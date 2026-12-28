@@ -15,7 +15,7 @@ comptime-known value reaches the `hasWellDefinedLayout` assertion in `src/Sema/b
 with rc=134. The same auto-struct array with a runtime-unknown value compiles, so the two paths
 disagree. `./zig ast-check` passes; each file header gives the `build-exe` command and the stage3
 binary's build stamp `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab`, where the
-pool reproduces (`crash=4/4`).
+pool reproduces (`crash=4/4`, including `void-switch-ordinary` below).
 
 `run-bug.sh` reports CRASH for these exhibits, which is the booked symptom. A booking clears by
 adding the element-layout guard in `zirBitcast`, promoting the cases to `tests-reject/` with pinned

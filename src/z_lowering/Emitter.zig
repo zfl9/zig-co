@@ -1307,7 +1307,10 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Branch to a block, carrying the source branch argument as the target block parameter's value.
 /// The target label was materialized with the container's result type and the operand was
-/// already coerced to that type by Sema.
+/// already coerced to that type by Sema. A void-typed operand is canonicalized to `.void_value`:
+/// Sema may hand a void join another void-typed instruction (`?void` `orelse` carries its
+/// `optional_payload` on one arm), while the flat `z_br` contract requires exact `.void_value`
+/// for a void label.
 fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const br_data = InstView.dataAs(self.sema, inst, .br);
     const target_block = br_data.block_inst;
@@ -1317,7 +1320,11 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     );
     const target = self.label_tables.joinLabel(target_block) orelse
         return self.failure_sink.fail(.decodeAir("body-walk-br-join"));
-    try self.flat_body.appendEmitted(self.gpa, try self.writer.appendZBr(target, br_data.operand));
+    const operand = if (AirView.typeOf(self.sema, br_data.operand).toIntern() == .void_type)
+        Air.Inst.Ref.void_value
+    else
+        br_data.operand;
+    try self.flat_body.appendEmitted(self.gpa, try self.writer.appendZBr(target, operand));
 }
 
 /// Deliver a result and leave the body.

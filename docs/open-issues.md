@@ -7,25 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### `zcall` 返回 `?void` 后接 `orelse` 触发 lowering ICE
-
-**优先级：高（本次 chinadns-ng 迁移命中；最小复现已在 `tests-bug`）。**
-
-**当前状态：** 指纹 `83a166eeb610bc9e36798bcaa0f2bb18975885a031ad8604ec5825af402ebc9a` 上，
-`tests-bug/bug-zcall-optional-void-orelse.zig` 在 Debug 构建时 `rc=134`：
-`z_lowering ICE: z_br to void label N must carry .void_value`
-（`src/z_lowering/EmittedBody.zig:530`，由 `Session.verify` 抛出）。同一程序把
-`res orelse foo();` 改为 `if (res == null) foo();` 即编译通过。
-
-**最小形状：** `zfn leaf() ?void`（内部含 `@yield()`），compositor 中
-`const res = zcall leaf(); res orelse foo();`，其中 `foo() void`。
-普通表达式 `?void` 不触发，问题落在 `zcall` 的零宽 optional 结果参与 `orelse` join 时
-生成的 `z_br` 操作数/void merge label 不匹配。
-
-**待查方向：** 检查 `zcall` 结果作为 `?void` optional payload 时的结果槽/分支实参 lowering，
-`orelse` 的 else 臂/join label 是否按 void 类型发 `.void_value`；修复后把 exhibit 从
-`tests-bug/` 移出，并补 `?void` 的 `orelse` 正例。迁移侧已临时改用 `if (res == null)` 规避。
-
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
 **判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
