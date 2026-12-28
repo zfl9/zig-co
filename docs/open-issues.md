@@ -196,9 +196,37 @@ pass 内正例。
 `docs/discussions/2026-12-27-z-lowering-release-review.md`。已修复并通过全量验证：
 `SlotLoads` 同锚点分组重复 load 合并（`4138ecfd`）、`EmittedBody.verify` 检查顺序使
 `label_id_duplicate` 失败通道可达（`7635a0a3`）；`SpillAnalysis` 的无挂起点早退已按裁定取消，
-两个 spill placement 分母保持完整（见该档 §2.1）；待用户裁定事项只剩 `Operands.walk` 不可达
-`ok=false` 分支是否收口（§1.2）。帧槽 load 同锚点合并另由 `tests/zfn-register-value-load-loop-arms.zig` 与
-`register-value-load` 门 pin 钉住。
+两个 spill placement 分母保持完整（见该档 §2.1）；`Operands` 走查已改为按模式类型化返回
+（§1.2，`aa2f879c`），`BodyTree.scanBodies` 的 flat-yield 自审已降为线性（§2.3，`cd08f76a`）；
+§2.2 的 frame call-result 指针重复派生另列候选条目。帧槽 load 同锚点合并另由
+`tests/zfn-register-value-load-loop-arms.zig` 与 `register-value-load` 门 pin 钉住。
+
+### frame call-result 帧槽指针在 prologue 与 call-site 各派生一次（候选）
+
+**优先级：低（只去重 Debug AIR 派生；不改变帧字节、语义与日志读数；先确认跨挂起生命周期是否允许复用）。**
+
+**现状（2026-12-28）：** 对 `frame` 放置的 call-result，`BodyPrologue.serveCallResultReads` 从
+`frame_ptr_inst` 派生 `struct_field_ptr`（field = `callResultFrameSlot`）并作为 prologue 材料记入
+`FlatBody`，供后面的 result load 使用；`Emitter.callResultLocation` 在发射 call-site 时又对同一个
+`frame_ptr_inst` / 同一个 field 派生一次同型 `struct_field_ptr` 作为 callee 的 result 指针实参。两者 SSA
+指令不同、地址同一、都挂在 `frame_ptr_inst` 下；目前没有把 prologue 的派生结果记进 `FlatBody` 供
+`callResultLocation` 查询，因此 Debug pre-opt AIR 每个 framed site 会看到两条 `struct_field_ptr`。详见
+`docs/discussions/2026-12-27-z-lowering-release-review.md` §2.2。
+
+**为何可能是刻意的：** prologue 材料位于 entry dispatch 前，resume 路径进入 continuation 时不会重跑
+它；若 call-site 复用那个指针，可能让一个派生指针跨挂起存活，而当前 no-slot/放置证明没有把它当作需要
+重建的值。收口前必须先确认该指针是否在所有 reader/call-site 路径上都在对应 drive 内重新执行或有 frame
+槽保障。
+
+**候选：** 二选一：
+- 若证明可复用：在 `FlatBody` 记录 frame slot pointer（按 call-result/field 查询），
+  `Emitter.callResultLocation` 复用 prologue 已发射的指针，去掉 call-site 的重复 `struct_field_ptr`；
+- 若重复派生就是为避免引入跨挂起值：保留现状，在 `BodyPrologue.serveCallResultReads` 或
+  `Emitter.callResultLocation` 注释说明这是有意的重新派生及生命周期原因，不再作为优化候选。
+
+**验收（仅复用方案）：** Debug pre-opt AIR 每个 framed call-result 只保留一份同 field 的
+`struct_field_ptr`；`call-result-load`/`frame-bytes`/帧版式与 `run-tests`/`run-reject`/`run-unit`/`gates`/`sweep`
+读数不变；Release 定向重跑并确认无跨挂起寄存器值/帧字节回退。若确认保留现状，只补注释并关闭本候选。
 
 ### 正常构建的 self-root 测试模式开关（`--test`，提案）
 

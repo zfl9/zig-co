@@ -33,7 +33,7 @@
 - **验证**：新增的 `tests/zfn-register-value-load-loop-arms.zig` 与 `check-register-value-load.py` pin 钉住“`if` 两臂均在循环内、v 跨 `@yield` 后两臂各读一次”：pre-opt IR 在循环 preheader 只有一条 `load i32, ptr %10`，两臂共用；日志为 `register-value-load ... readers=2 loads=1 anchor_kind=cycle_container`，同锚点合并由门逐轮验证。
 - **备注**：该修复不改变语义，只减少重复 load；若现有 gate 对某 shape 的精确 `loads` 计数发生预期变化，以本档记录逐条对账。
 
-### 1.2 `Operands.walk` 的 `ok=false` 在 `.collect` 与可写 `.replace` 上不可达（待确认是否收口）
+### 1.2 `Operands.walk` 的 `ok=false` 在 `.collect` 与可写 `.replace` 上不可达（已修，Option B）
 
 - **位置/形态**：`Operands.VisitResult.ok` 只有在 `.check` 发现不可见操作数、或 `.replace` 遇到只读 walker（`dest_ptr == null`）时才可能为 `false`。生产代码中以下调用使用 `.collect` 或 `WritableWalker` 的 `.replace`，随后仍写 `if (!outcome.ok) fail(...)` / `abortCompilation`，这类分支按当前 `Operands` 实现不可能到达：
   - `.collect`：`EmissionOrder.buildUsersIndex`、`LoweredTry.lower`（首个 collect）、`PointerFlow.trackedOperandState`、`FrameSignature.UseCheck.check`、`BodyPrologue` 与 `SlotLoads` 的 collect 路径等。
@@ -44,6 +44,15 @@
 - **候选处理**（待确认选一）：
   - A. 保留现状作为防御性 fail-closed 守卫，并在 review 账本注明“按契约不可达”，不改代码；
   - B. 收缩 `VisitResult` 契约：`.collect`/`.find` 不再返回 `ok`（或类型层面区分），删除这些死分支与对应 origin；同步收窄 `failure-origins`/`log-schema` 文档与门。
+- **处理（用户裁定，2026-12-28）**：选择 B，按模式收缩契约：公开入口改为 `find`/`collect`/`check`/`replace`
+  （含 `z_call` 实参表）与 `checkOwnPayload`/`replaceOwnPayload`（只走自身载荷）；`check` 返回可见性
+  `SemaError!bool`，`find`/`replace` 返回是否命中，`collect` 返回 `SemaError!void`（OOM 只走 error
+  通道）；`replace` 只接受 `WritableWalker`，只读 walker 在类型上不能请求写。删除 `.collect`/`.find`/
+  可写 `.replace` 调用点的不可达 `!ok` 分支，以及 `replace-on-read-only-walker`、`rewrite-unmodeled`、
+  `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的 `on_refuse` hook；同步
+  `failure-handling.md`/`maintenance.md`/`conventions.md`/架构讨论档与 `log-schema`/`walk-lockstep` 门。
+- **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`），已过
+  `./work/gates.sh --preflight`（pass=24 red=0 skip=0）；最终 build/test 见本轮收口读数。
 - **备注**：不建议只删个别分支，否则 `Failure`/origin 封闭集合仍留死名字。
 
 ### 1.3 `EmittedBody.verify` 检查顺序使 `label_id_duplicate` 失败通道不可达（已修，已验证）
@@ -68,14 +77,16 @@
 
 ### 2.2 `EmittedBody` 帧槽 call-result 指针在 prologue 与 call-site 各派生一次（观察）
 
+- **处理**：已在 `docs/open-issues.md` 记录为独立候选条目（`frame call-result 帧槽指针在 prologue 与 call-site 各派生一次`），等待确认复用或补注释关闭。
 - **位置**：`BodyPrologue.serveCallResultReads` 为 frame call-result 发射一次 `struct_field_ptr` 供 reader load 使用；`Emitter.callResultLocation` 又在 call-site 重新发射一次同型 `struct_field_ptr` 作为 callee 的 result 指针参数。
 - **性质**：两个指针地址相同且都由 `frame_ptr_inst` 派生；prologue 的那个在 entry dispatch 前已定义，理论上可复用（不过复用会让一个指针值跨挂起存活，当前 no-slot 放置依赖 prologue 每次 drive 重新执行，代码未把该派生结果存入 `FlatBody`）。可能是为了不增加跨挂起寄存器值而刻意重算；是否收口需与 `SlotLoads`/`FlatBody` 生命周期一起确认。
 - **建议**：若确认可复用，在 `FlatBody` 记录 frame slot pointer 后由 `callResultLocation` 复用；否则保留并在注释说明这是有意避免跨挂起值。
 
-### 2.3 `BodyTree.scanBodies` 末尾 yield_sites 自审为 O(yields²)（观察）
+### 2.3 `BodyTree.scanBodies` 末尾 yield_sites 自审为 O(yields²)（已修）
 
 - **位置**：`BodyTree.scanBodies` 逐 `z_yield` 线性搜索 `yield_sites`。
 - **性质**：可用 `body_of.get(yield_inst)` + 访问计数（或临时位图）降为线性；只在大体量/多 yield 时才有成本，非正确性问题。
+- **处理**：已修（`cd08f76a perf(z_lowering): audit flat yields in linear time`）：新增 `auditFlatYields`，以 `DynamicBitSetUnmanaged` 标记 `yield_sites` 后单遍扫描 tag 表，保留 `complete` 守卫与一次 `.yield_table` downgrade；补 inline 单测覆盖完整表与缺失 yield 两项。已过 `./work/gates.sh --preflight`；最终 build/test 见本轮收口读数。
 
 ## 3. 已核对无问题（摘要）
 
