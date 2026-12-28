@@ -6,6 +6,7 @@
 >
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
 > 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
+> 复核日期 2026-12-28：§2.1 已裁定（无挂起点体两个 spill placement 分母同步早退），§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.94b1c201...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=217 fail=0 skip=0。
 
 ## 0. 范围与顺序
 
@@ -50,17 +51,19 @@
 - **位置**：`src/z_lowering/EmittedBody.zig` `verify` / `checkFlatBranchArgs` / `buildBlocks`。
 - **状态**：已修（`7635a0a3 fix(z_lowering): report duplicate label ids through the failure channel`），已通过 build/unit/tests/reject/gates/sweep（同上）。
 - **现象**：`verify` 先调用 `checkFlatBranchArgs`，其中遇到重复 `z_label` id 直接 `abortCompilation`；它在 `buildBlocks` 的 `emittedBody(.label_id_duplicate, ...)` 失败通道之前就终止了进程，导致 `Failure.Internal.Check.EmittedBodyViolation.label_id_duplicate` 这个 commit-gate 判词永远不可达（`failure-handling.md` 明确把它列为六项裁决之一）。
-- **修复**：把 `buildBlocks`（以及 `buildDefinitions`）挪到 `checkFlatBranchArgs` 之前，使重复 label id 通过 `failure_sink.fail(.emittedBody(.label_id_duplicate, ...))` 返回并由 `Session` 回滚报告；无重复时后续检查照旧。
+- **修复**：把 `buildBlocks`（以及 `buildDefinitions`）挪到 `checkFlatBranchArgs` 之前，使重复 label id 通过 `failure_sink.fail(.emittedBody(.label_id_duplicate, ...))` 返回并由 `Session` 回滚报告；`checkFlatBranchArgs` 内不可能到达的重复 id `abortCompilation` 已删除；无重复时后续检查照旧。
 - **验证**：build + `run-unit` + `run-tests`/`run-reject`/`gates`/`sweep` 全绿（见头部读数）；该项只改变错误通道而不改变合法体发射。
 
 ## 2. 待确认/观察项
 
-### 2.1 `SpillAnalysis.analyze` 无挂起点时提前返回跳过 register-value 分母（待确认）
+### 2.1 `SpillAnalysis.analyze` 无挂起点时的放置分母（已裁定）
 
 - **位置**：`src/z_lowering/SpillAnalysis.zig` `analyze` 中
   `if (emission_order.suspendPoints().len == 0) return;`。
-- **现象**：该早退发生在统计 `block_param` 之后、`orderedInsts` 循环之前，因此没有挂起点的 zfn 体 `register_count/register_bytes` 保持 0，`PlacementAudit` 不会打印 `register-value-placement`，尽管体内可能有 runtime-bit 寄存器值定义且全部为 `direct`。
-- **需要确认**：该分母是否**有意**只在存在挂起点（即存在 spill 可能）时统计？若按 `failure-handling.md` 对 `register-value-placement` 的口径（“发射顺序提供了多少个有运行期位的寄存器值定义” independent of suspension），这可能是漏计；若不改，建议在注释/文档说明无挂起点体不进入该分母。需先确认是否已有 gate/读数依赖此行为。
+- **决定（用户裁定，2026-12-28）**：无挂起点的体没有跨挂起放置，`block-param-placement` 与
+  `register-value-placement` 两个 spill 放置族都在计数前同步早退，分母都保持 0、都不打印事件。
+  早退不再夹在 `block_param` 计数与 `register_value` 计数之间；`failure-handling.md`、`maintenance.md`、
+  `glossary.md`、`z-spec.md` 与 placement 家族档同步说明该口径。
 
 ### 2.2 `EmittedBody` 帧槽 call-result 指针在 prologue 与 call-site 各派生一次（观察）
 
@@ -83,4 +86,3 @@
 - 组 6（`TaskAbi`/`TaskDrive`/`TaskSpawn`/`FrameSignature`）：ABI 字段按名解析、drive/spawn 展开、发布前拒绝与重建签名证明核对无确定性问题。
 
 > 组 7/8 已在代码层完成 review（`BodyPrologue`/`Emitter`/`EmittedBody`/`AirChecks`/`PlacementAudit`/`InstLoc`/`LoweredTry`/`Plan`/`Session`/`Pass`），除 §1.3 外未发现新的确定性问题；`BodyPrologue`/`Emitter` 的重复 IR 派生记录在 §2.2。
-
