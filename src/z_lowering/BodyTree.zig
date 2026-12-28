@@ -300,6 +300,24 @@ pub fn parentBody(self: *const BodyTree, body_id: u32) ?u32 {
         });
 }
 
+/// Whether every flat `z_yield` in `tags` names an instruction in `yield_sites`. Mark the tabled
+/// yields once, then scan the tag table once, so the audit stays linear when a body has many
+/// yields.
+fn auditFlatYields(
+    gpa: std.mem.Allocator,
+    tags: []const Air.Inst.Tag,
+    yield_sites: []const Air.Inst.Index,
+) std.mem.Allocator.Error!bool {
+    var tabled = try std.DynamicBitSetUnmanaged.initEmpty(gpa, tags.len);
+    defer tabled.deinit(gpa);
+    for (yield_sites) |yield_inst| tabled.set(@intFromEnum(yield_inst));
+    for (tags, 0..) |tag, inst_idx| {
+        if (tag != .z_yield) continue;
+        if (!tabled.isSet(inst_idx)) return false;
+    }
+    return true;
+}
+
 /// Register every body of one function: the main body and every child a walked body owns,
 /// including the cancel cleanup a `z_call` hosts.
 pub fn scanBodies(
@@ -323,18 +341,7 @@ pub fn scanBodies(
     // reason the program caused.
     if (self.complete) {
         const tags = sema.air_instructions.items(.tag);
-        for (tags, 0..) |tag, i| {
-            if (tag != .z_yield) continue;
-            const yield_inst: Air.Inst.Index = @enumFromInt(i);
-            var seen = false;
-            for (self.yield_sites.items) |tabled_yield| {
-                if (tabled_yield == yield_inst) {
-                    seen = true;
-                    break;
-                }
-            }
-            if (!seen) self.downgradeAudit(.yield_table);
-        }
+        if (!try auditFlatYields(gpa, tags, self.yield_sites.items)) self.downgradeAudit(.yield_table);
     }
     log.debug(
         "body-tree: func={d} bodies={d} yield_sites={d} in_loop_body={} complete={} reason={s} audit={s}",
@@ -587,6 +594,21 @@ test "the body tree blames shapes and audits its own tables, with a distinct tok
     }
     // The seven AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
     try std.testing.expectEqual(@as(usize, 8), count);
+}
+
+// The flat-yield audit marks the tabled yields and scans the tag table once; pin both a complete
+// table and a missing yield entry.
+test "flat yield audit catches a missing table entry" {
+    const gpa = std.testing.allocator;
+    const tags = [_]Air.Inst.Tag{ .trap, .z_yield, .ret, .z_yield };
+    try std.testing.expect(try auditFlatYields(gpa, &tags, &.{
+        @as(Air.Inst.Index, @enumFromInt(1)),
+        @as(Air.Inst.Index, @enumFromInt(3)),
+    }));
+    try std.testing.expect(!try auditFlatYields(gpa, &tags, &.{
+        @as(Air.Inst.Index, @enumFromInt(1)),
+    }));
+    try std.testing.expect(try auditFlatYields(gpa, &.{ .trap, .ret }, &.{}));
 }
 
 // Rescanning a tree is what happens after a spawn expansion, and a stale downgrade would refuse a
