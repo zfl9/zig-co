@@ -2666,6 +2666,10 @@ test "zig fmt: resume and suspend identifiers" {
         \\const resume = 1;
         \\const suspend = 2;
         \\const Action = enum { resume, suspend };
+        \\const Quoted = struct {
+        \\    @"resume": u32,
+        \\    @"suspend": u32,
+        \\};
         \\fn suspend(resume: u32) u32 {
         \\    return resume + 1;
         \\}

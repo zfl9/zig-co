@@ -3015,6 +3015,12 @@ fn renderIdentifier(r: *Render, token_index: Ast.TokenIndex, space: Space, quote
 
     // We read the whole thing, so it could be a keyword or primitive.
     if (contents_i == contents.len) {
+        // z-dialect: the checked-in stage1/zig1.wasm still lexes `resume` and `suspend` as
+        // keywords, so compiler/std source must keep their quoted form for the bootstrap chain
+        // even though this fork's tokenizer accepts them as bare identifiers.
+        if (std.mem.eql(u8, buf[0..buf_i], "resume") or std.mem.eql(u8, buf[0..buf_i], "suspend")) {
+            return renderQuotedIdentifier(r, token_index, space, false);
+        }
         if (!std.zig.isValidId(buf[0..buf_i])) {
             return renderQuotedIdentifier(r, token_index, space, false);
         }
