@@ -55,7 +55,7 @@ pub const DriveStatus = enum {
     done,
 };
 
-/// Context type used when the root declares no `ZContext`. It declares no contract
+/// Context type used when the main module declares no `ZContext`. It declares no contract
 /// names, so Sema's per-name fallback gives `void` for both payload types; with no
 /// hooks, no constructor or terminal call runs.
 pub const DefaultContext = struct {};
@@ -81,7 +81,7 @@ pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeAr
         // renaming or reordering a field requires updating that table. Field placement is
         // Zig's: the pass derives the frame offset from `alloc_align` at each drive.
 
-        /// Inlined root `ZContext` body (field 0), read as `@task().ctx`. The only head
+        /// Inlined main-module `ZContext` body (field 0), read as `@task().ctx`. The only head
         /// field user code may write; stores to the five below are rejected while reads
         /// stay legal, and `@task().canceling` observes a cancel request. `@spawn`
         /// initializes it before the first drive in one of two ways: `ZContext.init`

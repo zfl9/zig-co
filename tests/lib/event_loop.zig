@@ -13,7 +13,7 @@
 //!   its `.ok` result.
 //! * `ResumeArg` is the resume value the task sees. `@yield()` returns it and it has two
 //!   sources: `.req_done` wraps the callback's `Result`, while `.task_cancel` is the business's
-//!   `@cancel` notice. The root adopts this type as `ZContext.ResumeArg`; the library owns the
+//!   `@cancel` notice. The main module adopts this type as `ZContext.ResumeArg`; the library owns the
 //!   chain from callback to resume, and nothing else about the task.
 //!
 //! `connect`, `write`, `read` and `sleep` are the API surface a business flow sees. They wrap
@@ -25,7 +25,7 @@
 //!
 //! The contract runs through the resume value: the callback parameter is `Result`, the
 //! `@resume`/`@cancel` argument is `ResumeArg`, and `@yield()` returns `ResumeArg`. The file-root
-//! `comptime` block below reads the compiled head and fails the compilation when a root context
+//! `comptime` block below reads the compiled head and fails the compilation when a main-module context
 //! disagrees.
 
 /// What a pending request is doing; echoed in the result so an API rejects a foreign completion.
@@ -124,7 +124,7 @@ pub const Req = struct {
 
 comptime {
     // The resume value is the one type the callback, `@resume`/`@cancel` and `@yield()` share;
-    // a root context with a different declaration must fail here rather than at every call site.
+    // a main-module context with a different declaration must fail here rather than at every call site.
     if (@Task().ResumeArg != ResumeArg) @compileError("ZContext.ResumeArg disagrees with the event-loop resume value");
 }
 

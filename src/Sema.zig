@@ -7548,8 +7548,8 @@ fn zirCall(
 const ZContract = struct {
     task_ty: Type,
     task_ptr_ty: Type,
-    /// The context body (root `ZContext`), i.e. the type of `@task().ctx`.
-    /// `std.co.DefaultContext` when the compilation root declares none.
+    /// The context body (main module `ZContext`), i.e. the type of `@task().ctx`.
+    /// `std.co.DefaultContext` when the main module declares none.
     ctx_ty: Type,
     result_ty: Type,
     resume_arg_ty: Type,
@@ -7562,6 +7562,28 @@ const ZContract = struct {
     /// Only meaningful when `init_fn != .none`; borrowed from `Sema.arena`.
     init_param_tys: []const Type,
 };
+
+/// z-dialect: resolve the `std.co` namespace from `zcu.std_mod`'s root source file. The task
+/// templates live in the standard library regardless of which module contains the z site.
+fn getZStdCoNamespace(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+) CompileError!InternPool.NamespaceIndex {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const std_root = zcu.module_roots.get(zcu.std_mod) orelse
+        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
+    const std_file = std_root.unwrap() orelse
+        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
+    try pt.ensureFileAnalyzed(std_file);
+    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
+    const str_co = try zcu.intern_pool.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
+    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
+        return sema.fail(block, src, "std.co not found", .{});
+    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
+    return co_ns_ty.getNamespaceIndex(zcu);
+}
 
 /// z-dialect: resolve the `std.co.DriveStatus` type (cached in `Zcu.z_drive_status_ty`,
 /// guarded by comp.mutex). Called while deriving the task types (`getZTypes`) so every z type or
@@ -7580,18 +7602,9 @@ pub fn getZDriveStatusType(
         defer zcu.comp.mutex.unlock();
         if (zcu.z_drive_status_ty != .none) return .fromInterned(zcu.z_drive_status_ty);
     }
-    const file_scope = block.getFileScope(zcu);
-    const str_co = try ip.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
     const str_drive_status = try ip.getOrPutString(sema.gpa, pt.tid, "DriveStatus", .no_embedded_nulls);
-    const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
-    }).file;
-    try pt.ensureFileAnalyzed(std_file);
-    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
-        return sema.fail(block, src, "std.co not found", .{});
-    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
-    const drive_status_ref = (try sema.namespaceLookupVal(block, src, co_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
+    const co_ns = try getZStdCoNamespace(sema, block, src);
+    const drive_status_ref = (try sema.namespaceLookupVal(block, src, co_ns, str_drive_status)) orelse
         return sema.fail(block, src, "std.co.DriveStatus not found", .{});
     const drive_status_ty = try sema.analyzeAsType(block, src, drive_status_ref);
     // The pass addresses the two drive statuses by variant index (`ZFnAbi.DriveStatusIndex.yielded` = 0,
@@ -7936,7 +7949,7 @@ fn getZTaskHeadType(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Ty
     return (try sema.getZTypes(block, src)).task_ty;
 }
 
-/// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
+/// z-dialect: derive the `@Task()` head type from the main module's `ZContext`, or from
 /// `std.co.DefaultContext` when none is declared (pure type derivation: no hook
 /// validation here). The derived result, resume and head types, together with `std.co.DriveStatus`,
 /// are published before returning; the context is published by `getZContract` after it validates
@@ -7952,7 +7965,7 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     const zcu = pt.zcu;
     // Fast path: the derived result, resume and head types have been published, and
     // `getZContract` has validated the context's hooks and published `z_ctx_ty`. The types are all functions of
-    // the root declarations, and the writers publish only after their checks pass, so a hit needs
+    // the main-module declarations, and the writers publish only after their checks pass, so a hit needs
     // neither a namespace lookup nor the checks. `z_ctx_ty` is the lagging member: a call before
     // the first task site finds it `.none` and re-derives, because publishing it here would let the
     // pass's "Sema validated this context" assertion see a context whose hooks were never checked.
@@ -7975,36 +7988,30 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     }
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
-    const file_scope = block.getFileScope(zcu);
 
     const str_task_context = try ip.getOrPutString(gpa, pt.tid, "ZContext", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
-    const str_co = try ip.getOrPutString(gpa, pt.tid, "co", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
     const str_default_context = try ip.getOrPutString(gpa, pt.tid, "DefaultContext", .no_embedded_nulls);
 
-    const root_file = (pt.doImport(file_scope, "root") catch {
-        return sema.fail(block, src, "the z dialect requires a compilation root source file", .{});
-    }).file;
-    try pt.ensureFileAnalyzed(root_file);
-    const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const ctx_ref: ?Air.Inst.Ref = try sema.lookupZDeclVal(block, src, root_ns, str_task_context);
+    // Resolve the contract from the main module's root file: under `zig test` and build-runner
+    // compilations the compilation root is the runner while the z code belongs to the main module.
+    // A main module without a Zig root file has no context declarations and falls back to
+    // `DefaultContext`.
+    const main_root_file = if (zcu.module_roots.get(zcu.main_mod)) |root| root.unwrap() else null;
+    const ctx_ref: ?Air.Inst.Ref = if (main_root_file) |root_file| ctx: {
+        try pt.ensureFileAnalyzed(root_file);
+        const main_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
+        break :ctx try sema.lookupZDeclVal(block, src, main_ns, str_task_context);
+    } else null;
 
-    // Look up the std template before choosing the context: an absent root declaration uses
+    // Look up the std template before choosing the context: an absent main-module declaration uses
     // `DefaultContext`, which declares neither type, so both derivations below fall back to
     // void. Keeping ResumeArg void means `@yield()` can be written as a statement without a
     // discard. Each name falls back on its own, so a context may declare either one without
     // having to declare the other.
-    const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
-    }).file;
-    try pt.ensureFileAnalyzed(std_file);
-    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
-        return sema.fail(block, src, "std.co not found", .{});
-    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
-    const co_ns = co_ns_ty.getNamespaceIndex(zcu);
+    const co_ns = try getZStdCoNamespace(sema, block, src);
     const task_fn_ref = (try sema.namespaceLookupVal(block, src, co_ns, str_task)) orelse
         return sema.fail(block, src, "std.co.Task not found", .{});
     const task_fn_ty = sema.typeOf(task_fn_ref);
@@ -8118,7 +8125,7 @@ fn failZHookIsZFn(
 }
 
 /// The context validation is state on the compilation, not on a body: the hooks it checks belong to
-/// one root declaration, and the sites that ask for the contract are independent (a spawn site, a
+/// one main-module declaration, and the sites that ask for the contract are independent (a spawn site, a
 /// `@yield`, a `@task()`). So the first failure reports and records itself; every later caller gets
 /// the plain `AnalysisFail` a body whose dependency failed is supposed to carry, instead of printing
 /// the same declaration mistake again. Without this, one typo in the context printed two identical
@@ -9069,19 +9076,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // returned through `isNextRet`/`ret_ptr`).
     // The ok arm carries the success []u8 into the inner first call; the pass
     // expansion splices after the unwrap, before the first call.
-    const file_scope = block.getFileScope(zcu);
     const ip = &zcu.intern_pool;
-    const str_co = try ip.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
     const str_spawn_alloc = try ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
-    const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
-    }).file;
-    try pt.ensureFileAnalyzed(std_file);
-    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
-        return sema.fail(block, src, "std.co not found", .{});
-    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
-    const alloc_fn = (try sema.namespaceLookupVal(block, src, co_ns_ty.getNamespaceIndex(zcu), str_spawn_alloc)) orelse
+    const co_ns = try getZStdCoNamespace(sema, block, src);
+    const alloc_fn = (try sema.namespaceLookupVal(block, src, co_ns, str_spawn_alloc)) orelse
         return sema.fail(block, src, "std.co.spawn_alloc not found", .{});
     // The alignment placeholder is 1, not 0: a zero would only become a valid alignment once the
     // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a refusal ever left the
@@ -9100,7 +9098,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //  - no `init`: the spawn site takes three arguments, and the field takes the context type's
     //    own default field values -- the very value a literal of that type with no field named
     //    would produce, including "missing struct field" for a field that declares no default
-    //    (upstream's rule: a value is complete or it is an error). An absent root declaration
+    //    (upstream's rule: a value is complete or it is an error). An absent main-module declaration
     //    uses `std.co.DefaultContext`, which is zero sized, so the pass skips the store;
     //    getZContract already vetted the type, so it is always a struct here.
     //
@@ -30019,13 +30017,13 @@ fn failPrivateNamespaceDecl(
     });
 }
 
-/// z-dialect: look up one declaration of the compilation contract -- the root `ZContext`, its
-/// `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The declarations live in the root
-/// file, while the z sites that read them may sit in any file of the compilation. A name is
-/// therefore either public or absent. The same-file accessibility rule is not enough: a private
-/// declaration would be visible to a z site in the root file and invisible to one in an
-/// imported file, so whether a program compiled would depend on where the z construct happened
-/// to sit. A private declaration is a hard error here, not a fallback.
+/// z-dialect: look up one declaration of the compilation contract -- the main module's `ZContext`,
+/// its `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The declarations live in the main
+/// module's root file, while the z sites that read them may sit in any file of the compilation. A
+/// name is therefore either public or absent. The same-file accessibility rule is not enough: a
+/// private declaration would be visible to a z site in the main module's root file and invisible
+/// to one in an imported file, so whether a program compiled would depend on where the z construct
+/// happened to sit. A private declaration is a hard error here, not a fallback.
 fn lookupZDecl(
     sema: *Sema,
     block: *Block,

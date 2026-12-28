@@ -59,7 +59,7 @@ AST/ZIR/AIR/InternPool/codegen 路径均不影响普通代码与 z-dialect，按
 
 **优先级：中（语言语义变更；编译器、规范/指南与测试尚未同步；ZLS 0.15.2 fork 已按本规则适配）。**
 
-**决定（2026-12-27）：** 第四参数的位置元组完全由 root `ZContext` 是否声明有效的 `pub fn init` 决定：
+**决定（2026-12-27）：** 第四参数的位置元组完全由主模块（`main_mod`）的 `ZContext` 是否声明有效的 `pub fn init` 决定：
 
 - 声明有效 `pub fn init` 时，`@spawn` **必须**给出第四参数元组；即使 `init` 没有额外参数
   （`pub fn init(self: *@This()) void`），也必须显式写 `.{}`，不能用省略第四参代替。
@@ -75,7 +75,7 @@ AST/ZIR/AIR/InternPool/codegen 路径均不影响普通代码与 z-dialect，按
 
 **待落地：**
 
-- **编译器**：`AstGen`/`Sema` 按 root `ZContext` 是否存在有效 `init` 决定参数个数：有 `init` 时
+- **编译器**：`AstGen`/`Sema` 按主模块（`main_mod`）的 `ZContext` 是否存在有效 `init` 决定参数个数：有 `init` 时
   3 参报错（含零尾参 `init`），4 参按 `init` 尾随参数 tuple 校验；无 `init` 时 3 参正常、4 参报错。
   零尾参 `init` 的 `.{}` 与带尾参 `init` 的完整 tuple 走同一强制规则，参数个数错误不再落到 lowering。
 - **测试**：把 `tests/spawn-ctx-init-noargs.zig` 改为只保留显式 `.{}` 正例；新增省略第 4 参的
@@ -310,8 +310,7 @@ pass 内正例。
 **背景：** `zig test` 的编译根 `root_mod` 固定为 test_runner（内置 `compiler/test_runner.zig` 或 `--test-runner`），
 被测试的源文件只是 `main_mod`。对于把编译根当作单一事实来源的项目，这会同时劫持/替换 root 上的契约：
 
-- z 方言的 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 只在 `root_mod` 查；测试构建会退回 `DefaultContext`
-  （该点另有独立提案改为按 `main_mod` 查找，见下条 `ZContext` 查找改用 `zcu.main_mod`）；
+- z 方言的 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 已按 `main_mod` 查找，不再被 test_runner 替换；
 - `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，而非项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
 - `std.start` 调用 test_runner 的 `main()`，项目 `main()` 的应用初始化（分配器、事件循环、module_init 等）不会执行。
 
@@ -477,53 +476,6 @@ pass 内正例。
 - 普通 build/run 下 `@import("this")` 指向当前 module 根源文件；标准 `zig test` 下主模块内指向项目根（不是 test_runner）；依赖 module 指向自身根；
 - `EvLoop` 类用法（`@import("this").call_module_fn`）在普通构建和标准测试构建下均可编译；
 - 无根源文件的 module 不 panic；保留名不能通过 `--dep` 覆盖；现有 `std`/`root`/`builtin` 语义不变；文档同步。
-
-### `ZContext` 查找改用 `zcu.main_mod`（提案）
-
-**优先级：中（z 方言契约；避免 `ZContext` 被 test_runner/build_runner 劫持；普通构建行为等价）。**
-
-**背景：** `Sema.getZTypes()` 目前用 `pt.doImport(file_scope, "root")` 找到 `zcu.root_mod` 的根源文件 namespace，再查
-`ZContext`/`Result`/`ResumeArg`/`init`/`on_finish`。在 `zig test` 下 `root_mod` 是 test_runner，在编译器 build runner 编译下
-`root_mod` 是 build_runner，导致位于 `main_mod` 的项目 z 代码拿不到自己的 `ZContext`（回退 `DefaultContext`，丢 `on_finish`
-等 hook）；即使主模块源码本身定义了 `pub const ZContext` 也一样。
-
-**提案（2026-12-28）：** z 方言的 root 声明查找不再写死 `@import("root")`，而是直接从 `zcu.main_mod` 取 module root
-file/namespace：
-
-- `Sema.getZTypes()`（及后续同类 root 查找）改为解析 `zcu.main_mod` 的根源文件（`zcu.module_roots` → root source file index
-  → `ensureFileAnalyzed` → `fileRootType` → namespace），在该 namespace 查 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish`；
-  `lookupZDecl`/签名校验逻辑保持不变。
-- 效果：
-  - 普通 `build-exe`/`build-lib`/`run`：`main_mod == root_mod`，行为完全等价；
-  - 新的 `--test` 模式：`main_mod == root_mod == src/main.zig`，同样等价；
-  - 标准 `zig test`：`main_mod` 是被测试 module，ZContext 从被测项目根取，test_runner 不再劫持；
-  - build runner 编译：`main_mod` 是用户 `build.zig` module，若其中使用 z 方言也取 `build.zig` 的 ZContext（而非 build_runner）；
-  - 测试 `std` 等 `main_mod` 无 `ZContext` 时仍按缺省回退 `DefaultContext`。
-- **Scope：** 只改变 z 方言的 ZContext/上下文契约查找；`std_options`、`panic`、`@import("root")`、
-  `@import("root").fuzz` 等 std/编译器 root 约定仍指向 `root_mod`（如需完全 self-root，仍用 `--test` 模式）。
-- 始终保持每个 Zcu 只有一个生效 ZContext（来自单一 `main_mod`）；不要按 importer module 取（不要用 `@import("this")` 做
-  ZContext 查找）。
-
-**实现落点/注意：**
-
-1. `Sema.getZTypes()` 当前 `pt.doImport(file_scope, "root")` 路径替换为 `zcu.main_mod` 根源文件获取：
-   - 需先 `ensureFileAnalyzed(root_file)`，并处理 `main_mod` 无根源文件（marker/root_src_path 为空）的 fallback：
-     可回退旧 root 或按缺省 `DefaultContext`；不得 panic；
-   - `main_mod` 是 Zcu 全局字段，不依赖 z 站点所在文件/module。
-2. 同步更新 `docs/z-spec.md` / `docs/z-guide.md` 中“只认编译根 root 模块里的 ZContext”的表述：改为 z 方言上下文取自
-   `main_mod`（普通构建即 root；标准测试下为被测模块）；说明其他 root 声明（std_options/panic/fuzz）不随之改变。
-3. 测试：
-   - 普通 exe/obj（`main_mod == root_mod`）现有 `ZContext` 行为不变；
-   - `zig test`（root=test_runner）下 `main_mod` 定义 `ZContext` 生效（`Result`/`ResumeArg`/`init`/`on_finish`），
-     依赖 module 的 `ZContext` 不生效；
-   - `--test` 模式下行为不变；`main_mod` 无根源文件/无 ZContext 优雅回退；
-   - 编译器 build runner 编译不回归；相关 z 测试/文档 grep 更新。
-
-**验收：**
-
-- 普通 build/run 与 `--test` 下行为等价；标准 `zig test` 中 `ZContext` 不再被 test_runner 替换；
-- `std_options`/`panic`/`@import("root")` 仍按原 `root_mod` 语义工作（未意外改变）；
-- 文档与测试同步；无根源文件 fallback 不 panic。
 
 ### 无挂起点 zfn 中 `address_escape` 不再提升进帧（提案）
 

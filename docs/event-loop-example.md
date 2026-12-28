@@ -74,7 +74,7 @@ zfn 返回类型 == ZContext.Result == task.state.done 的 payload
 | Type / API | 归属 | 角色 |
 |---|---|---|
 | `@Task()` / `task.state` | 编译器/运行时 | 任务头与状态（`.done`/`.canceled` 等） |
-| `ZContext` | 应用（root） | 业务上下文载体；每编译声明一次，每 task 一个值 |
+| `ZContext` | 应用（主模块 `main_mod`） | 业务上下文载体；每编译声明一次，每 task 一个值 |
 | `ZContext.Result` | **应用** | 业务流最终返回类型 |
 | `ZContext.ResumeArg` | **库导出、应用采纳** | 挂起恢复值类型 |
 | `init` / `on_finish` | **应用** | 构造业务上下文 / 终态校验与释放 |
@@ -385,7 +385,7 @@ comptime {
 }
 ```
 
-一旦 root 的 `Result`/`ResumeArg` 与库的预期不一致，编译期会同时报出：库的契约、`onComplete` 的 `@resume`、
+一旦主模块的 `Result`/`ResumeArg` 与库的预期不一致，编译期会同时报出：库的契约、`onComplete` 的 `@resume`、
 `request` 的 `@yield` 类型、应用侧的 `@Task()` 校验。
 
 ## 10. mock 与真实事件循环

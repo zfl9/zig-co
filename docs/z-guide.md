@@ -26,7 +26,7 @@
 ```zig
 const std = @import("std");
 
-pub const ZContext = struct { // 声明钩子：必须在 root 文件里声明，且四个名字都必须是 pub
+pub const ZContext = struct { // 声明钩子：必须在主模块（main_mod）根源文件里声明，且四个名字都必须是 pub
     pub const Result = u32;
     pub const ResumeArg = void;
 };
@@ -61,7 +61,7 @@ pub fn main() !void {
 
 ## 3. 声明钩子：`ZContext`
 
-在**root 文件**声明 ✓（**固定名字 + 运行时字段；下面四个 decl 之外的声明不是方言钩子** ✓）
+在**主模块（`main_mod`）根源文件**声明 ✓（**固定名字 + 运行时字段；下面四个 decl 之外的声明不是方言钩子** ✓）
 
 ```zig
 pub const ZContext = struct {
@@ -71,10 +71,12 @@ pub const ZContext = struct {
 };
 ```
 
-* 只认**编译根模块**里的那一份 —— 与 `std_options` 同理：被 `@import` 的模块里再声明一份**不会生效**，
-  也**不报错**（只是被忽略）✓；编译器只按 `Result`／`ResumeArg`／`init`／`on_finish` 四个名字发现契约，
+* 只认**主模块（`main_mod`）根源文件**里的那一份：普通 `build-exe`/`run` 与 `--test` 下 `main_mod == root_mod`；
+  标准 `zig test` 下取被测项目模块而不是 test_runner；`std_options`、`panic`、`@import("root")` 仍按编译根 `root_mod`。
+  被 `@import` 的依赖模块里再声明一份**不会生效**，也**不报错**（只是被忽略）✓；`main_mod` 无根源文件时
+  回退 `DefaultContext`，不回退 `root_mod`。编译器只按 `Result`／`ResumeArg`／`init`／`on_finish` 四个名字发现契约，
   逐项缺省、签名校验与消费者见 `z-spec.md` §1.3.1 ✓；`ZContext` 本体与这四个名字都必须是 `pub`
-  声明或直接缺省：声明在 root 文件里，读它的是任意文件里的 z 站点，私有声明（即使在 root 文件里）
+  声明或直接缺省：声明在主模块根源文件里，读它的是任意文件里的 z 站点，私有声明（即使在主模块根源文件里）
   一律报 `'<name>' is not marked 'pub'`，不会被当成缺省 ✓；
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ZContext` **有没有 `init`** 决定：
