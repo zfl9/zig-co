@@ -294,8 +294,7 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
 - **`.z_call` 的出错分类**：`.z_call` wrapper 包住一次调用，`nodeMayEvalToError` 显式把它归入
   `.maybe`——`zcall` 可能返回错误，返回它的站点必须按错误出口处理。
 - **`z_defer_depth`**：defer/errdefer 体内禁 `@yield` 与 `zcall`，`noteZYield` / `noteZCall`
-  直接报错。理由是清理代码内联在退出路径上，在其中挂起会劫持返回路径（`docs/z-spec.md` §2、
-  §6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
+  直接报错。理由是清理代码内联在退出路径上，在其中挂起会劫持返回路径（`docs/z-spec.md` §11.1、§6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
   声明的新函数体不受外层限制。
 - **站点 payload 里的取消清理 range**：每个有活 plain defer 或 errdefer 的 `zcall` 站点额外克隆一份
   错误退出 cleanup 序列（内层先、同层逆声明序）。无捕获条目走 `.@"defer"`；有 `|err|` 捕获的

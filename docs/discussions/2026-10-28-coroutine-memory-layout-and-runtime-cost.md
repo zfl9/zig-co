@@ -157,7 +157,7 @@ python3 work/instruments/corpus-footprint.py
 
 ### 3.2 帧
 
-`docs/z-spec.md` §1 §3.1 的版式不变式：`pc` 恒 field 0、`params → locals → spills → child` 组秩递增、
+`docs/z-spec.md` §3.1 的版式不变式：`pc` 恒 field 0、`params → locals → child` 组秩递增、
 每槽按自身自然对齐声明、`pc` 位宽自适应。全量普查（1,091 帧）：
 
 | 组 | 字节 | 每帧 | 份额 |
@@ -478,12 +478,12 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 | 活文档 | 对应内容 |
 |---|---|
 | `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、判“不做”的理由与重开判据（详细读数在 git 历史） |
-| `z-spec.md` §1.1 | 形参 load 按 reader 位置分档的规则（判据与回退见 `docs/maintenance.md` 的形参 load 条目） |
+| `z-spec.md` §3.1 | 形参 load 按 reader 位置分档的规则（判据与回退见 `docs/maintenance.md` 的形参 load 条目） |
 | `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.7 ＋ `tests-probe/cross-module-inline/` | 跨 `-M` 内联是 flag 顺序的测量假象：`-M` 不是代码生成边界 |
 | `z-spec.md` §2 | 任务头 `alloc_align` 的 u16 契约与 32768 上限 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |
 | `z-spec.md` §1 §2 | 头的字段表与分配/释放契约（`alloc_align: u16`，上限 32768） |
-| `z-spec.md` §1.3 | 隐藏参数的 `noalias` 判为“不做”（跨调用转发靠内联，不靠别名属性） |
+| `z-spec.md` §4.1 | 隐藏参数的 `noalias` 判为“不做”（跨调用转发靠内联，不靠别名属性） |
 
 ## 8. 诚实边界
 

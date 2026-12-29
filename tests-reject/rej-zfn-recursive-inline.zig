@@ -4,7 +4,7 @@
 // replace each site and remove the child frames. The Sema edge check runs before that decision,
 // and the nested edge is recorded under the callee's func index while the outer callee is being
 // inlined, so the cycle still closes. The dialect rejects recursion unconditionally
-// (z-spec.md §5.2); this case pins that the inline cannot bypass the check when the edge is found
+// (z-spec.md §11.1); this case pins that the inline cannot bypass the check when the edge is found
 // inside an inline body. The note's frame-size wording is the general rationale; here the
 // rejection is the language rule, not an infinite frame type.
 const std = @import("std");

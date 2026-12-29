@@ -127,7 +127,7 @@ zfn session(ctx: *Ctx) u32 {
 
 ## 6. 常见编译期拒绝
 
-完整清单与判据见 `docs/z-spec.md` §5.2；这里只列常见类别：
+完整清单与判据见 `docs/z-spec.md` §11.1；这里只列常见类别：
 
 - `zfn` 与 `zcall`：空体、`@yield` 与 `zcall`/`zfor` 混用、`inline`/`export`/变参/非默认调用约定、
   把 `zfn` 写成类型或取地址、用普通函数调用方式调用 `zfn`、`zcall` 操作数不是调用或被调者不是 `zfn`。

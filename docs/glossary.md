@@ -7,12 +7,12 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | `z dialect` | 本 fork 在 Zig 上增加的语言扩展：新增关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`src/AstGen.zig` z token 分派 |
-| `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §1／§4；`lowered zfn`／`frame`／`dispatch` 行 |
+| `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §3／§4；`lowered zfn`／`frame`／`dispatch` 行 |
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
-| `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1／§5；`Sema.getZTypes`；`TaskAbi.Head.resolve` |
+| `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1.3／§2／§4.1；`Sema.getZTypes`；`TaskAbi.Head.resolve` |
 | `std.co` | 标准库侧承载部分 z coroutine ABI 的命名空间：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
-| `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §5；`Task.free` |
-| `z task handle` | 指向任务分配基址的 `*@Task()` 指针；整块释放所需的尺寸与对齐保存在任务头中。 | `docs/z-spec.md` §3；`tests/task-pointer.zig` |
+| `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §2／§5；`Task.free` |
+| `z task handle` | 指向任务分配基址的 `*@Task()` 指针；整块释放所需的尺寸与对齐保存在任务头中。 | `docs/z-spec.md` §2；`tests/task-pointer.zig` |
 | `Result` / `ResumeArg` | `ZContext` 的两个契约类型名，缺省回退 `void`；分别进入 `.done` 与 `.resuming` 载荷。 | `Sema.getZTypes`；`lib/std/co.zig` |
 | `ZContext hooks (init / on_finish)` | `init` 在分配后、首驱前初始化 `ctx`；`on_finish` 在终态 tag 提交后调用一次。 | `docs/z-spec.md` §1.3.1／§5.1；`Task.free` |
 

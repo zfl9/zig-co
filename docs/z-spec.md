@@ -20,13 +20,11 @@
 - `/tmp` 禁用；有价值探针进 `tests-probe/`；每步 commit。
 - fail-fast：未知形状响亮拒绝（LLVM TODO），绝不错码——剩余风险是进度风险，不是正确性风险。
 
-## 1. 语义总纲（规范）
+本规范是用户可见语义与编译器合成类型的契约；lowering 判据在 §8–§10，验收口径在 §11。
 
-本节是用户可见语义与编译器合成类型的契约；lowering 判据在 §2–§4，验收口径在 §5。
+## 1. 语言层（用户可见语法）
 
-### 1. 语言层（用户可见语法）
-
-#### 1.1 zfn 声明
+### 1.1 zfn 声明
 ```zig
 zfn name(params) T { body }
 ```
@@ -73,7 +71,7 @@ zfn name(params) T { body }
 > jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
 > `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联）。
 
-#### 1.2 原语（全部独立 ZIR tag）
+### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |
 |---|---|---|---|
 | @spawn | `@spawn(alloc, f, args[, init_args]) -> error{OutOfMemory}!*@Task()` | 任意 | 创建并立即执行 root task |
@@ -104,7 +102,7 @@ zfn name(params) T { body }
 - zcall callee 返回无限制（任何普通 fn 加 zfn 标记即可协程化）；**不设 Result 门** ——
   同一 zfn 经 zcall 使用时 UserRet 任意，只有作为 @spawn 目标时才比较
 
-#### 1.3 主模块（main_mod）声明（可选）
+### 1.3 主模块（main_mod）声明（可选）
 ```zig
 // 主模块根源文件（无声明则全缺省）
 // 声明钩子：只认下面列出的固定名字（Result/ResumeArg/init/on_finish），
@@ -156,7 +154,7 @@ pub const ZContext = struct {
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
 zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响；`ResumeArg` 取 `void` 使 `@yield()` 可直接作语句，无需 `_ =` 丢弃。
 
-#### 1.4 特殊导入名
+### 1.4 特殊导入名
 `@import` 在模块依赖表之前识别保留名 `std`、`root`、`builtin`、`this`：
 - `std`：标准库；
 - `root`：当前编译的编译根；
@@ -169,7 +167,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 模块自身可以命名为 `this`（`-Mthis=...` 或 `this.zig` 的隐式模块名），它只能经其他导入别名引用，
 `@import("this")` 始终指向当前文件所属 module。
 
-### 2. 类型层（编译器合成）
+## 2. 类型层（编译器合成）
 
 ```zig
 @Task() = struct {
@@ -177,7 +175,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
-    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus, // 保留字段（§3）
+    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus, // 保留字段（§9）
     alloc_align: u16,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
                        // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生；
                        // A 是 2 的幂，最大可表示 32768；更大的 A 在 @spawn 点编译期拒绝）
@@ -242,7 +240,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
-- 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling`（只读；读全部合法，写禁见 §5.2）
+- 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling`（只读；读全部合法，写禁见 §11.1）
 - `entry`：lowered zfn 入口（擦除签名）。源码类型恒为四参
   `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`；开启 error tracing 时，
   机器原型在最前面多一个 trace 指针（Debug 默认；`-fno-error-tracing` 与 ReleaseFast/Small 没有），
@@ -276,7 +274,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   长度取 `alloc_size`、对齐取 `alloc_align`，逐位回传；仅终态可释放（safety 构建断言
   `state ∈ {.done, .canceled}`，优化构建视为配对违反，与重驱终态同规则）。
 
-### 3. Frame 层（pass 内部，用户不可见）
+## 3. Frame 层（pass 内部，用户不可见）
 
 ```zig
 Frame(f) = {
@@ -290,7 +288,7 @@ Frame(f) = {
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
                // 局部同等对待 —— 未得栈籍的 alloc 局部、调用结果、`@yield` 的 resume 值、以及
                // 跨挂起被 spill 的寄存器值。loop-switch 操作数不在本组：head 是带块参数的
-               // `z_label(T)`，只跨同一 drive 的 back edge，无存储槽（见 §1.3）。每个槽由唯一一个判决
+               // `z_label(T)`，只跨同一 drive 的 back edge，无存储槽（见 §1.1）。每个槽由唯一一个判决
                // 产出（`FrameSlotSource`），"为什么在这个组里"是放置的属性，不是版式的属性
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
@@ -298,7 +296,7 @@ Frame(f) = {
                // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃；布局对应旧 C 原型的 child union）。
                // 内联后的站点不产生 child 槽，也不产生参数槽（§5.2）
 };
-// 无 result 字段！结果由发起者提供的 result 指针承接（见 §1 §5.2 与 result 指针模型条）
+// 无 result 字段！结果由发起者提供的 result 指针承接（见 §4、§5.2 与 result 指针模型条）
 ```
 
 **pc 是逻辑地址**：`pc` 的取值空间是 `0..N`（`N = suspend_points.items.len`）。地址 `0` 对应 entry
@@ -307,7 +305,7 @@ label，地址 `k+1` 对应第 k 个挂起点（`suspend_points` 顺序）的 co
 恰有一个 label，所以宽度只需容纳最大地址 `N`（`pcSlotType`），入口 dispatch 就是把这个地址解码成
 label 的稠密 `switch`。
 
-#### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
+### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
 
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列两条**全部不成立**时留在**栈**上，否则进帧 ——
 ① 没有任何由它派生的存储访问与它不在**同一个 segment** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
@@ -382,7 +380,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
 且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**。
 
-### 4. Lowering 模型（lowering pass 核心）
+## 4. Lowering 模型（lowering pass 核心）
 
 **zfn → lowered zfn**：`fn lowered(task: *@Task(), frame: *Frame(f), result: ?*T, params: ?*const anyopaque) enum{yielded, done}`
 - **恒 4 ABI 参数**（task, frame, result, params）；user params 不在签名
@@ -413,7 +411,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
   （非委派结果槽由 callee 写入，caller 复制回来），判断只由非内联对照钉住。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；
   dispatch 本身不产生 `blockaddress` 与 `indirectbr`，非 `-ffuzz` 构建整个 lowered zfn 两者均为 0 ✓ ——
-  与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
+  与 §1.1、§3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 0（entry label 的逻辑地址 ✓，caller 直接写），@yield/调用结果就绪后 = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）
 - 覆盖（仅 `-ffuzz`）：源码 `cond_br` 的两臂与 `try` 的错误臂各有一个 `CoveragePoint`；扁平化把覆盖点随
   `z_cond_br` 带到目标 `z_label`，在该 label 块入口发与普通函数相同的 counter 与 pc（门
@@ -427,7 +425,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
   `tests/resume-after-done-setrt.zig` ✓ 钉 scope 不生效。后端无 `panic_fn` 时退 `.trap`
   （与 `Sema.safetyPanic` 同路：必 abort，不是 UB）
 
-#### 4.1 隐藏参数的存储契约
+### 4.1 隐藏参数的存储契约
 
 前三个隐藏参数（`task`、`frame`、`result`）指向**同一块分配里的三个字节区间**，ABI 与优化器对它们的
 假设只落在这三块区间上；第四个 `params` 不指向任务内存，它指向 caller 本次 drive 的栈上 tuple
@@ -482,9 +480,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 与函数指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、
 不能误用。按参数个数生成代码的 comptime 助手要把这四个位置算进去（`AstGen.z_hidden_param_count`）。
 
-### 5. 生命周期闭环
+## 5. 生命周期闭环
 
-#### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
+### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
 
 第 4 参是否存在由主模块 `ZContext` 是否声明有效 `init` 决定：有 `init` 必传，无 `init` 禁传。
 1. Sema 检查：f 是 zfn 且返回 == Result；主模块的 `ZContext` 若声明 `init` / `on_finish`，其签名必须是
@@ -558,7 +556,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）
 
-#### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
+### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4 第 2 步下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（entry label 的逻辑地址；整数零，caller 直接写；
    **首入一次性**——恢复点标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
 2. **传递用户参数**（首入一次性；见 §3.1；参数不可变——args 表达式求值一次；z_task 侧为每次重传
@@ -579,7 +577,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，
-   与 §5.4.2 矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
+   与 §5.4 第 2 步矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（结果位置与取消路径）**：这个站点把 callee 的结果投递到**结果位置**
    （`callResultLocation` 解析出的地址），不是单一的“caller 的本地变量”。结果位置只有三种来源：
 
@@ -663,7 +661,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。body �
 进行，结论只由源码形状与类型同一性决定，不依赖优化档、缓存状态或分析顺序。callee 形状不限（leaf、
 compositor，站点数不限），因为站点是被替换而不是与 callee 并存。
 
-#### 5.3 leaf 的 @yield 展开
+### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.label_tables.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
@@ -674,9 +672,9 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    （协作式），yield 点不跑 cleanup；body 继续执行，defer/errdefer 在之后退出其作用域时跑，
    或在某个 zcall guard 的 cleanup 里跑。
 
-#### 5.4 @resume(t, arg)
+### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. 经 `t.entry` 间接 call root zfn 的 lowered zfn（§3）→ 入口 dispatch（root frame = task + `alignForward(@sizeOf(@Task()), t.alloc_align)`，
+2. 经 `t.entry` 间接 call root zfn 的 lowered zfn（§9）→ 入口 dispatch（root frame = task + `alignForward(@sizeOf(@Task()), t.alloc_align)`，
    root frame.pc）→ 从恢复点继续
    - 沿 zcall 链**递归下潜**（root→一层→二层→…→leaf，每级 lowered zfn 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg（tag 保持 `.resuming`）→ 继续
@@ -686,7 +684,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    - `.done` → 设 state tag = .done（payload 已由 root callee 经 result 指针
      = &task.state.done payload 槽直写，零 frame 布局依赖）
 
-#### 5.5 @cancel(t, arg)
+### 5.5 @cancel(t, arg)
 
 **安全与幂等前提**：`t` 必须指向一个仍存活的 task，且不能是当前正在执行的 task 自己：自取消时目标处于 `.spawning`／`.resuming` 瞬时态，`@cancel` 展开开头的 drive guard 直接 trap，不会进入另一次 drive（安全档 panic，优化档 UB）。
 同一线程上未同步地并发驱动同一 task 也不成立：只有 `.yielded` 是 driver-visible 状态，`.spawning`／
@@ -771,7 +769,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
      资源，defer/errdefer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
      所有权转移式 `errdefer`（成功时转移、失败/取消时释放）可直接写在调用之前。
 
-#### 取消切断边界（`zcall` 站点级，属 §5.5）
+#### 取消切断边界（`zcall` 站点级）
 
 cancel 的“切断”是一个**站点级**的契约，不是一个“函数级回卷”。它的全部内容就是下面四条；
 任何一条被读宽，都会得到与实现不同的语义。
@@ -807,7 +805,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 放进 `cancel_guard_elided`，所以删掉站点与省掉这条 guard 可观察等价。切断的目标从“callee 的 `ret` +
 caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
-#### 5.6 state 流转总图
+### 5.6 state 流转总图
 ```
 @spawn → .spawning ──(遇 @yield)──→ .yielded
   ↑                                  │
@@ -820,7 +818,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
                                    cancel 终局 → .canceled（payload 不读；leaf 可能已写入 dead value）
 ```
 
-### 6. 关键不变量
+## 6. 关键不变量
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
@@ -849,7 +847,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    cleanup 展开绑定合成常量 `error.ZTaskCanceled`（单元素错误集 `error{ZTaskCanceled}`），不进入任何
    UserRet/返回错误集；取消不传播错误值，leaf 的 errdefer 只随真实错误返回执行（见 §5.5 的「取消路径上的结果位置语义」条与
    §5.5 的「资源所有权陷阱」条）
-7. **地址稳定性**（§4）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
+7. **地址稳定性**（§10）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
    行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
    `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状。
@@ -886,17 +884,17 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    `tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-arg.zig`、
    `tests/spawn-threadlocal-frozen-arg.zig`）按此口径覆盖保存值语义，挂起后实时访问 TLS 的场景另行钉住。
 
-### 7. 语义层与 lowering pass 分工
+## 7. 语义层与 lowering pass 分工
 
 `Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task`；入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写为 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4）。`frame` 布局、`spill`、`dispatch` 与 `driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）内闭环；`Sema` 不展开控制流、不定帧版式。
 
 ---
 
-## 2. 恢复点与值级数据流
+## 8. 恢复点与值级数据流
 
 suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 pc 派发（`z_switch_br` → LLVM `switch(pc)`）与 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`，不新增跳转原语；dispatch 不使用 `blockaddress`／`indirectbr`（`-ffuzz` 覆盖点 pc 表的例外见 §4）。
 
-### 2.1 值级 spill 判据
+### 8.1 值级 spill 判据
 
 记 `S` 为 suspend 点、`R` 为其恢复块（split 后 `R` 仅经 `S` 可达；这里的 `R` 只是恢复块记号，返回类型一律写 `UserRet`）。对每条静态 use 边 `D → U`：
 
@@ -904,32 +902,32 @@ suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地
 - `D` 支配 `S` ⇒ `store` 紧跟 `D`，`U` 改 `load`（`x=1; while(c){use(x); @yield;}` 若不在 `D` 后存槽，首遍读的是未初始化槽）。
 - 否则在 `R` 根子图里 `D` 支配 `U` ⇒ 不改写（环回会重算新值）；否则在 `S` 处 `store`、`U` 改 `load`（`if(d){D} S; U` 的 `d=false` 路径读旧值本来就是 UB）。
 
-方向纪律：多存／多载只是废操作，漏存或误改写是静默错。`R` 头物化（`.resuming` payload load、结果槽 load）按 `R` 内 def 走同一规则。纯 AIR 值走本节，有家变量走 §4；两者在帧里共用 `locals` 组，区别只在产出槽的判决。
+方向纪律：多存／多载只是废操作，漏存或误改写是静默错。`R` 头物化（`.resuming` payload load、结果槽 load）按 `R` 内 def 走同一规则。纯 AIR 值走本节，有家变量走 §10；两者在帧里共用 `locals` 组，区别只在产出槽的判决。
 
 ---
 
-## 3. 任务入口
+## 9. 任务入口
 
 `@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消门卫，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的窗口。
 
 ---
 
-## 4. 局部地址提升
+## 10. 局部地址提升
 
 有家局部的地址跨挂起即悬空，判据看**地址出处**而不是类型：任一从局部派生的存储访问或地址观察与存储建立锚点不在同一 segment，或地址逃逸到分析跟不上的持有者，该局部就在首驱之前搬进帧（`locals` 组），`alloc` 本体改写为帧槽指针，所有使用路由到该槽。栈局部只在“地址不跨挂起”时可证；行走未枚举的引用由放置前的检查拒绝，不静默进帧。
 
 - **出生即帧内**，不是先栈后搬：中途搬地址会改变它。
-- **向多提倾斜**：帧稍大是正确代价，漏提是悬空静默错码；纯 AIR 值不走本条，走 §2。
+- **向多提倾斜**：帧稍大是正确代价，漏提是悬空静默错码；纯 AIR 值不走本条，走 §8。
 - 槽的类型给出自然对齐；声明对齐更高、或 child 槽需容纳更严子帧对齐时，槽携带逐字段声明对齐（`TupleTypeInit.field_aligns`，取声明值与自然对齐的较大者），访问指针仍是自然指针。
 - 用户把提升变量的地址逃逸到全局、task 结束后继续使用，是原生 UB；`intToPtr` 伪造地址同理。
 
 ---
 
-## 5. 出厂判据
+## 11. 出厂判据
 
-出厂条件：零拒绝（仅 §5.2 清单例外）＋ Debug／ReleaseFast／ReleaseSmall 三档行为一致。窄拒绝清单与验收口径以本节为准；当前水线见 `docs/open-issues.md`。
+出厂条件：零拒绝（仅 §11.1 清单例外）＋ Debug／ReleaseFast／ReleaseSmall 三档行为一致。窄拒绝清单与验收口径以本节为准；当前水线见 `docs/open-issues.md`。
 
-### 5.2 窄拒绝清单
+### 11.1 窄拒绝清单
 
 defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原语、递归。除本清单与下列保留字段写禁外，合法形状一律不得拒。
 把普通 `fn` 改成 `zfn`、加 `@yield` 或 `zcall` 后必须能编译且运行正确（最小惊讶原则）；实现里“只准入标量／只支持某形状”的窄门是待拆的未完成项，不是设计边界。
@@ -942,7 +940,7 @@ defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原
 守卫覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）——它只看 `storePtr2` 的指针链，**不要求密不透风**：地址经**函数参数**离开跟踪链（callee 在其指针参数上写）与绕过 store 路径的写（如 `@memset`）**不在覆盖范围**，文档如实声明边界、不假装字段安全（防呆为主，不追求形式化证明）；而 `const p = &t.canceling; p.* = true` 这类**常量别名仍被拦**（Sema 仍解析到同一条字段指针指令；2026-09-30 实测）。
 "合法程序零拒绝"是验收线（按此条，写保留字段的程序即不在"合法"一侧）。
 
-### 5.6 liveness 与 deliveness（2026-09-30，用户确认）
+### 11.2 liveness 与 deliveness（2026-09-30，用户确认）
 
 **为什么 deliveness**：LLVM 后端自带 DCE/GVN；`Air.Liveness` 只服务两件事——跳过“结果未被使用”的纯指令（`fgIsUnused`）与 load 消冗余/重算（`canElideLoad`），都是 IR 卫生，不是正确性硬需求（无 liveness 时 `canElideLoad` 保守 `return false`）。故 pass 生成的 body 采用 **deliveness**：全量发射，交给 LLVM 清理。
 
