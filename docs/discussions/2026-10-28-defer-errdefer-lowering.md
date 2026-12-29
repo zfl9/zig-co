@@ -3,7 +3,7 @@
 > **性质**：只读调研，参考材料，不作判据。对象是本仓 fork 的 AstGen、Sema 与 z 降级路径；
 > 调研期间未改编译器源码。
 >
-> **口径**：x86_64-linux，`./zig build-obj -OReleaseFast`（LLVM 后端）。读数采集于 2026-11-05，
+> **口径**：x86_64-linux，`./zig build-obj -OReleaseFast`（LLVM 后端）。测量值采集于 2026-11-05，
 > 源码 HEAD `1d09a7d5`，stage3 指纹 `0.15.2+co.e3270105`（`./zig version`）。数字随编译器
 > 版本、目标与优化级别变化；重测时整段替换，不要逐条修补。
 >
@@ -209,7 +209,7 @@ Sema 侧 `zirRetIsNonErr` 走 `analyzeIsNonErr`：操作数类型既不是 error
 - 函数一律 `noinline`，编译 `-OReleaseFast`；探针源码按 §9 重建。
 - 结果必须累加进一个全局变量再读。纯函数调用的结果没人用，优化器会先把调用删掉、随后把函数
   也删掉，探针便静默地只剩下一半变体。
-- 三种读数各管一件事，不要互相替代：
+- 三种测量值各管一件事，不要互相替代：
   - **未优化 IR**（`--verbose-llvm-ir`）：数 body 出现了几次，即 lowering 复制了几份。要在 body
     里留下可 grep 的常量（下面的探针用 `100/101/102`），否则计数没有抓手。
   - **优化后 IR**（`-femit-llvm-ir=<path>`）：看常量折叠、块合并、属性与转发。LLVM 推出来的
@@ -220,7 +220,7 @@ Sema 侧 `zirRetIsNonErr` 走 `analyzeIsNonErr`：操作数类型既不是 error
 
 探针：一个函数带 4 个 `return error.X` 与 1 个 `try`，errdefer 体是 3 条 `+%=`。
 
-| 读数 | 值 |
+| 测量值 | 值 |
 |---|---|
 | 未优化 IR 中 body 的出现次数 | **5**（4 个字面量错误返回 + 1 个 `try` 错误臂） |
 | 优化后 IR 中执行 body 的块 | **5**；3 条 `+%=` 折成一条 `add 303`，块未合并 |
@@ -305,13 +305,13 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
   `.z_field_call` → `Zir.Inst.ZFieldCall`，`zfor` 条件 → `ForCond`），Sema 经
   `zCallCleanupBody` 解码、`expandZCall` 调 `attachZCallCleanup` 分析进侧块，成员以 `air_extra`
   记下、范围（`{off, len}`）写进站点自己的 `Air.ZCall` payload，由统一发射器当作普通 body 打标签、
-  排序，并 splice 到该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前把
+  排序，并 splice 到该站点 done 路径的取消臂，执行由 `task.canceling` 控制。发射器在提交前把
   splice 过的 cleanup body 数量与 body tree 里的数量对账，不等即 `abortCompilation`。
 
 三层约定（无 live defer/errdefer ⇒ payload 里无 range ⇒ 无 AIR 表项 ⇒ 无 splice）由站点 payload 的
 `(0, 0)` 与 Sema 的 `zCallCleanupBody`／`attachZCallCleanup` 共同维持；`z_defer_depth` 把
 “clone 的 live set 一定在站点作用域内”变成 AstGen 的本地判据。
-取消清理的完整分层（ZIR tag、产物类别、执行门控与 `|err|` 捕获语义）见 `docs/glossary.md` 的
+取消清理的完整分层（ZIR tag、产物类别、执行控制与 `|err|` 捕获语义）见 `docs/glossary.md` 的
 “cancel cleanup”条与 `docs/z-spec.md` §5.5。
 
 ## 8. 实践含义
@@ -326,7 +326,7 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
 
 ## 9. 复现
 
-探针落在 `work/tmp/scratch/`（不入库）；两个源文件按下面原样写入即可重建同一组读数。
+探针落在 `work/tmp/scratch/`（不入库）；两个源文件按下面原样写入即可重建同一组测量值。
 cache 目录用仓库内的默认对，不落到 `~/.cache/zig`：
 
 ```sh
@@ -335,7 +335,7 @@ export ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/glob
 D=work/tmp/scratch/defer-probe
 mkdir -p "$D"
 
-# 复制份数：未优化 IR、优化后 IR、目标文件三种读数一起出。
+# 复制份数：未优化 IR、优化后 IR、目标文件三种测量值一起出。
 ./zig build-obj -OReleaseFast \
   --verbose-llvm-ir="$D/many.pre.ll" \
   -femit-llvm-ir="$D/many.opt.ll" \
@@ -453,5 +453,5 @@ pub fn main() void {
 }
 ```
 
-§5.3 的读数用 `ret-tail2.zig`；§5.2 的份数与 164/105 B 用 `many.zig`。同一份源码在同一编译器
-指纹下可重建同一组读数。
+§5.3 的测量值用 `ret-tail2.zig`；§5.2 的份数与 164/105 B 用 `many.zig`。同一份源码在同一编译器
+指纹下可重建同一组测量值。

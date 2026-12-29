@@ -98,7 +98,7 @@ body 里的 `@compileError` 在 `@sizeOf(f())` 与 `@sizeOf(@TypeOf(f()))` 下�
 
 - 未知类型（generic poison）：`operand of @sizeOf has an unknown type`，位置指第一个实参。
   这道报错替代了 `resolveType` 在 poison 上的 unwrap panic；`tests-reject/rej-type-query-generic-poison.zig`
-  钉住该形状的 verdict 是 REJECT 而不是 CRASH。
+  锁定该形状的 verdict 是 REJECT 而不是 CRASH。
 - 类型不支持查询：沿用各 handler 原有报文（例如 `no size available for type 'fn () void'`），位置
   现在指第一个实参而不是整个调用。
 
@@ -116,5 +116,5 @@ body 里的 `@compileError` 在 `@sizeOf(f())` 与 `@sizeOf(@TypeOf(f()))` 下�
 - 未初始化的值不被读取（`const v: u32 = undefined; @sizeOf(v)`）；
 - 两个签名依赖形状：`comptime v: @FieldType(value, "v")` 与返回类型 `@FieldType(value, "v")`。
 
-门：`zir-lockstep`、`air-data`（不动 AIR）、`pub-visibility`、`unused-decls`、`test-scope`、
+gate：`zir-lockstep`、`air-data`（不动 AIR）、`pub-visibility`、`unused-decls`、`test-scope`、
 `test-registration` 保持绿。

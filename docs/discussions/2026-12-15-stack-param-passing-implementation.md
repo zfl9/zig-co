@@ -1,6 +1,6 @@
-# stack 参数传递落地记录：实现取舍与读数
+# stack 参数传递落地记录：实现取舍与测量值
 
-> 按当前树维护。本文记录落地时做出的取舍、边界与验收读数。
+> 按当前树维护。本文记录落地时做出的取舍、边界与验收测量值。
 
 ## 1. 现行形状摘要
 
@@ -25,8 +25,8 @@
   `StackParams` tuple 非空时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明
   `nonnull`、绝对 `dereferenceable` 或 `noalias`（它为 null 时在 resume/cancel 与空站点合法）；
   零字段 tuple（无 stack 参数时为规范空元组 `.empty_tuple_type`）的 size 为 0、align 为 1，
-  该指针恒为 null，保持 `align 1` 且不声明 extent。门 `check-zfn-abi-attrs`
-  同时钉住零字段 tuple（`align 1`、无 extent）和非空 stack tuple（tuple align、`dereferenceable_or_null`）
+  该指针恒为 null，保持 `align 1` 且不声明 extent。gate `check-zfn-abi-attrs`
+  同时锁定零字段 tuple（`align 1`、无 extent）和非空 stack tuple（tuple align、`dereferenceable_or_null`）
   两种形状，并接受可选的 error tracing 前导 trace 指针。
 - 没有为 `params` 生成 `z_params` 调试局部量：它在 resume 时为 null，没有跨挂起稳定的 home；
   hidden 具名组保持 `z_task`／`z_frame`／`z_result` 三名及其整组后缀规则。
@@ -58,12 +58,12 @@
   merge 的块参数值直接作为唯一一条 `.call` 的第四实参，只发一次 `DriveStatus` 比较。这样每个站点
   只有一个内联点，也避免两条 call 各带一套状态检查。
 - 零字段 tuple 站点（没有 `stack` 参数或 slot 为空，`hasStackParams()` 为 false）直接传 typed null 常量，不碰共享存储也不建 merge label；
-  函数内全为空 tuple 时 entry-zone 存储也不建（`tests/zstack-param-only-empty.zig` 钉住）。
+  函数内全为空 tuple 时 entry-zone 存储也不建（`tests/zstack-param-only-empty.zig` 锁定）。
 - 否决的替代方案：
   - 每站点一个 alloca：站点数增长时栈用量线性增长；共享槽在同步 drive 内各站点生命期不重叠，
     一份足够。
   - setup 与 resume 各发一条 call：重复 `DriveStatus` 检查，并给 LLVM 两个内联点，容易把
-    callee 体复制成两份；门 `check-param-stack` 的优化面检查钉住内联体只出现一次。
+    callee 体复制成两份；gate `check-param-stack` 的优化面检查锁定内联体只出现一次。
   - 把 tuple 放进任务帧：回到持久帧副本，失去本设计的主要收益。
   - 用 entry-zone `?*const anyopaque` 指针槽模拟 phi：现已由 merge `z_label(T)` 块参数取代，
     预优化 IR 直接是块首 `phi ptr`，无额外 store/load。
@@ -100,7 +100,7 @@
   `[payload, bitcast, field_ptr, load]`（及可能紧跟的 debug 值记录）共用同一通道。保留原名字是
   因为它是锚点前置片段的唯一注册／消费通道，改名会波及 `SpliceTables` 与 emitter 而不改变行为；
   注释不再声称“load 之间无依赖”。
-- `param-load` 事件记录两档参数：stack 参数的 `anchor_kind` 禁止出现 `entry`；门
+- `param-load` 事件记录两档参数：stack 参数的 `anchor_kind` 禁止出现 `entry`；gate
   `check-param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
 - `ParamFact`/`CallSites`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
@@ -128,63 +128,63 @@
   `comptime_bits` 掩码判断（`i < 32 and ((comptime_bits >> i) & 1) != 0`）；超界下标直接调
   `paramIsComptime` 会触发 `u5` 断言并可能破坏分配器。
 
-## 3. 语料与门
+## 3. 语料与 gate
 
 新增或重塑的语料：
 
 - `tests/zstack-param-values.zig`：两个不同 size/align 的非空 zcall 站点、一个空 tuple 站点、
   root spawn tuple，以及跨挂起 `frame` 参数对照；运行断言各字段值正确。
-- `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR 门钉住无共享存储、无 merge 块参数、传 null。
-- `tests/zstack-param-opt.zig`：noinline 与 inline 叶子形状，优化面 IR 门钉住槽折叠、单 call、
+- `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR gate 锁定无共享存储、无 merge 块参数、传 null。
+- `tests/zstack-param-opt.zig`：noinline 与 inline 叶子形状，优化面 IR gate 锁定槽折叠、单 call、
   内联体只出现一次。
 - `tests/zstack-param-spawn-zfn.zig`：zfn 宿主在循环内 `@spawn` 一个带 stack 参数的 callee，
-  pre-opt IR 门钉住 per-site `StackParams` 栈 `.alloc`、逐字段写入与第四参传递。
+  pre-opt IR gate 锁定 per-site `StackParams` 栈 `.alloc`、逐字段写入与第四参传递。
 - `tests/zfn-param-branch-merge-stack.zig`、`tests/zfn-param-stack-arm-reader.zig`：stack 参数
   在条件分支臂与合并点的放置形状。
 - `tests/zfn-debug-vars.zig`：重塑为 `a`／`b` 为 stack、`c` 为 frame，增加跨挂起对照；探针
-  `work/probe-zfn-debug.sh` 钉住 yield 前 stack 可读、resume 后不可读、frame 对照可读。
+  `work/probe-zfn-debug.sh` 锁定 yield 前 stack 可读、resume 后不可读、frame 对照可读。
 
-门与仪器：
+gate 与仪器：
 
-- 新增 `work/gates/check-param-crossing.py`：钉 `none ⇔ stack`、`crossed ⇔ frame` 与两类都出现，
+- 新增 `work/gates/check-param-crossing.py`：锁定 `none ⇔ stack`、`crossed ⇔ frame` 与两类都出现，
   并接入 `check-log-schema.py`、`docs/failure-handling.md`、`work/README.md`、`work/gates.sh`。
-- 新增 `work/gates/check-param-stack.py`：pre-opt 钉共享 `[24 x i8] align 16` 存储、1 个指针
+- 新增 `work/gates/check-param-stack.py`：pre-opt 锁定共享 `[24 x i8] align 16` 存储、1 个指针
   slot、每站点 tuple 指针 store／null store／单 merged call、空 tuple 不分配，以及 zfn 宿主
-  spawn 站点的 per-site tuple alloca 与逐字段写入；opt 钉
+  spawn 站点的 per-site tuple alloca 与逐字段写入；opt 锁定
   `-OReleaseFast`／`-OReleaseSmall` 下指针 slot 折叠为 `phi ptr`＋null、单 call、inline 体只一份。
 - 重构 `check-param-load.py`、`check-zcall-frame-transfer.py`、`check-zcall-pc-store.py`、
   `check-zfn-abi-attrs.py`、`check-zfn-debug-info.py`、`check-zfn-debug-info-strip.py` 与
   `work/instruments/{loop-census,slot-load-census}.py` 以识别四参签名、区分两档参数并检查 stack
   值的首驱位置。
 
-## 4. 验收读数
+## 4. 验收测量值
 
-以下读数取自 stage3 ReleaseSafe 构建（指纹见 `docs/open-issues.md` §2；测试计数与门读数如下）：
+以下测量值取自 stage3 ReleaseSafe 构建（指纹见 `docs/open-issues.md` §2；测试计数与 gate 测量值如下）：
 
-- 结构门：`./work/gates.sh` **64/64 绿**。
+- 结构 gate：`./work/gates.sh` **64/64 绿**。
 - Debug 全量：`./work/run-tests.sh` **831/831 PASS**（含新增 5 例）；
   `./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
 - 优化档定向：`-OReleaseFast` 与 `-OReleaseSmall` 下 `zstack-param-*`、`zfn-param-branch-merge-stack`、
   `zfn-param-stack-arm-reader`、`zfn-debug-vars`、`zfn-debug-shadow` 各 **7/7 PASS**。
 - 复核修订（新增 `tests/zstack-param-spawn-zfn.zig` 与表项替换单测后，当前树实测）：Debug 全量
   tests **832/832 PASS**、unit **159/159 PASS**、reject **150/150 REJECT**、gates **64/64 绿**；
-  `-OReleaseFast` 下 `zstack-param-spawn-zfn` 单例 PASS。上面几行与 `open-issues.md` §2 的水线保留为
-  stack 参数落地那次测量，帧字节／普查水线待下一次全量刷新。
+  `-OReleaseFast` 下 `zstack-param-spawn-zfn` 单例 PASS。上面几行与 `open-issues.md` §2 的基线保留为
+  stack 参数落地那次测量，帧字节／普查基线待下一次全量刷新。
 - 普查（Debug 全量逐例 `--debug-log z_lowering`，799 例有帧 / 1,506 帧，均帧 14.9 B）：
   - `param-crossing`：`frame=637`、`stack=344`（共 981 个多值参数）。
   - `param-load`：`def_reader=783`、`body_first=121`、`entry=30`、`cycle_container=26`、
     `branch=4`（共 964 行）；stack 参数无 `entry` 锚点。
   - `frame-bytes`：四组合计 17,629 B＋padding 4,813 B＝**22,442 B**；`params` 组 **3,439 B**
     （2.3 B/帧，占四组的 19.5%），`locals` 7,888 B（44.7%），`child` 4,795 B（27.2%），
-    padding 4,813 B，`pc` 1,507 B。语料相较上一水线新增 5 个钉子、帧数 1,506 对 1,492，
-    因此不与旧水线直接相减；`params` 组下降的分子由 344 个 `stack` 参数事件对应。
+    padding 4,813 B，`pc` 1,507 B。语料相较上一基线新增 5 个锁定用例、帧数 1,506 对 1,492，
+    因此不与旧基线直接相减；`params` 组下降的分子由 344 个 `stack` 参数事件对应。
 
 ## 5. 已知边界
 
 - `stack` 参数只在首驱第一个挂起点前可读；调试器在 resume 后不提供其值（不伪造位置或存储）。
-- 无 reader 的多值参数仍按 `stack` 档进入 tuple 并由 caller 打包；参数版式不依赖过程间使用分析。
+- 无 reader 的多值参数仍按 `stack` 档进入 tuple 并由 caller 打包；参数 layout 不依赖过程间使用分析。
 - `stack` 参数不能作为 store 目的地或投递 place 根；`frame` 参数是唯一的 `.param` 根。
 - `zcall` 共享存储只覆盖同一个 zfn 的站点；`@spawn` 每站点自持 `.alloc`，两者不复用。
-- 站点内联是独立判据，本路径不改变内联选择；优化面门只检查当前两档优化模式下的槽折叠与单 call
+- 站点内联是独立判据，本路径不改变内联选择；优化面 gate 只检查当前两档优化模式下的槽折叠与单 call
   形状。若将来改 `params` 表示（例如带 tag 的 union 或逐参数 ABI 传递），需要同时重审四参
-  属性门、单 call 门与 debug 值记录的边界。
+  属性 gate、单 call gate 与 debug 值记录的边界。

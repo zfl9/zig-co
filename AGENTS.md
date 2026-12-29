@@ -19,6 +19,9 @@ before editing any file**, especially `work/`, `tests*/`, or a gate. When the tw
   allowed.
 * **Upstream Sources:** Upstream-sourced files are English and stay that way. A file under `docs/`
   may quote an English artifact verbatim while keeping Chinese prose around it.
+* **Technical Terms in Chinese Prose:** In Chinese docs and direct conversation, use the standard
+  Chinese term when one exists. Otherwise keep the English term, matching the code's terminology;
+  repository-specific names stay in English. Do not coin literal translations.
 
 ---
 

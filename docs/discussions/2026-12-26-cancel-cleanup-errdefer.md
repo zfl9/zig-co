@@ -45,7 +45,7 @@ plain defer，这类代码必须额外改写：
 ### 1.3 心智模型收益
 
 项目心智模型是：**zfn 与普通 fn 一样，唯一的超能力是内部可以挂起和恢复**（`@yield` 挂起，
-`zcall` 因 callee 挂起而级联挂起，`@resume` 从上次 yield 续点继续）。普通 fn 只有两种出口：
+`zcall` 因 callee 挂起而级联挂起，`@resume` 从上次 yield continuation 继续）。普通 fn 只有两种出口：
 
 - 正常返回：结果交付，跑 plain `defer`；
 - 错误返回：结果失败，跑 plain `defer` + `errdefer`，释放尚未转移的所有权。
@@ -84,7 +84,7 @@ zfn 的 `zcall` 站点还多一种情况：取消切断了 tail，结果被丢�
    面对死分支。实现不给 leaf 返回路径增加 canceling 检查。
 6. **非 error union 返回类型也合法**：AstGen/Sema 从不禁止 `errdefer` 出现在返回类型不是 error
    union 的 fn 中（上游 `test/behavior/defer.zig` 的 `errdefer used in function that doesn't
-   return an error` 钉住）。cleanup 分析也不检查 `fn_ret_ty`，因此这种 zfn 的 live `errdefer`
+   return an error` 锁定）。cleanup 分析也不检查 `fn_ret_ty`，因此这种 zfn 的 live `errdefer`
    同样能被纳入 cleanup；其 cleanup 捕获类型就是 `error{ZTaskCanceled}`。
 
 ## 3. 调研：`errdefer |err|` 的错误集如何确定
@@ -109,7 +109,7 @@ zfn 的 `zcall` 站点还多一种情况：取消切断了 tail，结果被丢�
 | `try expr` 错误臂 | `err_union_code` / `err_union_code_ptr` → `analyzeErrUnionCode` → `operand_ty.errorUnionSet` | `expr` 自身 error union 的 error set（例如 callee 的 UserRet 集合）；此处尚未被拓宽到 caller 返回类型，拓宽发生在后续 `ret_node` 的 coercion |
 | `return <可能出错的动态表达式>` | 表达式先按 `ri.rl` 被写进/强转到 `fn_ret_ty`（`ret_ptr` load 或 `.coerced_ty = fn_ret_ty`），再 `err_union_code(result)` | 当前函数返回类型里的 error set（声明的集合、`anyerror`，或推断错误集的占位） |
 
-上游 `test/behavior/defer.zig` 的 `errdefer capture` 钉住 `@TypeOf(err) == error{a}`，印证了
+上游 `test/behavior/defer.zig` 的 `errdefer capture` 锁定 `@TypeOf(err) == error{a}`，印证了
 “按站点精确绑定”的行为。
 
 ### 3.3 cleanup 捕获 `error.ZTaskCanceled` 的观察面
@@ -195,10 +195,10 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   - cancel guard 已按 `task.canceling` 跳 cleanup、cleanup 结束跳 `done_label`；
     `lowered zfn` 终态与结果位置契约不变。
   - `CallSites.collectCallTails` 的“cleanup child 含运行期指令则保留 guard”veto 会自动覆盖
-    原先只有 live errdefer、cleanup range 为空而可能省 guard 的站点；实现后需用 IR 钉子确认。
+    原先只有 live errdefer、cleanup range 为空而可能省 guard 的站点；实现后需用 IR 锁定用例确认。
   - 新的 `error.ZTaskCanceled` 常量是普通 interned error 值；比较与 switch 在 Sema 已折叠成
     `cmp_eq` 或选定分支，codegen 无需新能力。
-- 不新增 AIR tag、不改变 task head、`DriveStatus`、结果位置或帧版式。
+- 不新增 AIR tag、不改变 task head、`DriveStatus`、结果位置或 frame layout。
 
 ## 5. 值得注意与小心的地方
 
@@ -228,7 +228,7 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 8. **guard 省略与站点内联**：live errdefer 的站点不得省略 cancel guard（cleanup 有运行期成员时
    现有 veto 生效），也不得站点内联（`inline_site_clean` 的 `have_err` 半边保留）。纯尾但只有
    live errdefer 的形状由 `tests/zcall-tail-cancel-cleanup.zig` 与 `check-zcall-tail-cancel.py`
-   钉住 guard 保留；空体 errdefer 由 `tests/zcall-tail-cleanup-noop.zig` 钉住照常省略。
+   锁定 guard 保留；空体 errdefer 由 `tests/zcall-tail-cleanup-noop.zig` 锁定照常省略。
 9. **不把 cleanup 前移到 Sema 普通控制流**：`docs/closed-issues.md` 已裁定不把 cancel cleanup
    前移到 Sema 生成普通 `if`／exit；本次只改 AstGen 克隆集合与 Sema 的 body 分析，不动
    cleanup child/guard 模型。
@@ -246,38 +246,38 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
     errdefer、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
     errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer{,-erru}.zig` 与
     `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。`tests/zcall-tail-cleanup-noop.zig`
-    同时钉住无捕获空 errdefer 与只在 comptime 使用捕获的 `errdefer |err|` 都省略 guard。
+    同时锁定无捕获空 errdefer 与只在 comptime 使用捕获的 `errdefer |err|` 都省略 guard。
 
 ## 6. 验收与测试建议
 
-实现后至少覆盖（以下钉子已落地）：
+实现后至少覆盖（以下锁定用例已落地）：
 
 - **所有权转移模式**：局部资源 + live `errdefer` 在 `zcall` 前注册；正常成功路径不跑 errdefer、
   所有权转移；取消路径 errdefer 恰好跑一次并释放；cleanup 读到的局部仍是调用前最后一次写入。
-  钉子：`tests/cancel-cleanup-errdefer.zig`。
+  锁定用例：`tests/cancel-cleanup-errdefer.zig`。
 - **嵌套链**：outer -> middle -> leaf；取消时每层 compositor 的 live errdefer 各跑一次，顺序与
   plain defer 混合仍按作用域链逆序；leaf 按协作式等 callback 返回哨兵，leaf 的 errdefer 不跑、
-  plain defer 跑；任务终态 `.canceled`，tail 与结果不可观察。钉子：同文件的 `order_*`。
+  plain defer 跑；任务终态 `.canceled`，tail 与结果不可观察。锁定用例：同文件的 `order_*`。
 - **捕获观察**：cleanup 展开里 `err == error.ZTaskCanceled` 为 true、`err == error.Foo` 为
   false；普通错误退出展开里相反；`@errorName(err)`、`@TypeOf(err) == error{ZTaskCanceled}`；
   `switch (err)` 带 `error.ZTaskCanceled` 的合法形状、以及带集合外 case 的编译拒绝/需改写；
-  `@errorCast` 到窄集合被拒。钉子：`tests/cancel-cleanup-errdefer{-erru}.zig` 与
+  `@errorCast` 到窄集合被拒。锁定用例：`tests/cancel-cleanup-errdefer{-erru}.zig` 与
   `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
 - **非 error union 返回的 zfn**：有 live `errdefer` 的 compositor 返回 `u32` 等，取消时 errdefer
-  运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。钉子在 `cancel-cleanup-errdefer.zig`。
+  运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。锁定用例在 `cancel-cleanup-errdefer.zig`。
 - **`zfor` 条件站点**：循环头 live errdefer 在条件站点取消时运行；循环体内的 errdefer 归体内
-  站点。钉子在 `cancel-cleanup-errdefer.zig` 的 `zfor_worker`。
-- **guard／内联钉子**：只有 live errdefer（无 plain defer）的站点取消 guard 仍存在，cleanup
-  child 被发射；站点内联仍被拒绝；无运行期成员的 cleanup 不破坏现有省略判定。钉子：
-  `tests/zcall-tail-cancel-cleanup.zig`、`tests/zcall-tail-cleanup-noop.zig` 与门
-  `check-zcall-tail-cancel.py`；内联钉在 `tests/zfn-inline.zig`／`tests/zfn-inline-cancel.zig`。
-- **空 errdefer body**：无运行期指令，行为无差异、不误触发额外 guard。钉在
+  站点。锁定用例在 `cancel-cleanup-errdefer.zig` 的 `zfor_worker`。
+- **guard／内联锁定用例**：只有 live errdefer（无 plain defer）的站点取消 guard 仍存在，cleanup
+  child 被发射；站点内联仍被拒绝；无运行期成员的 cleanup 不破坏现有省略判定。锁定用例：
+  `tests/zcall-tail-cancel-cleanup.zig`、`tests/zcall-tail-cleanup-noop.zig` 与 gate
+  `check-zcall-tail-cancel.py`；内联锁定在 `tests/zfn-inline.zig`／`tests/zfn-inline-cancel.zig`。
+- **空 errdefer body**：无运行期指令，行为无差异、不误触发额外 guard。锁定在
   `tests/zcall-tail-cleanup-noop.zig` 的 `errdefer_worker`；同一文件的
-  `errdefer_capture_worker` 用只在 comptime 读取 `@TypeOf(err)` 的 `errdefer |err|` 钉住带捕获的
+  `errdefer_capture_worker` 用只在 comptime 读取 `@TypeOf(err)` 的 `errdefer |err|` 锁定带捕获的
   编译期-only 清理同样省略 guard（`error.ZTaskCanceled` 常量不落 AIR 指令）。
 - **回归**：已翻转 `zfn-inline-cancel` 期望，新增用例进 `tests/` 与 `tests-reject/`；全量
-  Debug `run-tests`／`run-reject`／`run-unit`／`gates` 与 IR 门（`zcall-tail-cancel` 等）均已重跑，
-  读数见 `docs/open-issues.md` §2。
+  Debug `run-tests`／`run-reject`／`run-unit`／`gates` 与 IR gate（`zcall-tail-cancel` 等）均已重跑，
+  测量值见 `docs/open-issues.md` §2。
 
 ## 7. 落地确认（已关闭）
 
@@ -288,7 +288,7 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   与单元素集 `error{ZTaskCanceled}`；`tests/cancel-cleanup-errdefer.zig` 用 `comptime` 断言
   `@TypeOf(err)`、`err == error.ZTaskCanceled` 与 `err == error.Other` 的 true/false 折叠，并验证同一
   errdefer 站点在普通错误出口（`error{Bad}`）与取消 cleanup（`error{ZTaskCanceled}`）分别绑定；
-  `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig` 钉住集合外 case 与 `@errorCast`
+  `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig` 锁定集合外 case 与 `@errorCast`
   拒绝。
 - cleanup errdefer body 内 `@errorReturnTrace()` 仍走普通 AIR `err_return_trace` 语义（无 cleanup
   专用限制或分支）；现有 `@yield`/`zcall` 禁入 defer/errdefer 的约束不变。

@@ -4,7 +4,7 @@
 > zfn 最终函数体降级为扁平控制流图（flat CFG）的动机、AIR 指令/extra 表的扩展模型，以及扁平
 > 标签与分支在 LLVM 后端的映射。
 
-## 1. 设计动机：结构化 body 树无法自然承载任意挂起续点
+## 1. 设计动机：结构化 body 树无法自然承载任意挂起 continuation
 
 上游 AIR 以结构化嵌套 body 树表示控制流：
 
@@ -17,7 +17,7 @@
 loop 的 repeat 目标、try error arm 的嵌套作用域。
 
 zfn 的 `@yield` 与 `zcall` 可在任意嵌套位置挂起，后续 drive 必须通过入口分派直接进入挂起点
-之后的续点。结构化 body 不存在“进入嵌套子体内部任意指令”的通用入口边：普通 `br` 的目标是
+之后的 continuation。结构化 body 不存在“进入嵌套子体内部任意指令”的通用入口边：普通 `br` 的目标是
 容器指令而非嵌套体内的标签；恢复点还可能落在 block join、loop 回边、try 分支或 cancel cleanup
 拼接位置附近。若保持结构化嵌套表示，就必须在挂起点周围拆分并重建 body、改写容器 payload 与
 所有分支目标，并重新建立嵌套作用域、支配关系及后端假设，正确性证明与实现复杂度都很高。
@@ -132,7 +132,7 @@ computed-goto 机器码形态。`airZSwitchBr` 则固定调用
 LLVM 内联决策）。这是有意的设计约束，不是遗漏的优化：函数 IR 中的 `blockaddress`/`indirectbr`
 会触发 LLVM 的不内联限制（与 `-ffuzz` 覆盖点 pc 表的 `blockaddress` 同理），而 lowering 后
 zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr`，由
-`work/gates/check-dispatch-shape.py` 钉住。后续若优化 loop-switch 重派发，也不得在基准路径
+`work/gates/check-dispatch-shape.py` 锁定。后续若优化 loop-switch 重派发，也不得在基准路径
 重新引入 IR 级 `blockaddress`/`indirectbr`；是否受益须按内联损失与机器码形态另行测量。
 
 因此最终 LLVM IR 是原生 basic block 与 `br`/`brCond`/`switch` 等标准终结指令，LLVM 优化器看到
@@ -148,7 +148,7 @@ zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr
 - **显式终结符约定**：Emitter 为每个原先直落的入口补显式 `z_br`，每个 flat block 以 terminator 结束、
   非末尾 terminator 后紧跟同一 body 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止
   块的 cursor，未终止直接报 z lowering 契约破裂，不再隐式补发 `br`。`genBody` 的 no-return 臂只在
-  `isFlatMainBody(body)`（定义内含 `is_zfn` 守卫）时继续扫描下一 block；`Air.Legalize` 后续追加的普通嵌套 body
+  `isFlatMainBody(body)`（定义内含 `is_zfn` guard）时继续扫描下一 block；`Air.Legalize` 后续追加的普通嵌套 body
   不适用该约定，仍按上游“终结指令结束 body”规则处理。
 
 **标记目标 label 的 per-occurrence 约束：** cold-assume 与 coverage point 都挂在目标
@@ -167,7 +167,7 @@ occurrence，不能被普通 fallthrough、其他分支或共享 join 复用：
   （`.then_body`/`.else_body`）复制 `then_cov`/`else_cov`，以及 lowered `try` 的 error arm
   （`.try_body`）带 `.poi`；合成的 `z_cond_br`（cancel guard、zcall 状态比较等）不带 coverage。
   后端 `coverage_z_labels` 在函数结束时检查所有记录的 marker 都被 `airZLabel` 消费；fuzz coverage
-  门钉住对应形状（当前没有与 `assertColdLabelTarget` 对称的 coverage body-kind 断言）。
+  gate 锁定对应形状（当前没有与 `assertColdLabelTarget` 对称的 coverage body-kind 断言）。
 - 源 body 中 `.then_body`/`.else_body`/`.try_body`/`.cleanup_body`/`.case_body`/
   `.switch_else_body` 都是 per-occurrence 标签，没有无关入边；`.block_body`/`.inline_body` 只由
   parent fallthrough 进入；`.main` 只由 entry dispatch 进入。例外是源 `.loop_body`：它同时有
@@ -197,4 +197,4 @@ flat body 不再具有结构化嵌套提供的隐式约束，因此以下验证�
 
 结构化的 `Air.Liveness` 仅建模上游嵌套 body CFG，因此带 z tag 的 flat zfn 不启用该分析；这是
 表示模型上的有意边界，而非遗漏。增加新的控制流 tag 时，必须同步更新 Emitter 的平铺映射、
-`EmissionOrder` 的成员链与边派生、`SuspensionGraph`、`Operands`/schema 以及对应的 flat 验证门。
+`EmissionOrder` 的成员链与边派生、`SuspensionGraph`、`Operands`/schema 以及对应的 flat 验证 gate。

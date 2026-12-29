@@ -2,9 +2,9 @@
 
 > 记录日期 2026-11-28。本文补上 `frame` 隐藏参数为何不能标 `noalias` 的那一半：root 的 `result`
 > 是 `state.done` 的载荷，与 `task` 读写同一段字节，这只解释了 `task`/`result`；`frame` 的别名与
-> 内存往返用可执行的最小例钉住。
+> 内存往返用可执行的最小例锁定。
 >
-> 材料在 `research/llvm/alias/`。**设计记录，不作判据**；读数取自 2026-11-28 工作树的 stage3 构建
+> 材料在 `research/llvm/alias/`。**设计记录，不作判据**；测量值取自 2026-11-28 工作树的 stage3 构建
 > 与 LLVM 20.1.8 宿主机工具链（x86_64-linux）。
 
 ## 1. 结论
@@ -58,7 +58,7 @@ LangRef（`research/llvm/alias/LangRef-noalias-and-based-on.rst`）：
    就是把父帧地址写进父帧的 child 槽，子帧之后读回它。
 
 `tests/frame-addr-taken-cross-suspend.zig` 的四种形状（裸指针、全局持有者、普通调用返回、整数
-往返）钉的正是第 1 条；自引用用例钉第 2 条。它们不是边缘写法，是这套协程模型"帧不移动、
+往返）锁定的正是第 1 条；自引用用例锁定第 2 条。它们不是边缘写法，是这套协程模型"帧不移动、
 地址跨挂起稳定"的直接推论。`noalias` 要求的是"帧地址永不经内存往返"，与这条推论正面冲突。
 
 ## 4. 实证：同一份 IR，只差一个属性
@@ -83,7 +83,7 @@ call void @llvm.memcpy...(..., ptr %6, ...)   ; 第二次按值拷贝 node
 碰不到 `frame`。`escape_alias` 是更朴素的同一机制：同一段里两次直接读帧槽，中间夹一次经全局
 读回指针的写；同样 505。两个探针与完整复现命令在 `research/llvm/alias/README.md`。
 
-这条读数是"属性一旦存在，管线会用到它"的存在性证明。是否在所有形状上立刻可见不重要：
+这条测量值是"属性一旦存在，管线会用到它"的存在性证明。是否在所有形状上立刻可见不重要：
 违反契约就是 UB，属性的存在把一条受支持的程序变成了优化器可以改写的程序。
 
 ## 5. 为什么"和普通 fn 的栈帧一样"不成立
@@ -118,7 +118,7 @@ call void @llvm.memcpy...(..., ptr %6, ...)   ; 第二次按值拷贝 node
 它收窄；跨调用靠内联看见 callee 的 body。`noalias` 能省的只是同一函数内 frame 槽 load 被
 task/result/未知 store 隔断的情况；而帧槽 load 的共享已经由 pass 侧的分组规则在做
 （`docs/discussions/2026-11-28-load-sharing.md`），测量形状是
-`tests/zcall-noinline-frame-local.zig`。没有读数表明这里存在只能靠别名承诺拿下的损失。
+`tests/zcall-noinline-frame-local.zig`。没有测量值表明这里存在只能靠别名承诺拿下的损失。
 
 ## 7. 落点
 
@@ -126,7 +126,7 @@ task/result/未知 store 隔断的情况；而帧槽 load 的共享已经由 pas
   往返），重开判据加"帧地址不再跨内存往返"这一条。
 - `tests/zcall-noinline-frame-local.zig` 的头注释仍指向 `docs/closed-issues.md` 的
   "hidden parameters' `noalias`"条目，该条目已随 `docs(issues)` 清理删除；改指 §4.1 与本文。
-- 不新增门：`check-zfn-abi-attrs.py` 正向检查传入属性的形状（`align`／`dereferenceable`／
+- 不新增 gate：`check-zfn-abi-attrs.py` 正向检查传入属性的形状（`align`／`dereferenceable`／
   `dereferenceable_or_null`／`readonly`），而"不声明 `noalias`"是缺省事实，加一条负向检查只会防住一次
   手滑，防不住"因为看起来成立而加"的推理；后者由本文挡。
 

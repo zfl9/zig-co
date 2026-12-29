@@ -57,7 +57,7 @@ cleanup 成为普通 child 后，它的 reader 进入普通分支合并判据。
 一条 load”强行合并：每臂各一条，`readers == loads`。有 entry load 的参数/单写点来源仍可被 entry
 fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 
-本轮的钉子读数（事件 `readers/loads`，均为 `body_id=0`，不再有 cleanup 行）：
+本轮的锁定用例与测量值（事件 `readers/loads`，均为 `body_id=0`，不再有 cleanup 行）：
 
 | pin | 旧 | 现 |
 |---|---|---|
@@ -74,7 +74,7 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 | `cancel-cleanup-block-param-two-reads` | cleanup entry 1 + 普通 2 | `(4,4) def_reader` |
 
 `zfn-param-cleanup-two-reads` 仍由同 block 的两条 reader 共享 `body_first`；`cancel-cleanup-block-param-inner-delivery` 的 cleanups 内投递仍按 body 分组，`(2,2)`。这些变化是普通规则的直接结果；
-门按 `def_reader`/`body_first`/`cycle_container`/`entry` 更新，不恢复 cleanup 专用 proof。
+gate 按 `def_reader`/`body_first`/`cycle_container`/`entry` 更新，不恢复 cleanup 专用 proof。
 
 ### 2.3 不是所有“靠前”的 anchor 都能服务 cleanup
 
@@ -98,9 +98,9 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 
 - `tests/cancel-cleanup-*`、`tests/cancel-*`、`tests/defer-zcall-result.zig`、`tests/zfor-cancel-cleanup.zig`、
   `tests/zcall-field-cancel-cleanup.zig`、`tests/zcall-tail-cancel-cleanup.zig`、
-  `tests/cancel-cleanup-reads-result-location.zig` 全绿；后者仍钉 forwarded=6、computed=调用前值。
-- 全量 Debug：`run-tests` 822/822、`run-reject` 148/148、`run-unit` 157/157、`gates` 61/61（最终读数见
+  `tests/cancel-cleanup-reads-result-location.zig` 全绿；后者仍锁定 forwarded=6、computed=调用前值。
+- 全量 Debug：`run-tests` 822/822、`run-reject` 148/148、`run-unit` 157/157、`gates` 61/61（最终测量值见
   `open-issues.md` §2 与提交信息）。
 - `check-body-container-lockstep` 的四端改为 `body_host`；`check-walk-lockstep` 的 body 集合改为
-  `body_host` 并单独钉 `z_call` cleanup 的 walk/emission；`check-tag-placement` 继续把 `z_call` 当
+  `body_host` 并单独锁定 `z_call` cleanup 的 walk/emission；`check-tag-placement` 继续把 `z_call` 当
   non-register；`check-suspension-graph-arms` 仍把 `z_call` 当 suspend point。

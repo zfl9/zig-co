@@ -24,13 +24,13 @@
 | `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`），入口是 `work/run-<suite>.sh`；`lib` 是指向 `../tests/lib` 的 symlink，让 probe 在模块根内 import 同一组 helper | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器是 `work/shape-matrix.py`，由 `run-shape.sh` 驱动） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
-| `work/` | 本仓入口与工具树：`build.sh`、`gates.sh`、`run-*.sh`（其中 `run-cross-targets.sh`、`run-coroutine-cost.sh` 是产线外套件的入口，语料在 `tests-probe/<name>/`）、`run.sh` 引擎；`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`instruments/`（只读仪器），根上是手跑工具；清单见 `work/README.md` | ✅ git |
+| `work/` | 本仓入口与工具树：`build.sh`、`gates.sh`、`run-*.sh`（其中 `run-cross-targets.sh`、`run-coroutine-cost.sh` 是产线外套件的入口，语料在 `tests-probe/<name>/`）、`run.sh` 引擎；`gates/`（`gates.sh` 调的 gate，一个 gate 一个文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`instruments/`（只读仪器），根上是手跑工具；清单见 `work/README.md` | ✅ git |
 | `work/tmp/` | 临时区：脚本与人工共用，顶层形状（`transient/`、`scratch/`、`locks/` 等）与保留规则见 §4.2 | ❌ gitignore |
-| `work/log/` | 构建日志与运行目录（脚本自治落盘与裁剪；目录形状、软链与保留规则见 §4.1） | ❌ gitignore（.gitkeep 保留） |
+| `work/log/` | 构建日志与运行目录（脚本自动写入与裁剪；目录形状、软链与保留规则见 §4.1） | ❌ gitignore（.gitkeep 保留） |
 | `work/cache/` | 编译器 cache 树：按**什么使它失效**分组；`{local,global}` 是手跑默认对，见 §1.1 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/` | 编译器构建产物与自举链的中间件（产物 `build/stage3/bin/zig`） | ❌ 上游 `.gitignore` + fork 段 |
-| （树根）`.zig-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1）。`o/`、`h/`、`z/` 下出现条目有两个生产者：① 脚本拉起的编译（两个 cache 变量没传到编译器）；② **编辑器/LSP 拉起的编译**（如 ZLS 的 build-on-save 用默认 cache 目录、cwd 就是树根）。树本身分不出生产者，所以门与 `build.sh` 都不判它——存在不是证据；脚本侧漏传由 `work-tree` 门的静态检查兜（脚本必须点名自己的 cache 角色，§1.1）。要消掉这份噪音就把 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 给它或关掉该功能，别追脚本 | ❌ 上游 `.gitignore` + fork 段 |
+| （树根）`.zig-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1）。`o/`、`h/`、`z/` 下出现条目有两个生产者：① 脚本拉起的编译（两个 cache 变量没传到编译器）；② **编辑器/LSP 拉起的编译**（如 ZLS 的 build-on-save 用默认 cache 目录、cwd 就是树根）。树本身分不出生产者，所以 gate 与 `build.sh` 都不判它——存在不是证据；脚本侧漏传由 `work-tree` gate 的静态检查兜（脚本必须点名自己的 cache 角色，§1.1）。要消掉这份噪音就把 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 给它或关掉该功能，别追脚本 | ❌ 上游 `.gitignore` + fork 段 |
 
 **顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
 CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目，就地修改。同名冲突只有一条规则：
@@ -65,14 +65,14 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `build` | `work/cache/build/{local,global}/` | 1024M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超预算 |
 | `tests` | `work/cache/tests/local/` | 128M | `run-*.sh` 引擎 | 编译器变化、超预算 |
 | `unit` | `work/cache/unit/local/` | 768M | `run-unit.sh` | 源码变化、超预算 |
-| `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会 spawn 编译器的门 | `gates.sh` 开跑前、超预算 |
+| `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会 spawn 编译器的 gate | `gates.sh` 开跑前、超预算 |
 | `cross` | `work/cache/cross/{local,global}/` | 128M | 交叉矩阵 | 超预算 |
 | `probes` | `work/cache/probes/local/` | 128M | 协程成本探针 | 超预算 |
 | `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（本树构建的 stage3） | 超预算 |
 
 - **默认对只给手跑**：`work/cache/{local,global}` 是整棵树里唯一不表示角色的两个目录——手跑命令的 local
   条目落 `local`，global 条目复用共享的 `global`。脚本必须点名自己的角色组（`zig_co_use_cache tests/local`
-  这类），这在卫生门里是**静态检查**：脚本引用默认对即红。理由不是洁癖——两个消费者共用一个 cache 会让
+  这类），这在卫生 gate 里是**静态检查**：脚本引用默认对即红。理由不是洁癖——两个消费者共用一个 cache 会让
   "脏缓存"重新变成假绿/假红的来源，而下面的清理事件都是按角色绑定的。
 - **一个编译代一个 global**：stage3 的消费者共享 `global`（它们编译的确实是同一批产物：compiler_rt、C 头文件），
   自举链与 AST 索引桥各有一份。自举链的那份理由是版本串相同而产物不同代；AST 桥的那份理由是**所有权**：
@@ -88,16 +88,16 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **清理一律整删，且只在开工前**：manifest 里没有“对象名 → 引用它的 manifest”的稳定映射，删单条会留下悬垂引用；
   在编译途中抽走目录不是冷启动而是崩溃。
 - **一次运行只裁一次，由所有者做**：`gates.sh` 用 `zig_co_trim_all` 把整棵树裁一遍并打上
-  `ZIG_CO_CACHE_TRIMMED`，它的所有子进程（包括嵌套跑的引擎与门）看到该标记就不再裁。没有这条，
-  一个门会在兄弟门已经开工后才清空共享组——它把对方正在写的目录删了，而对方只是“变慢”。
+  `ZIG_CO_CACHE_TRIMMED`，它的所有子进程（包括嵌套跑的引擎与 gate）看到该标记就不再裁。没有这条，
+  一个 gate 会在兄弟 gate 已经开工后才清空共享组——它把对方正在写的目录删了，而对方只是“变慢”。
 - **每组 cache 一把 `flock`**：`zig_co_cache_lock` 在 `work/tmp/locks/<group>.lock` 上取独占锁；
   `zig_co_use_cache` 在导出路径前自动锁 local/global 两组，`zig_co_trim_all` 锁全部组。顶层入口
   先拿锁再清/裁/编译；嵌套进程通过 `ZIG_CO_CACHE_LOCKED_GROUPS` 继承，不再重复加锁，请求父进程
   没持有的组直接报错。冲突默认打印组名并等待，`ZIG_CO_CACHE_LOCK_WAIT=0` 改为立即失败。锁文件在
   `work/tmp` 而不是 `work/cache`，所以整组 `rm -rf` 不会删掉别人正持有的锁；`flock` 在进程退出
-  （包括被 kill）时自动释放。`gates.sh` 因 `zig_co_trim_all` 持有全组锁，门的池内子进程共享它，
+  （包括被 kill）时自动释放。`gates.sh` 因 `zig_co_trim_all` 持有全组锁，gate 的池内子进程共享它，
   池的并发不变。
-- **缓存不是档案**：要留证的读数写进 `docs/`，不靠 cache。
+- **缓存不是档案**：要留证的测量值写进 `docs/`，不靠 cache。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
@@ -106,21 +106,21 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
 ./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认半核，2..16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
-./work/gates.sh                   # 结构门全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
-./work/gates.sh --list            # 列出全部门名（声明顺序；数量以 grep -cE '^[[:space:]]*gate ' work/gates.sh 为准）
-./work/gates.sh --preflight       # build 前的源码门反馈档（build.sh 自动调用，红门直接停构建）
+./work/gates.sh                   # 结构 gate 全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
+./work/gates.sh --list            # 列出全部 gate 名（声明顺序；数量以 grep -cE '^[[:space:]]*gate ' work/gates.sh 为准）
+./work/gates.sh --preflight       # build 前的源码 gate 反馈档（build.sh 自动调用，red gate 直接停构建）
 ./work/gates.sh --list --preflight         # 列出 preflight 成员
-./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个门时用）
+./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个 gate 时用）
 ./work/run-tests.sh anytype       # 关键字过滤（用例名子串匹配）
 ```
 
 - **编辑后两步**：`git diff` 自审（确认代码逻辑 OK）→ 再 build。build 自己先跑
-  `./work/gates.sh --preflight`（fmt/ast/tidy 与源码门）：红门直接停住，不会给出假 `BUILD OK`。
+  `./work/gates.sh --preflight`（fmt/ast/tidy 与源码 gate）：red gate 直接停住，不会给出假 `BUILD OK`。
   **不要在 build 前手跑 `./zig fmt --check` 或 `./zig ast-check`**：`format` 与 `ast` 已经是 preflight
-  的门，手工重复不产生新证据；`ast-check` 只在 §2.2 点名的单步取证场景里用。首次构建没有 stage3、
-  或树上的 stage3 是更早 fork 代的产物时跳过（后者的源码门会全部卡在 AST 桥的版本守卫上，在那里
-  拒绝构建就拒绝了产生可用编译器的那条命令），构建后仍要跑全量门。
-  例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）跳过整份 preflight，全量门不受影响
+  的 gate，手工重复不产生新证据；`ast-check` 只在 §2.2 点名的单步取证场景里用。首次构建没有 stage3、
+  或树上的 stage3 是更早 fork 代的产物时跳过（后者的源码 gate 会全部卡在 AST 桥的版本 guard 上，在那里
+  拒绝构建就拒绝了产生可用编译器的那条命令），构建后仍要跑全量 gate。
+  例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）跳过整份 preflight，全量 gate 不受影响
   （`format`／`ast` 在那里照跑）。
   批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
@@ -131,12 +131,12 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   （`zig build test-unit`，用法 `[filter]`，没有 `-jN` 与 keyword），只共享运行目录、锁、缓存与裁剪。
   薄壳统一 CLI（`[-jN] [keyword...]`）、verdict 词表与 summary 格式。默认并发是**半核（2..16）**，
   因为每个 stage3 编译自己已经开线程；`-jN` 只在确需改变并发度时用。
-- **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各门自己的编译也并行），
-  每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
+- **gate 与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各 gate 自己的编译也并行），
+  每个 gate 一行 `pass/red <名字> <耗时>`、red gate 附全文，日志落
   `work/log/run-gates-<stamp>/gate-<name>.log`。默认并发是实测值而非猜测：12 核上 `-j3`、20 核上 `-j4`
-  既快又不丢判决，再宽只会让各门互相拖慢。**少跑只有三种显式点名，都不是默认**：`--only` 点单门，`--quick` 跑固定的低成本子集，
-  `--preflight` 跑 build 前的反馈子集（判据见下面「结构门是另一条命令」条）——一道从不在关闸时跑的门等于不存在。
-- 脚本自治落盘 `work/log/` 并在退出时展示摘要——**判成败只认摘要**（`BUILD OK` /
+  既快又不丢判决，再宽只会让各 gate 互相拖慢。**少跑只有三种显式点名，都不是默认**：`--only` 点单个 gate，`--quick` 跑固定的低成本子集，
+  `--preflight` 跑 build 前的反馈子集（判据见下面「结构 gate 是另一条命令」条）——一道从不在关闸时跑的 gate 等于不存在。
+- 脚本自动写入 `work/log/` 并在退出时展示摘要——**判成败只认摘要**（`BUILD OK` /
   `==== <suite> summary ====` 的六词 verdict）。不要再 `| grep`、`> file` 手动重定向，也不要
   管进 `head/grep` 取开头或片段当结论：那会丢错误摘要行。输出很长时（`run-tests` / `run-reject` /
   `run-probe` / `run-bug` / `run-unit` / `work/gates/sweep.sh`），**允许并建议 `| tail -N`** 收窄 agent 上下文，但 N 必须
@@ -146,10 +146,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `work/log/` 的逐例证据里读。`tail` 是唯一允许的输出收窄方式。
   `work/gates/sweep.sh` 也是这类长输出入口：它尾部固定给出 `sweep: pass=... fail=... skip=... (total=...)`、
   失败时的 `SWEEP FAILED: <用例名...>` 与 `sweep log: <路径>`；逐例输出落同目录的 `case-<name>.log`，
-  不必为了找哪个牙齿红了就重跑整轮。
+  不必为了找哪个用例红了就重跑整轮。
 - **一次 bash 调用只做一种任务**：`build` / `run-*` / `ast-check` / `git` / 文件操作**不得串联或并联**
   在同一条命令里。理由：① 各类动作判定口径不同（构建看 rc + `BUILD OK`，矩阵看六词 verdict，
-  检查看自身输出），混在一起无法逐项判读；② **管道会吃掉退出码**，`&&` 守卫**静默失效**。
+  检查看自身输出），混在一起无法逐项判读；② **管道会吃掉退出码**，`&&` guard **静默失效**。
   `| tail -N` 是唯一允许的输出收窄方式（见上）；它不能把多个任务串成一条命令，判定也不看它后面的 rc。
 - **默认前台阻塞运行**：`./work/build.sh`、`./work/run-*.sh` 就直接跑，等它返回。**不要** `nohup ... &`
   后轮询，也**不要**在命令里套 `timeout N ./work/...`——外层超时会把脚本自杀在半路，
@@ -164,15 +164,15 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   forward（tests/probe/bug）绿=PASS；reverse（tests-reject）绿=REJECT。
   收尾有会计不变量：各桶之和 == total 且 `other==0`，
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
-- **结构门是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
-  `red` 跑了并拒绝（各门自己印原因，汇总行后列出名字）；`skip` 跑不了（只有读 reject transcript 的
+- **结构 gate 是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
+  `red` 跑了并拒绝（各 gate 自己印原因，汇总行后列出名字）；`skip` 跑不了（只有读 reject transcript 的
   `annot`／`dup`／`z-unlowered` 会：缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
-  不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
+  不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与 gate 的 0 是两件事**，汇报基线时必须分别写。
   `./work/gates.sh --quick` 只跑低成本的源码形状档（成员由 `--list --quick` 给出，汇总多一行
   `profile: quick`），用于同一主题的迭代反馈。`./work/gates.sh --preflight` 只跑源码改动能改红、
-  且修完要 rebuild 才有意义的门（成员由 `--list --preflight` 给出，汇总多一行 `profile: preflight`），
-  由 `build.sh` 在编译前调用；测试语料覆盖、AST 桥自身与工作树门仍留在默认全量里。
+  且修完要 rebuild 才有意义的 gate（成员由 `--list --preflight` 给出，汇总多一行 `profile: preflight`），
+  由 `build.sh` 在编译前调用；测试语料覆盖、AST 桥自身与工作树 gate 仍留在默认全量里。
   默认全量仍是收口/里程碑判据。改 gate 自身、profile 成员、核心 lowering 或上游合并时，收口必须跑默认全量，
   两个 profile 都不能代替。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
@@ -181,21 +181,21 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **批量 unit 的编译面是 unit，不是 case**：`run-tests.sh` 把同一 `ZContext` 契约的用例编成一个
   unit；keyword 只筛运行，**不改编译面**——同 unit 任一 case 编译失败会报给被选中的 case。要逐例编译 /
   隔离排障用 `ZIG_CO_NO_BATCH=1`（生成器改出逐例 plan，分类与 mode-scope 规则仍是同一套）。
-  **它不是第二遍水线**（用户裁定 2026-11-09）：全量矩阵只跑批量这一遍，plan+batch 的加速就是
+  **它不是第二次全量测量**（用户裁定 2026-11-09）：全量矩阵只跑批量这一遍，plan+batch 的加速就是
   为了让全量只付一次编译；该变量只留给逐例日志仪器
   （frame-bytes／corpus-footprint／loop-census）与 keyword 隔离排障。编译预算按 unit 计
   （`ZIG_CO_RUN_COMPILE_TIMEOUT`，默认按优化档推导：Debug 60s，三档 Release 120s），不是按 case；运行预算仍按 case。
 - **迭代途中抽样，收口时一次全量**：同一个主题的多步改动（即使动的是 `src/`）不必每步跑全量——
-  中途形状是没人会引用的中间态，而全量是水线的测量，不是进度条；跑法按“受影响的关键词族”抽样
+  中途形状是没人会引用的中间态，而全量用于测量基线，不是进度条；跑法按“受影响的关键词族”抽样
   （如改失败分类走 `run-tests.sh zcall spawn`、改 resume 路径走 `run-tests.sh resume`），
-  并在**主题收口 / 交接 / 阶段判据**处跑**一次**全量，用那一次的读数报水。中途自己也要判断
+  并在**主题收口 / 交接 / 阶段判据**处跑**一次**全量，用那一次的测量值汇报基线。中途自己也要判断
   “这次改动到底能不能被抽样看见”：改的是抽样覆盖不到的语料面时，抽样的绿不算证据。
 - **模式频率**：日常验证**只跑 Debug**；`-OReleaseFast` 与 `-OReleaseSmall`
   **只在里程碑跑**——并入主干、大切片落地、最终评估前。
   * **唯一例外**：改动若触及**已知“只有 Release* 才现形”的危险类**（悬垂指针 / 生命周期 /
     未定义行为 / 类型解析延迟 / `Air.Inst.Data` 读写面），仍随改动落地就补一次对应模式——
     这类问题 Debug 恒看不见，攒到里程碑只会把定位成本推高。
-  * **报数口径**：报水线时必须**写明跑了哪个模式**；未跑的模式**不隐含通过**。
+  * **报数口径**：汇报基线时必须**写明跑了哪个模式**；未跑的模式**不隐含通过**。
 
 ### 2.1 编译源码内单测
 
@@ -203,42 +203,42 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   （只跑关心的用例用 `-Dtest-filter=<子串>`）。
 - **何时必跑**：凡改动编译器源码（`src/`、`lib/std/`）—— 与“全量语料的唯一正当理由”同策；
   **不进 `gates.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
-- **作用域铁律**：lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）里的 `test` 块必须写在文件根作用域，不能塞进 `struct`／`union` 等嵌套容器。门面 test 块创建的是模块的根类型，嵌套容器未必被分析，测试会静默掉出 `test-unit` 而没有任何用例变红。`test-scope` 门按 source-ast 的 owner 事实判红；`test-registration` 只管模块 import，两者缺一不可。
+- **作用域铁律**：lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）里的 `test` 块必须写在文件根作用域，不能塞进 `struct`／`union` 等嵌套容器。facade 的 `test` 块创建的是模块的根类型，嵌套容器未必被分析，测试会静默掉出 `test-unit` 而没有任何用例变红。`test-scope` gate 按 source-ast 的 owner 事实判红；`test-registration` 只管模块 import，两者缺一不可。
 - **单测的定位（与语料互补，不是替代）**：语料只能回答“**运行结果对不对**” —— 它看不见“**layering 决定对不对**”
-  （用例可以照旧绿，而结构已静默 UB）；单测拿来钉：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
+  （用例可以照旧绿，而结构已静默 UB）；单测拿来锁定：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
   “哪些指令算写者”）。反之，AIR 遍历 / 发射 / 运行期语义仍归语料管。
 
 ### 2.2 脚本复用纪律（禁止重复造轮子）
 
 **禁止自造新 run 脚本/矩阵脚本**；禁止手动拼 `./zig build-exe ...` 跑探针。
-现有设施覆盖构建、矩阵、门、单测与探针；重复造轮子 = 维护负担 + 判定口径漂移。
-下表的门类工具都挂在 `gates.sh`，不再逐行注明：
+现有设施覆盖构建、矩阵、gate、单测与探针；重复造轮子 = 维护负担 + 判定口径漂移。
+下表的 gate 类工具都挂在 `gates.sh`，不再逐行注明：
 
 | 需求 | 唯一正确工具 |
 |---|---|
-| 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
+| 构建编译器 | `./work/build.sh`（自动全量/增量；日志自动写入） |
 | **问 `*.zig` 源码的结构问题**（哪个函数／哪条 switch／哪个循环／哪个容器／某个 token 在哪、某段表达式是什么形状） | **`work/source-ast/`**：`zig_source_ast_client.load_file`／`load_files`／`SourceText`／`find_container`／`fields_for_container`／`members_for_container`／`declarations`，以及在其上的 `air_facts.py`／`expression_facts.py`。**禁止**行窗口、正则边界、手写 brace 计数器、`splitlines()` 后按缩进猜作用域 |
 | 问“这次调用的某个实参是什么”（格式串、消息字面量、参数表边界） | `token_facts` 里的 `call` 事实：`parts` 是实参 span，`arg_literals` 与之一一对应并给出该实参的字符串字面量 run（`complete` 区分"整段就是字面量"与"`++` 前的头部"）。**禁止**用"从这里往后 N 行"的窗口定调用边界 |
 | 问“这段文本去掉注释后说什么” | `work/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
-| 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
-| 问某次 pre-opt IR 里帧字段／alloca 的 load 与 reader 数（container、alloc 等没有放置事件读写回 load 的来源） | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`：按 `frame[N]`／`alloca` 解析直接 load、非 debug use 与 store；cast/GEP 跟随，其余指针形状报 `other`；只读，不改编译器，也不替代逐例门 |
-| 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
-| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达）；decl literal 调用 `.name(args...)`（§7.6）的期望类型不在表达式事实里，空的接收者 call fact 对已暴露容器上的同名静态函数保留 `pub`，非调用的 `.name` 字面量不产生证据。红行表示门未找到显式引用；按 §7.2 的真实外部命名需求判定：需要外部显式命名的声明保留 `pub` 并修工具盲区，无需外部命名的声明才去 `pub`，不得用显式类型标注制造引用证据；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
-| 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tidy-zig-layout.py --unused-decls`（门 `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
+| 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当测量值 |
+| 问某次 pre-opt IR 里帧字段／alloca 的 load 与 reader 数（container、alloc 等没有放置事件读写回 load 的来源） | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`：按 `frame[N]`／`alloca` 解析直接 load、非 debug use 与 store；cast/GEP 跟随，其余指针形状报 `other`；只读，不改编译器，也不替代逐例 gate |
+| 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：facade 与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
+| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | gate `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达）；decl literal 调用 `.name(args...)`（§7.6）的期望类型不在表达式事实里，空的接收者 call fact 对已暴露容器上的同名静态函数保留 `pub`，非调用的 `.name` 字面量不产生证据。红行表示 gate 未找到显式引用；按 §7.2 的真实外部命名需求判定：需要外部显式命名的声明保留 `pub` 并修工具盲区，无需外部命名的声明才去 `pub`，不得用显式类型标注制造引用证据；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
+| 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tidy-zig-layout.py --unused-decls`（gate `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
 | 问某条声明是否还用 typed literal 写（`var layout = Storage{};` 而非 `var layout: Storage = .{};`） | `python3 work/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
-| 问内部模块的单测是否仍会被 `test-unit` 注册 | 门 `test-registration`（`python3 work/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从门面 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
-| 问 lowering pass 源码里的 `test` 是否都写在文件根作用域 | 门 `test-scope`（`python3 work/gates/check-test-scopes.py`）：每条 test 的 owner 来自 `source-ast` 的 `test_declarations`（`null` 即文件根），并与 `root_declarations` 的 test 视图对账；嵌套即红。`test-registration` 管模块 import，本门管声明作用域，不能互相替代 |
-| 问合并源集（`lowering_sources`）里的 span 是否都是绝对偏移 | 门 `source-set-rebase`（`python3 work/gates/check-source-set-rebase.py`）：逐实体验证合并记录里的每个 `{start,end}` 等于“文件内 span + 该文件偏移”。**span 字段从桥的输出推导，不是一份键名清单**——清单漏一个字段就把一个事实静默留成文件内偏移，而读者仍按绝对偏移解释（`first_param_type_span` 随 schema 10 加入后就这样错了 458 处，只因恰好没有消费者读它而未被发现） |
+| 问内部模块的单测是否仍会被 `test-unit` 注册 | gate `test-registration`（`python3 work/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从 facade 的 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
+| 问 lowering pass 源码里的 `test` 是否都写在文件根作用域 | gate `test-scope`（`python3 work/gates/check-test-scopes.py`）：每条 test 的 owner 来自 `source-ast` 的 `test_declarations`（`null` 即文件根），并与 `root_declarations` 的 test 视图对账；嵌套即红。`test-registration` 管模块 import，本 gate 管声明作用域，不能互相替代 |
+| 问合并源集（`lowering_sources`）里的 span 是否都是绝对偏移 | gate `source-set-rebase`（`python3 work/gates/check-source-set-rebase.py`）：逐实体验证合并记录里的每个 `{start,end}` 等于“文件内 span + 该文件偏移”。**span 字段从桥的输出推导，不是一份键名清单**——清单漏一个字段就把一个事实静默留成文件内偏移，而读者仍按绝对偏移解释（`first_param_type_span` 随 schema 10 加入后就这样错了 458 处，只因恰好没有消费者读它而未被发现） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
-| 问发布档／剥离符号下的 lowering 是否仍过发射后自检（Debug 矩阵看不见的形状） | 门 `release-lowering`（`./work/gates/check-release-lowering.sh`）：`-fstrip`（`Sema` 不发 `dbg_stmt`）与 `-OReleaseFast`（关安全检查，穷尽 switch 的 else 体为空）各编一遍钉住的形状；编译器指纹与源码不符即红 |
-| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
-| 守卫覆盖清点（“有守卫无钉子”） | `./work/gates/check-guard-coverage.py [-v]` |
+| 问发布档／剥离符号下的 lowering 是否仍过发射后自检（Debug 矩阵看不见的形状） | gate `release-lowering`（`./work/gates/check-release-lowering.sh`）：`-fstrip`（`Sema` 不发 `dbg_stmt`）与 `-OReleaseFast`（关安全检查，穷尽 switch 的 else 体为空）各编一遍锁定的形状；编译器指纹与源码不符即红 |
+| 结构 gate 全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的 gate） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
+| guard 覆盖清点（“有 guard 无锁定用例”） | `./work/gates/check-guard-coverage.py [-v]` |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
-| 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/gates/check-failure-origins.py`（门 `failure-origins`） |
-| 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/gates/check-log-schema.py`（门 `log-schema`） |
-| cache 组锁（互斥、释放后重取、嵌套只继承父锁） | `./work/gates/check-cache-lock.sh`（门 `cache-lock`） |
+| 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/gates/check-failure-origins.py`（gate `failure-origins`） |
+| 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/gates/check-log-schema.py`（gate `log-schema`） |
+| cache 组锁（互斥、释放后重取、嵌套只继承父锁） | `./work/gates/check-cache-lock.sh`（gate `cache-lock`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]` |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]` |
 | 标识符批量重命名（大规模改名） | `./work/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -246,10 +246,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 **源码结构必须走索引桥，不是品味问题。** 行窗口与手写词法在 Zig 上有三类必然出错的形状，都与“这行看起来像代码”有关：
 
-1. **注释与字符串里的 `{` `}`**。拆分前的单文件 pass（2026-11-18 读数）有 157 行的字符串字面量含花括号（`log.debug("failure: {s}", ...)` 这类格式串），
+1. **注释与字符串里的 `{` `}`**。拆分前的单文件 pass（2026-11-18 测量值）有 157 行的字符串字面量含花括号（`log.debug("failure: {s}", ...)` 这类格式串），
    写出 `depth += line.count("{") - line.count("}")` 的函数作用域计算会在这里静默偏移，而偏移后的窗口仍然“看起来合理”。
    `lib/std/zig/Zir.zig` 的 `Data` union 文档里就有带 `}` 的说明，手写 `braced_block` 读到它就把 union 截成 0 个字段。
-2. **缩进不表示作用域**。拆分前的单文件 pass（2026-11-18 读数）有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
+2. **缩进不表示作用域**。拆分前的单文件 pass（2026-11-18 测量值）有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
    任何“列 0 才是函数”的正则都看不见这 198 个；任何“同缩进就是下一个声明”的规则都会把方法体的边界划到下一个 `fn` 的行号上。
    实测：一条列 0 规则把 52 个 `AirView.of` 捕获中的 18 个归到了外层自由函数而非真正持有它的方法；不同缩进的相邻声明使 `genBody` 的窗口多算了 10 行。
 3. **关键字与子句**。`fn f() !u32` 的 `!` 被解析器在解析返回类型前吃掉，`fn_body_end` 式的行扫描无法把它补回，
@@ -259,7 +259,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 窗口还有一个伪装：它读起来像"扫描范围"，写下来是"扫描上限"，而失效时**报的是内容错误**。
 `check-source-parsing.py` 禁止用 `range(start, start + N)` 定调用的边界：窗口会把相邻调用的实参算进当前调用，
 报出来的是字段名对不上，而不是"扫描没走到"。边界应是**结构事实**（调用自己的 `span`），
-不是某个当时够用的数字。该门的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
+不是某个当时够用的数字。该 gate 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
 lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
@@ -269,7 +269,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 所以判据是**结构问题看 AST，文本问题看文本**：
 
 - 结构问题（“哪段范围”、“属于哪个函数 / 容器 / switch 臂”）——桥给 span，不自己算。
-- 真正只需要词法的问题（“这行注释里说了什么” 、“拍平字符串字面量前这段文本长什么样”）——`lib/strip_comments.py`，
+- 真正只需要词法的问题（“这行注释里说了什么” 、“抹空字符串字面量前这段文本长什么样”）——`lib/strip_comments.py`，
   它保字节长度，所以行号能直出；**但它不是结构信息的替代品**。
 - 非 `*.zig` 的输入（`.ll` IR、`*.log` 运行日志、`manifest.tsv`）——桥不管，按各工具自己的格式解析，这是合理的例外。
 - 扫全体源文件的文档引用／spec 编号——只需要行文本，不需要结构，允许直接读行。
@@ -283,33 +283,33 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼命令行循环。
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了 ⇒ 任何还想留着复现或
   转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
-### 2.2.1 实现语言：逻辑重的走 `.py`，`.sh` 只做入口与守卫
+### 2.2.1 实现语言：逻辑重的走 `.py`，`.sh` 只做入口与 guard
 
 工具的**语言**按它要做的事选，不按它挂在哪选：
 
 - **逻辑重的一律 `.py`**：解析、对账、清点、状态机、allowlist/pin 校验、任何超过“跑几条命令并比较退出码”的东西。
   理由是这些逻辑要用到结构化数据（桥的 facts、JSON、行号与字节偏移），而 `awk`/`sed` 在这类数据上会静默截断：
   `guard_literals` 的 `"[^"]+"` 读不了 `\"`，`sed -E` 抽不出跨行拼接的消息，`grep -c` 的行数统计当不了“某条消息还在”。
-  实测一次迁移：同一份守卫清单，正则版把两条 `++` 拼接的消息截成带尾空格的碎片，并把两条经 `zFnScopeTopOrFail`
-  转发的消息漏在清单外——**读数差 2，而门是绿的**。
-- **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source lib/dir.sh` 的 cache/锁/TMPDIR 守卫、
+  实测一次迁移：同一份 guard 清单，正则版把两条 `++` 拼接的消息截成带尾空格的碎片，并把两条经 `zFnScopeTopOrFail`
+  转发的消息漏在清单外——**测量值差 2，而 gate 是绿的**。
+- **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source lib/dir.sh` 的 cache/锁/TMPDIR guard、
   以及“起一个进程并判退出码”的薄检查脚本（`check-c-opt-flags.sh` 这类）。这些的复杂度不在逻辑，在环境正确。
 - 判据一句话：**要遍历数据结构的写 `.py`，要摆好环境的写 `.sh`**。`.sh` 里出现 `awk` 状态机或多个嵌套
   `while read` 校验循环，就是该迁的信号——`check-guard-coverage.sh`（282 行 awk + sed + 三段 pin 校验）
-  迁成 `check-guard-coverage.py` 后，逻辑相同而清单多出 2 条真实守卫、少 2 条被截断的假消息。
-- 迁语言不是重写判定口径：迁移必须让**读数可逐条对账**（谁的集合多了谁、为什么），对不上就先查清再改。
+  迁成 `check-guard-coverage.py` 后，逻辑相同而清单多出 2 条真实 guard、少 2 条被截断的假消息。
+- 迁语言不是重写判定口径：迁移必须让**测量值可逐条对账**（谁的集合多了谁、为什么），对不上就先查清再改。
   纯数量相同不算对上——上面那次 57 对 57 的数字一致，集合差了 4 条。
-- **手写白名单是待还的债，能推导就别列。** 白名单的失效方式是最安静的一种：清单里少一项，读数少几条，
-  而门是绿的。`check-guard-coverage.py` 的 `FORWARDING_HELPERS` 曾如此——漏掉一个"把消息转手给失败 helper"
-  的包装函数，它下面的守卫就从清单里消失。现在这份清单由签名形状**推导**（函数把自己 `[]const u8` 形参
+- **手写白名单是待还的债，能推导就别列。** 白名单的失效方式是最安静的一种：清单里少一项，测量值少几条，
+  而 gate 是绿的。`check-guard-coverage.py` 的 `FORWARDING_HELPERS` 曾如此——漏掉一个"把消息转手给失败 helper"
+  的包装函数，它下面的 guard 就从清单里消失。现在这份清单由签名形状**推导**（函数把自己 `[]const u8` 形参
   放进失败 helper 的消息位，就是转发），`EXPECTED_FORWARDING_HELPERS` 只记录"当前推导出什么"，
   多一个少一个都按名字报红。结论：白名单应当是**推导结果的快照**，而不是推导的替代品。
 
-- 工具清单与状态（门 / 库 / 一次性）见 `work/README.md`（新增工具时一并登记）。
+- 工具清单与状态（gate / 库 / 一次性）见 `work/README.md`（新增工具时一并登记）。
 - 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
   `run-unit.sh` 的并行度属于 `zig build test-unit`。依赖单向：引擎不反向依赖任何薄壳。
-  **读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三门随 `gates.sh` 跑
-  （前两门读 `work/log/run-reject` 的 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
+  **读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三个 gate 随 `gates.sh` 跑
+  （前两个 gate 读 `work/log/run-reject` 的 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
@@ -322,10 +322,10 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 只有一份实现**，入口不得自己 `mkdir` 一套，也不得教 `..` 层数：数层数的工具在树搬完家后会默默指向别处。
 
 - 入口第一件事 `source "$SCRIPT_DIR/lib/dir.sh"`（根入口直取 `lib/dir.sh`，`work/gates/`
-  下一层的门取 `../lib/dir.sh`；两者指同一份实现）；它设定 `PROJ_ROOT`
+  下一层的 gate 取 `../lib/dir.sh`；两者指同一份实现）；它设定 `PROJ_ROOT`
   （向上找 `.git`）、`CACHE_ROOT`/`LOG_ROOT`/`TMP_ROOT`，盯住 `PYTHONDONTWRITEBYTECODE`，并规定 cache 预算。
   那条 export 是**唯一**阻止解释器把 `.pyc` 写在源码旁边的机制：漏了它的入口会把 `work/**/__pycache__`
-  写进源码树，而这种文件被 gitignore、不随源文件消失，所以 `work-tree` 门替人盯着它。
+  写进源码树，而这种文件被 gitignore、不随源文件消失，所以 `work-tree` gate 替人盯着它。
 - 路径一律从 `PROJ_ROOT` 拼，或用 `repo.anchor()`；绝对不写 `../..`。
 - 解释器写死 `#!/bin/bash`（树在 Linux/WSL 上开发，`/bin/bash` 就是脚本假定的 5.x）。`set` 行按脚本实际
   行为选，不是模板：读 `grep`/`diff` 退出码的用 `set -uo pipefail`，不读的用 `set -euo pipefail`；但把**可能
@@ -351,10 +351,10 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   解析器深处"这个文件不是我以为的样子"的中止仍用 `sys.exit(msg)`，那是 fail-fast，不是返回值。
 - **测试用例的二进制在自己的运行目录里跑**：引擎 `cd "$RUN_DIR"` 后才启动它，用例写相对路径就落在本次运行的证据
   目录里（`tests/zfn-fs-write.zig` 就是依赖这件事），不会滴到仓库或 `work/tmp` 顶层。
-- **模式位说明文件的用法，不是口味**：有 shebang 的文件是**拿来跑**的（755，入口、门、手工工具），没有 shebang
+- **模式位说明文件的用法，不是口味**：有 shebang 的文件是**拿来跑**的（755，入口、gate、手工工具），没有 shebang
   的模块是**拿来 import** 的（644，`lib/` 与 `source-ast/` 的事实层）。两边漏掉都安静到出错才显形：少了 x 是
-  `Permission denied`，多了 x 是让人去跑一个 import 不进来的文件。`work-tree` 门按首两字节与模式位断言它——
-  这条规则写进门而不是注释，是因为**改模式位的往往是人以外的工具**：临时文件加原子替换默认留下 0600，
+  `Permission denied`，多了 x 是让人去跑一个 import 不进来的文件。`work-tree` gate 按首两字节与模式位断言它——
+  这条规则写进 gate 而不是注释，是因为**改模式位的往往是人以外的工具**：临时文件加原子替换默认留下 0600，
   批量改名若不回填原模式，就会把入口剥成不可执行。
 
 ## 3. 测试用例纪律
@@ -402,7 +402,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   只在 runtime safety 打开的档位成立（Debug／ReleaseSafe）；safety 关掉的两档（ReleaseFast／
   ReleaseSmall）里它 pin 的检查已被编译掉，生成器把它整例移出 plan（不编译、不运行），plan 头行与
   矩阵摘要都列出被排除的用例，total 变小不静默。注解必须是整行注释、取值闭集，拼错或重复即 fail-fast；
-  维度是 safety 而不是“release”，所以 ReleaseSafe 照跑。门 `mode-scope` 对每个带注解的用例双向
+  维度是 safety 而不是“release”，所以 ReleaseSafe 照跑。gate `mode-scope` 对每个带注解的用例双向
   对账：Debug 必须 PASS，`-OReleaseFast` 必须编译通过并 RUNFAIL——哪天真成立就删注解，不许把排除
   表养长。`tests-reject/`、`tests-bug/`、`tests-probe/` 不得带这条注解：没有读者，带了就是假声明。
 
@@ -412,13 +412,13 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 
 | 树 | 写者 | 人/agent 可以做什么 | 不可以做什么 |
 |---|---|---|---|
-| `work/log` | 只有入口脚本（`run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`build.sh`、`work/gates/sweep.sh`） | **读**（transcript、逐例证据、门读的 `run-reject` 都是它的用途） | 建文件、建目录、改名、把实验落盘在这里 |
+| `work/log` | 只有入口脚本（`run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`build.sh`、`work/gates/sweep.sh`） | **读**（transcript、逐例证据、gate 读的 `run-reject` 都是它的用途） | 建文件、建目录、改名、把实验写入这里 |
 | `work/cache` | 只有编译器与工具 | **整组** `rm -rf`（§1.1 的整删是合法操作，代价只是冷启动） | 建文件、删单条（manifest 没有反向索引，删单条留悬垂引用） |
 | `work/tmp` | `<tool>-<stamp>/`、`<tool>/`、`transient/`、`locks/` 归脚本；`scratch/` 无主 | 在 `scratch/` 里任意写（脚本不读也不清理，只卡 1024M） | 写进别人的 `<tool>-<stamp>/`；删正在运行的 tool 目录 |
 
 两条容易走偏的口径：**"手工跑脚本"不算人工写入**（写者仍是脚本，`work/log` 替它记这次运行）；**对
 `work/log` 唯一允许的人工破坏性操作是整目录删，并且连指向它的 `run-<suite>` 指针一起处理**——只删
-`run-tests-<stamp>/` 会留下悬空指针，那正是 `work-tree` 门报红的形状，正确做法是让套件再跑一次
+`run-tests-<stamp>/` 会留下悬空指针，那正是 `work-tree` gate 报红的形状，正确做法是让套件再跑一次
 （它的剪枝整组处理），或删目录后 `ln -sfn` 改指。
 
 - **fn id 每次编译漂移**（cache 状态不同 InternPool 编号不同）——跨构建对照日志必然得出假结论；
@@ -441,10 +441,10 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 
 - **一次运行 = 一个目录** `work/log/run-<suite>-<stamp>/`：transcript 与逐例证据同处一个目录，
   剪枝因此能把它俩当一个整体删掉——transcript 永远不会指向一个已被删除的证据文件。
-  每套件另有一个软链 `work/log/run-<suite>` 指向最新一次（`work/log/run-reject` 就是门读的那份）。
-  **软链只落在本次运行所在的根里**：门用 `ZIG_CO_RUN_ROOT` 把运行挪进私有根，私有根就得到
+  每套件另有一个软链 `work/log/run-<suite>` 指向最新一次（`work/log/run-reject` 就是 gate 读的那份）。
+  **软链只落在本次运行所在的根里**：gate 用 `ZIG_CO_RUN_ROOT` 把运行挪进私有根，私有根就得到
   `run-<suite>` 指针，共享的 `work/log/run-<suite>` 不动——否则共享名字会指进它本该躲开的树
-  （`work/tmp` 的一次性 scratch、另一个门的运行根），而那份目录的裁剪节奏与日志树无关。
+  （`work/tmp` 的一次性 scratch、另一个 gate 的运行根），而那份目录的裁剪节奏与日志树无关。
 - **保留规则只有一条**：每套件留最新 `ZIG_CO_LOG_KEEP` 个目录（默认 1；交叉编译矩阵用 2，
   它跑一次很贵、上一次的证据值得对照），**在该套件自己开跑时**剪。按**计数**不按年龄：
   目录 mtime 每次写入都刷新，年龄规则会让连续运行永远“新鲜”。当前运行按**路径**排除，
@@ -453,45 +453,45 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   `run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`work/gates/sweep.sh` 都 source 它。**新增入口必须接它**，
   不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
 - **锁不强行统一，但都走 `zig_co_lock`**：pid 文件落在它保护的那组运行目录**旁边**，而不是共享的
-  `work/log`——门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时，同一个文件名会让它们互相拒绝。
+  `work/log`——gate 用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时，同一个文件名会让它们互相拒绝。
   `run.sh` 的锁在 `$RUN_ROOT/run-<suite>.pid`（跨矩阵在 `work/log/run-cross-targets.pid`；后台轮询读
   `kill -0 $(cat …)`）；同一 suite 同时只允许一个矩阵：pid 指向存活进程则 rc=2 退出，否则接管覆盖。
   `gates.sh` 的锁是 `$RUN_ROOT/run-gates.pid`，管的是同一个 gates 运行系列：保留数默认 1，第二个
-  池子开跑后的剪枝会把前一个**仍在写**的目录整删，它的门随后报 `No such file or directory`，
-  汇总读到空 meta 则死在 `ms: unbound variable`。嵌套池（`cache-isolation` 用私有根起一个只跑单门
+  池子开跑后的剪枝会把前一个**仍在写**的目录整删，它的 gate 随后报 `No such file or directory`，
+  汇总读到空 meta 则死在 `ms: unbound variable`。嵌套池（`cache-isolation` 用私有根起一个只跑单个 gate
   的池子）因锁随运行根走而互不拒绝。
   **建目录与剪枝都在 suite 锁之内**：`run.sh` 先锁再建；`gates.sh` 先锁、再 `zig_co_trim_all`、最后
   建目录——等 cache 组锁可能要好几分钟，先建目录会先把 `run-gates` 指针指向一个空目录、剪掉上一份
-  完整证据，被打断时还留下一个空运行目录（`work-tree` 门判红）。
+  完整证据，被打断时还留下一个空运行目录（`work-tree` gate 判红）。
   **锁冻结的是同系列的第二个入口，不是“目录里没有活写者”的证明**：只打 owner 的 pid（一条
-  `kill <pid>`，而不是整个进程组）时，门子进程会留在原地，继续写下一次要剪的运行目录与它自己的
+  `kill <pid>`，而不是整个进程组）时，gate 子进程会留在原地，继续写下一次要剪的运行目录与它自己的
   local cache；`SIGKILL` 抓不到，pid 文件还躺着，下一次按上面的规则接管。要停一个池子就发进程组
   （`kill -- -<pgid>`，或 GNU `timeout` 的默认模式——终端产生的信号本来就落在前台进程组上）。
   目录名不带 pid，时间戳已足够；不同 suite 可各自启动，共享 `global` 的在 §1.1 的 cache 组锁上排队。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
   状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己
-  留一份 `build-<stamp>.log`）、门的私有运行根 `gate-<name>/`。
+  留一份 `build-<stamp>.log`）、gate 的私有运行根 `gate-<name>/`。
 - **手工实验进 `work/tmp/scratch/`**（§4.2），不散落任何顶层：`work/log` 顶层没有留给散件的格子，
   它的每一条都是某次运行的产物。顶层条目数因此有界，“顶层干净”才敢写成判据：`work/gates.sh` 的
-  `work-tree` 门（`work/gates/check-work-tree-hygiene.sh`，一道门管 `work/log`、`work/tmp`、
+  `work-tree` gate（`work/gates/check-work-tree-hygiene.sh`，一个 gate 管 `work/log`、`work/tmp`、
   `work/cache` 三棵树）断言上面这份允许清单、每套件的保留数、`run-<suite>` 软链指向本套件自己
   仍存在的运行目录，以及 suite/gate 名字的**闭集**（名字从脚本自身推导：一次改名留下的旧运行目录
-  会被点名，而不是当历史证据留着）。改名要连同旧名的运行根一起清：门没有指针，整目录删
+  会被点名，而不是当历史证据留着）。改名要连同旧名的运行根一起清：gate 没有指针，整目录删
   `work/log/gate-<旧名>/` 即可；套件按上面那条连 `run-<suite>` 指针一起处理。`gates.sh` 与
   `run.sh` 都不会剪不归自己名字的目录，留着它 `work-tree` 每轮都红。
 - **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
   顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
-- **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
+- **要长期留证的测量值写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
 - **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
   `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lowering`）。
 - **判 LLVM 优化面（属性、循环结构、内联、转发）只认 `-femit-llvm-ir=<path>`**：它写的是
   **优化后**的模块。“优化后”指**该次编译所用优化级**的流水线之后：矩阵默认编 Debug，那里它与
   `--verbose-llvm-ir` 同形，所以 `ZIG_CO_IR=opt` 要叠上 `ZIG_CO_ZFLAGS='-OReleaseFast'` 才是真正
-  的优化面读数（手编时直接把 `-OReleaseFast` 写进命令行）。`--verbose-llvm-ir` 名不副实，写的是
+  的优化面测量值（手编时直接把 `-OReleaseFast` 写进命令行）。`--verbose-llvm-ir` 名不副实，写的是
   **未优化** IR（`--help` 原文 “unoptimized LLVM IR”，实现走 `pre_ir_path`），那里后端自己推出来的
   `memory(argmem: …)`、`nocapture`、逐参 `readonly`／`writeonly`、内联结果一律看不见——
   于是“LLVM 什么都不敢动”这类结论会被推出来，而它只是读错了文件。
-  拿优化面读数前先看这条。
+  拿优化面测量值前先看这条。
 - **隔离 LLVM 实验用系统 `opt`**（本仓不附带，与 stage3 同代，如 `opt-20`）：手改
   `--verbose-llvm-ir` 的未优化 IR 副本，两边都过 `opt -passes='default<O3>'`，差异只能来自手改。
   `opt` 不是编译路径：验证 fork 源码必须走 `./work/build.sh`。
@@ -516,7 +516,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 - 整个树另受 `ZIG_CO_SCRATCH_TOTAL_MB`（默认 2048）管；`scratch/` 单独受 `ZIG_CO_SCRATCH_HAND_MB`（默认 1024）。
 - **工具不往顶层写**：`zig_co_workdir` 与 `zig_co_scratch_dir` 已经是唯一两个工厂，自己 `mkdir work/tmp/xxx` 就是下一个无主目录。
 - 案例的二进制的相对写入落在**本次运行的日志目录**（引擎 `cd` 进 `$RUN_DIR` 后启动），不进 `work/tmp`。
-- 判据：`check-work-tree-hygiene.sh`（`work-tree` 门）按上面这张表判，固定名从 `zig_co_workdir` 调用点推导。
+- 判据：`check-work-tree-hygiene.sh`（`work-tree` gate）按上面这张表判，固定名从 `zig_co_workdir` 调用点推导。
 
 ### 4.3 `ZIG_CO_*` 环境变量全表
 
@@ -527,7 +527,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `ZIG_CO_RUN_ROOT` | `work/log` | 本次运行目录落在哪（门用私有根，以免与共享日志/锁相互干扰；指针随之落在该根，见 §4.1） |
+| `ZIG_CO_RUN_ROOT` | `work/log` | 本次运行目录落在哪（gate 用私有根，以免与共享日志/锁相互干扰；指针随之落在该根，见 §4.1） |
 | `ZIG_CO_LOG_KEEP` | `1` | 每套件留多少个运行目录（交叉矩阵固定 2） |
 | `ZIG_CO_SCRATCH_KEEP` | `1` | 每个工具的 `work/tmp/<tool>-<stamp>/` 保留数 |
 | `ZIG_CO_SCRATCH_TOTAL_MB` | `2048` | `work/tmp` 总量上限 |
@@ -557,12 +557,12 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 |---|---|---|
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设 | 薄壳→引擎的契约：语料目录（`tests`/`tests-reject`/…）与 `forward`/`reverse` |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独跑，未设时保持一文件一用例的旧行为 |
-| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器出逐例 plan（unit=case），不做批量分组；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它。**不是全量水线的第二遍**（§2；用户裁定 2026-11-09） |
+| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器出逐例 plan（unit=case），不做批量分组；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它。**不是全量基线的第二遍**（§2；用户裁定 2026-11-09） |
 | `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位（`-jN` 也改它）；每个编译自身已开线程，默认不再叠满核心 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可含多例）墙钟上限（秒）；默认值由 `lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
-| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每个编译 unit 的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；legacy unit 即一例，批量 unit 的 case 口径是 unit，逐例读数要叠 `ZIG_CO_NO_BATCH=1`。矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按 unit 命名 |
+| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每个编译 unit 的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；legacy unit 即一例，批量 unit 的 case 口径是 unit，逐例测量值要叠 `ZIG_CO_NO_BATCH=1`。矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按 unit 命名 |
 | `ZIG_CO_ZIG` | `build/stage3/bin/zig` | 受测编译器（交叉矩阵的交叉编译器也从这里换） |
 | `ZIG_CO_ALLOW_STALE` | 未设 | `=1` 放行“编译器与源码指纹不一致”（默认拒跑） |
 
@@ -571,14 +571,14 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `ZIG_CO_BUILD_JOBS` | `6` | C/C++ 自举段的 `-j`（stage3 的并行由 zig 自己定） |
-| `ZIG_CO_NO_PREFLIGHT` | 未设 | `=1` 跳过编译前的整份 preflight profile（等价于 `./work/build.sh --no-preflight`）；全量门不受影响 |
+| `ZIG_CO_NO_PREFLIGHT` | 未设 | `=1` 跳过编译前的整份 preflight profile（等价于 `./work/build.sh --no-preflight`）；全量 gate 不受影响 |
 | `ZIG_CO_EXTRA_BUILD_ARGS` | 空 | 额外 stage3 构建参数（CMake cache entry，必须显式传） |
 
-**门**
+**gate**
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `ZIG_CO_GATES_TIMING` | 未设 | 非空则汇总行改印逐门耗时排序（而不是只印最慢四道） |
+| `ZIG_CO_GATES_TIMING` | 未设 | 非空则汇总行改印逐 gate 耗时排序（而不是只印最慢四道） |
 
 **交叉矩阵**
 
@@ -594,7 +594,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 - 每轮收口：`tests-bug/README` 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
   收口状态（HEAD、矩阵数、在账清单、下一步坐标）写进提交信息；**不写纯交接档**——git 提交已经
   保存过程，交接档是第二本会过期的账。机制级确认的结论必须写进拥有它的活文档（spec／台账／源码
-  注释）；讨论档按 §8.7 同批更新。取证原件与过程读数归 git 历史，不另立归档目录。
+  注释）；讨论档按 §8.7 同批更新。取证原件与过程测量值归 git 历史，不另立归档目录。
 - **提交信息的引号与转义**：多段 message 用 heredoc 送到 `git commit -F -`，不要在双引号里
   `-m` 拼——message 里的反引号、`"`、`$` 会被 shell 解释，于是每个都变成一层转义，改一句话就要重数
   反斜杠。单引号 `-m '...'` 只适合没有撇号的单行；有撇号或换行就一律 heredoc：
@@ -660,7 +660,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   则是“收走、重放、再还原”，实测连别人的改动也完整回来。所以它不会销毁在途工作，
   但它会在还原时把所有改动重新写进工作区——跑之前仍然先 `git status --short` 看清楚，
   别人的那几行用 `git stash push -- <path>` 收走更稳。
-- **提交可以很小**：纯注释、一行文档修正、一条牙齿用例，各自成提交都比攒着好。
+- **提交可以很小**：纯注释、一行文档修正、一条锁定用例，各自成提交都比攒着好。
   小提交不丢人，丢工作才丢人。
 - **只提交自己的**：见 5.1。并行作业时“落地即提交”还有第二个作用——它把你的工作移进 git 对象库，
   从此别人的 `reset --hard` 再也碰不到它。**提交本身就是备份**，这是它相对工作区的唯一优势，
@@ -678,7 +678,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
    代价最小，也最不容易出错。
 2. **按 hunk 分离**：`git diff <path>` 取出完整补丁，删掉不属于自己的 hunk，重新生成干净版本，
    用 `git apply --cached` 只暂存自己那份；工作区保留对方的完整版本。
-   hunk 的上下文行数会变，所以落盘后要 `git diff --cached` 再读一遍。
+   hunk 的上下文行数会变，所以写入文件后要 `git diff --cached` 再读一遍。
 3. **同一行内混在一起**（两边都改了同一行）：无法按 hunk 分离，只能人工重建——把自己那一版写成
    一个“HEAD ＋ 只含我的改动”的完整文件暂存，对方的版本还原回工作区。这一步最容易出错，
    做完必须 `git diff --cached` 与 `git diff` 双向核对。
@@ -714,7 +714,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   被收走的文件所在的那棵树。
 
 **成本**（实测，本仓）：一个 checkout 的源码树 288M；`build/` 901M、`work/cache/` 2.1G **按树各一份**。
-所以新开一棵等于多一整份构建产物与缓存预算，外加一次 `build.sh --full`——`build.sh` 自己的读数是
+所以新开一棵等于多一整份构建产物与缓存预算，外加一次 `build.sh --full`——`build.sh` 自己的测量值是
 7-17m，改一行源码是 ~2-5m。先问树要解决什么：**两个分支各自长期可构建**才值得开 worktree；
 **两个会话改同一批文件**它一点忙也帮不上。
 
@@ -747,7 +747,7 @@ release：0.15.2+co
   与陈旧检查同一实现）。
 - **缓存隔离**：cache manifest 以版本串为键，+co 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**：全部落在项目内，按“什么使之失效”分组（树、预算与裁剪见 §1.1）。构建缓存的失效点是
-  **zig2** 变化，测试缓存是 **stage3** 变化；`run.sh` 的版本戳守卫在 stage3 变化时整删自用缓存，
+  **zig2** 变化，测试缓存是 **stage3** 变化；`run.sh` 的版本戳 guard 在 stage3 变化时整删自用缓存，
   两者同处会把增量构建缓存连带删掉。清理一律**整删**，旋钮是 §4.3 的九条 `*_CACHE_MB`。
 - **版本戳外置**：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
@@ -760,17 +760,17 @@ release：0.15.2+co
 
 ## 7. 代码纪律（高内聚·低耦合·最小侵入）
 
-**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`），各层仅留最小必要改动与门禁，
+**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`），各层仅留最小必要改动与 gate，
 方便 `git diff --stat` 一键重放 `port` 到新版上游。
 
-**模块门面与内部目录**：Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本仓新增模块沿用社区惯例：`foo.zig`
-是唯一公共入口，`foo/*.zig` 是它的内部实现；外部只 import `foo.zig`，内部文件之间可以互相 `pub`，但门面本身只导出
-真正对外的符号。该边界由 `import-boundaries` 门守护：它从上游基线推导哪些门面是本仓新增的，再从 AST 桥的 `call`
-事实读 `@import` 实参，检查外部是否直接 import 内部文件、以及每个内部文件是否从门面可达；上游已有的嵌套门面例外
+**模块 facade 与内部目录**：Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本仓新增模块沿用社区惯例：`foo.zig`
+是唯一公共入口，`foo/*.zig` 是它的内部实现；外部只 import `foo.zig`，内部文件之间可以互相 `pub`，但 facade 本身只导出
+真正对外的符号。该边界由 `import-boundaries` gate 守护：它从上游基线推导哪些 facade 是本仓新增的，再从 AST 桥的 `call`
+事实读 `@import` 实参，检查外部是否直接 import 内部文件、以及每个内部文件是否从 facade 可达；上游已有的嵌套 facade 例外
 不追改，新增模块不得再制造例外。
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
-与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。文件根声明按顺序排列：import 块与由 import 派生的 const alias 别名块在最前；随后是 `const T = @This();` 及其字段块（若文件有自引用）；最后才是其他声明。纯 namespace 文件没有自引用与字段块这一段。字段类型与字段索引常量放在字段块之后，不夹在自引用与字段块之间，也不放到自引用之前。`tidy-zig-layout.py` 会为自引用与字段块之间补空行，并在 `--check` 中检测违反上述顺序的形状（包括夹在自引用与字段块之间的声明；命名容器按全部直接声明——成员、直接方法、嵌套容器——检查同一形状）：只报错退出，不自动重排，位置由人手工决定。文件同名类型（`const T = @This();` 及其字段）紧跟 imports/aliases，放在其他声明之前，读者打开文件先看到主题。文件头的类型块只留给跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，不要因为“类型都在开头”而把它推到几十行之外。只被另一个文件调用、又不操作本文件主题类型或不属于本文件主题命名空间的 free function 是放错位置的信号：移到消费者，或成为主题类型的命名构造器/主题命名空间的入口（`CallSites.childSlotSummary`、`PlacementAudit.report`）。
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` gate 按根声明的 span 单独拦它。文件根声明按顺序排列：import 块与由 import 派生的 const alias 别名块在最前；随后是 `const T = @This();` 及其字段块（若文件有自引用）；最后才是其他声明。纯 namespace 文件没有自引用与字段块这一段。字段类型与字段索引常量放在字段块之后，不夹在自引用与字段块之间，也不放到自引用之前。`tidy-zig-layout.py` 会为自引用与字段块之间补空行，并在 `--check` 中检测违反上述顺序的形状（包括夹在自引用与字段块之间的声明；命名容器按全部直接声明——成员、直接方法、嵌套容器——检查同一形状）：只报错退出，不自动重排，位置由人手工决定。文件同名类型（`const T = @This();` 及其字段）紧跟 imports/aliases，放在其他声明之前，读者打开文件先看到主题。文件头的类型块只留给跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，不要因为“类型都在开头”而把它推到几十行之外。只被另一个文件调用、又不操作本文件主题类型或不属于本文件主题命名空间的 free function 是放错位置的信号：移到消费者，或成为主题类型的命名构造器/主题命名空间的入口（`CallSites.childSlotSummary`、`PlacementAudit.report`）。
 
 不使用 `const Self = @This();`：fork 新增或改写的文件直接在类型位置写 `@This()`，`@This()` 已经足够短，且嵌套类型里再定义一个 `Self` 很容易出现内外两个同名别名。嵌套类型需要外层类型时，把 helper 收回外层容器或用显式类型名，不要靠别名穿透。上游沿用 `Self` 的文件不为此改动。
 纯过程集合同样用 PascalCase 命名，文件本身就是那个 namespace：`FailureChannel.zig`、`AirView.zig`、
@@ -817,7 +817,7 @@ API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现�
 来源，结果是静默答错或覆盖（同表的 function key 被 nav key 覆盖就是这样发生的）。同域转换优先
 用类型自己的 helper（`toOptional()` 等）；确需同域原始运算（前驱、位运算、payload 解码）时，
 把它收进一个具名 helper，helper 的注释写明不变量，并在那一行写 `// enum-cast: <原因>`；调用点
-不得再写链式强转。门 `enum-casts` 扫 fork 新增行（对 `.git-upstream` 基线做 diff），未标注即红；
+不得再写链式强转。gate `enum-casts` 扫 fork 新增行（对 `.git-upstream` 基线做 diff），未标注即红；
 上游自己的强转不在本仓纪律内。
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
@@ -828,7 +828,7 @@ API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现�
 
 **owner 对象的字段访问与 API 边界**：这里的 owner 指持有可变状态、容器/表、阶段结果或内存所有权并维护其不变量的对象（`Session` 的各域子对象、`Plan` 的各规划子 owner，以及 `FrameLayout`、`FlatBody`、`SpillRecord`、`ParamFact`、`CallSites`、`ValueRequests` 等）。字段能否直接访问按字段本身和调用方式判定，不按字段数量或点号数量机械判定，也不要求为每个字段配 getter/setter。
 
-1. **可公开字段与直接访问。** 一个字段可以作为 owner 的公开 API 面：它是可直接消费的最终数据/数据记录字段，或是一个独立子 owner／对象引用，调用方拿到它只是继续调用该子对象自己的 API，不需要解释 owner 的内部表示或组合其他状态。这类字段直接读写，不套只做 `return self.x`／`self.x = v` 的形式化 getter/setter；组合根/对象图字段如 `session.plan`、`plan.body_tree`、`plan.spill_record`、`session.flat_body` 属于此类，纯数据记录字段如 `CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`ResultPointer.insts`、`ParamFact.entries` 也属于此类。视图门面（如 `Storage`）只把查询方法作为公开 API，它内部借用的 owner 指针不作为可直接取用的字段。字段可公开不等于任何用法都可直接取字段：如果调用方还需要查询该字段内部、对多个字段做派生/组合，或执行带时序/容量/所有权约束的动作，应走 owner 的方法。
+1. **可公开字段与直接访问。** 一个字段可以作为 owner 的公开 API 面：它是可直接消费的最终数据/数据记录字段，或是一个独立子 owner／对象引用，调用方拿到它只是继续调用该子对象自己的 API，不需要解释 owner 的内部表示或组合其他状态。这类字段直接读写，不套只做 `return self.x`／`self.x = v` 的形式化 getter/setter；组合根/对象图字段如 `session.plan`、`plan.body_tree`、`plan.spill_record`、`session.flat_body` 属于此类，纯数据记录字段如 `CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、`ResultPointer.insts`、`ParamFact.entries` 也属于此类。视图 facade（如 `Storage`）只把查询方法作为公开 API，它内部借用的 owner 指针不作为可直接取用的字段。字段可公开不等于任何用法都可直接取字段：如果调用方还需要查询该字段内部、对多个字段做派生/组合，或执行带时序/容量/所有权约束的动作，应走 owner 的方法。
 2. **从使用方判定是否应提供 API。** 直接字段访问只应出现在调用方不需要知道 owner 内部布局也能写对的地方：读取最终数据值，或把子对象/只读数据记录交给下一步 API。只要调用方必须知道容器键类型、空值/越界约定、并行列关系、写入时机或生命周期，或者要对字段做二次查询、转换、派生、校验、合并、失效处理，这项能力就属于 owner；由 owner 提供能直接表达调用意图和最终结果的方法（查询返回最终值/`bool`/`?T`/只读切片，动作负责不变量和失败路径），不把内部容器或中间状态作为跨模块接口。同一字段路径或推导在第二个调用点重复出现时，也收归 owner。已有 `CallSites.siteOf`／`hasSite`、`Storage.callResultFrameSlot`、`SpillRecord.putSlot`、`FrameLayout.appendLocalSlot`、`LabelTables.continuationLabel` 是这一形态；例如 `spill_record.defs`、`flat_body.alloc_forwarded_loads`、`label_tables.join_label_of` 的跨文件直接操作属于缺口。
 3. **叶子 owner 的内部状态不配形式化 getter/setter。** owner 自己持有的容器（list/map/索引表）、阶段结果、跨阶段写入的内部槽/句柄，以及带跨字段不变量、容量、所有权或借用约定的字段，其他文件只能通过 owner 的方法访问；不要为它们生成只做 `return self.x`／`self.x = v` 的逐字段 getter/setter，因为那既没有隐藏内部表示，也没有表达操作语义。方法按调用者的能力命名（`bodyCount`、`nextInBody`、`markAllocLoadForwarded`、`addDefinition`、`putSlot` 等），在 owner 内完成遍历、不变量、容量/所有权和失败处理。若确实是稳定且可直接消费的数据面，就按第 1 条把字段作为公开 API，而不是再套一层无意义的读写函数。
 4. **对象图访问深度有限。** `Session`／`Plan` 这类组合容器只承载一层子 owner，最多两层对象引用（如 `session -> plan -> body_tree` 一类的字段导航止于子对象）；取子对象的字段本身可以直读，但再向下取叶子 owner 的内部容器/状态字段不再是对象导航，而是第 2、3 条的能力访问。需要三层以上 owner 字段链或穿透多个内部结构通常说明对象图分层过深或缺少 owner API，先把能力放回对应 owner 或调整所有权，而不是新增转发 getter 把深度藏起来。本条的“层”只数对象/数据字段的嵌套，不限制调用方法或读取方法返回值。
@@ -846,7 +846,7 @@ API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现�
 1. 检查中间步骤是否暴露了内部表示（容器布局、键类型、空值或越界约定、阶段状态、借用生命周期）或两步以上转换的中间类型。任一为是即属拥有者接口缺口：补接口，删除消费端的穿透写法。
 2. 同一字段路径或转换序列在第二个调用点出现时，必须收进拥有者并由所有调用点共用；不得靠复制局部别名扩散。
 3. 若中间步骤可由拥有者直接命名并保证其不变量，接口返回消费者实际使用的最终形态（`bool`、`?T`、最终引用或句柄、只读切片），不返回内部表、中间类型或未决 `optional` 让消费者二次组合。
-4. 不为缩短调用点而在消费者侧增加无所有权的转发包装；不因工具看不见某形状而改变真实契约要求的导出面、字段可见性或控制流来绕行（§7.2：可见性由真实外部命名需求决定，必要的 `pub` 不删，多余的 `pub` 不留，工具盲区修工具）。改接口的同一提交更新所有调用点、检查该形状的门与相关文档。
+4. 不为缩短调用点而在消费者侧增加无所有权的转发包装；不因工具看不见某形状而改变真实契约要求的导出面、字段可见性或控制流来绕行（§7.2：可见性由真实外部命名需求决定，必要的 `pub` 不删，多余的 `pub` 不留，工具盲区修工具）。改接口的同一提交更新所有调用点、检查该形状的 gate 与相关文档。
 
 **不判为接口缺口的形态**：
 
@@ -858,7 +858,7 @@ API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现�
 - 子 owner 通过自己的公开 API 返回的只读切片/句柄：其借用约束由该接口声明，调用点不因拿到返回值而获得直写 owner 内部字段的许可。
 
 **注释**：
-- 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
+- 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与 guard 原因；无注释的新分支视为未完成。
 - `AIR` 新 `tag` 就是 `z_lowering.zig` 的输入契约，其余层只做防御透传；控制流展开不离开 lowering pass
   （Sema 只做发射层合成，`port` 边界见 `z-spec.md` 的“最小侵入”节）。
 
@@ -897,14 +897,14 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   `PerThread.analyzeFnBodyInner`）会重入 Sema；切片或 `AirView` 不得跨过这类调用。需要重入后读取时
   先存偏移值，重入后再取表；`CallSite.decode`、`TaskSpawn.SpawnSite.decode` 是这一形态的实例。
 
-**门**：`work/gates/check-borrow-lifetimes.py`（门 `borrows`）的七条具名规则是强制检查；
+**gate**：`work/gates/check-borrow-lifetimes.py`（gate `borrows`）的七条具名规则是强制检查；
 `slice_return` 要求切片返回函数的每个 return 都经 source-ast 证明为所属容器或文件根类型的 own 容器
 `.items` getter；`wrapper_slice` 拒绝把借用包在别名或结构体字段里；其余规则拒绝未证明返回与
-append 后旧视图。动过体遍历后重跑 lowering pass 与门。
+append 后旧视图。动过体遍历后重跑 lowering pass 与 gate。
 
 ### 7.2 代码是主，外围是派生
 
-**判据**：日志 schema、门与工具脚本、取证与改名脚本、诊断文本、测试注释、活文档与讨论档，
+**判据**：日志 schema、gate 与工具脚本、取证与改名脚本、诊断文本、测试注释、活文档与讨论档，
 都是代码的**消费者**或派生记录，不是代码的设计约束。一个更准确的命名、更统一的表示或更清晰的
 结构若要求这些外围同步改动，同步改动就是该次改动的完成条件，不是可选项。
 
@@ -920,25 +920,25 @@ append 后旧视图。动过体遍历后重跑 lowering pass 与门。
   `--except` 点名，不得整目录豁免。§8.10 的第 4 步是这条规则在命名审查上的具体流程。
 - 外围不是“不重要”，而是“由代码派生”：它们可以也必须被改，只是不能反过来决定代码叫什么、
   日志长什么样。
-- **工具的红先判真伪，再判归属。** 门、lint、审查脚本报红时，第一步是回答“这段代码在编译期或
+- **工具的红先判真伪，再判归属。** gate、lint、审查脚本报红时，第一步是回答“这段代码在编译期或
   运行期错在哪”。答得出，红是真的，改代码；答不出、只是工具的解析到不了那里（分析能力边界），
   那是**工具盲区**，改工具。判据是红所描述的对象：描述的是代码必须守住的不变量（`work-tree` 的
   收纳、日志 schema、`air_extra` 借用、schema 锁步），照做；描述的是工具自己的视野（接收者类型
   推断不出来、类型逃逸路径没跟踪），去补视野。
-- **禁止让代码形状迁就工具。** 因为一个门看不见某处调用而删掉真实契约需要的 `pub`、改导出面、
+- **禁止让代码形状迁就工具。** 因为一个 gate 看不见某处调用而删掉真实契约需要的 `pub`、改导出面、
   拆函数、改命名、换控制流形状，属于本条的典型违反：它把工具的盲区写成了代码的事实标准，
   下一位读者会把被迫的形状当成设计结论。确需临时绕行时，两件事缺一不可：代码处注明“绕因是
-  该工具的盲区”，并在 `docs/open-issues.md` 开条目写清盲区、修法与验收牙齿；没有这两条的
+  该工具的盲区”，并在 `docs/open-issues.md` 开条目写清盲区、修法与验收用例；没有这两条的
   绕行，按违反本条处理。
-- **可见性由真实外部命名需求决定，不由门倒推。** 一个声明只在另一个文件的源码必须**显式命名**
+- **可见性由真实外部命名需求决定，不由 gate 倒推。** 一个声明只在另一个文件的源码必须**显式命名**
   它时才加 `pub`：例如另一个文件要调用或读取它的名字，或公开签名、字段等跨文件契约要求调用方
   显式写出它的类型名；这个真实使用点就是 `pub-visibility` 的证据，必须有 `pub`。若外部调用点
   通过类型推断、字段访问或方法调用即可消费返回值，无需写出该声明或类型的名字，则声明保持文件
   私有；返回私有类型并由调用方以推断类型持有是正常形状，不要求为了能写出类型名而补 `pub`。
-  同样，不得为了给 `pub-visibility` 门制造引用证据而在调用方补写显式类型标注（例如把
+  同样，不得为了给 `pub-visibility` gate 制造引用证据而在调用方补写显式类型标注（例如把
   `const x = owner.make()` 写成 `const x: Owner.PrivateType = owner.make()`）：推断类型足够
   就说明没有外部命名需求，正确修复是去掉声明的 `pub` 并保留推断，而不是用标注把多余的公开面
-  钉住。门无法解析推断路径时按工具盲区处理（见上），不得通过加 `pub`、补类型标注或改调用形状
+  锁定。gate 无法解析推断路径时按工具盲区处理（见上），不得通过加 `pub`、补类型标注或改调用形状
   来迁就工具。
 - **工具是活的。** 补视野（多解析一种类型、多跟一条逃逸路径、多认一个调用形状）比在代码里绕
   更便宜，且修一次对所有后续代码生效；绕法只对当下这一处生效，并且会随下一次重命名或重构再次
@@ -969,7 +969,7 @@ append 后旧视图。动过体遍历后重跑 lowering pass 与门。
    `union(enum)` 或其他带标签联合，成员全集由类型声明完整给出时（`BodyKind`、`RetLocation`、
    `LoadAnchorKind`、`State`、`CondBrHint` 这些都是），必须写成列出全部成员的 `switch`：同处理
    的成员可以合并到一个臂里，但要把成员名逐个写出，并在臂上写理由。即使剩余成员当前全部是
-   `false`、`return`、`{}`、`null` 或 `abortCompilation`，也要逐项列出，不得用 `else` 兜底：
+   `false`、`return`、`{}`、`null` 或 `abortCompilation`，也要逐项列出，不得用 `else` 作 fallback：
    新增成员必须让这里变成编译错误，迫使作者重新决策；`else => abortCompilation` 仍把“新增
    成员”从编译期错误降成运行期崩溃，同样禁止。谓词也必须让每个成员出现在一个 `true` 或
    `false` 的臂里（可分组）。上游定义的闭集 enum/union 若在本处做逐成员完整分派，同样按本条
@@ -987,7 +987,7 @@ append 后旧视图。动过体遍历后重跑 lowering pass 与门。
    - **注释写明剩余集合与理由**（紧邻 `switch` 或所在函数 doc）：未列出的成员是什么、
      为什么共享该处理、失败方向为何安全；若剩余成员中存在不能共享该处理的成员，必须单列；
    - **新增成员有覆盖保证或失败方向安全**：新成员不应静默沿用危险默认。优先把成员关系收敛到
-     具名谓词/静态表（见下方“退化：单点收纳”）并用现有覆盖门、计数断言或全集单测保证新
+     具名谓词/静态表（见下方“退化：单点收纳”）并用现有覆盖 gate、计数断言或全集单测保证新
      成员会变红；纯 fail-closed 的剩余规则（如未分类 tag 归 `.escape`）可以保留，但 fail-open
      地把未知 tag 当作安全/有效默认值的 `else` 不允许。
 
@@ -1135,7 +1135,7 @@ x.right = try gpa.alloc(...);
 
 4. **只收真正属于该类型命名空间的声明。** 判据是声明负责构造、分类或操作该类型；不要把无关
    工具函数塞进 `T` 只为缩短调用。跨文件调用要求 `T.name` 是 `pub`（仅靠类型推断消费、无需外部显式命名时不因此新增 `pub`，见 §7.2）；decl literal 不扩大可见性，
-   也不绕过 `pub` 要求（`pub-visibility` 门把 `.name(...)` 调用视为对应 `T.name` 的使用）。
+   也不绕过 `pub` 要求（`pub-visibility` gate 把 `.name(...)` 调用视为对应 `T.name` 的使用）。
 
 5. **可读性优先。** 省略前缀后，读者必须能就近看出 `.name` 属于哪个类型；若期望类型只能靠远处
    的控制流或调用链推断，写完整 `T.name(...)`。不要为了让 decl literal 成立而把清楚的原生类型
@@ -1316,7 +1316,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 | 跨挂起关系 | `SuspendCrossing`；同段关系 `isSameSegment` | `Separation`；`separatedBySuspend`；`crossesSuspendBothWays`；`AcrossSuspend`／`LiveAcrossSuspend` |
 | lowering 事务根 | `Session` | `BodyPipeline`／`Context` |
 | 规划层状态 | `Plan` | `PlanSession`／`PlanRun`／`run` |
-| 标签与续点表 | `LabelTables` | `FlatPlan` |
+| 标签与 continuation 表 | `LabelTables` | `FlatPlan` |
 | 存储查询视图 | `Storage` | `SlotLayout`；把该对象叫 `layout` |
 | 跨阶段 call 策略 | `CallSites` | `PlanTables`／裸 `Tables`／`SessionTables` |
 | 值放置请求与判决 | `ValueRequests` | `PlacementTables`／裸 `Requests` |
@@ -1371,7 +1371,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 | `_inst` | `Air.Inst.Index`（指令值） | `pc_ptr_inst`、`store_target_inst` |
 | `_idx` | 偏移/序号/InternPool 索引/循环下标 | `case_idx`、`inst_idx`、`param_idx` |
 | `_label` | 标签号 | `then_label`、`continuation_label` |
-| `_slot` | 单个帧/存储槽（版式单元） | `child_slot`、`param slot`、`appendLocalSlot` |
+| `_slot` | 单个帧/存储槽（layout 单元） | `child_slot`、`param slot`、`appendLocalSlot` |
 | `_stack` | 放置的栈档（集合；或映射到入口区 alloca 的指令） | `alloc_stack`；`call_result_stack` |
 | `_frame_requests` / `_frame_slots` | 放置的帧档请求列表 / 对应的帧槽映射（值是槽号） | `alloc_frame_requests`/`alloc_frame_slots`、`call_result_frame_requests`/`call_result_frame_slots`、`resume_value_frame_requests`/`resume_value_frame_slots` |
 | `_direct` | 放置的就地档（集合；值不占存储，读者就地读产生它的指令） | `resume_value_direct` |
@@ -1389,7 +1389,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 `_loc` 是位置记录，不是单个位置；只有位置本身才用 `_pos`。
 
 `_ty` 是字段与局部量的后缀；函数名返回 `Type` 时写全 `Type`（`driveStatusType`、`pcSlotType`），
-不缩成 `Ty`：函数名没有声明类型可以兜底，缩写只能靠读者解码。
+不缩成 `Ty`：函数名没有声明类型可作 fallback，缩写只能靠读者解码。
 
 ### 8.4 动词与失败通道
 
@@ -1409,7 +1409,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`AirChecks.logViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
 | `.decodeAir` / `.decodeAirFmt` / `.decodeCallee` / `.operandWalk` / `.decodeDrive` / `.emittedBody` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个是 `Failure` 命名空间内的 `pub` 声明，调用点在期望类型为 `Failure` 处按 decl literal 写成 `sink.fail(.decodeAir(...))`（§7.6），直接返回 `Failure`；`spawnRefusal` 把它交给 `sink.fail` 并返回 tag。第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`.decodeCallee` 写 `.decode.callee`，`.operandWalk` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
-`report*` 与 `log*` 的分界是**读者**：`report*` 产出人或工具当作证据读的东西（诊断 note、门与
+`report*` 与 `log*` 的分界是**读者**：`report*` 产出人或工具当作证据读的东西（诊断 note、gate 与
 仪器解析的度量行、统计报告）；`log*` 只写调试 transcript（如 `air-check`），删掉它不改变消费者。
 `note*` 改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
@@ -1459,7 +1459,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 4. **文件名、提交信息、分支名、对话同样适用**。
 5. **讨论档与代码同一批改**：`docs/discussions/**` 不是冻结快照——机制、术语、路径、代码引用在
    源码/机制变更的同一批改动里同步更新；旧名字不留在讨论档里当“证据”（过程归 git；以改名为
-   主题的审查档例外，见 §8.9）。测量读数保留各自的水线日期，不把旧读数改写成今天的数字。
+   主题的审查档例外，见 §8.9）。测量值保留各自的基线日期，不把旧测量值改写成今天的数字。
 6. **不设解码表**：旧代号不维护对照表，含义查 git log；讨论档与活文档一样用实名。
 7. **回写前自检**：提交前 grep 自己新写的文本
    （`grep -nE '\b(item [0-9]+|[A-Z][0-9][a-z]?)\b|\[[A-Za-z][0-9][A-Za-z0-9]*[ :]|坑 ?[0-9]+|pit ?[0-9]+'`），
@@ -1489,8 +1489,8 @@ token 局部量按关键字命名（如 `zcall_token`）。
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateBody`、`call_result_delegated`/`CallSites.isCallResultOnStack`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
-| 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
-| 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档、`docs/discussions/**` 同一批改。 |
+| 工具/测试名描述旧实现或旧 setup | gate 名、测试名写成触发 setup 或旧 helper 的名字（如把失败 gate 叫成旧理由 gate） | 工具名写**属性**（它检查什么），测试名写**断言**（它锁定什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 边界词滞后于代码 | 旧 helper 名、旧字段名仍在 gate 名、文档、注释里流通 | 代码、日志 key、gate/工具、测试名、活文档、`docs/discussions/**` 同一批改。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZContract` 与 `ZTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
 
 **改名的证明责任**：每个改名都要能回答“读者现在会误读成什么？改名后误读为什么消失？”如果答不出，保留原名，最多补 glossary/注释。
@@ -1505,8 +1505,8 @@ token 局部量按关键字命名（如 `zcall_token`）。
 - **公开/上游名字不内改**：公开 z 语法、`std.co` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **名字分工以 README 为准**：`README.md` §命名契约按职责列出 `zig-co` / `std.co` / `+co` / `task` / `z` 前缀 / `async` / `ztask` / `zio`，这里适用其中的公开名字不内改规则。
 - **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
-- **读数不随改名重写**：讨论档里的测量读数保留各自的水线；改名只动名字、路径与机制描述，
-  不把旧读数“更新”成今天复测的数字（要复测就整段替换并标新水线）。以改名为主题的审查档
+- **测量值不随改名重写**：讨论档里的测量值保留各自的基线；改名只动名字、路径与机制描述，
+  不把旧测量值“更新”成今天复测的数字（要复测就整段替换并标新基线）。以改名为主题的审查档
   可以保留 old→new 映射（那是它的内容），`--verify-sweep` 用精确文件前缀 `--except`，
   不要整目录豁免。
 
@@ -1515,9 +1515,9 @@ token 局部量按关键字命名（如 `zcall_token`）。
 1. **列概念**：先写“概念 → 现有拼法 → 声明/字段/局部量/日志 key/文件名”的表，不先打开编辑器替换。
 2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
 3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
-4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档、讨论档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、counts 正则时先改 gate/工具。
-5. **用工具证明**：批量标识符改名走 `work/rename-identifiers.py`；完成跑 `--verify-sweep`。**收口只需 `git diff` 自审（第 6 步）+ `work/build.sh` + 按改动面选 keyword 的抽样测试**（如 `./work/run-tests.sh <kw>`），不跑单测、四套矩阵与 `gates.sh`（用户裁定 2026-11-20）。这只适用于纯改名：改名之外还动了语义、发射序或诊断文本时，按常规四条水线全跑。
-6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、测量读数或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
+4. **同一批改边界**：源码标识符、日志 key、gate/工具、测试名、活文档、讨论档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、counts 正则时先改 gate/工具。
+5. **用工具证明**：批量标识符改名走 `work/rename-identifiers.py`；完成跑 `--verify-sweep`。**收口只需 `git diff` 自审（第 6 步）+ `work/build.sh` + 按改动面选 keyword 的抽样测试**（如 `./work/run-tests.sh <kw>`），不跑单测、四套矩阵与 `gates.sh`（用户裁定 2026-11-20）。这只适用于纯改名：改名之外还动了语义、发射序或诊断文本时，按常规四条基线全跑。
+6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、测量值或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 
 ### 8.11 z 方言专名
 
@@ -1551,10 +1551,10 @@ token 局部量按关键字命名（如 `zcall_token`）。
 ## 9. 编译器源码不变式（ZIR 载荷表必须锁步）
 
 **背景**：`lib/std/zig/Zir.zig` 的 `Inst.Data` 是**无标签联合**，Debug 下自带**隐式安全标签**；
-该标签**不落盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
+该标签**不写入磁盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
 `loadZirCacheBody` 用 `Inst.Tag.data_tags[tag]` **重建**。Zig 的隐式标签是**按联合字段位置**取值，
 所以 `Data` 的字段表与 `Data.FieldEnum` 成员表必须**同序同数**。上游没有写下这条约定，也没有检查；
-本仓把它做成门与运行期自检。字段偏移与宽度可用 `work/instruments/zir-union-layout.zig` 实测。
+本仓把它做成 gate 与运行期自检。字段偏移与宽度可用 `work/instruments/zir-union-layout.zig` 实测。
 
 **配方（改 `Zir.Inst.Data` 时）**：
 1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员；
@@ -1589,7 +1589,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 
 | 历史（删） | 现状＋理由（留） |
 |---|---|
-| 这条规则 2026-09-22 加进来，之前有 5 处 `unreachable` | release 构建下 `unreachable` 是 UB，守卫会被优化掉 ⇒ 本 pass 禁用 |
+| 这条规则 2026-09-22 加进来，之前有 5 处 `unreachable` | release 构建下 `unreachable` 是 UB，guard 会被优化掉 ⇒ 本 pass 禁用 |
 | “坑 14”：gcc 16 的 crt1.o 带 `.sframe` | `.sframe` 链接失败：stub ELF linker 不认得 `R_X86_64_PC64`（详见 `docs/discussions/…`） |
 | “坑 47”的哨兵写法 | 哨兵：链表尾部指向自身的节点，让删除不必判空 |
 

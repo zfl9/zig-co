@@ -2,11 +2,11 @@
 
 > 用户参数不进机器签名；多值参数按 `ZFnParamFact.PassingMode` 分两档：`frame` 参数经 `frame.params` 传递，
 > `stack` 参数打包进 callee 的 `StackParams` tuple 经第四隐藏参数 `params` 传入；单值参数不占槽。
-> codegen 的 `undef` 只是 callee 侧的兜底。
+> codegen 的 `undef` 只是 callee 侧的 fallback。
 >
 > **基线（2026-11-05，源码 HEAD `1d1e1341`；机制按 2026-12-15 现行实现同步）**：读当前
 > AstGen / z_lowering / codegen；引用符号名而非行号。本文只作参考，不作判据。§9 的
-> 2026-11-07 读数是测量水线，保留不动。
+> 2026-11-07 测量值属于当时的测量基线，保留不动。
 
 **术语（本文内）**：
 
@@ -36,7 +36,7 @@
    `params` 指向的 tuple 字段 `load`。两者都由 reader 锚点决定 load 位置。
 4. **单值参数不占槽**：`ZFnParamFact.PassingMode` 为 `none`；callee 的 body 直接把参数名绑定到该类型的唯一值；
    站点和 callee 用同一个判据 `paramNeedsSlot`，所以两档的字段／槽号一致。
-5. **`undef` 只出现在 codegen 的 callee 侧兜底**（`airArg`）：它是 LLVM IR 常量，不产指令、
+5. **`undef` 只出现在 codegen 的 callee 侧 fallback**（`airArg`）：它是 LLVM IR 常量，不产指令、
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 4 规则检查；类型、实参 coercion、body 分析
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 四个无名隐藏参数”的
@@ -146,7 +146,7 @@ label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，�
 进入，label 之前 `setup_child_ptr` 的定义不支配它。但**参数不再 reload**：
 `AirWriter.appendCall` 发出的 call 只带隐藏四元组，`frame` 参数已在前面的 store 里，
 `stack` 参数在 `params` 指向的 tuple 里。`tests/zcall-param-frame-transfer.zig`
-与门 `zcall-frame-transfer` 同时钉住两半：callee 从自己的帧读参数，caller 不通过交给 call 的
+与 gate `zcall-frame-transfer` 同时锁定两半：callee 从自己的帧读参数，caller 不通过交给 call 的
 child frame 指针重新 load。
 
 ### 4.2 callee：入口读槽与改指
@@ -180,7 +180,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 （容器结果、调用结果、yield 值、普通寄存器值）。规则、两问判据与回退条件见
 `docs/maintenance.md` 的形参 load 条目。
 
-## 5. `undef` 兜底与 call 的实参
+## 5. `undef` fallback 与 call 的实参
 
 `airArg` 因为 `mustLower(.arg) == true` 必须为每条 `.arg` 产一个值；对 user `.arg`，
 它不索引 `self.args`（那里只有隐藏实参），而是构造一个 `undef`：
@@ -208,7 +208,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 
 - `-OReleaseFast` 的 x86-64 SysV 原型：四个普通指针参数，返回 `DriveStatus` 的 `i1`
   表示（`al`）；没有 `sret`。Debug 构建默认启用 error tracing，`auto` cc 会在最前面多一个
-  trace 指针，隐藏四元组依次后移；门 `zfn-abi-attrs` 把“四或五个擦除指针”两种形状都算进去。
+  trace 指针，隐藏四元组依次后移；gate `zfn-abi-attrs` 把“四或五个擦除指针”两种形状都算进去。
 - `result` 指针：有位结果指向 `state.done` 的载荷或 caller 的结果槽；**没有运行期位的结果
   传 typed null**（`emitSpawnResultOperand`、`emitDriveCalleeOperands`、`callResultLocation` 使用同一个
   `hasRuntimeBitsSema` 判据），callee 的 `ResultPointer` 为 null，`ret` 不 store。
@@ -227,9 +227,9 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
   `(*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque)`；返回类型与已发布的 `DriveStatus` 比对。
   spawn 用 bitcast 写入该字段，所以“任意函数指针都能塞进去”不会破坏这个形状。
 - `Task.entry` 的源码类型恒为四参，反射面也只看见四参；开启 error tracing 时机器原型在最前面
-  多一个 trace 指针，门 `zfn-abi-attrs` 把“四或五个擦除指针”两种形状都算进去。`entry` 只供
+  多一个 trace 指针，gate `zfn-abi-attrs` 把“四或五个擦除指针”两种形状都算进去。`entry` 只供
   pass/drive 内部使用：用户可读（观察函数指针），但经 `t.entry(...)` 调用绕过 drive 状态机、
-  resume 协议与取消门卫，属 UB；这不是 ABI 错位，而是不支持的用户调用通道。
+  resume 协议与取消 guard，属 UB；这不是 ABI 错位，而是不支持的用户调用通道。
 
 ## 7. 成本
 
@@ -269,7 +269,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 | 站点写槽 / tuple | `emitSpawnFrame`、`emitSpawnParams`、`emitChildCall`、`appendUserParamStores`（`.frame`／`.stack`）、`BodyPrologue.emitEntryStorage` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽 / tuple 字段与改写 | `BodyPrologue.rewriteStorage`、`rewriteStackParamReaders`、`emitParamFieldPtr`、`SlotLoads.groupReaders`、`installStackParamLoads`、`redirectUses` |
-| 版式 / 序列断言 | `initParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
+| layout / 序列断言 | `initParamInsts`、`ParamFact.assertArgSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskAbi.Head.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs`（按 `ZHiddenParam` 角色：前三区间与总存在的 `StackParams` tuple，无 stack 参数时为空 tuple） |
 
@@ -286,7 +286,7 @@ grep -n 'store i32\|load i32' work/tmp/zcall-param.ir
 # 站点 store 进 child/params；callee 从自己的 frame 读回
 ```
 
-这两条形状由专项门钉住：
+这两条形状由专项 gate 锁定：
 
 ```sh
 ./work/gates.sh --only zcall-frame-transfer,zfn-abi-attrs
@@ -302,14 +302,14 @@ grep -n 'store i32\|load i32' work/tmp/zcall-param.ir
 （按 `pc` / `params` / `locals` / `spills` / `child` 分组，padding 另含 `tail`）。
 用它核对 `params` 组：只要有一个占槽参数，组里就至少有一个槽；全为单值参数（或无参数）时
 `params=0`。注意编译器必须启用 logging（`work/build.sh` 的 stage3 默认 Debug 即启用；显式重建时可用
-`-Dlog=true`）。一条现成的全量读数路径：
+`-Dlog=true`）。一条现成的全量测量值路径：
 
 ```sh
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
 python3 work/instruments/frame-bytes.py
 ```
 
-回归钉（除上面的门之外）：
+回归锁定用例（除上面的 gate 之外）：
 
 - `tests/zfn-param-empty-first-spawn.zig`：单值参数在首位，后面的 `u32` 落在第一个参数槽；`@spawn` 路径。
 - `tests/zfn-param-empty-first-zcall.zig`：同一形状走 `zcall` 子帧。
@@ -317,16 +317,16 @@ python3 work/instruments/frame-bytes.py
 - `tests/zfn-param-generic-zero-type.zig`：泛型实例化后 `T` 是单值类型，槽规则按实例类型走。
 - `tests/zcall-param-frame-transfer.zig`：四参 call + 子帧传参 + 跨挂起读回。
 
-## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 读数，指纹 `9c1dcbeb`）
+## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 测量值，指纹 `9c1dcbeb`）
 
 > **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
 > `SuspensionGraph.inCycle` ＋ `driveRootsAtOrBefore` 取代；本节“若将来要再动”的方向已落地为
-> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目；下面的读数是当时的水线，保留不动。
+> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目；下面的测量值是当时的基线，保留不动。
 
 **问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`
 分支，判据 `readerInLoop`／`bodyIsInLoop`，均已删除）。删掉它、一律按 reader 放置，逻辑少约 80 行
 （`readerBodyId`／`bodyIsInLoop`／`readerInLoop` 与其结果类型），代价只剩
-“LLVM 能不能自己把那条 `load` 提出环”。下面两组读数回答这个问题；做法都是手改 pre-IR 的副本再重跑
+“LLVM 能不能自己把那条 `load` 提出环”。下面两组测量值回答这个问题；做法都是手改 pre-IR 的副本再重跑
 系统 `opt`（`opt-20`，不是编译路径），即 `docs/conventions.md` §4 的隔离实验。
 
 **A. 带挂起的环：LLVM 提不出来**
@@ -355,7 +355,7 @@ python3 work/instruments/frame-bytes.py
 
 | 形状 | 现状（有环 reader ⇒ 序言 `load`） | 一律按 reader 放置 |
 |---|---|---|
-| 无环 reader | 每 reader 一条 | 同（已实测，见门 `param-load`） |
+| 无环 reader | 每 reader 一条 | 同（已实测，见 gate `param-load`） |
 | natural loop reader | 每 drive 一条（含不进环的 drive） | 每进环一次一条（LICM 提到 preheader）⇒ 略好 |
 | 带挂起的环 reader | 每 drive 一条 | 每轮一条（LICM 不作用）⇒ 差 |
 
@@ -365,13 +365,13 @@ python3 work/instruments/frame-bytes.py
   `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.8 对“每次 resume
   少一条 `load`”测得约 45–55 ps（约 1.4 ns/resume 的 3%）。删掉这一档等于把同类一条 `load`
   从每 drive 退回每轮。
-- 删掉还会连带删掉钉住它的用例（`work/gates/check-param-load.py` 的两个“序言 `load`”
-  形状），回归随之不可见 —— 与本仓“把测量做成门”的纪律相反。
+- 删掉还会连带删掉锁定它的用例（`work/gates/check-param-load.py` 的两个“序言 `load`”
+  形状），回归随之不可见 —— 与本仓“把测量做成 gate”的纪律相反。
 
 **若将来要再动**：方向不是“全下沉”，而是把规则升级成“放在支配该 reader 全部执行的最晚块”：
 natural loop 用 header/preheader，环内没有这样的块时退回序言。收益是“不进环的 drive 少一条
 `load`”，成本是在扁平 body 上算支配关系。**重开判据**：真实负载上出现“不进环的 drive 占多数且序言
-`load` 可测”，并给出同机配对读数；或语料里多轮 / 多 drive 挂起环的占比明显变化。
+`load` 可测”，并给出同机配对测量值；或语料里多轮 / 多 drive 挂起环的占比明显变化。
 
 **复现**（手跑 cache 对见 `docs/conventions.md` §1.1）：
 

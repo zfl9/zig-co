@@ -41,7 +41,7 @@
 ./work/run-reject.sh         # 运行期望拒绝矩阵
 ./work/run-shape.sh          # 运行形状矩阵（合法程序组合）
 ./work/run-unit.sh           # 运行编译器源码的单元测试
-./work/gates.sh              # 运行结构门（源码形状、文档锚点、lockstep、构建配置等）
+./work/gates.sh              # 运行结构 gate（源码形状、文档锚点、lockstep、构建配置等）
 ```
 
 ## 更多文档

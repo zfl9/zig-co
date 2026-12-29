@@ -1,12 +1,12 @@
 # 让 `zig build` 默认 `--summary all`
 
-日期：2026-10-26。状态：**已实施并钉住**。
+日期：2026-10-26。状态：**已实施并锁定**。
 
 - 实现：`lib/compiler/build_runner.zig`（默认值一行 ＋ `printUsage` 五行 ＋ 成功路径注释）
-- 钉子：门 `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` 门）
+- 锁定用例：gate `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` gate）
 
 本档回答两件仍会被再问的事：默认值现在是什么，以及为什么它落在 build runner 而不是别的层。
-实施过程与验证读数归 git。
+实施过程与验证测量值归 git。
 
 ---
 
@@ -99,11 +99,11 @@ runner，stage3 构建日志会比以前长。不追加 `--summary failures` 的
 会让两条路径的日志形状不同；把 flag 写进 `CMakeLists.txt` 要动一个上游文件的构建配方；步骤树本身是证据
 （哪些 step 命中缓存），而构建日志本来就落在 `work/log/build-*.log`。
 
-**行为用门钉住，而不是加一条套件用例。** 默认值回归时其它检查全绿——成功时静默正是上游行为——所以门读
+**行为用 gate 锁定，而不是加一条套件用例。** 默认值回归时其它检查全绿——成功时静默正是上游行为——所以 gate 读
 三种调用的行为而不是源码：默认成功必须打出 `Build Summary`，`--summary failures` 与 `--summary none`
-必须沉默，`--help` 不得再称 `failures` 是默认。门带 `--zig` 参数用于变异验证：把安装副本里那一行改回
-`.failures`，门立刻以 `FAIL: the default 'zig build' printed no summary` 失败（安装副本在构建期读取，
-这一步不需要重建）；恢复后即 OK。没亲眼见过失败形状的门还不算门。
+必须沉默，`--help` 不得再称 `failures` 是默认。gate 带 `--zig` 参数用于变异验证：把安装副本里那一行改回
+`.failures`，gate 立刻以 `FAIL: the default 'zig build' printed no summary` 失败（安装副本在构建期读取，
+这一步不需要重建）；恢复后即 OK。没亲眼见过失败形状的 gate 还不算 gate。
 
 ---
 
@@ -113,8 +113,8 @@ runner，stage3 构建日志会比以前长。不追加 `--summary failures` 的
 ./work/gates.sh --only build-summary
 ```
 
-门的 fixture 是 `work/gates/testdata/build-summary/build.zig`，一个空 project，只用来让 runner 有
-东西可打印。它不能用仓库根：那里的 `build.zig` 是上游的真构建脚本，会编整个编译器。门用自己的 cache
+gate 的 fixture 是 `work/gates/testdata/build-summary/build.zig`，一个空 project，只用来让 runner 有
+东西可打印。它不能用仓库根：那里的 `build.zig` 是上游的真构建脚本，会编整个编译器。gate 用自己的 cache
 （`work/cache/gates/build-summary/local`），所以不受编译器构建缓存的影响。
 
 `work/run-unit.sh` 在 `args` 里显式传 `--summary all`，不会因这个默认值变红。

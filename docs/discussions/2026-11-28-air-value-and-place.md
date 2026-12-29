@@ -1,7 +1,7 @@
 # AIR 值引用与 place
 
 > **地位**：讨论档，供查证与教学，不作判据。
-> **测量水线**：2026-11-28，stage3 `0.15.2+co.4f97f83ca866943fdfc7ea4a08545b01e8affb767e8b0f85cc29b4a338012886`，Debug；AIR 来自 `--verbose-air`，LLVM IR 来自 `-femit-llvm-ir`。取证函数体时必须实际调用该函数，否则它不进 Sema。
+> **测量基线**：2026-11-28，stage3 `0.15.2+co.4f97f83ca866943fdfc7ea4a08545b01e8affb767e8b0f85cc29b4a338012886`，Debug；AIR 来自 `--verbose-air`，LLVM IR 来自 `-femit-llvm-ir`。取证函数体时必须实际调用该函数，否则它不进 Sema。
 > **术语边界**：本文主角是 AIR 值引用与 place；前端结果位置（RL）只在第 6 节作背景说明。AIR 采用按定义点命名、单一定义的值引用模型。
 
 ## 1. 术语速查

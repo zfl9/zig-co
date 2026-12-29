@@ -1,9 +1,9 @@
 # z-dialect fork 维护事项
 
-> 本档只记跨轮维护需要的**变更面**：改某类东西时必须同时同步哪些 owner、门与测试。机制正文在
+> 本档只记跨轮维护需要的**变更面**：改某类东西时必须同时同步哪些 owner、gate 与测试。机制正文在
 > 各源码文件注释；源码注释必须自足，不得把规则指向本档（`check-source-doc-refs.py` 守）。
 >
-> 每条按“触发条件 → 必须同步的对象 → 验证方式”组织。不记录过程、读数、旧水线、已关闭判词与待办；
+> 每条按“触发条件 → 必须同步的对象 → 验证方式”组织。不记录过程、测量值、旧基线、已关闭判词与待办；
 > 代码中显而易见的实现细节不在此重复。
 
 ## 1. lowering pass 扩展契约
@@ -12,47 +12,47 @@
 
 模块分层与依赖方向见 `docs/discussions/2026-11-23-z-lowering-architecture.md` §1。维护侧需要守住：
 
-- 外部只经 `src/z_lowering.zig` 门面 import；新增 `src/z_lowering/` 内部文件时在门面的 `test` 块
-  登记 `@import`，否则 inline test 不进 `test-unit`。门：`import-boundaries`、`test-registration`。
-- `AirView`／`InstView`／`AirWriter`／`InstWriter` 四模块的依赖方向由 `air-data` 门的
+- 外部只经 `src/z_lowering.zig` 这个 facade 导入；新增 `src/z_lowering/` 内部文件时在 facade 的 `test` 块
+  登记 `@import`，否则 inline test 不进 `test-unit`。gate：`import-boundaries`、`test-registration`。
+- `AirView`／`InstView`／`AirWriter`／`InstWriter` 四模块的依赖方向由 `air-data` gate 的
   `module_dependencies` 对账，不得引入反向 import 或模块环；`FailureChannel` 不得反向依赖 pass 模块。
 
 ### 1.1 通用不变式
 
 新增 AIR tag、挂起点或容器时，必须同时被三处看见：`EmissionOrder` 记录发射序节点、`SuspensionGraph`
 派生图边、`PointerFlow`／`TagSets` 给出操作数或 tag 分类。漏节点或漏边会把真实跨挂起读成同 segment
-或逃逸；三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有默认兜底。
+或逃逸；三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有默认 fallback。
 
 `EmissionOrder`、图与 emitter 的一致性由 `body-containers`、`walk`、`air-data`、
-`suspension-graph-arms` 门守；运行时 `EmittedBody.assertGraphEdges` 用 origin mark 对拍 emitter
-实际转移，`release-lowering` 覆盖 `-fstrip` 与 safety-off 下的形状。新增能力先让对应门红，再补同步面。
+`suspension-graph-arms` gate 守；运行时 `EmittedBody.assertGraphEdges` 用 origin mark 对拍 emitter
+实际转移，`release-lowering` 覆盖 `-fstrip` 与 safety-off 下的形状。新增能力先让对应 gate 红，再补同步面。
 
 ### 1.2 按变更面
 
 #### 1.2.1 新增 caller suspend point
 
 - 同步：`TagSets.suspend_point`（唯一集合，plan／`EmissionOrder`／图共用）、`LabelTables.build`
-  的续点标签与序号、`EmissionOrder.recordBody`、`SuspensionGraph` 的 `resume_of`／`suspend_bit`／
+  的 continuation label 与序号、`EmissionOrder.recordBody`、`SuspensionGraph` 的 `resume_of`／`suspend_bit`／
   drive-root 判据，以及 emitter 的切分与 dispatch 表项。
 - 新增挂起点要明确是硬 drive 边界（如 `@yield`）还是软边界（如 `zcall`）；`SuspensionGraph.build`
   的 `is_yield` 与 `driveRootsAtOrBefore` 依赖这个区分。
-- 验证：`suspension-graph-arms` 门从 `TagSets.suspend_point` 读集合；`SuspendCrossingFixture` 单测
-  钉不可达读、witness、续点定义与回边剪枝；补一条跨挂起正例与一条负例。
+- 验证：`suspension-graph-arms` gate 从 `TagSets.suspend_point` 读集合；`SuspendCrossingFixture` 单测
+  锁定不可达读、witness、continuation 定义与回边剪枝；补一条跨挂起正例与一条负例。
 
 #### 1.2.2 新增 container 或 control-flow tag
 
 - 同步：`TagSets.body_container`／`body_host`、`InstView.childBodies`、`Emitter` 的 child／switch
   发射臂、`InstLoc` 的 body 定位链、`EmissionOrder` 的成员记录与 body 归属、`SuspensionGraph` 的
-  后继边；门 `body-containers`、`suspension-graph-arms`、`tag-placement`、`terminator-arms`。
+  后继边；gate `body-containers`、`suspension-graph-arms`、`tag-placement`、`terminator-arms`。
 - 发射转移的 origin mark 必须归到对应 AIR 节点；新增边形状时让 `EmittedBody.assertGraphEdges`
   可见（容器节点、容器入口分支、try 替身与 `z_label` framing 的归属不能混）。`release-lowering`
-  门覆盖 safety-off／`-fstrip` 下分支折叠后的形状。
+  gate 覆盖 safety-off／`-fstrip` 下分支折叠后的形状。
 - 值携带标签 `z_label(T)`／`z_br(label, arg)` 的边校验在 `EmittedBody.checkFlatBranchArgs`；LLVM
   后端的 phi 预扫与回填在 `codegen/llvm.zig` 的 `z_label`／`z_br` 路径。新增此类边形状时补前向、
   回边、零宽与 by-ref 用例。
 - cleanup body 是 `z_call` 拥有的 body host，但不是 `body_container`；通用扫描器走
   `InstView.childBodies`／`TagSets.body_host`，不为 `z_call` 另加独立臂。
-- 验证：容器形状至少一条值断言加一条放置／计数钉；纯控制流 tag 补一条能区分“边接上”与“边漏掉”的
+- 验证：容器形状至少一条值断言加一条放置／计数锁定用例；纯控制流 tag 补一条能区分“边接上”与“边漏掉”的
   `local-*` 或 `live-across-suspend` 用例。
 
 #### 1.2.3 新增 z 原语、隐藏操作数或载荷布局
@@ -62,8 +62,8 @@
 - 读取点晚于定义点：跨挂起值走普通 spill／slot load（`SlotLoads`）；不要在 `rewriteStorage` 后
   重新解码旧 AIR，也不要引入 reader 侧重放。
 - 载荷布局：同步 `Air.zig`、`InstSchema.rows`、`InstView` 与 walker，并过 `air-data`、`walk`、
-  `zir-lockstep` 门；完整新增原语还同步 `AstGen`／`Zir`／`Sema`／`Air`／`Air/print`／
-  `Air/types_resolved` 与 `zir-lockstep` 门。`LIVENESS_SILENT` 只接收 writer 证明为空的槽。
+  `zir-lockstep` gate；完整新增原语还同步 `AstGen`／`Zir`／`Sema`／`Air`／`Air/print`／
+  `Air/types_resolved` 与 `zir-lockstep` gate。`LIVENESS_SILENT` 只接收 writer 证明为空的槽。
 - `TaskSpawn.isExpansionInst` 是 `FrameSignature` 的展开后证明白名单：新增展开会 append 的 tag 时
   同步它并用 frame-signature 用例验证。
 - 验证：补“地址进入新操作数必须进帧”的负例与“同一操作数不跨挂起可留栈”的正例。
@@ -71,12 +71,12 @@
 #### 1.2.4 新增或修改 access／observe／carrier_field／derive tag
 
 - 同步：`PointerFlow.useRole` 是分类权威，`Flow.classify` 只补依赖状态的 `null` 判决；两表与
-  `role-coverage-allowlist.txt` 由 `role-coverage` 门双向对账，allowlist 只缩不增。
+  `role-coverage-allowlist.txt` 由 `role-coverage` gate 双向对账，allowlist 只缩不增。
 - 保持角色边界：指针形式与值形式分开；`observe`（读地址值）、`carrier_field`（读聚合内其他字段）
   与 `silent`（无读取点）不能合并；call 族在表里为 `.escape`，`@spawn` 首驱由
   `EmissionOrder.SpawnFirstCalls` 在站点判为 `.borrow`。
 - `PointerFlow.State` 的合并走 `joinState`；cell 与非 cell 冲突记 `address_escape` 并打
-  `alloc-state-join` 事件。载荷字段超出 `Operands` 已知窗口时先同步 `InstSchema.rows` 与 `air-data` 门。
+  `alloc-state-join` 事件。载荷字段超出 `Operands` 已知窗口时先同步 `InstSchema.rows` 与 `air-data` gate。
 - 验证：`alloc-placement-reach` 的精确计数随改动更新；补同段留栈／跨挂起进帧两侧的用例，并覆盖
   `observe` 与 `carrier_field` 的跨段形态（如 `alloc-observe-cross-suspend`）。
 
@@ -93,7 +93,7 @@
 
 - 只支持直接 `bitcast` 形状；Debug 与 ReleaseFast 的 `@ptrFromInt` 对齐检查可能不同，不要断言跨模式
   放置结果一致。
-- 验证用 `alloc-placement-reach` 的计数钉固定行为，不用跨模式逐字节比较。
+- 验证用 `alloc-placement-reach` 的计数锁定行为，不用跨模式逐字节比较。
 
 #### 1.2.7 修改 reason 或日志
 
@@ -113,8 +113,8 @@
   cleanup reader 是普通 reader：cancel arm 由 `SuspensionGraph` 的边表示，站点前锚点不能服务它。
 - stack 参数不占帧槽：`ParamFact` 归为 stack 后由 `SlotLoads.groupReaders` 在首驱锚点读 tuple 字段，
   不做 entry 回退；`@spawn` 的每站点栈 `.alloc` 归 `SpawnAllocs`，`FrameSignature` 只放行已登记项。
-- 同步门与测试：`param-load`（`anchor_kind` 闭集）、`param-crossing`、`param-stack`；形参 cleanup
-  形状钉在 `zfn-param-cleanup-*` 与 `check-param-load.py`；日志事件 `param-load` 改字段时同步
+- 同步 gate 与测试：`param-load`（`anchor_kind` 闭集）、`param-crossing`、`param-stack`；形参 cleanup
+  形状锁定在 `zfn-param-cleanup-*` 与 `check-param-load.py`；日志事件 `param-load` 改字段时同步
   `log-schema` 与 `failure-handling.md`。
 
 #### 1.2.9 改帧槽 load 插入
@@ -127,24 +127,24 @@
   reader 过滤只改 `EmissionOrder.readersOf`／`InstView.isEmittedRead`；cleanup 与普通 reader 同组，
   没有独立证明或域。
 - resume value：`resume_value_frame_slots` 与 register value 共用引擎；`ret_location == .direct`
-  走 `SlotLoads.installContinuationSnapshot` 的续点快照，不建帧槽；无 emitted reader 的 yield 不建
+  走 `SlotLoads.installContinuationSnapshot` 的 continuation 快照，不建帧槽；无 emitted reader 的 yield 不建
   slot 指针、不发 load 事件。
 - call result：`.stack`／`.frame` 走 `groupReaders`，委托站点不进分组；loop-switch head 是块参数，
   不占操作数槽。block param：label 是单写点，经 `SpillAnalysis`／`SpillRecord.block_param_defs` 与
   `BodyPrologue.emitSpills` 落槽，事件 `block-param-placement`／`block-param-load`。
 - alloc：`forwardAllocLoads` 只做同段单 store 转发或环 preheader 提升，证据不足退回 per-load；
-  `alloc_forwarded_loads` 记录被丢的 load，`check-alloc-load.py` 钉正反例与 preheader 位置。
+  `alloc_forwarded_loads` 记录被丢的 load，`check-alloc-load.py` 锁定正反例与 preheader 位置。
 - 日志契约：`register-value-load`／`resume-value-load`／`call-result-load`／`block-param-load`／
   `alloc-load` 与 `anchor_kind` 闭集同 `check-log-schema.py`、`failure-handling.md` 同步；改发射
-  条件时同步门与文档清单。
-- 验证：对应门 `register-value-load`、`resume-value-load`、`call-result-load`、`block-param-load`、
+  条件时同步 gate 与文档清单。
+- 验证：对应 gate `register-value-load`、`resume-value-load`、`call-result-load`、`block-param-load`、
   `alloc-load` 与 `alloc-placement-reach`／`live-across-suspend-reach`；各来源保留正反成对用例，改
-  锚点或合并规则时补相应落点形状（同段、分支、环 preheader、续点快照、无 reader）。
+  锚点或合并规则时补相应落点形状（同段、分支、环 preheader、continuation 快照、无 reader）。
 
 ## 2. zfn 调试记录变更面
 
 触发：改 zfn 参数／局部调试信息、`dbg_param_ptr`、`airDbgVarPtr`／`airDbgVarVal`、
-`lowerDebugType` 的 zfn 分支，或调试门 `check-zfn-debug-info.py`。
+`lowerDebugType` 的 zfn 分支，或调试 gate `check-zfn-debug-info.py`。
 
 ### 2.1 硬约束
 
@@ -166,7 +166,7 @@
   参数）计算，不按记录发射顺序。
 - `stack` 参数：没有持久帧槽，不在序言生成指向 tuple 字段的 `dbg_param_ptr`（resume 时 `params`
   为 null）；在每个非 absorbed 组的字段 load 锚点登记首驱值记录（`dbg_var_val`，local `arg` 为 0），
-  保证每条首驱读取路径有位置记录；resume 续点不可用。
+  保证每条首驱读取路径有位置记录；resume continuation 不可用。
 - `lowerDebugType` 的 zfn 分支只把源码用户参数放进 `DISubroutineType`；hidden 四参不作为源码参数。
   hidden `z_task`／`z_frame`／`z_result` 是具名 local（`arg` 为 0），`params` 不生成记录；`z_task`
   的 debug 类型按 hidden 参数位置修正为真实 `*Task`，不按名字判断。
@@ -186,11 +186,11 @@
 | `PointerFlow.zig`、`ValueRequests.zig`、`Storage.zig` | debug 记录在角色表保持 `silent`；`Storage.allocEmission == .prologue` 决定 hoisted alloc 的 home |
 | `src/codegen/llvm.zig` | `airDbgParamPtr`、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表与 task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
-| 门与测试 | `tag-placement` 的 debug 臂镜像；`zfn-debug-info` 三正例；`zfn-debug-info-strip` 两负例；`probe-zfn-debug.sh`；`tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig` |
+| gate 与测试 | `tag-placement` 的 debug 臂镜像；`zfn-debug-info` 三正例；`zfn-debug-info-strip` 两负例；`probe-zfn-debug.sh`；`tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig` |
 
 ### 2.4 验证
 
 `./work/build.sh`；`./work/run-tests.sh`（全量）、`./work/run-reject.sh`、`./work/run-unit.sh`；
 `gates.sh --only zfn-debug-info,zfn-debug-info-strip`；`./work/probe-zfn-debug.sh`（需要 gdb）。
-放置门（`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
-`block-param-load`、`alloc-load`）的读数保持不变；`work-tree` 干净。
+放置 gate（`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
+`block-param-load`、`alloc-load`）的测量值保持不变；`work-tree` 干净。

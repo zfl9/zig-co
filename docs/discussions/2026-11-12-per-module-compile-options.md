@@ -264,7 +264,7 @@ Zig 源文件没有这个待遇：它们在 Sema/AIR 阶段已合进同一个 Zc
 
 ## 6. 取证
 
-以下读数在同一棵树上可复现，命令见第 10 节。观察点固定为
+以下测量值在同一棵树上可复现，命令见第 10 节。观察点固定为
 `--verbose-llvm-ir=PATH`（optimization 之前）与 `-femit-llvm-ir=PATH`（optimization 之后）。
 
 **6.1 AIR 层只跟 root。** root 与 dep 各设相反 `-O`，`--verbose-air` 里两个函数同形：

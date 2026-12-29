@@ -88,7 +88,7 @@ pub const ZContext = struct {
 - 取消清理：`zcall` 站点的 cancel cleanup 包含站点处 live 的 plain `defer` 与 `errdefer`（错误退出
   cleanup 顺序）；`errdefer |err|` 在取消时捕获 `error.ZTaskCanceled`，不进入 zfn 的返回错误集。需要区分
   取消时可在 `errdefer` 中判断该错误。
-- leaf 没有 `zcall` 取消门，不会自动被打断：在挂起点检查 `@task().canceling` 或按 `ResumeArg` 约定
+- leaf 没有 `zcall` cancel guard，不会自动被打断：在挂起点检查 `@task().canceling` 或按 `ResumeArg` 约定
   收尾后正常返回；不要用 `return error.ZTaskCanceled` 触发 `errdefer`。
 - `@Task()` 不要求 import 标准库：`task.free(alloc)`、`const t: *@Task() = .from_ctx(ctx)`、
   `@Task().from_ctx(ctx)` 都直接挂在句柄类型上。`@Task().Result`/`@Task().ResumeArg` 可用于库代码
@@ -136,7 +136,7 @@ zfn session(ctx: *Ctx) u32 {
 - 错误与返回类型：返回 comptime-only 或无值类型（`type`、`comptime_int`、`noreturn`、`error{}`）；
   `@spawn` 结果类型与 `ZContext.Result` 不兼容。
 - 任务头：写 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling` 被拒（读合法）；`@spawn`
-  对齐超过 32768 被拒。经函数参数或 `@memset` 等绕过指针链的写不在守卫范围，但仍属错误用法。
+  对齐超过 32768 被拒。经函数参数或 `@memset` 等绕过指针链的写不在 guard 范围，但仍属错误用法。
 - 位置：`@yield`/`@task`/`zfor` 只能在 `zfn` 内；`@spawn`/`@resume`/`@cancel` 不能在 comptime。
 - 实现包线：zfn body 嵌套上限约等价 512 层源级 `if`，超过会干净拒绝。
 

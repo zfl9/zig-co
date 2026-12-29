@@ -1,11 +1,11 @@
 # LLVM 后端交叉编译矩阵与 x86_64-macos MachO 回归
 
-日期：2026-10-27。状态：**已修复并钉住**。
+日期：2026-10-27。状态：**已修复并锁定**。
 
 - 探针：`tests-probe/cross-targets/`
 - 驱动：`work/run-cross-targets.sh`（不在常规 `work/run-*.sh` 循环内：它需要 qemu-static 与 Node）
 - 修复：`src/link/MachO/Atom.zig` 的 `x86_64.relaxGotLoad` 与 `x86_64.relaxTlv` 重分类为 `.macho_linker`
-- 钉子：`macos_x86_64_{Debug,ReleaseSafe}_{ordinary,zprobe,got_load}` 六个 case
+- 锁定用例：`macos_x86_64_{Debug,ReleaseSafe}_{ordinary,zprobe,got_load}` 六个 case
 
 本文记录矩阵口径、当前结果、回归根因与修复，以及为什么停在 feature 重分类。
 锚点用函数名而不是行号：行号随树漂移，函数名可以直接定位。
@@ -210,7 +210,7 @@ aarch64-macos ReleaseSafe PASS。所以这是 fork 的裁剪回归，不是上�
 
 ### 4.5 修复与代价
 
-修复只改两处相同的 feature 门（另在 `x86_64` struct 上补一段注释），`dev.zig` 的分类与
+修复只改两处相同的 feature gate（另在 `x86_64` struct 上补一段注释），`dev.zig` 的分类与
 x86_64 codegen 后端都不动：
 
 ```diff
@@ -223,7 +223,7 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 `llvm_only` 已启用 `.macho_linker`，所以检查通过。如果某个构建连 MachO 链接器都没有，
 检查仍然保留，语义比 `.x86_64_backend` 更准确。
 
-落档读数（2026-10-27）：修复使 stage3 二进制增加 488,328 字节（+0.69%）。`nm -C` 只出现
+落档测量值（2026-10-27）：修复使 stage3 二进制增加 488,328 字节（+0.69%）。`nm -C` 只出现
 `arch.x86_64.encoder`/`Disassembler`/`bits` 符号，`CodeGen`/`Lower`/`Emit` 为 0；
 `MultiArrayList(arch.x86_64.Mir.*)` 的 4 个 debug helper 来自 `bits.zig` 的类型 import，
 不是 Mir 代码生成入口。
@@ -237,7 +237,7 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 
 | 方向 | 为什么不做 / 何时重开 |
 |---|---|
-| 只实现 MOV → LEA 的小改写器 | 收益是省掉上面的 0.69%，代价是把 ISA 知识复制进链接器，并要用测试钉住允许的形状（无 REX、带 REX、SIB、prefix、寄存器形式拒绝）。当前没有体积压力。若重开，不应继续依赖固定的 `rel_offset - 3` 起点，应由改写器拿完整 `code` 与 offset 自己定位 opcode。 |
+| 只实现 MOV → LEA 的小改写器 | 收益是省掉上面的 0.69%，代价是把 ISA 知识复制进链接器，并要用测试锁定允许的形状（无 REX、带 REX、SIB、prefix、寄存器形式拒绝）。当前没有体积压力。若重开，不应继续依赖固定的 `rel_offset - 3` 起点，应由改写器拿完整 `code` 与 offset 自己定位 opcode。 |
 | 新增 `x86_64_linker_relax` / `x86_64_codec` feature | 语义更显式，但要多改 `dev.zig` 的分类与断言；当前只有 MachO 这一条活路径。等别的 linker 也要在无 codegen 后端的构建里做指令改写时再引入。 |
 | 用 `ld64.lld` 替代 MachO 链接器 | `hasLldSupport` 明确排除 MachO；`-flld` 直接报 `using LLD to link macho files is unsupported`；还会丢 ad-hoc 签名和增量。 |
 | 重新启用 `.x86_64_backend` | 会带回 11 MiB 级 `CodeGen.zig` 及 Mir/Lower/Emit，违背瘦身目标。 |
@@ -251,7 +251,7 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 # 与回归相关的六个 case（Debug/ReleaseSafe × ordinary/zprobe/GOT-load）
 ./work/run-cross-targets.sh --suite macos --filter macos_x86_64 --modes Debug,ReleaseSafe
 
-# 日常快速门：ReleaseSafe（BPF 仍跑 ReleaseFast/ReleaseSmall）
+# 日常快速 gate：ReleaseSafe（BPF 仍跑 ReleaseFast/ReleaseSmall）
 ./work/run-cross-targets.sh --quick
 
 # 全矩阵
@@ -263,7 +263,7 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 `work/tmp/cross-targets-*/binaries/`。脚本默认要求 stage3 与当前源码 fingerprint 一致；
 只做代码阅读或旧产物复验时加 `--allow-stale`。
 
-钉子：
+锁定用例：
 
 - `ordinary` 的 `std.debug.panic_stage` 就是触发这次回归的 `threadlocal var`，四个
   Debug/ReleaseSafe ordinary/zprobe case 覆盖 `relaxTlv`。

@@ -40,7 +40,7 @@ Session
 ├─ spawn_allocs: SpawnAllocs      （spawn 展开追加的 per-site StackParams 栈 alloc）
 ├─ param_fact: ParamFact          （参数 frame/stack/none 事实与 StackParams 类型）
 ├─ frame_layout: FrameLayout      （帧槽列、组边界、frame_ty 与序言发射原语）
-├─ storage: Storage               （借用上述 owner 的只读存储查询门面）
+├─ storage: Storage               （借用上述 owner 的只读存储查询 facade）
 └─ flat_body: FlatBody            （prologue 产出、emitter 消费的发射材料）
 ```
 
@@ -59,7 +59,7 @@ Session
     标记 `resume_value_direct` 并把其余值记入 `resume_value_frame_requests`（由布局分配槽）；
 - `CallSites`：`settle`（单一入口）先由 `collectCallResults` 用 `zInstResultStaysInSegment`
   分 `call_result_stack_sites` 与 `call_result_frame_requests`，再由 `collectCallTails` 在
-  `ret_location` 定稿后决定取消门省略；
+  `ret_location` 定稿后决定 cancel guard 省略；
 - `SpawnAllocs`：`Session.expandSpawn` 把 spawn 展开追加的 `.alloc` 登记进来；它既不是
   `ValueRequests` 首次收集的源请求，也不属于布局产物。
 
@@ -75,7 +75,7 @@ Session
 | `alloc_forwarded_loads`/`debug_dropped`/`resume_value_save_readers`/`ret_frame_slot_ptr`/共享 entry-zone 指针 | `FlatBody` | prologue 产出、emitter 消费的发射材料 |
 | `param_frame_field_ptr`/`param_stack_load_sites`/`spill_slot_ptr` | `BodyPrologue` 临时字段 | 只在 prologue 内部读写，由 `BodyPrologue.deinit` 释放 |
 
-`Storage` 是**只读查询门面**，不拥有集合、无 `deinit`：
+`Storage` 是**只读查询 facade**，不拥有集合、无 `deinit`：
 
 - `Storage.build` 按固定脚本消费各 owner 的显式 frame 请求：pc → frame 参数 → alloc →
   call-result → resume-value → spill → ret → child → `FrameLayout.finish`，把槽号写回对应
@@ -160,7 +160,7 @@ publish -> expandSpawn (registers SpawnAllocs) -> prologue -> placement audit ->
   `CallSites` 持 `call_result_frame_slots`，`SpillRecord` 持 `slot_of`；各 owner 产出显式 frame 请求列表，
   布局只做 `appendLocalSlot` + `putAllocFrameSlot`/`putResumeValueFrameSlot`/`putCallResultFrameSlot`/`putSlot`；
   写入失败后的半填槽表随 `Session.deinit` 释放、AIR 由 `Session.rollback` 回滚（`SpillRecord.defs`/`slot_of` 由 `resetPreservingSlots` 跨 `Plan.rebuild` 保留）。
-- **保留 `Plan` 不摊平**：它是下层模块共享规划上下文的依赖边界；`Plan` 只持有规划派生表与
+- **保留 `Plan` 不 flatten**：它是下层模块共享规划上下文的依赖边界；`Plan` 只持有规划派生表与
   `spill_record`，不再挂 expansion 追加的 `.alloc` 集合。
 - **未采纳**：
   - 把 `Storage` 做成持有兄弟字段指针、在 `Session.init` 返回值字面量里初始化的视图：`Session`

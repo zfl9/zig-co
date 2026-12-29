@@ -3,7 +3,7 @@
 > 面向使用者。本文把原语组合成一个**真实程序的完整形状**：一个事件循环库 + 一个业务应用，
 > 覆盖核心 task/call 原语、多任务、多次挂起/恢复、库侧取消、终态校验与释放。
 >
-> **代码是判据，本文不复制全文。** 两份源文件由 `./work/run-tests.sh event-loop-task-contract` 钉住，
+> **代码是判据，本文不复制全文。** 两份源文件由 `./work/run-tests.sh event-loop-task-contract` 锁定，
 > 且各自带完整注释；本文只讲结构与契约。
 >
 > | 视角 | 源文件 |
@@ -361,7 +361,7 @@ task 侧的前提同样是 `@cancel` 的前提：`t` 指向存活 task、不是�
 `canceling` 已置位或 task 已终态时都是 no-op。所以即使 `.task_cancel` 真的走到第二次，
 `req.cancel()` 也是 no-op；反过来即使 `Req.cancel()` 被重复调用，task 侧的 latch 也保证只有一次 drive。
 
-## 9. 编译期契约钉子
+## 9. 编译期契约锁定用例
 
 库文件根：
 

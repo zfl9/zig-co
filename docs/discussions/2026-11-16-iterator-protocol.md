@@ -190,7 +190,7 @@ for (&it) |item| { ... }            // 从上次停下的元素之后继续
 回退为「整体构造 + store」；显式 `T{...}` 初始化、call、`@as` 都不直写。因此新增 inferred 槽只
 **移动** store，不消除它，`Self` 仍每次 load copy。
 
-**读数（2026-11-17，本树 stage3）**：AIR 形状与手写局部逐字同形——`call`（操作数）+`alloc`（槽）+
+**测量值（2026-11-17，本树 stage3）**：AIR 形状与手写局部逐字同形——`call`（操作数）+`alloc`（槽）+
 `store`。Debug 的未优化 IR 里两种写法都多一次 `sret` 临时 + `sizeof(It)` 的 `memcpy`（12 B 与 68 B
 各测一次），那是「聚合返回值先落 sret 槽、再按 AIR 的 store 写进目的地」的通用形状，不是循环加的；
 `-OReleaseFast` 下 callee 直接写进 `iterator_slot`，临时与 `memcpy` 都消失。开销在循环**入口一次**，
@@ -252,7 +252,7 @@ label: zfor (operand) |capture| { ... }
 `@spawn`／`@resume`／`@cancel`／`zcall` 同形。
 
 **取消。** `next` 内部被取消时，callee 在 `canceling` 下清理并返回；`.z_call` 的 done 路先查
-`TaskAbi.Layout.canceling`，命中就跳 cleanup／done，**不执行续点**。因此 `zfor` 站点不会把未投递的 `?T`
+`TaskAbi.Layout.canceling`，命中就跳 cleanup／done，**不执行 continuation**。因此 `zfor` 站点不会把未投递的 `?T`
 写进载荷槽、不进入循环体、不执行 `else`、不再调用 `next`；站点自己的取消清理（循环头处仍存活的
 plain `defer` 与 `errdefer`）各跑一次，终态是 `.canceled`；`errdefer |err|` 在 cleanup 展开绑定
 `error.ZTaskCanceled`（单元素集 `error{ZTaskCanceled}`），与显式 `zcall` 一致。leaf 的 `@yield`
@@ -459,7 +459,7 @@ indexable 的 `elem_val`／`elem_ptr` 保持 `oob_safety = false`：索引由公
 **零改动。** `zfor` 的条件站与显式 `zcall` 站点同形：`collectSites` 从载荷读站点与清理范围，
 `emitChildCall` 建孩子帧、写实参、标定恢复点、挂 cancel guard。循环体内与条件内的站点跨迭代复用
 （上一轮 callee 已 `.done`，下一轮 setup 重写 `pc` 与实参），由
-`tests-probe/zcall-loop-reuse.zig` 与 `zcall-while-condition.zig` 钉住形状。
+`tests-probe/zcall-loop-reuse.zig` 与 `zcall-while-condition.zig` 锁定形状。
 
 需要复核的只有帧布局：`next` 的孩子帧进 caller 帧，`zfor` 的迭代器槽与载荷槽按跨挂起判据提升。
 
@@ -497,9 +497,9 @@ indexable 的 `elem_val`／`elem_ptr` 保持 `oob_safety = false`：索引由公
 
 `zfor` 作为词法元素进入了另两条既有报文：`zfn must contain zcall, zfor or @yield`，以及
 `zfn cannot mix zcall/zfor and @yield`。它们是分类规则的直接结果——只含 `zfor` 的 zfn 天然是
-compositor，不需要放宽任何分类门。
+compositor，不需要放宽任何分类 gate。
 
-## 6. 语料与门
+## 6. 语料与 gate
 
 两批语料都在产线，按文件名分域，共用两个入口：
 
@@ -514,13 +514,13 @@ compositor，不需要放宽任何分类门。
 
 **断言风格。** `tests/iterator-*.zig` 的值断言用 `tests/lib/assert.zig` 的 panic 断言（带
 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，会被优化掉，不能用来证明
-三档读数一致。
+三档测量值一致。
 
-**门。** `annot`／`dup` 读 `work/log/run-reject` 的 transcript，其中也包含普通 `for` 的反例，
-`// error:`／`// note:` 注解由它对账，报文漂移是红门。`zir-lockstep` 覆盖三个
+**gate。** `annot`／`dup` 读 `work/log/run-reject` 的 transcript，其中也包含普通 `for` 的反例，
+`// error:`／`// note:` 注解由它对账，报文漂移是 red gate。`zir-lockstep` 覆盖三个
 新 tag 落在既有 `pl_node` 上、不新增 `Data` 成员这一事实。`placement-reach` 用
-`tests/zfor-pointer-operand-cross-suspend.zig` 钉住「`zfor` 的指针操作数是跨挂起的 register 值，
-必须进帧」这一读数。
+`tests/zfor-pointer-operand-cross-suspend.zig` 锁定「`zfor` 的指针操作数是跨挂起的 register 值，
+必须进帧」这一测量值。
 
 **上游 fixture 是有意差异。** `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 的
 not-indexable note 加入了 iterator 措辞与 receiver 形状说明；上游若在这两个文件上改动，按本仓措辞
@@ -569,6 +569,6 @@ Release* 才现形」的危险类，改动它们时随改动补一次 ReleaseFas
   `tests-reject/` 的用户代码里**，编译器自身与标准库用旧语法写。让它们能用新语法需要重建
   `zig1.wasm`，那不是本协议的验收项，也不改变协议本身。
 - **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于「z 方言循环」；两者的用例命名、套件
-  入口与门禁都按这个域划分（`docs/conventions.md` §3）。
+  入口与 gate 都按这个域划分（`docs/conventions.md` §3）。
 - **命名。** `value_operand`／`pointer_operand`／`iterator_slot`／`iterator_ptr`／`payload_slot`／
   `receiver` 是本协议的词表，`for` 与 `zfor` 共用，不引入第二套。

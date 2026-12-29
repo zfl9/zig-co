@@ -5,13 +5,13 @@
 > **现行判据**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；跨挂起问题由
 > `SuspensionGraph.classifyCrossing` 回答，放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费。
 > **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
-> 否则按 reader 一条；`ret_location == .direct` 的 zfn 先在 yield 续点做一次 direct resume
+> 否则按 reader 一条；`ret_location == .direct` 的 zfn 先在 yield continuation 做一次 direct resume
 > 快照 load，再重定向全部 reader（不占帧槽）。
 > 本文描述放置家族、计数与零宽边界。
-> 相关钉例：`tests/zcall-result-placement.zig`、`tests/block-param-placement.zig`、
+> 相关锁定用例：`tests/zcall-result-placement.zig`、`tests/block-param-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-head-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
-> 读回与 store 目的地钉例另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
+> 读回与 store 目的地锁定用例另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
 > 与 `tests/zcall-store-delivery-*`。
 
 ## 1. 家族全图
@@ -254,7 +254,7 @@ zfn yield_crossing() u32 {
 
 所以准确说法是：**`@yield()` 的读者跨过了“下一次”挂起**才进 frame，不是跨过 `@yield()` 本身。
 它没有 stack 放置。`tests/resume-value-placement.zig` 的 `yield_same_segment` / `yield_crossing`
-是钉例；同一文件还覆盖了循环里“本次迭代的第二次挂起”使值进帧的形状。
+是锁定用例；同一文件还覆盖了循环里“本次迭代的第二次挂起”使值进帧的形状。
 
 ### 无 reader
 
@@ -262,8 +262,8 @@ zfn yield_crossing() u32 {
 slot 也没有 load，并且连只为读回服务的 state access 与 `.resuming` payload 指针都不发：
 `BodyPrologue.serveResumeValueReads` 先收集 emitted reader，0 reader 的 yield 直接跳过，全部 yield 都
 无 reader 时不调用 `payloadStatePointer`。`ResumeArg = void` 进 `resume_value_zero_width`，同样无任何
-payload 材料、也不进入 `resume-value-placement`。钉子：`tests/zfn-resume-value-no-reader.zig`、
-`tests/zfn-resume-value-void.zig` 与 `resume-value-load` 门的 pre-opt IR 检查。
+payload 材料、也不进入 `resume-value-placement`。锁定用例：`tests/zfn-resume-value-no-reader.zig`、
+`tests/zfn-resume-value-void.zig` 与 `resume-value-load` gate 的 pre-opt IR 检查。
 
 ## 7. `loop-switch`：loop switch 的 switch 操作数
 
@@ -301,7 +301,7 @@ head；每次 `continue :sw` 的 `switch_dispatch` 把下一个操作数作为 `
 `total` 与 `direct`；它没有源读者，必然没有帧槽或 `block-param-load`。零宽/折叠操作数
 （比如 `switch (@as(void, {}))`）不建块参数，也不计入该分母。
 
-`tests/switch-continue-case-suspend.zig` 是“挂起发生在 case body 里”的钉例；
+`tests/switch-continue-case-suspend.zig` 是“挂起发生在 case body 里”的锁定用例；
 `tests/loop-switch-head-placement.zig` 覆盖挂起后 re-dispatch 的形状。
 
 ## 8. `spills`：跨挂起的寄存器值
@@ -361,7 +361,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 `docs/maintenance.md` §1.2.9。
 
 三者在帧里是**同一组**：一个槽有没有、装什么类型，与“哪个分析把它放进来”无关，而后者是放置
-的属性不是版式的属性。区分它们的唯一载体是 `FrameLayout.local_sources`（一个槽一条
+的属性不是 layout 的属性。区分它们的唯一载体是 `FrameLayout.local_sources`（一个槽一条
 `FrameSlotSource`），计数事件从这张表而不是各自再数一遍，所以组内不可能藏一个没有名字的槽。
 
 这张词汇表**只有真正会产帧槽的判决**：`alloc` / `call_result` / `resume_value` /
@@ -406,23 +406,23 @@ locals-placement.frame  = alloc.frame + call-result.frame
 每个类别只拥有其子集：`alloc` 没有 `direct`，`ret-location`、`resume-value`、`block-param` 与
 `register-value` 没有 `stack`。
 
-`register-value` 把大量本来就是 direct 的寄存器值补进了聚合：截至 2026-11-14 的读数（语料 685 例、
+`register-value` 把大量本来就是 direct 的寄存器值补进了聚合：截至 2026-11-14 的测量值（语料 685 例、
 构建指纹 `72395752`）是 `locals-placement.direct` 从 124 到 6,937；当前语料规模已变，这个数字只作
-历史读数，现行口径以计数等式为准。这个变化不是判据变化，而是把既有答案记全 —— 一个聚合如果只统计
+历史测量值，现行口径以计数等式为准。这个变化不是判据变化，而是把既有答案记全 —— 一个聚合如果只统计
 部分成员，它就不是聚合。
 
 `locals-placement` 与帧布局的关系：
 
 - `frame` 等于组内字段数是**构造上的事实**，不是两处对齐的巧合：`frame` 数的是
-  `FrameLayout.local_sources`，而那张表一个槽一条，`assertLayout` 钉死它等于组内字段数。源码里的
+  `FrameLayout.local_sources`，而那张表一个槽一条，`assertLayout` 锁定它等于组内字段数。源码里的
   `alwaysAssert` 和仪器里的外部对账都只是把这条等式再说一遍。
 - `frame_bytes` 是 `frame-bytes: locals=` 的字段字节和，不是整个帧的大小；`max_slot_bytes` 是其中
   最大的槽，`frame_bytes - max_slot_bytes` 是槽位复用的上界。
 - 被 spill 的寄存器值就在这个 `frame_bytes` 里：`register-value-placement.frame_bytes` 是它的一个
-  子集，单独报是为了保住“跨挂起停车花了多少字节”这个成本读数（合并进 `locals` 之后，`frame-bytes`
+  子集，单独报是为了保住“跨挂起停车花了多少字节”这个成本测量值（合并进 `locals` 之后，`frame-bytes`
   的分组不再能把它分出来）。
 
-读数时还要注意事件发射条件：六个逐类 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
+测量值时还要注意事件发射条件：六个逐类 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
 聚合工具的分母因此是“带该事件的体”而不是“所有体”。逐例日志归属与字段顺序见
 `docs/failure-handling.md`。
 

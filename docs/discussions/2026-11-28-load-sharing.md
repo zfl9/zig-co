@@ -23,12 +23,12 @@ fallback（§4.6），不是无条件最优。
 - **正确性不靠“单写点 + 多 readers”的口号**，而靠锚点可用性：锚点必须在每个到达 reader 的
   drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
 - **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；结构环上的组才尝试 preheader，
-  是否真的能在同一 drive 重复及其续点安全由 drive-root 与同段证明约束；合成锚点只在确实减少
+  是否真的能在同一 drive 重复及其 continuation 安全由 drive-root 与同段证明约束；合成锚点只在确实减少
   动态 load 时成立。
 - **后端不能代劳**。zfn ABI 的前三个隐藏指针（task／frame／result）指向同一块分配，第四参
   `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，不声明任务区间属性；有 tuple
   时只重述 tuple 自身的 `align` 与 `dereferenceable_or_null`）；
-  前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel 门、`zspawn` 这类调用与
+  前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel gate、`zspawn` 这类调用与
   store；LLVM 既不能证明同址也不能跨调用保活，所以共享必须由 pass 在发射前完成
   （`2026-11-28-frame-noalias.md`）。
 
@@ -50,14 +50,14 @@ fallback（§4.6），不是无条件最优。
 
 - **segment 是单向的**。`isSameSegment` 是对称的“两条读能不能同段”，第二个方向对“load 压在
   锚点上”没有意义；选锚点时问的是 `anchorReachesInSegment(anchor, reader)`。
-- **续点是 drive 的重新进入点**。`@yield` 必然结束 drive，`zcall` 可能同步返回也可能在续点
-  重启 drive；一条 load 若挂在续点之前的锚点上，从续点进入的 drive 没有执行它，reader 就会读到
+- **continuation 是 drive 的重新进入点**。`@yield` 必然结束 drive，`zcall` 可能同步返回也可能在 continuation
+  重启 drive；一条 load 若挂在 continuation 之前的锚点上，从 continuation 进入的 drive 没有执行它，reader 就会读到
   一条没铺下的指令。`x = g; @yield(); use(x)` 是错码形状，不是保守选择。因此“同 body”不够，
   锚点到每个成员都必须无挂起点，drive root 也都必须站在锚点之前。
 - **preheader 的根判据是 drive 入口判据**。`driveRootsAtOrBefore(entry_root, container)` 要求
   每个能到达容器的 drive 入口都站在它之前；多个根只要都符合即可，根数不限。头 reader
   （`user == container`）豁免：它的读是 head label 之前的初始 store，dispatch 跳到 head label 不
-  重跑该 store，臂内续点也不重执行 head。
+  重跑该 store，臂内 continuation 也不重执行 head。
 
 ## 3. 写模型：引擎对来源唯一的要求
 
@@ -122,7 +122,7 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 
 ### 3.4 合法锚点
 
-`def_reader`（per-reader 回退）、`continuation`（resume frame 的续点回退）、`body_first`
+`def_reader`（per-reader 回退）、`continuation`（resume frame 的 continuation 回退）、`body_first`
 （组内最早 reader）、`cycle_container`（preheader）、`entry`、`cleanup_entry`，以及两个**合成**
 锚点：
 
@@ -149,7 +149,7 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 的理由是同一 body 的成员按发射序执行、迭代次数相同（分支的两臂是子 body，不是本 body 的成员）。
 `block`／`inline` 的载体与祖先 body 的锚点只是把同一个“成员序”证明扩到跨 body，不改变频率。
 
-反向钉子：两个 reader 之间夹 `@yield`／`zcall` → 保持两条（§2 的续点守卫）；两个 `if` 臂各读
+反向锁定用例：两个 reader 之间夹 `@yield`／`zcall` → 保持两条（§2 的 continuation guard）；两个 `if` 臂各读
 一次 → 保持两条（§4.3）。
 
 ### 4.2 规则 B：cycle 容器 preheader（会改变频率）
@@ -172,7 +172,7 @@ preheader 还是跑了），这是文档写明的例外；没有 profile 的 pas
 （容器到成员之间有挂起点）；`ineligible` 覆盖“不重复、两个容器、cleanup 成员、写点在容器内”等
 没有 fallback 的形状。只有 params 在 `refused` 且 `at_entry` 时落 entry（§4.6）。
 
-反向钉子：def 在容器 body 内、reader 也在同一 body → 锚点是组内最早 reader，不挂容器；挂到
+反向锁定用例：def 在容器 body 内、reader 也在同一 body → 锚点是组内最早 reader，不挂容器；挂到
 容器上会在第二次迭代读到上一轮的值（`zfn-register-value-load-container-def`）。
 
 ### 4.3 规则 C：条件分支锚点
@@ -267,7 +267,7 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   执行它。`at_entry` 再证明槽里已经是本 drive 的值。
 - **body／block／祖先 reader**：`anchorDominatesReader` 给出成员序（同 body 按发射序；block/inline
   的载体越过 `break`；祖先 reader 在子容器之前），`anchorReachesInSegment` 排除锚点到 reader
-  之间的挂起点。若中间有挂起点，从续点进入的 drive 会跳过锚点，load 没铺下——所以这条是正确性，
+  之间的挂起点。若中间有挂起点，从 continuation 进入的 drive 会跳过锚点，load 没铺下——所以这条是正确性，
   不是启发式。
 - **preheader**：`driveRootsAtOrBefore` 保证每个能到达容器的 drive 入口都在容器之前；容器到每个
   成员同段；写点在容器之前。三者合起来，任何到达成员的 drive 都在本 drive 里执行过 preheader
@@ -288,7 +288,7 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   之间没有新的投递；锚点在容器 body 之外 ⇒ 它不是容器内部的半途位置。
 - cleanup：§5.4 的证明。
 
-位置守卫的反例：def 在容器 body 内、reader 也在同一 body → 若把锚点挂到容器，preheader 在写点
+位置 guard 的反例：def 在容器 body 内、reader 也在同一 body → 若把锚点挂到容器，preheader 在写点
 之前，第二次迭代读到上一轮的值。所以规则 A 只取组内最早 reader，不取容器。
 
 ### 5.4 cleanup 入口
@@ -375,7 +375,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   reader 同段；所以引擎不需要为新增 load 再跑一遍 spill 分析。`alloc` 被 spill 的 load 不转发
   （§5.6）。跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 进帧，
   恢复后由槽 load 读回，不在 reader 侧重发。
-- 事件与门：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
+- 事件与 gate：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
   `call-result-load`、`block-param-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
   `anchor_kind`，参数另有 `reason`。缺行即零，与 placement 事件同约定。
 
@@ -415,30 +415,30 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | alloc 多 store 的 load 共享 | 多个 store 之间没有可证明的单一值；合并只能读到其中某一版，需 reaching-def／别名分析。 | 只有单 store 的直接 load 转发；多 store 保持原样。 |
 | 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | 非头 reader 需要它：去掉后一个非头帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
 | 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
-| 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | 没有目标同时满足覆盖、频率与续点安全：环外锚点被 `anchor-crosses-suspend` 或 `root-not-before` 挡住（后者是反向 root 查询的盲区，合并函数不问根），环内锚点每轮执行。 | 需要新增“每个 drive root 正向到 reader 都过 target”的证明；即便有，`anchor-crosses-suspend` 仍无解。 |
+| 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | 没有目标同时满足覆盖、频率与 continuation 安全：环外锚点被 `anchor-crosses-suspend` 或 `root-not-before` 挡住（后者是反向 root 查询的盲区，合并函数不问根），环内锚点每轮执行。 | 需要新增“每个 drive root 正向到 reader 都过 target”的证明；即便有，`anchor-crosses-suspend` 仍无解。 |
 | 帧内槽位复用 | 当前每个 def 独立槽；复用会让“槽私有”的证明失效（两个 def 的字节重叠），必须重新审视 §5.1。 | 不启用；`FrameLayout.appendLocalSlot` 保持独占。 |
 | 在发射序阶段建指令级 dominator 树 | 合成锚点由属主链/恢复表**指名**，不需要在所有指令里搜索；建树只可能降低 live range，不影响动态次数。 | `branch`／`delivery` 按名字取；没有搜索消费者。 |
 | 挂起点拆成挂起前／恢复后两个节点 | 一个节点加两个分类器（`classifyCrossing` 的定义侧、`isSameSegment`/`anchorReachesInSegment` 的读侧）已经回答两侧；拆节点只增边，不改变判决。 | 段与 drive 的查询保持单节点表示。 |
 
 这些行不是“待办”；它们是当前引擎的边界。重开时按 `closed-issues.md` 的判据举证，并把新形状的
-读数与门一起更新。
+测量值与 gate 一起更新。
 
 ## 9. 覆盖与验收
 
-六道门同时读 pre-opt IR 与事件，形状覆盖如下（细节在 `work/README.md` 的门表与各门 docstring）：
+六个 gate 同时读 pre-opt IR 与事件，形状覆盖如下（细节在 `work/README.md` 的 gate 表与各 gate docstring）：
 
-| 门 | 覆盖 |
+| gate | 覆盖 |
 |---|---|
 | `check-param-load.py` | entry／body／cycle_container／cleanup／branch；cleanup 行的真实 anchor kind、`body_id`、entry 的 `reason` |
 | `check-register-value-load.py` | body_first／cycle_container／cleanup_entry／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
 | `check-resume-value-load.py` | frame 与 direct 两个挡位；body_first／cycle_container／delivery；cleanup 不适用 |
 | `check-call-result-load.py` | `.stack`／`.frame` 槽的 reader 分组与 no-reader `.stack` 槽 ABI pin；body_first／cycle_container／branch／delivery／per_reader／no_reader |
 | `check-block-param-load.py` | 物化块参数的 `block-param-placement` direct/frame 计数与字节、`block-param-load` 锚点与分组，以及 pre-opt IR 的 phi／spill store／槽 load 形状 |
-| `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 钉 load 条数与使用者 |
+| `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 锁定 load 条数与使用者 |
 
 口径：六个事件都报 `readers`（这个槽服务的 reader 数）与 `loads`（真正铺下的条数），两者相等是
-per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。门本身
+per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。gate 本身
 的 red path（删计数行、补一条 load、把 cleanup 行改回 entry 等）由 `work/gates/sweep/case-names.txt`
 与 `work/gates/sweep.sh` 覆盖。
-收口时跑全量 `run-tests`、`run-reject`、`run-unit` 与 `gates.sh`；改 `src/` 后先重建，stale 守卫
+收口时跑全量 `run-tests`、`run-reject`、`run-unit` 与 `gates.sh`；改 `src/` 后先重建，stale guard
 是权威判据。

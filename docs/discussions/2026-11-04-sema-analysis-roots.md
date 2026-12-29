@@ -337,7 +337,7 @@ pub const S = struct {
 
 ## 6. 代码地图
 
-> 下表行号是 2026-11-04 的测量水线；`Sema.zig`／`Zcu.zig` 在 2026-11-06 后又有改动，行号已整体漂移。
+> 下表行号是 2026-11-04 的测量基线；`Sema.zig`／`Zcu.zig` 在 2026-11-06 后又有改动，行号已整体漂移。
 > 复核时按函数名检索，不要按行号跳转。
 
 | 位置 | 作用 |
@@ -417,4 +417,4 @@ pub const S = struct {
 | 嵌套 struct 里的 test，struct 未被引用 | 不运行 |
 | 同上，test 里 `_ = S;` | 运行 |
 
-这些读数与“namespace 激活 + 自动根 + 引用边”的模型一致；如果后续代码改动让其中某一条变化，优先检查 `scanDecl` / `resolveReferencesInner` 的锁步关系。
+这些测量值与“namespace 激活 + 自动根 + 引用边”的模型一致；如果后续代码改动让其中某一条变化，优先检查 `scanDecl` / `resolveReferencesInner` 的锁步关系。

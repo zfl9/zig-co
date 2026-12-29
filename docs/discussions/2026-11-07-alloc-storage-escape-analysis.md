@@ -1,8 +1,8 @@
 # alloc 存储：地址流与逃逸判据
 
 本文解释 `PointerFlow.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
-有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。回归钉在
-`tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-placement-reach`；本文只讲地址流这一半。
+有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。回归锁定用例在
+`tests/alloc-{derived-address,drive-arg}-*.zig` 与 gate `alloc-placement-reach`；本文只讲地址流这一半。
 
 ## 判据
 
@@ -26,8 +26,8 @@ use（debug record 等 `TagSets.isDebugRecord` 忽略），仅当它是直接写
 供最终体复验与帧展开证明查询同一锚点，`Storage.allocEmission` 把这类栈局部的 AIR `.alloc` 定义统一发在
 prologue entry zone（不改变 AIR 指令与发射序），使定义支配后续 segment 的读与全部 debug record。
 原因是扁平体在入口 `z_switch_br(pc)` 派发前先执行序言材料，而 resume 直接进入 continuation label，
-会绕过原 body 中位于续点之前的成员；anchor store 可能正好位于某个挂起之后，若 `.alloc` 留在原成员位置，
-续点后的 store 会读到未执行的定义。LLVM 本就把 AIR alloc 提到入口块，但 AIR 层自身仍需满足支配/可见性检查。
+会绕过原 body 中位于 continuation 之前的成员；anchor store 可能正好位于某个挂起之后，若 `.alloc` 留在原成员位置，
+continuation 后的 store 会读到未执行的定义。LLVM 本就把 AIR alloc 提到入口块，但 AIR 层自身仍需满足支配/可见性检查。
 
 ## 目标与非目标
 
@@ -50,7 +50,7 @@ prologue entry zone（不改变 AIR 指令与发射序），使定义支配后�
 * 内存内容分析。任何把地址写进内存的 store 仍按逃逸处理；本设计不追“哪个 load 会再把它
   读出来”。
 * 形式化的健全性证明。本文给的是工程上的封闭世界论证，保守边界写清楚即可。
-* 改变帧版式、ABI、`Frame.locals` 组序或现有放置计数口径。
+* 改变 frame layout、ABI、`Frame.locals` 组序或现有放置计数口径。
 
 ## 为什么这是健全的：封闭世界别名论证
 
@@ -129,7 +129,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 `airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式合在同一个角色里，
 会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
 和 `LoweredTry.lower` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
-角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
+角色表把它们固定为 `access`，并用单测枚举四个 tag 防止回退。
 
 ### borrow：drive 实参
 
@@ -177,7 +177,7 @@ expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` �
 （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同 tag
 （`cmp_vector`／`cmp_vector_optimized`），四种组合都读地址位。漏掉 `_optimized` 或 `cmp_vector`
 不会让程序错（`else => escape` 会进帧），但会把一次跨段观察记成 `address_escape`，让
-`alloc-promotion: func=... inst=... reason=...` 的读数撒谎。
+`alloc-promotion: func=... inst=... reason=...` 的测量值撒谎。
 
 ### carrier_field
 
@@ -345,7 +345,7 @@ while (round < 4) : (round += 1) {
 
 `SuspensionGraph.classifyCrossing` 的 `.back_edge` 回答的正是“写在挂起之前、回边又把它带到挂起
 之后执行”的读；位置比较看不见这种形状。`tests/alloc-derived-address-loop-carried.zig` 与
-`tests/loop-carried-local.zig` 钉住它。
+`tests/loop-carried-local.zig` 锁定它。
 
 ### 零宽局部
 
@@ -380,9 +380,9 @@ while (round < 4) : (round += 1) {
 内存不足按现有 `Zcu.SemaError` 向上传播。这样地址分析的任何保守缺口都只表现为更多帧字节，
 不会把一个合法程序变成编译错误。
 
-## 测试与门
+## 测试与 gate
 
-门 `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-placement` 的
+gate `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-placement` 的
 精确计数断言 `stack` / `frame` 仍被命中，并断言 `alloc-promotion: func=... inst=... reason=crosses_suspend`
 与 `address_escape` 都可达：
 
@@ -435,7 +435,7 @@ while (round < 4) : (round += 1) {
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。
 
-当前水线见 `docs/open-issues.md` §2。
+当前基线见 `docs/open-issues.md` §2。
 
 ## 源码锚点
 

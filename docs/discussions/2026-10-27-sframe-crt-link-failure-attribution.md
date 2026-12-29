@@ -181,4 +181,4 @@ ld -r crt1_arch.o -o gnu_out.o
 | `src/libs/glibc.zig` 的 `buildCrtFile` / `start_asm_path` | 自带 glibc csu 的编译入口 |
 | `build.zig` 的 `dev_env` 与 `addWasiUpdateStep` | `dev` 选项的默认值；zig1 的 `.bootstrap` |
 | `work/build.sh` 的 target 选择 | gcc 主版本 ≥ 16 时选 `x86_64-linux-gnu.2.39` |
-| `docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md` | 同一时期 MachO 侧的 feature 门错分类修复 |
+| `docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md` | 同一时期 MachO 侧的 feature gate 错分类修复 |

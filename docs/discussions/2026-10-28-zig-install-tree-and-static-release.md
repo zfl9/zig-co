@@ -6,7 +6,7 @@
 > **基线**：上游 0.15.2 的安装与链接行为。本 fork 的差异集中在 z 原语，不改 `lib/zig` 查找、
 > libc 选择与 LLVM/LLD 链接逻辑，因此本文结论对两者同样成立。
 >
-> **读数**：2026-10-28 采集，2026-11-05 按当前树复核。路径、尺寸、包版本随工具链漂移，
+> **测量值**：2026-10-28 采集，2026-11-05 按当前树复核。路径、尺寸、包版本随工具链漂移，
 > 复现时以命令输出与符号名为准，数字只作量级参考。
 
 ## 1 结论
@@ -302,7 +302,7 @@ ls "$PREFIX"/lib/liblld*.a    | wc -l
 ls "$PREFIX"/lib/libz.a "$PREFIX"/lib/libzstd.a
 ```
 
-复核环境读数（Ubuntu 24.04，llvm-20 20.1.8 来自 apt.llvm.org）：`lib/` 下有 319 个 `.a`，
+复核环境测量值（Ubuntu 24.04，llvm-20 20.1.8 来自 apt.llvm.org）：`lib/` 下有 319 个 `.a`，
 覆盖 `libLLVMCore.a` 等全部组件、`libclang*.a` 与 `liblld*.a`；`libz.a` / `libzstd.a` 位于
 系统库目录；`libc++.a` / `libc++abi.a` / `libunwind.a` 不在该安装中。
 
@@ -356,13 +356,13 @@ LLVM 共享”的混合形态。
 ### 8.1 `zig-bootstrap`
 
 `ziglang/zig-bootstrap` 是源码构建脚本集合，不发布预编译 `.a`：其 GitHub Releases 为空。
-版本钉在 tag 与内联源码里，可用以下文件核对：
+版本锁定在 tag 与内联源码里，可用以下文件核对：
 
 - `cmake/Modules/LLVMVersion.cmake` → LLVM / Clang / LLD 版本；
 - `zlib/zlib.h`、`zstd/lib/zstd.h` → 压缩库版本；
 - `build` 脚本头部 → `ZIG_VERSION`。
 
-`0.15.2` tag 钉的是 LLVM / Clang / LLD **20.1.2**、zlib 1.3.1、zstd 1.5.2、Zig 0.15.2，与
+`0.15.2` tag 锁定的是 LLVM / Clang / LLD **20.1.2**、zlib 1.3.1、zstd 1.5.2、Zig 0.15.2，与
 本仓要求的 LLVM 20.x 匹配。`master` 已跨到 LLVM 21 与 0.16.0-dev，**不能**用于 0.15.2。
 
 ```bash
@@ -536,7 +536,7 @@ systemd-inhibit --what=sleep:idle:handle-lid-switch --why="LLVM build" \
 | SSD | 14 GiB | 14 GiB |
 | 单 job 超时 | 6 小时 | 6 小时 |
 
-（平台文档读数，采集于 2026-10-28。）这些限制使“每次发版从零构建 LLVM”不可行：
+（平台文档测量值，采集于 2026-10-28。）这些限制使“每次发版从零构建 LLVM”不可行：
 
 1. 14 GiB 磁盘不足以容纳两次 LLVM 构建加 Zig；删除预装 SDK 可腾出 20–30 GiB，仍然紧张；
 2. 4 核跑完整 bootstrap 很可能触及 6 小时上限；

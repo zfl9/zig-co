@@ -52,7 +52,7 @@
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`／`z_call` 挂起点；唯一集合为 `TagSets.suspend_point`。 | `TagSets.suspend_point` / `LabelTables.suspend_points` |
 | cancel cleanup（取消清理） | `@cancel` 时执行的站点清理体：站点作用域链上 live 的 plain `defer` 与 `errdefer`，是普通 child body。 | `Air.ZCall` / `attachZCallCleanup` / `TagSets.body_host` |
-| cancel guard（取消门） | zcall done 路上读取 `task.canceling` 并切断站点 tail 的分支；纯尾返回站点可省略。 | `emitCancelGuard` / `collectCallTails` |
+| cancel guard | zcall done 路上读取 `task.canceling` 并切断站点 tail 的分支；纯尾返回站点可省略。 | `emitCancelGuard` / `collectCallTails` |
 | cancel arm（取消臂） | cancel guard 的取消目标，落到 cleanup label（无 cleanup 时为 done label）。 | `emitCancelGuard` / `emitChildCall` / `done_label` |
 | call tail（调用点尾巴） | `zcall` 站点之后到函数出口之间由 caller 执行的代码；取消时被切断。 | `CallSites.CallTailShape` / `callContinuationIsPureReturn` |
 | site inline（站点内联） | Sema 把 callee body 并入 caller 替换 `zcall` 站点，不发射 AIR `z_call`、child frame 或该次调用。 | `Sema.analyzeCall` / `expandZCall` |
@@ -60,7 +60,7 @@
 | pure-tail shape（纯尾形状） | 当前站点内联准入的源码形状：body 仅一条挂起类 `zcall` 且站点直接作为最终 `ret` 操作数。 | `docs/z-spec.md` §5.2；`AstGen.zTailIntervalIsBookkeeping` |
 | caller-authored 指令 | 源码中 caller 自己写的操作所生成的 ZIR/AIR 指令；纯尾区间除 compiler-generated 指令外不得出现它。 | `AstGen.ret`；`docs/z-spec.md` §5.2 |
 | compiler-generated 指令 | AstGen/Sema 为 debug、error trace、`validate_const` 等生成的记录或指令。 | `AstGen.ret`；`docs/z-spec.md` §5.2 |
-| 前端结果位置（frontend result location，RL） | AstGen 为表达式计算的 `ResultInfo.Loc` 标签，决定结果写到哪；由 `AstRlAnnotate` 门控转发。 | `AstGen.ResultInfo.Loc` / `AstRlAnnotate.nodes_need_rl` |
+| 前端结果位置（frontend result location，RL） | AstGen 为表达式计算的 `ResultInfo.Loc` 标签，决定结果写到哪；由 `AstRlAnnotate` 控制转发。 | `AstGen.ResultInfo.Loc` / `AstRlAnnotate.nodes_need_rl` |
 | 结果位置（result location） | 一个 callee 的终态投递目标：caller 隐藏结果位置或站点自己的 `.stack`／`.frame` caller-side 结果槽。 | `Storage.isCallResultOnStack` / `ValueRequests.RetLocation` / `Emitter.emitRet` |
 | call site（调用点） | 识别期 `zcall` 记录：child frame、站点实参元数据与 callee 传递模式；运行期有恢复点和结果投递。 | `CallSite` / `call_site_of` / `UserArg` |
 | callee / child frame | `zcall` 的目标 zfn 与其内联在 caller 帧 `child` 槽的帧；`@spawn` 目标创建新 task，不叫 child frame。 | `CallSite` / `FrameLayout` |
@@ -76,7 +76,7 @@
 | 块参数放置（block-param-placement） | 物化块参数标签的放置记账：有运行期位的标签计入分母，`direct` 无槽、`frame` 走 `block_param` 槽。 | `BlockParams` / `PlacementAudit.Placements.PlacementCounts.blockParam` |
 | resume_arg（caller/drive 视角） | `ZContext.ResumeArg` 类型及其值通道：drive 将实参写入 `.resuming` 载荷。 | `ResumeArg` / `task.state.resuming` |
 | resume_value（callee/leaf 视角） | `@yield()` 返回的值，来自当前 drive 的 `.resuming` 载荷；放置为 `direct` 或 `frame`。 | `ValueRequests.resume_value_requests` / `FrameSlotSource.resume_value` |
-| resume_value 放置（两个） | `direct` 不占槽直接读 payload；`frame` 在续点 save 写入槽并 group reader 读回。 | `emitResumeValueSave` / `BodyPrologue.serveDirectResumeValueReads` |
+| resume_value 放置（两个） | `direct` 不占槽直接读 payload；`frame` 在 continuation save 写入槽并 group reader 读回。 | `emitResumeValueSave` / `BodyPrologue.serveDirectResumeValueReads` |
 | site | 识别期静态记录：`CallSite`／`SpawnSite`／`BodyTree.yieldInsts`；运行期挂起位置叫 suspend point。 | `CallSite` 族 |
 | yield/done exit pair | lowered body 的两条 native `ret`：分别位于 done 与 yield 标签之后。 | `EmittedBody.check` |
 | ZContext | 主模块根源文件中的声明钩子：`Result`／`ResumeArg`、运行时字段与可选 `init`／`on_finish`；本体内联进 `Task.ctx`。 | `Sema.getZContract` |
@@ -84,7 +84,7 @@
 | 任务头（task head） | 一次分配中位于帧之前的任务头（TCB + 内联 `ctx`）。 | `lib/std/co.zig` `Task` |
 | Session | per-zfn lowering 事务根：持有 snapshot、发布标记及 `plan`／`call_sites`／`value_requests`／`spawn_allocs`／`param_fact`／`frame_layout`／`storage`／`flat_body`；驱动 pipeline 与回滚。 | `Session` |
 | Plan | 规划层状态容器：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`。 | `Plan` |
-| LabelTables | 标签与续点表：挂起点序号、续点 label、pc 类型。 | `LabelTables` |
+| LabelTables | 标签与 continuation 表：挂起点序号、continuation label、pc 类型。 | `LabelTables` |
 | Storage | 存储查询视图与布局构造：`Storage.build` 分配帧槽，对外只提供最终存储／帧形状查询。 | `Storage` |
 | CallSites | 跨阶段 call 策略 owner：解码站点、stack merge、call-result 放置与取消／零宽策略。 | `CallSites` |
 | ValueRequests | body 派生的放置请求与判决 owner：alloc／ret_ptr／resume value 的放置与槽表。 | `ValueRequests` |
@@ -108,11 +108,11 @@
 | 存储建立锚点（establishment anchor） | `.alloc` 根 segment 问句的定义侧：`.alloc` 自身或支配其余非 silent use 的直接初始化 store。 | `PointerFlow.allocEstablishmentAnchor` / `ValueRequests.allocAnchor` / `Storage.allocAnchor` |
 | suspend_ordinal | 挂起点在挂起点表中的零基序号；continuation label 逻辑地址 = k+1，entry = 0。 | `LabelTables.suspend_ordinal_of` / `LabelTables.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点。 | `emitEntryDispatch` |
-| resume 1..N | 挂起点恢复点；resume block = 续点 label 加恢复帧内可读态，随后执行 call／yield 继续。 | `emitBody` |
-| resume block（续点块） | 恢复点的代码段视角；与规划视角的 materialize 是同一张 `resume_value_frame_slots` 表的两个视角。 | `emitChildCall` / `emitResumeValueSave` |
-| dispatch（派发） | entry 的 pc 分派：`[pc load, z_switch_br]` 将逻辑地址 0..N 映射到 entry／续点 label；不用 blockaddress／indirectbr。 | `FrameLayout.emitEntryDispatch` / `appendZSwitchBr` |
+| resume 1..N | 挂起点恢复点；resume block = continuation label 加恢复帧内可读态，随后执行 call／yield 继续。 | `emitBody` |
+| resume block | 恢复点的代码段视角；与规划视角的 materialize 是同一张 `resume_value_frame_slots` 表的两个视角。 | `emitChildCall` / `emitResumeValueSave` |
+| dispatch（派发） | entry 的 pc 分派：`[pc load, z_switch_br]` 将逻辑地址 0..N 映射到 entry／continuation label；不用 blockaddress／indirectbr。 | `FrameLayout.emitEntryDispatch` / `appendZSwitchBr` |
 | pc | 帧首槽存 entry 与各 continuation label 的逻辑地址；宽度由 `LabelTables.pc_ty` 按最大地址选择。 | `FrameLayout.pc` / `LabelTables.pc_ty` / `resumePcRef` / `appendZSwitchBr` |
-| dispatch 表 | 派发 switch 的目标 label 表：entry label 后接第 1..N 个挂起点的续点 label；出口 tail 不在表内。 | `Session.emit` / `LabelTables.continuation_label_of` |
+| dispatch 表 | 派发 switch 的目标 label 表：entry label 后接第 1..N 个挂起点的 continuation label；出口 tail 不在表内。 | `Session.emit` / `LabelTables.continuation_label_of` |
 | loop-switch head block parameter | 非零宽 `loop_switch_br` 的 dispatch key 由 head `z_label(T)` 块参数承载；零宽不建参数。 | `BlockParams` / `Emitter.emitSwitch` / `Emitter.emitSwitchDispatch` |
 | setup 段 | 每个调用点首次进入段。 | `emitChildCall` |
 | materialize（物化） | 跨挂起值从值到帧槽再到 resume 点 load 的映射（规划视角）。 | `ValueRequests.resume_value_frame_slots` |
@@ -137,13 +137,13 @@
 | join | 双臂到尾部恢复点的汇入点（pc 永不取）。 | `plan.label_tables.join_label_of` |
 | sink | sink shape 的唯一恢复汇入点（pc 永不取）。 | `plan.label_tables.join_label_of` |
 | 条件臂 / 臂恢复点 | loop／switch 体内的恢复点。 | `emitBody` |
-| cont | 继续点：cond 展开的 continuation 游标／switch 臂尾跳回点／段流展开指针。 | `plan.label_tables.continuation_label_of` |
+| cont | continuation：cond 展开的 continuation 游标／switch 臂尾跳回点／段流展开指针。 | `plan.label_tables.continuation_label_of` |
 
 ## 机制 / 纪律
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| gate（门） | 形状校验；结构门由 `./work/gates.sh` 声明，数量以 `--list` 为准。 | `./work/gates.sh` |
+| gate | 形状校验；结构 gate 由 `./work/gates.sh` 声明，数量以 `--list` 为准。 | `./work/gates.sh` |
 | 首个失败 | 多个嵌套步骤拒绝时只保留第一个 `Failure`；unlowered z 指令只在无首因时作为 fallback。 | `FailureSink` / `fail` |
 | Failure / FailureSink.first | 失败分 `shape`（用户能改）与 `internal`（编译器自检）；`FailureSink.first` 是 body 边界唯一的 `?Failure` 槽。 | `Failure` / `FailureSink` / `absorb` |
 | 拒绝通道 | 步骤返回 `error.ZLoweringFail`，原因经 `sink.fail` 记入 `first`；`OutOfMemory`／`AnalysisFail` 原样传播。 | `FailureChannel` / `FailureSink` / `absorb` |
@@ -151,7 +151,7 @@
 | arity | 参数个数；只作代码规则名保留，注释、测试与报错用 `argument count`。 | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore 并丢弃已发布事实，孤儿不外泄。 | `AirSnapshot` / `dropPublication` |
 | live-fetch | append 会重分配 extra，借用切片不跨 append；按需现取或持有 owned copy。 | `tagOf` / `InstView.dataAs` |
-| deliveness | 含 z tag 的 body 全量发射，由 LLVM DCE 兜底；无 z tag 的 body 走上游 liveness。 | `Air.hasZTag` |
+| deliveness | 含 z tag 的 body 全量发射，由 LLVM DCE 清理；无 z tag 的 body 走上游 liveness。 | `Air.hasZTag` |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写。 | `locateBody` / `spliceAtLoc` |
 | WritableWalker | def→use 引用遍历器（spill 边收集与纯读检查）。 | `WritableWalker` |
 | hidden args | 调用实参表末尾的隐藏实参区 `(task, frame, result, params)`。 | `AirWriter.appendCall` |

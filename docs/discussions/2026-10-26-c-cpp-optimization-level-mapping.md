@@ -1,7 +1,7 @@
 # C/C++ 优化级别映射
 
 日期：2026-10-26。状态：**现行行为**（`src/Compilation.zig` ＋ `src/main.zig`；行为由手工工具
-`check-c-opt-flags.sh` 钉住，上游合并后运行）。
+`check-c-opt-flags.sh` 锁定，上游合并后运行）。
 
 范围：本仓的 Zig 0.15.2 fork（内置 Clang/LLD 20.1.8）。代码引用以函数名与代码形状为准；
 行号会随源码漂移，不写死在文档里。
@@ -127,7 +127,7 @@ C 文件的 `extra_flags`。整个编译的缓存键在 `addNonIncrementalStuffT
 `Compilation.create` 会 hash `build_options.version`，所以重新构建后的编译器不会复用旧的对象缓存。
 如果绕开 `work/build.sh` 用固定版本串构建，则需要手动清缓存或显式 bump 版本/缓存 schema。
 
-手工工具 `check-c-opt-flags.sh` 用一个对照钉住这条性质：在隔离缓存里，`-O3` 与 `-O4` 必须留下两条对象缓存；
+手工工具 `check-c-opt-flags.sh` 用一个对照锁定这条性质：在隔离缓存里，`-O3` 与 `-O4` 必须留下两条对象缓存；
 同一拼写再编译一次不会新增条目（总数仍是两条），计数方法本身也被这个对照验证。
 
 ---
@@ -172,7 +172,7 @@ LLD 20 的非 LTO `-O` 主要影响输出尺寸相关的阈值（例如字符串
 3. 四条 `build-exe -O<Mode>` 的 C 编译行分别是 `-O3` / `-O2` / `-Os` / `-O0`；
 4. `zig cc` 与 `build-exe -OReleaseFast` 两条路都能编译并运行出正确结果。
 
-这条路径必须有独立门：z 语料只编译 `.zig`，走不到 `addCCArgs`；C 文件用错级别仍然能链接、
+这条路径必须有独立 gate：z 语料只编译 `.zig`，走不到 `addCCArgs`；C 文件用错级别仍然能链接、
 能运行，`run-tests` / `run-probe` 的绿不构成证据。编译器源码改动该跑的 `run-unit` /
 `run-reject` 也不覆盖这条路径。
 

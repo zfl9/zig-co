@@ -85,7 +85,7 @@ node.init();
 ### 3.3 发射前把 `&node` 重写成帧槽地址
 
 `rewriteStorage` 在发射 body 之前，把每个帧驻留 `alloc` 的使用替换成 `frame` 的字段指针
-（`redirectUses`）。它改写普通指令和 `z_call` inner `.call` 实参表的操作数，并用 `findRefPayloadOffset` 兜底检查操作数
+（`redirectUses`）。它改写普通指令和 `z_call` inner `.call` 实参表的操作数，并用 `findRefPayloadOffset` fallback 检查操作数
 遍历没有枚举到的引用；发现漏参考时会拒绝该形状，而不是继续发射一个旧地址。帧驻留的 `.alloc`
 本身不再发射；只有留在栈上的 `alloc` 由发射器在原位放下。
 
@@ -129,7 +129,7 @@ resume 时重建帧。
 
 帧内提升变量的地址如果逃逸到全局、返回给调用者、传给另一个任务，并在 task 结束后继续使用，就是
 释放后使用（use-after-free）。`@spawn` 返回的是堆任务指针；任务释放后帧内存随之消失。编译器
-不为这种逃逸做门禁，这是用户责任，与普通 Zig 的栈地址逃逸同类。
+不为这种逃逸设 gate，这是用户责任，与普通 Zig 的栈地址逃逸同类。
 
 ### 5.2 普通 `fn` 的栈局部
 
@@ -147,8 +147,8 @@ resume 时重建帧。
 ### 5.4 提升分析的保守性
 
 提升结论来自 AIR 操作数遍历，不是语言层面的形式化证明。遍历无法判定时保守进帧；
-`scanMissedRefs` 给含未枚举引用的指令打标，`findRefPayloadOffset` 在提升判定里兜底，命中就拒绝。新增
-AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护者要守的不变量。
+`scanMissedRefs` 给含未枚举引用的指令打标，`findRefPayloadOffset` 在提升判定里 fallback，命中就拒绝。新增
+AIR tag 必须同步登记到操作数遍历，否则这个保守 fallback 是维护者要守的不变量。
 
 ## 6. 见证用例
 
@@ -176,4 +176,4 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 | `emitSpawnFrame` | 把帧放在 task 分配尾部（只此一次） |
 | `emitDriveCalleeOperands` | `@resume` 重新算出同一帧指针 |
 | `emitChildCall` | `zcall` 子帧复用父帧 `child` 槽 |
-| `scanMissedRefs` / `findRefPayloadOffset` | 未枚举引用的兜底检查 |
+| `scanMissedRefs` / `findRefPayloadOffset` | 未枚举引用的 fallback 检查 |

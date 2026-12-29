@@ -2,7 +2,7 @@
 
 > 按当前树维护。本文说明 zfn 调试信息的记录模型、home 规则、命名和边界；行为由
 > `tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig`、`work/gates/check-zfn-debug-info.py` 与
-> `work/probe-zfn-debug.sh` 钉住。
+> `work/probe-zfn-debug.sh` 锁定。
 
 ## 1. 问题与目标
 
@@ -56,8 +56,8 @@ home 的唯一来源是**运行时本来就需要的存储或值**：
 一条值记录就会新增栈存储 slot，违反上面的 home 约束。普通函数保持 upstream 行为。
 
 **记录不参与放置**：`TagSets.isDebugRecord` 把记录排除在读者集合之外；记录不迫使新的帧槽、spill
-或 load，也不改变 `param-load`／`register-value-load`／`block-param-load` 等放置门的读数。
-放置门是放置规则的规格；调试信息不能反过来移动放置。代价是“只被调试记录使用、又没有存储”的
+或 load，也不改变 `param-load`／`register-value-load`／`block-param-load` 等放置 gate 的测量值。
+放置 gate 是放置规则的规格；调试信息不能反过来移动放置。代价是“只被调试记录使用、又没有存储”的
 变量看不到，这是明确边界。
 
 ## 3. 记录族规则
@@ -118,7 +118,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   （`emitParamDebugRecords`，复用 `rewriteStackParamReaders` 登记的 anchor/load 表）在每个
   非 absorbed 组的字段 load 锚点各登记一条首驱值记录（`dbg_var_val`，`arg = 0` 的 local），与
   字段指针／load 同在整个前置片段里，不新增 slot、load 或存储。每条首驱读取路径都有记录覆盖；
-  resume 续点不在这些 location range 内，gdb 报 unavailable／optimized-out。没有 reader 的参数
+  resume continuation 不在这些 location range 内，gdb 报 unavailable／optimized-out。没有 reader 的参数
   同样没有记录。
 - `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 四参只作为
   local；否则 formal 的 `arg` 编号与机器实参错位，LLVM 会丢掉用户参数。comptime 形参用掩码
@@ -174,7 +174,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 | `work/gates/check-tag-placement.py` | debug 臂与镜像 |
 | `work/gates/check-zfn-debug-info.py` | 三种正例与两种 strip 负例；`frame` formal 的序言 home、`stack` 参数首驱值记录的位置、名字、组后缀、Task 类型 |
 | `docs/maintenance.md` §2 | 改调试记录的维护规则 |
-| `work/README.md`、`docs/port-checklist.md` | 门/探针入口同步 |
+| `work/README.md`、`docs/port-checklist.md` | gate/探针入口同步 |
 | `tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig` | stack/frame 参数、`var`、`const`、hidden、冲突与运行时断言 |
 
 相位顺序的理由：`rewriteStorage` 先把参数/alloc 的 use 改到稳定地址；`emitSpills` 决定 spill slot；
@@ -232,7 +232,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 
 ## 7. 验证与验收
 
-- **IR 门**：`work/gates/check-zfn-debug-info.py` 在 `tests/zfn-debug-vars.zig`、
+- **IR gate**：`work/gates/check-zfn-debug-info.py` 在 `tests/zfn-debug-vars.zig`、
   `tests/basic-params-yield.zig`、`tests/zfn-debug-shadow.zig` 上，Debug／ReleaseSafe／
   ReleaseFast 三档正例检查：
   - `frame` 参数是 `arg: N` formal parameter（`arg` 按源码形参序），`stack` 参数是 `arg: 0`
@@ -246,14 +246,14 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 - **gdb 探针**：`work/probe-zfn-debug.sh`（按需，gdb 缺失时 skip）在 yield 前后核对
   `info args`／`info locals`／`p`、`p *z_task`、调用链与普通函数对照；`stack` 参数在 yield 前
   可读，resume 后为 unavailable，`frame` 对照参数在 yield 前后均可读。gdb 输出格式因版本而异，
-  探针只钉名字与值；IR 门是权威。
+  探针只锁定名字与值；IR gate 是权威。
 - **strip 对照**：同一 case 用 `-fstrip -fno-error-tracing` 与 `-fno-strip -fno-error-tracing`
   比较 `.text`／`.eh_frame`，debug 不改变代码布局；用改前/改后编译器各编一次 `-fstrip` 与
   `-OReleaseSmall`，比较 pre-opt LLVM IR 与整个二进制，必须逐字节相同。`stack` 参数的首驱值
   记录不新增存储或 load；若某项要求
   为 resume 造 alloca 或迁移 slot，按 §2 的取舍顺序丢弃该记录并计 `debug-drop`。
 - **全套件**：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、`sweep.sh`、
-  `run-shape.sh`；`zig fmt --check`；`work-tree`。放置门
+  `run-shape.sh`；`zig fmt --check`；`work-tree`。放置 gate
   （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
-  `block-param-load`、`alloc-load`）读数不变；若变，先查哪条记录被当成 reader，不改门期望。
-  当前水线在 `docs/open-issues.md` §2。
+  `block-param-load`、`alloc-load`）测量值不变；若变，先查哪条记录被当成 reader，不改 gate 期望。
+  当前基线在 `docs/open-issues.md` §2。

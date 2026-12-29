@@ -2,13 +2,13 @@
 
 > 性质：调研记录与测量快照，不作判据。
 >
-> **测量水线**：2026-12-15；源码 HEAD `beccd73d`；stage3 指纹
+> **测量基线**：2026-12-15；源码 HEAD `beccd73d`；stage3 指纹
 > `d32025f673952a48ad69ef8b18a3b52e3d64e7ad7a59c1d5eea16fa6706c9b2d`（`build/stage3/.source-stamp`）。
 > 环境：i7-12700H（10 核 20 线程）、WSL2 Linux 6.6、20 个逻辑 CPU、约 9 GiB 可用内存；
-> 墙钟读数只在本机同一批内可比，跨机不可比。
+> 墙钟测量值只在本机同一批内可比，跨机不可比。
 >
-> 口径更新（2026-12-19）：值容器槽机制退役并改由块参数 `z_label(T)` 承载；下文测量读数中的
-> `value_container` / `value-container-*` 是当时事件与门名，数字保留原水线，现行账目为
+> 口径更新（2026-12-19）：值容器槽机制退役并改由块参数 `z_label(T)` 承载；下文测量值中的
+> `value_container` / `value-container-*` 是当时事件与 gate 名，数字保留原基线，现行账目为
 > `block-param-placement` / `block-param-load`。
 > 本文回答三个问题：当前编译器把每层协程开销压到了哪里、哪些优化在语料里实际覆盖到了什么程度、
 > 代表性事件循环程序还剩下哪些可量化的成本。上一份成本评估记于 2026-10-28，本文不重复其推导；
@@ -31,7 +31,7 @@
 2. **单次 resume 成本仍约 1.3–1.6 ns（ReleaseFast），安全档 1.1–1.2 ns**：
    同进程配对 `bench-resume` 本轮 ReleaseFast z 1.349 ns / 手写 `noinline` 状态机 1.503 ns，
    ReleaseSafe z 1.095 / 本机 0.868 ns，Debug z 6.366 / 1.947 ns。驱动固定形状仍是
-   “状态门卫、resume 载荷写、`alloc_align` 派生帧地址、间接 call、pc dispatch”，优化后 IR 的
+   “状态 guard、resume 载荷写、`alloc_align` 派生帧地址、间接 call、pc dispatch”，优化后 IR 的
    非末次 resume 约 5 load＋3 store＋1 间接分支；运行时成本没有新的结构性浪费可挖。
 3. **内存大头仍是头＋size-class，而不是帧**：语料 1,513 帧均帧 14.9 B，但折算头与分配器取整后
    每任务请求 39.75 B、二次幂类 54.88 B、glibc chunk 55.38 B；均帧只占每任务真实占用约 27%。
@@ -87,7 +87,7 @@
 | ReleaseSmall 全量 | `ZIG_CO_ZFLAGS='-OReleaseSmall' ./work/run-tests.sh` | 830/830 PASS |
 | 拒绝矩阵 | `./work/run-reject.sh` | 150/150 REJECT |
 | 单元测试 | `./work/run-unit.sh` | 159/159 PASS |
-| 结构门 | `./work/gates.sh` | pass=65 red=0 skip=0 |
+| 结构 gate | `./work/gates.sh` | pass=65 red=0 skip=0 |
 | 形状矩阵 | `./work/run-shape.sh`；`python3 work/shape-matrix.py metrics` | 156/156 PASS；frame_bytes/zfn_insts/zfn_blocks = 6654/10998/3584 |
 | 探针矩阵 | `./work/run-probe.sh` | 41/41 PASS |
 | 交叉矩阵 | `./work/run-cross-targets.sh` | 122/132；10 例为工具令牌失配，见 §8 |
@@ -96,13 +96,13 @@
 | 运行期探针 | `./work/run-coroutine-cost.sh`（快表）；另跑过 `--slow` | ran=45 failed=0（快表）；慢表见 §7 |
 
 形状矩阵合计字段：`frame_bytes=6654`、`zfn_insts=10998`、`zfn_blocks=3584`，与上一形状矩阵
-水线相同（源码变化只在后续参数/调试与 fuzz 覆盖路径，未改这些形状）。
+基线相同（源码变化只在后续参数/调试与 fuzz 覆盖路径，未改这些形状）。
 
 ### 2.2 语料口径
 
 - 逐例日志运行统计 833 个编译日志；其中 801 例有帧，1,513 个 lowered zfn 帧；帧字节合计
   22,526 B（四组 17,688 B＋padding 4,838 B），均帧 14.9 B。
-- 语料较上一个水线新增用例（`zfn-coverage` 等），所以帧总数/总字节与旧水线不能直接相减；
+- 语料较上一个基线新增用例（`zfn-coverage` 等），所以帧总数/总字节与旧基线不能直接相减；
   本文所有语料数都按本指纹重新汇总。
 - 墙钟使用探针自带的 best-of-5（pair 模式）或单次运行；`run-coroutine-cost.sh` 的 fast 表与
   `--slow` 表是同一指纹下的两批运行。
@@ -133,7 +133,7 @@ frame。
     没有一个是纯尾形状（wrapper 都读取/组装结果或丢弃返回值，业务流多站点），ReleaseFast 前
     pre-opt IR 中 13 条直接 zfn 调用链全部保留。**内联覆盖率为 0/13**。
 
-结论：内联本身不引入运行时成本，当前覆盖面集中在专用钉子（`zfn-inline*`）与少量纯尾 wrapper；
+结论：内联本身不引入运行时成本，当前覆盖面集中在专用锁定用例（`zfn-inline*`）与少量纯尾 wrapper；
 要覆盖真实库常见的“单站点但后处理结果”wrapper，必须在保留站点取消切断的前提下放宽判据，
 并处理多站点的类约束/帧局部量合并，这是结构性工作，不是参数调优。
 
@@ -156,13 +156,13 @@ frame。
   | 帧合计 | 22,526 | 14.9 | — |
 
   对齐 padding 地板 3,944 B（2.6 B/帧），理论可重排回收 894 B（0.6 B/帧，占全部帧字节 4.0%）。
-  帧版式重排仍不值得做；但注意上界是“语料平均值”，不是任意形状的界：`chain-depth-16` 这类
+  frame layout 重排仍不值得做；但注意上界是“语料平均值”，不是任意形状的界：`chain-depth-16` 这类
   align-8 嵌套帧每层为 pc 多付 7 B padding，16 层 160 B 中 119 B 是 padding（内容仅 41 B）；
   `stress-deep-chain` 因整帧 align=1 才呈每层 +1 B。深层浅负载的对齐代价应作为使用/设计说明，
   不能把 4% 外推到所有程序。
 - **任务头**：`alloc_align: u16` 上限 32768 已落地；`Result=u32` 空 ctx 为 24 B，
   `void` 为 16 B，`u64` 为 32 B，ctx 0/4/8/12/16/24/32 B 对应头 24/32/32/40/40/48/56 B。
-  本轮语料 84.7% 头为 24 B。头仍是每任务主要常驻字节，不是帧版式。
+  本轮语料 84.7% 头为 24 B。头仍是每任务主要常驻字节，不是 frame layout。
 - **按需跨挂起（`SuspensionGraph`/`PointerFlow`/`SpillAnalysis`）**：
   - 只对真正跨挂起定义/读、loop-carried 回边或地址逃逸的存储分配帧槽；`live-across-suspend`
     回边事件只出现 298 行/116 例（alloc 288、value_container 4、register_value 4、z_value 2），
@@ -182,10 +182,10 @@ frame。
   共享一份 zcall `StackParams` 存储（size/align 独立取 max），merge 块参数 `z_label(?*const anyopaque)`
   直接传 `params`，无指针槽，空 tuple 零存储。
   这解释了 `params` 组降到 2.3 B/帧仍占组和 19.5%。
-- **取消门卫**：`emitChildCall` 在非省列站点发 `load task.canceling`＋冷分支；纯尾站点通过
+- **取消 guard**：`emitChildCall` 在非省列站点发 `load task.canceling`＋冷分支；纯尾站点通过
   `CallSites.collectCallTails` 省掉该 load/branch。`emitCancelGuard` 的清理臂是普通 child body，
   cancel edge 是挂起点的远侧 successor，不再有独立 cleanup 域证明。
-- **`-ffuzz` 覆盖点**：新水线把源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 带到目标
+- **`-ffuzz` 覆盖点**：新基线把源码 `cond_br` 两臂与 `try` 错误臂的覆盖点随 `ZCondBr` 带到目标
   `z_label`；非 `-ffuzz` 构建不创建 fuzz table、不发 counter/blockaddress，因此不影响正常
   Release 形状与内联能力；带覆盖点的 zfn 与普通函数同受 LLVM 不再内联约束。
 
@@ -221,7 +221,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 
 以当前实现和 IR 逐项核对：
 
-- **驱动固定成本**：每次 `@resume` = 状态门卫（state union load/tag/compare）＋`.resuming` tag
+- **驱动固定成本**：每次 `@resume` = 状态 guard（state union load/tag/compare）＋`.resuming` tag
   store＋非零 ResumeArg 的 payload store＋`alloc_align` u16 load/zext＋帧偏移（`sub/or/add`）＋
   `entry` 字段 load＋间接 call＋返回状态比较；lowered zfn 入口再 load `frame.pc` 并 `switch`。
   `bench-resume` 优化后 worker 的前进路径约 5 load＋3 store（含 pc、i、acc、rounds、resume ev），
@@ -236,7 +236,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
   - locals 不进帧 89.5%；寄存器值 direct 96.3%；resume direct 85.7%；容器 stack 76.1%；
   - 插入 load 共享节省 23.3%（六事件合计 2,972→2,280）；
   - `alloc` 按需留栈 21.8%；
-  - 纯尾站点内联实测仅覆盖 47 个静态候选上限中的一部分（`zfn-inline` 系列钉子），代表应用 0/13；
+  - 纯尾站点内联实测仅覆盖 47 个静态候选上限中的一部分（`zfn-inline` 系列锁定用例），代表应用 0/13；
   - loop-switch 操作数全进 entry-zone stack（26/26），但 continue 仍需 store+跳回 head+load；
   - 无自然环损失：loop-census 1,510 个 lowered zfn 中 straight 1,349、natural 73、lost 88
     （66 例，3,772 条环内指令、347 条可 hoist 的纯指令）；`closed-issues.md` 判词仍是不做，
@@ -311,7 +311,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
   （放宽到后处理结果/多站点）或跨层布局优化，不能依赖 LLVM。
 - `event-loop` 语料的局限：单测只创建 4 个任务、mock `Loop` 用 ticks 推进，不包含真实 poller、
   系统调用、长生命周期任务或高并发工作集；它验证的是调用链/取消/终态契约，不是绝对吞吐。
-  但它的三层调用与 header/frame 比例是比专用放置钉子更真实的形状；结论是“无遗漏的基础机制、
+  但它的三层调用与 header/frame 比例是比专用放置锁定用例更真实的形状；结论是“无遗漏的基础机制、
   内联覆盖面不足、帧节省空间有限但可达”。
 
 ---
@@ -326,7 +326,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 - 最大帧（测试极端形状，不是常态）：`frame-align-child-mixed` 320/208/128 B、`manyarg-64-cross`
   260 B（params 256）、`bigstruct-param-cross` 152 B（params 144）、`zfor-payload-shapes` 184 B、
   `zfn-inline` 160 B（locals 124＋child 24）。这些用例证明布局极端值，不代表普通程序。
-- 形状矩阵 156 例：6654 B 帧 / 10998 zfn 指令 / 3584 块；与上一水线相同，说明本轮参数/调试/
+- 形状矩阵 156 例：6654 B 帧 / 10998 zfn 指令 / 3584 块；与上一基线相同，说明本轮参数/调试/
   覆盖率改动未改变生成形状计数。
 - slot-load 普查（pre-opt IR，833 模块 / 1,510 zfn / 6,585 条存储行）：8,510 load、7,578 use、
   8,818 store、1,628 个无读者 load；按存储来源：frame 3,833、alloca 1,616、other 3,061；
@@ -341,7 +341,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 
 ### 6.1 同批 fast 表（`run-coroutine-cost.sh`，2026-12-15）
 
-| 探针（ReleaseFast unless noted） | 本轮读数 | 读法 |
+| 探针（ReleaseFast unless noted） | 本轮测量值 | 读法 |
 |---|---:|---|
 | `bench-resume` ReleaseFast 配对 | z 1,349 ps / native 1,503 ps | z/手写 89%；绝对值与本机同批可比 |
 | `bench-resume` ReleaseSafe 配对 | z 1,095 ps / native 868 ps | 126% |
@@ -393,18 +393,18 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
    受限地接成 continuation 递归，并保留既有 veto。
 4. **嵌套帧对齐 padding**：深层 align-8 `zcall` 链每层 8 B（1 B pc＋7 B padding），`chain-depth-16`
    的 160 B 帧中 119 B 是 padding；语料均值只显示 4.0% 可回收，是因为极端形状占比小。若未来要
-   优化，需要改变 pc/child 版式（spec 级）或通过内联消层；不建议在 release 窗口为平均 4% 重开。
+   优化，需要改变 pc/child layout（spec 级）或通过内联消层；不建议在 release 窗口为平均 4% 重开。
 5. **`StackParams` 共享存储的残余**：`zstack-param-opt` 优化后仍可见为已内联站点写入的 tuple
    stores；按站点拆 alloca 会把栈占用随站点数放大，当前共享取舍合理。可考虑在 LLVM 层给其他
    站点未逃逸的 tuple 片段做死 store 定位，或按“站点调用是否内联”信息拆分，收益是少量栈内
    指令，低优先。
 6. **边界项（不做/保持）**：`noalias` 仍按 `research/llvm/alias/` 结论不加（帧地址经内存往返
    的自引用局部会使 `noalias` 变 UB）；`alloc` 多 store 共享需 reaching-def；跨 segment 容器
-   共享需到达定值；自然环丢失按 `closed-issues.md` 以墙钟为准不做；`frame` 版式重排按均值
+   共享需到达定值；自然环丢失按 `closed-issues.md` 以墙钟为准不做；`frame` layout 重排按均值
    4% 不做。`address_escape` 的 99 次提升是闭世界分析外的保守面，不是漏判。
 7. **调试信息**：`debug-drop` 472 条（no-home 392、cross-suspend 54、no-param-pointer 17、
    cleanup-clone 9），是调试记录不逼迫帧槽/load 的代价；strip 模式不产生记录，运行时无影响。
-   `zfn-debug-info` 与 `zfn-debug-info-strip` 门仍绿。
+   `zfn-debug-info` 与 `zfn-debug-info-strip` gate 仍绿。
 
 ---
 
@@ -419,10 +419,10 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
   断言路径，1 个普通函数零位 switch 是上游后端 jump table 形状。按 `open-issues.md` 判词为
   已知、非本轮回归；若发布口径要求“任何输入都优雅拒绝”，这 4 个 exhibit 仍是当前两个编译器
   崩溃项（bitcast 为非法输入，void switch 为上游零位操作数形状）。
-- **矩阵绿的含义**：`tests/` 是契约钉子，强调覆盖形状与硬断言，不按真实吞吐加权；
+- **矩阵绿的含义**：`tests/` 是契约锁定用例，强调覆盖形状与硬断言，不按真实吞吐加权；
   `tests-probe/coroutine-cost/` 的探针也是合成长任务/微基准形状。本文的 event-loop 评估补充了
   真实库结构，但仍是 mock loop；
-  绝对墙钟/RSS 不可跨机比较，运行时结论应以本机同批配对读数为准。
+  绝对墙钟/RSS 不可跨机比较，运行时结论应以本机同批配对测量值为准。
 - **release 建议**：在 `d32025f6` 上除已知工具误报与在账 invalid-input crash 外，Debug/
   ReleaseSafe/ReleaseFast/ReleaseSmall、reject、unit、shape、probe、gates 全部通过；没有新的
   正确性或性能回归。可带 §7 的已知优化余量发布；建议发布前把 cross-targets 工具误报修掉，

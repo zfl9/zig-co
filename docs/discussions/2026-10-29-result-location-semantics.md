@@ -7,7 +7,7 @@
 > `-OReleaseSmall` 对比；语义用例在 Debug 下运行。本文的“整块拷贝”指完整聚合值的构造/写入，不把
 > 字段级的标量 coercion 算作一次整块拷贝。
 > **补充测量口径**（2026-11-17，stage3 `0.15.2+co.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
-> 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
+> 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的测量值来自同一个探针的 `--verbose-air` 与
 > `-ODebug` / `-OReleaseFast` LLVM IR；取地址／payload 捕获一节另用 `@typeName(@TypeOf(...))` 读指针
 > 类型，并看同一套 AIR。探针与列见文末“最小复现”。
 > **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费；
@@ -35,7 +35,7 @@
   “产生值的那条路径”：块里每条 `break :label expr`、`if` 的 then/else、`switch` 的每个 prong、
   循环的每条 `break` 与 `else` 体、`return` 的 `ret_ptr`。`.ptr` 形态下这些路径各自把结果写进目标，
   块/分支里不出现聚合临时值。
-- 转发有门控：`AstRlAnnotate` 预扫描出 `nodes_need_rl`，只有某条路径真的消费结果指针时才把 `.ptr`
+- 转发受 gating 控制：`AstRlAnnotate` 预扫描出 `nodes_need_rl`，只有某条路径真的消费结果指针时才把 `.ptr`
   下传；否则降级为 `.ty`（只传类型），整条表达式按 rvalue 求值、在消费端写一次。因此“先求值再
   拷贝”只发生在没有可用 RL 的形态，且永远只有一次拷贝。
 - 代价在代码体积：RL 转发把存储序列复制到每条 provider（`switch` 有 N 个 prong 就有 N 段 store），
@@ -196,7 +196,7 @@ typed init 走 `.coerced_ty`，由 Sema 把值写到返回槽。
 ### AstGen：控制流表达式把 RL 转发给产生值的路径
 
 块、`if`、`switch`、`while`、`for`、`orelse`/`catch` 不“先求值再写入”：AstGen 把 RL 交给产生值的
-那条路径，`.ptr` 形态下这些路径各自写目标。六个函数共用同一段门控（`labeledBlockExpr`、`ifExpr`、
+那条路径，`.ptr` 形态下这些路径各自写目标。六个函数共用同一段 gating 逻辑（`labeledBlockExpr`、`ifExpr`、
 `switchExpr`、`whileExpr`、`forExpr`、`orelseCatchExpr`）：
 
 ```zig
@@ -217,7 +217,7 @@ const need_result_rvalue = @as(LocTag, block_ri.rl) != @as(LocTag, ri.rl);
 `need_rl` 由 `AstRlAnnotate` 给出：if-else 任一分支、labeled block 任一 break、switch 任 prong、
 `orelse`/`catch` 的 RHS、`while`/`for` 任一 break、`@as` 第二操作数、`const` 初始化、`return`
 表达式消费结果指针时置位。置位则 `ri` 原样下传（含 `.ptr`），各路径直接写目标；未置位则降级
-`.ty`，路径产出值，块/分支结束时由 `rvalue` 写一次。门控存在的理由是 `.ptr` 形态要求每个 provider
+`.ty`，路径产出值，块/分支结束时由 `rvalue` 写一次。gating 存在的理由是 `.ptr` 形态要求每个 provider
 各自生成一段写目标的 store（代码体积随路径数增长）；没人消费指针时按值走只留一段。
 
 下传在 `setBreakResultInfo` 里定形——它按 RL 的标签决定 break 携带什么：
@@ -410,7 +410,7 @@ z 方言加了一条拒绝：`zirRef` 对 zfn 报 `cannot take address of zfn`�
   `p.* = .{ .inner = U{...} }` 的外层直写，但内层 `U{}` 仍是值 + store。反过来，
   `p.* = T{ .inner = .{...} }` 的内层 `.{}` 拿到的是 `.coerced_ty`，同样构造值；RL 只沿匿名 init
   链传播。
-- 控制流的转发是有门控的：块/分支里没有任何 provider 消费结果指针时，`.ptr` 降级为 `.ty`，整条
+- 控制流的转发受 gating 控制：块/分支里没有任何 provider 消费结果指针时，`.ptr` 降级为 `.ty`，整条
   表达式按 rvalue 求值并在消费端写一次。此时拷贝的源通常是独立对象（变量、参数、调用结果），
   拷贝不可省。
 - `switch` 的 prong、`if` 的两臂、循环的 break/else 各自是独立 provider：`.ptr` 形态下每条都写
@@ -634,7 +634,7 @@ RL 转发不引入中间对象，代价是按 provider 复制存储序列。32 �
 最后一行是“值来自独立对象”的形态：块里没有消费指针的 provider，Sema 按值传递，LLVM 落成一次
 `memcpy`；这一次拷贝是语义必需的（源对象还要存活，源与目标不重叠），RL 不承诺消除它。
 
-`switch` + typed prong 在 ReleaseFast 下仍留着两个 `alloca %T` 和一次 `memcpy`（本轮口径的读数，
+`switch` + typed prong 在 ReleaseFast 下仍留着两个 `alloca %T` 和一次 `memcpy`（本轮口径的测量值，
 属于后端未触发的合并机会，不应当作保证），比 `.{...}` 形态多一次整块拷贝：typed literal 放进
 prong 时，那份临时值会被复制到每条路径。
 
@@ -696,7 +696,7 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
   `tests/spawn-ctx-init-selfref.zig`、`tests/spawn-ctx-init-noargs.zig`。
 - 无 `init` 路径：`zirZSpawn` 直接调 `sema.structInitEmpty`，`finishStructInit` 的全 comptime
   分支给出常量，pass 的 `emitSpawnCtx` 把它一次 store 进头的 ctx 字段（零尺寸 ctx 跳过 store）。不要为了
-  让字段逐个初始化而把这个常量拆成对头字段的逐字段 store：头的版式只有 pass 掌握，让 Sema 生成该
+  让字段逐个初始化而把这个常量拆成对头字段的逐字段 store：头的 layout 只有 pass 掌握，让 Sema 生成该
   序列会把头布局知识漏进 Sema，而且一次常量块 store 已经足够好。
 - `docs/z-guide.md` 的 init 段保留“`self.* = .{}` 零拷贝”的建议；本文是它的源码依据和边界条件。
 
@@ -794,6 +794,6 @@ build/stage3/bin/zig build-obj -ODebug \
 在 `rl.debug.ll` 中对比 `viaAnon`/`viaTyped`：前者直接字段 store；后者出现 `alloca %T` +
 `llvm.memcpy`。`viaBlockAnon`/`viaBlockTyped`、`viaIfAnon`、`viaSwitchAnon`/`viaSwitchTyped`、
 `viaForAnon`、`viaWhileAnon` 是控制流转发的对照臂：匿名 init 一路直写，typed init 一路造值再写；
-逐臂读数见“控制流：N 个 provider ⇒ N 段 store”。改用 `-OReleaseSafe` 或 `-OReleaseFast` 再跑一次，
+逐臂测量值见“控制流：N 个 provider ⇒ N 段 store”。改用 `-OReleaseSafe` 或 `-OReleaseFast` 再跑一次，
 简单无别名用例（含单臂块、`if`、`for`/`while`）两者会合并，`switch` + typed prong 在本轮口径下
 仍保留临时值与 `memcpy`；加入字段读取目标的 alias 用例、volatile 目标或 packed struct 后，差异会保留。

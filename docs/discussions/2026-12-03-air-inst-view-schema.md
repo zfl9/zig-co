@@ -4,7 +4,7 @@
 > **术语边界**：AIR 不是 SSA；本文说“操作数引用”时指 `Air.Inst.Ref`，不引入 phi／重命名。
 > `Air.Inst.Index` 是指令槽位置（高位另有 target 编码），`Ref` 才是值引用。
 > **现行边界**：载荷/Data 的读经 `InstView.dataAs`/`payloadAs`，重写经 `InstWriter`；`AirView` 与
-> `AirWriter` 承载上游 word 布局。映射只在 `InstSchema`，对账由现有门承担。裁定与测量口径见 §9。
+> `AirWriter` 承载上游 word 布局。映射只在 `InstSchema`，对账由现有 gate 承担。裁定与测量口径见 §9。
 
 ## 1. 问题：三个“类型系统看不见”的约定
 
@@ -26,7 +26,7 @@ extra: std.ArrayListUnmanaged(u32),
 3. **extra 记录内部布局**：哪些字段是 `Ref`、Ref 是否都在开头、长度词在哪、trailing 表从哪个
    word 开始、哪一段是 body 索引、哪一段是 shuffle mask，都是 reader/writer 的约定。
 
-编译期已有的钉子：
+编译期已有的锁定用例：
 
 - `TagSets.count` 是 `Air.Inst.Tag` 数量的 comptime pin；新增 tag 会让构建失败。
 - `Operands.collectUnenumerated` 拒绝 `Air.Inst.Data` 里嵌套的 `Ref`/`Index` 字段；顶层 `Ref`
@@ -35,7 +35,7 @@ extra: std.ArrayListUnmanaged(u32),
   writer citation；`check-walk-lockstep.py` 对账 walker、`Air.zig` 的 extra 结构与上游
   `Air/Liveness.zig` 的读法。
 
-这些钉子覆盖的是**已有形状的声明**，不是“读法本身”：
+这些锁定用例覆盖的是**已有形状的声明**，不是“读法本身”：
 
 - 漏一个 tag 的 walker arm，通常走 `else => ok = false`，最终拒绝编译；这是 fail-closed，不是静默。
 - 危险的是 **arm 存在、返回 `ok = true`，但读错了 `Data` 成员或漏了 extra 字段**。`try_ptr`
@@ -73,7 +73,7 @@ extra: std.ArrayListUnmanaged(u32),
 - 不证明 Sema/上游 writer 写出的每条指令都合法。投影只解码并在不合法时拒绝；writer 侧的正确性
   仍由上游与现有自检负责。
 - 不以“盲扫整个 extra”为审计手段；不引入每指令复制、arena 或长期持有的切片。
-- 不改变 z 语义、帧版式、放置判据或现有日志语义；只改变 pass 内部的读取方式。
+- 不改变 z 语义、frame layout、放置判据或现有日志语义；只改变 pass 内部的读取方式。
 
 ## 3. 设计形状
 
@@ -193,14 +193,14 @@ const IndexWindow = BodyRef;
 `get()`；这与 `BodyRef` 的偏移句柄是同一类做法，符合 `conventions.md` §7.1。`extra_len` 复现
 `BodyRef` 的 rollback 绊线：`air_extra` 被回滚缩短后再读会 `abortCompilation`，而不是读旧内容。
 
-借用规则复用现有门，不另写第二套：
+借用规则复用现有 gate，不另写第二套：
 
 - `Window.get()` 无参返回切片，`check-borrow-lifetimes.py` 的 `bound_get` 禁止把
   `= x.get();` 绑到名字；`Window` 本身是 handle，绑过 growth 是安全的，和 `BodyRef` 一样。
-- 门的 `RET_SLICE`/`BODY_SLICE_TXT` 同时认 `[]const Air.Inst.Index` 与 `[]const Air.Inst.Ref`，
+- gate 的 `RET_SLICE`/`BODY_SLICE_TXT` 同时认 `[]const Air.Inst.Index` 与 `[]const Air.Inst.Ref`，
   `Window.get()` 的返回值不能绕过 `slice_return`/`wrapper_slice`。
 - `Window.get()` 保持无参才能命中 `bound_get` 的 `.get()` 文本；改成 `get(sema)` 会让规则静默失效
-  （门的 anchor check 不会替它发现）。
+  （gate 的 anchor check 不会替它发现）。
 - `Window` 不提供游标：`get()` 的切片只在当时用，逐位读走 `windowAt`；绑 `get()` 的切片由
   `bound_get` 拦下，`for (window.get())` 由 `cursorless_loop` 拦下。
 
@@ -263,7 +263,7 @@ switch (AirView.tagOf(sema, inst)) {
 - `AirWriter` 是 raw 写层：append 整条指令/整条记录，拥有预留、无 gap、`setPayload` 的
   tag→字段映射与 switch case 编码。storage 原语（`dataPtrOf`/`setTag`/`setExtraWord`/
   `setPayload`/`appendSwitchPayload`）只给 `InstWriter` 与自身；`setExtraWord` 另给
-  `TaskSpawn.expandSpawn` 回填 Sema 预留位，门按函数钉住。上层只用构造面。
+  `TaskSpawn.expandSpawn` 回填 Sema 预留位，gate 按函数锁定。上层只用构造面。
 - `InstWriter` 是 typed 写层：先经 `InstView.payloadAs` 读懂旧载荷，再决定新记录/新臂，自己不碰
   `sema.air_instructions`/`air_extra`。最小面：`setTag`（只改 tag）、`setData`（按当前 tag 的 schema
   form 写 `Data`，不读旧成员）、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、
@@ -288,9 +288,9 @@ switch (AirView.tagOf(sema, inst)) {
 
 | 模块 | 知道什么 | 拥有的 API | 允许 import | 什么时候用 |
 |---|---|---|---|---|
-| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | 私有视图构造 `airOf`；`tagOf`/`tagNameOf`；live 查询薄包装 `typeOf`/`typeOfIndex`/`valueOf`/`mustLower`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`/`extraData`/`stringSlice`（`assertHeaderFits` 是 `headerOf` 内的私有守卫）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
+| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | 私有视图构造 `airOf`；`tagOf`/`tagNameOf`；live 查询薄包装 `typeOf`/`typeOfIndex`/`valueOf`/`mustLower`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`/`extraData`/`stringSlice`（`assertHeaderFits` 是 `headerOf` 内的私有 guard）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
 | `InstView` | 顶层 Index/Ref u32 词布局 pin；`InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`（含 `z_call` cleanup slot）、`switchFold`；私有 `rawData`（唯一 raw 成员读） | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView` |
-| `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setInlineBlockBody`/`setTryBody`/`setTryPtrBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawn` 回填 Sema 预留位（门按函数钉住） |
+| `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setInlineBlockBody`/`setTryBody`/`setTryPtrBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawn` 回填 Sema 预留位（gate 按函数锁定） |
 | `InstWriter` | `InstView` 解码出的旧载荷形状 | `setData`/`setTag`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`/`replaceTryBody`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
 
 依赖方向（单向，不允许反向边）：
@@ -358,7 +358,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 因此单点是“一个可信表 + 一个解码器”，不是“零约定”。单点必须配 schema 对账：
 `check-air-data-lockstep.py` 的 `schema_agreement` 与 `check-walk-lockstep.py` 的
 `schema_payload_agreement` 把表与 `Air.zig` 文档/struct、`Air/Liveness.zig`、fork z tag 的行一起对账。
-表是手写的，所以对账靠 gate 与 doctored 行的牙齿，不存在“生成文件 freshness”这一层。
+表是手写的，所以对账靠 gate 与 doctored 行的用例，不存在“生成文件 freshness”这一层。
 
 ### 4.4 boundary 纪律
 
@@ -375,7 +375,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
   具名审计而不是 panic；`AirChecks` 用同一软入口。`main_block` 头是表自身的索引，没有 tag 行可建模，
   是唯一的 raw 例外。
 - 写侧最小 `InstWriter`：`setData` + 三个 body/switch rewriter + `setZCallCleanup`；`AirWriter` 的
-  storage 原语只给 writer 层，`setExtraWord` 的预留位回填按函数钉在 `TaskSpawn.expandSpawn`；
+  storage 原语只给 writer 层，`setExtraWord` 的预留位回填按函数锁定在 `TaskSpawn.expandSpawn`；
   借用切片 `assertOwned` 与 `setMainBody` 边界断言守住 append 契约。
 - `AirView` 只导出 raw 访问/窗口/header/body 句柄，不 import `InstSchema`/`InstView`/`InstWriter`。
 - schema 表与 `InstView` 的解码是 review 的第一站；其它文件只按 form 读，没有 tag 目录。
@@ -393,10 +393,10 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `PointerFlow.useRole` / `Flow.classify` | 语义角色表保留；操作数解码走 `InstView`，不重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口由 schema 的 `IndexWindow`/`Switch` 提供；语义容器集合仍由 `TagSets` 决定 |
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的窗口；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
-| `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数钉住）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
+| `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数锁定）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
 | `TagSets` | 语义集合 + `count` pin；与无 `else` 的 `InstView` form switch 并存，各管一层 |
 | `failure-handling.md` / `log-schema` | missed-ref 失败记录带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
-| `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `InstSchema`/`InstView` 与 lockstep 门 |
+| `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `InstSchema`/`InstView` 与 lockstep gate |
 
 注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `PointerFlow.useRole`
 回答的是**语义**，不是载荷形状。视图只解码操作数，不回答 role/container/suspend。
@@ -477,16 +477,16 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
 | 语义分类被误当成载荷形状 | `TagSets`/`PointerFlow.useRole` 回答语义；视图只解码操作数 |
-| 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵读数各自保留水线，不与其它 stamp 拼成一条 |
+| 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵测量值各自保留基线，不与其它 stamp 拼成一条 |
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状，`Air.Inst.Ref` slice 与 `Window.get` anchor 在同一套规则里 |
 | 两套窗口口径漂移 | Data 窗口与 extra 半边都从 schema 推导，没有第二套路径 |
-| 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，牙齿用 doctored 行 |
-| 只覆盖 Upstream tag，漏 fork z tag | z tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约由门维护 |
+| 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，用例用 doctored 行 |
+| 只覆盖 Upstream tag，漏 fork z tag | z tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约由 gate 维护 |
 | appender 收到指向 `air_extra` 的切片 | `appendCall`/`appendCondBr`/`appendSwitchBr` 都先 reserve 再读切片；`assertOwned` 在任何 append 前拒绝落在表内的切片（`replaceSwitchArm` 先把 case 窗口拷成自有列表） |
 | switch 编解码各写一份 | 编码只在 `AirWriter.appendSwitchPayload`；解码只在 `InstView.Switch`；gate 对账 case/hint/else 的顺序与 `Air.SwitchBr` 常量 |
 | `appendInst` 字面量的 tag/member 写错 | `air-data` 检查字面量 `.tag` 与 `.data` 成员等于 `dataForm(tag)`；非字面量数据走 typed 构造 |
 
-## 8. 钉子地图
+## 8. 锁定用例地图
 
 1. **schema 覆盖**：每个 `Air.Inst.Tag` 恰好一行；`DataForm`/`PayloadForm` 的覆盖由 comptime 审计；
    `InstView.data()`/`payload()` 没有 `else`，新增 form 编译失败，新增 tag 由 schema 审计拦下；
@@ -494,10 +494,10 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 2. **窗口形状**：每个固定记录窗口的 `Header` 与 `Air.zig` 声明一致；trailing 窗口的 count/顺序
    与 writer 一致；`Window` 越界走 `AirView.assertExtraWindowFits`。
 3. **审计负例**：候选漏报 → flag 置位的路径由 `Operands` 的
-   `the missed-ref audit flags a payload reference the walk skips` 钉住；候选来源分别由
+   `the missed-ref audit flags a payload reference the walk skips` 锁定；候选来源分别由
    `audit windows cover data, fixed records and bodies`（含 scalar 之后的 Ref）、
    `audit windows cover trailing reference tables`、`audit windows cover switch prongs`
-   （`non_operand_ref` 角色）钉住。`switch_br` 的 items/ranges 不列为 operand 候选：
+   （`non_operand_ref` 角色）锁定。`switch_br` 的 items/ranges 不列为 operand 候选：
    它们由 schema 标为 `non_operand_ref`。共享池里别的指令的 old Ref 不进入本指令窗口，
    Data 只取 `dataMemberBytes` 那段，extra 只取本行声明的窗口。
 4. **生命周期**：`Window` 是 `BodyRef` 式 handle，绑过 growth 安全；`get()` 的结果不得绑名，
@@ -506,20 +506,20 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 5. **失败通道**：schema 未知/窗口越界/审计命中走 `fail`；`OutOfMemory` 与 `AnalysisFail` 原样传播；
    `failure-origins` 与 `log-schema` 同守这条分类。
 6. **语料**：`run-tests`／`run-reject`／`run-unit`／`run-shape` 覆盖行为；负例由单测或
-   `tests-bug` 钉住；`release-lowering` 覆盖 `Air.Inst.Data` 读写面的 Release 形状。
-7. **门**：schema 检查在现有门内，不另立门——`check-air-data-lockstep.py` 的 `schema_agreement`
+   `tests-bug` 锁定；`release-lowering` 覆盖 `Air.Inst.Data` 读写面的 Release 形状。
+7. **gate**：schema 检查在现有 gate 内，不另立 gate——`check-air-data-lockstep.py` 的 `schema_agreement`
    对账 `Air.zig` 文档、`InstSchema.rows` 与 walker，`check-walk-lockstep.py` 的
    `schema_payload_agreement` 对账固定 extra／trailing／body／switch 行；
    `check-role-coverage.py` 对账语义角色表；`source-ast`／`source-set-rebase` 守源码形状。
 8. **Data 成员读**：上层成员读经 `InstView.dataAs`，逐指令 raw 读只在 `InstView.rawData`；
-   `data_readers` 禁止上层取 `Data` 列；错 form 的 doctored 调用变红；`dataAs` 的单测钉住 tag→成员。
+   `data_readers` 禁止上层取 `Data` 列；错 form 的 doctored 调用变红；`dataAs` 的单测锁定 tag→成员。
 9. **switch**：`payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody`；`switchFold` 在 `InstView`；
    编码只在 `AirWriter.appendSwitchPayload`；`InstWriter.replaceSwitchArm` 的 round-trip 单测
-   钉住改一个臂后其余 case/hint/else 不变；上层没有 `unwrapSwitch`。
+   锁定改一个臂后其余 case/hint/else 不变；上层没有 `unwrapSwitch`。
 10. **软解码**：`childBodies` 带坏窗口降级；坏载荷走具名审计而不是 panic；
     `AirChecks` 使用同一软入口。
 11. **写侧**：`InstWriter` 的最小面、`AirWriter.assertOwned` 的借用切片负例、`setMainBody` 边界、
-    `appendInst` 字面量 tag/member 门、storage 原语调用层与四模块依赖方向的牙齿都在 `air-data`。
+    `appendInst` 字面量 tag/member gate、storage 原语调用层与四模块依赖方向的用例都在 `air-data`。
 12. **审计红侧**：`scanMissedRefs` 的 flag 变 true 的单测（doctored `try_ptr`：`Data.ty_pl.ty`
     指向存活指令，walker 的 `ty_pl` 半是 skip）。
 
@@ -540,7 +540,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   只记录，不决定。漏参考审计默认常开；`switch_br` 的 items/ranges 按 `non_operand_ref` 标注，
   不作为 operand miss。
 - **测量口径**：`@sizeOf(InstView.Payload)` = 64 B（2026-12-04，临时单测）；按值返回的拷贝成本
-  可接受。各读数保留自己的水线；本档不重复数字，也不拼接不同 stamp 的读数。
+  可接受。各测量值保留自己的基线；本档不重复数字，也不拼接不同 stamp 的测量值。
 - **未决**：无。
 
 ## 10. 源码与文档锚点

@@ -6,8 +6,8 @@
 > **基线**：编译器指纹 `1853d5ab`（`build/stage3/.source-stamp`），语料 633 例。
 >
 > **后续变化**：局部地址放置已由 `PointerFlow.Flow` 取代旧的发布判据（2026-11-07）；本文引用的
-> `address_escape` 保守面与帧字节是 `1853d5ab` 的读数。
-> **2026-12-06 复测**（指纹 `36f10d75`，i7-12700H ＋ WSL2）：§3–§5 的帧与墙钟读数仍是旧水线。
+> `address_escape` 保守面与帧字节是 `1853d5ab` 的测量值。
+> **2026-12-06 复测**（指纹 `36f10d75`，i7-12700H ＋ WSL2）：§3–§5 的帧与墙钟测量值仍是旧基线。
 > 发布档当前不满足出厂条件：三条 `-fstrip` ＋ safety-off 批量根的形状错配进入 `tests-bug/`；
 > §6.7 的“不建议动”清单本身未被这轮数据推翻。
 >
@@ -15,7 +15,7 @@
 > * **语料级**（帧字节、头尺寸、放置、每任务请求字节）：由编译器决定，与机器无关；语料运行是 Debug。
 > * **运行期**（resume/lifecycle 墙钟、RSS）：**i5-12400 ＋ Arch（VMware 虚拟机）**，2026-11-05。
 > * 另一台机器（**i7-12700H ＋ WSL2 Ubuntu 24.04**）上同一设计量到 1.10–1.19 ns/resume；与本文
->   1.30 ns 的差是机器与虚拟化，不是设计差异。绝对值只在本机同一批读数内可比。
+>   1.30 ns 的差是机器与虚拟化，不是设计差异。绝对值只在本机同一批测量值内可比。
 
 ---
 
@@ -32,15 +32,15 @@
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32 → **96**，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
-5. **`address_escape` 的保守面（`1853d5ab` 旧读数，已被 2026-11-07 的 `PointerFlow.Flow` 取代）**：
+5. **`address_escape` 的保守面（`1853d5ab` 旧测量值，已被 2026-11-07 的 `PointerFlow.Flow` 取代）**：
    当时判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/字段/取址都把整个聚合
-   钉进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂类 2048 B/任务）。
+   提升进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂类 2048 B/任务）。
    语料里影响小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务内存。
-   这些是旧水线，不是当前行为；现行判据见 `z-spec.md` §3.1。
+   这些是旧基线，不是当前行为；现行判据见 `z-spec.md` §3.1。
 6. **Debug 构建与 `GeneralPurposeAllocator` 的 Debug 配置会严重误导观感**：`@resume` 7.44 ns（RF 1.30）；
    GPA-Debug 每任务 **163 B**、生命周期 **21.9 µs/任务**（栈回溯 ＋ safety 元数据）。这些是分配器的成本，
    不是协程的成本。分配器选择见 `z-guide.md` §6。
-7. **帧版式不需要重做**：语料 padding 3.3 B/帧，重排收益上界约 4%。
+7. **frame layout 不需要重做**：语料 padding 3.3 B/帧，重排收益上界约 4%。
    一次 resume 的内存操作约“4 load ＋ 3 store ＋ 1 间接调用”，没有结构性的浪费可挖。
    优化应投向头与分配器，而不是帧。
 8. **派发与内联的形状**：入口是 `load pc` ＋ dense `switch`，`zcall` 与 `@spawn` 首驱都是直接调用，
@@ -61,10 +61,10 @@
 
 ### 2.2 探针清单
 
-下表路径省略 `tests-probe/coroutine-cost/` 前缀；`work/` 与 `work/` 行另行注明。“读数节”
+下表路径省略 `tests-probe/coroutine-cost/` 前缀；`work/` 与 `work/` 行另行注明。“测量值节”
 指本文的节号。
 
-| 探针/脚本 | 量什么 | 读数节 |
+| 探针/脚本 | 量什么 | 测量值节 |
 |---|---|---|
 | `bench-resume.zig` | 单任务 N 次 yield/resume，对手写 `switch` 状态机（同工作量、`noinline` 驱动）；`z` / `native` / `pair`（同进程配对） | §5.1, §5.2 |
 | `bench-late-param.zig` | 迟读形参：`late_value` 只在最终块读，`rounds` 驱动循环；量序言每次 drive 的形参 load | §5.8 |
@@ -157,7 +157,7 @@ python3 work/instruments/corpus-footprint.py
 
 ### 3.2 帧
 
-`docs/z-spec.md` §3.1 的版式不变式：`pc` 恒 field 0、`params → locals → child` 组秩递增、
+`docs/z-spec.md` §3.1 的 frame layout 不变式：`pc` 恒 field 0、`params → locals → child` 按 `AppendRank` 递增、
 每槽按自身自然对齐声明、`pc` 位宽自适应。全量普查（1,091 帧）：
 
 | 组 | 字节 | 每帧 | 份额 |
@@ -172,7 +172,7 @@ python3 work/instruments/corpus-footprint.py
 | **合计（均帧）** | — | **14.9** | — |
 
 * **padding 地板/可回收**：重排上界 ≤4%（2.8 B/帧地板、0.6 B/帧可回收），本语料 padding 3.3 B/帧
-  与之一致 ⇒ **不建议重开帧版式**。
+  与之一致 ⇒ **不建议重开 frame layout**。
 * 按需提升（本语料）：locals 候选 964、进帧 556（**57.7%**）、留栈/直投 408（42.3%）；spills 候选
   8,647、进帧 211（**2.4%**）、留寄存器 8,436（97.6%）。槽位复用上界 946 B（1.80 B per body），
   81.6% 的 body 只有 0–1 个 local 槽 ⇒ 共享无意义。
@@ -233,7 +233,7 @@ python3 work/instruments/corpus-footprint.py
   发生的 1.3–1.9×（`smp_allocator` 与 `DebugAllocator` 都是 `1 << class`；glibc 的 chunk 规则更细）。
 * `DebugAllocator` 在 Debug 下每任务 **163 B**：64 B 类 ＋ ≈100 B 的 safety/栈回溯元数据（每槽 6 帧
   回溯 48 B ＋ bucket 头/位图/对齐表），是框架自身 33 B 的 ~5 倍。
-* RSS 是页级读数（含分配器元数据与页打包），±1 B 的差是页对齐差，不是分配器行为差异。
+* RSS 是页级测量值（含分配器元数据与页打包），±1 B 的差是页对齐差，不是分配器行为差异。
 
 ### 4.2 语料级每任务占用
 
@@ -266,34 +266,34 @@ python3 work/instruments/corpus-footprint.py
   `size_class_index = max(bitSize(len-1), align)` ⇒ 33→64、48→64、1064→2048。
 * glibc：`max(32, align16(request+8))` ⇒ 33→48、48→64、1064→1072。
 * 因此在**同一份帧/头**下，“换分配器”对内存的幅度与“改头”同量级；对持有 1 KB 级 buffer 的任务，
-  分配器选择的收益大于任何帧版式优化。
+  分配器选择的收益大于任何 frame layout 优化。
 
 ## 5. 运行期开销
 
 ### 5.1 单次 resume
 
-单任务、5M 次 resume。为消掉跨进程的频率漂移，这里给**同进程配对**读数：同一进程里 z 与手写状态机各测
+单任务、5M 次 resume。为消掉跨进程的频率漂移，这里给**同进程配对**测量值：同一进程里 z 与手写状态机各测
 5 次取最小值：
 
 | 构建 | z（ns/resume） | 手写状态机（`noinline` drive） | 备注 |
 |---|---|---|---|
 | ReleaseFast | **1.299** | 1.760 | z 的 `@resume` 内联展开，只付一次擦除签名的入口调用 |
-| ReleaseSafe | 1.293 | 1.029 | 有 `.yielded` 守卫；panic 路径在冷端 |
+| ReleaseSafe | 1.293 | 1.029 | 有 `.yielded` guard；panic 路径在冷端 |
 | Debug | **7.439** | 2.387 | 未优化 ＋ safety，**不要用它测吞吐** |
 
 口径警告：
 
 * 两边“驱动形状”不同（z 内联展开，对照是 `noinline` 的 drive），所以**比值不是“框架额外开销”的精确
   值**；可稳定复现的是 z 的绝对成本量级（本机 ~1.3 ns）与 Debug 的 5–6× 差距。
-* 同一二进制的单模式重复运行会在 ±10–20% 内漂（虚拟机频率/热状态）；配对读数才可比，跨机读数不可比。
-* 结论：协程驱动（门卫 ＋ tag/payload 写 ＋ 帧基址派生 ＋ 入口间接调用 ＋ `pc` 派发）在优化构建里是
+* 同一二进制的单模式重复运行会在 ±10–20% 内漂（虚拟机频率/热状态）；配对测量值才可比，跨机测量值不可比。
+* 结论：协程驱动（guard ＋ tag/payload 写 ＋ 帧基址派生 ＋ 入口间接调用 ＋ `pc` 派发）在优化构建里是
   **1 ns 量级**的固定成本；Debug 的差距来自未优化代码与安全检查，不是设计缺陷。
 
 ### 5.2 每次 resume 的 IR / 内存操作
 
 以 `bench-resume` 的优化后 IR 为例（`Result=u64`、`ResumeArg={ev:u32}`、帧 32 B）：
 
-* drive：`load state.tag`（门卫）、`store tag=resuming`、`store resuming.payload`、
+* drive：`load state.tag`（guard）、`store tag=resuming`、`store resuming.payload`、
   `load alloc_align`（u32）、`zext`、`sub/or/GEP-add`（帧基址）、`load entry`、**间接 call**；
 * lowered zfn：`load frame.pc`、`jmp [table]`（挂起点少时是 `cmp`）；之后是用户代码；
 * `@yield`：`store frame.pc`、`ret .yielded`；
@@ -356,16 +356,16 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
 * **首驱**：`@spawn` 直接调用 lowered zfn（经擦除入口的 bitcast，opaque pointer 下折叠）；优化后 IR 里 `worker`
   的首驱路径被内联进 spawn 点，所以首驱不需要走 `entry` 的间接调用。
 * **`zcall` 子帧**：`zcall` 的调用点是直接调用已知 lowered zfn，优化后子调用内联进父函数（§5.3）；只有根任务的
-  resume 经 `entry` 间接调用。跨 `-M` module 的 `zcall` 在 ReleaseFast 下同样内联；保留 call 的读数是
-  `-OReleaseFast` 落在最后一个 `-M` 之后的 Debug 编译产物（见 §5.7；命令与读数在
+  resume 经 `entry` 间接调用。跨 `-M` module 的 `zcall` 在 ReleaseFast 下同样内联；保留 call 的测量值是
+  `-OReleaseFast` 落在最后一个 `-M` 之后的 Debug 编译产物（见 §5.7；命令与测量值在
   `tests-probe/cross-module-inline/`）。
 * **派发**：稠密 `pc` ⇒ `switch` 折成 jump table（§5.4）；`blockaddress`/`indirectbr` 仍为 0
-  （门 `dispatch-shape` 按 lowered zfn body 断言）。
+  （gate `dispatch-shape` 按 lowered zfn body 断言）。
 * **取消**：每个**带可观察尾巴或 live defer** 的 `zcall` 调用点 done 路读一次 `canceling` 字节（同一
   cache line），成本已包含在 §5.3 的 0.2 ns/层里；纯 return 且无 live defer 的 tail 站点省略这次读，
   终态翻译仍由 drive tail 完成。
 * **形参读**：无环 reader 的形参在序言只留一条 `field_ptr`，每个 reader 前各发一条 `load`；有环
-  reader 的形参仍保留序言一条 `load`（回边可能重入）；没有 reader 的形参不发 material。读数见 §5.8。
+  reader 的形参仍保留序言一条 `load`（回边可能重入）；没有 reader 的形参不发 material。测量值见 §5.8。
 
 ### 5.8 迟读形参的序言 load
 
@@ -375,7 +375,7 @@ lowering 在每次 drive 的序言都 load `late_value`，除最后一次外都�
 两份都用 `llc-20 -O3 -filetype=obj` 编译，`zig cc -nostdlib` 链接。WSL2 的 `perf stat` 没有 PMU
 （`cycles`/`instructions` 报 `<not supported>`），动态计数用 cachegrind。
 
-1M 次 resume 的 cachegrind 读数：
+1M 次 resume 的 cachegrind 测量值：
 
 | 版本 | D1 reads | I refs | D1 read misses | 说明 |
 |---|---:|---:|---:|---|
@@ -389,9 +389,9 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 反汇编与 `llc` 控制组逐字节同形，paired 差约 0，说明 `llc` 控制组是可用的基线。
 
 边界：一次只测一个迟读形参；多个迟读形参的 load 数线性相加，但时间收益受 load port 和最终布局影响，
-不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本读数只覆盖“环外形参”。
-实现后 `late_done` 的 load 已在最终块、`sparse_read` 的循环体内没有形参 load（IR 门
-`param-load` 钉住两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
+不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本测量值只覆盖“环外形参”。
+实现后 `late_done` 的 load 已在最终块、`sparse_read` 的循环体内没有形参 load（IR gate
+`param-load` 锁定两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
 
 ## 6. 发现与归属
 
@@ -418,25 +418,25 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 * **决定已关闭**：规则与上限见 `z-spec.md` §2。
 
 > **2026-11-06 落地注记**：`alloc_align: u16` 已实现（指纹 `56295c7a`）。本节“布局模拟/不是已实现”与
-> 46.76 → 38.76 的折算保留为决定时的读数。`head-align-cap.zig` 已改成 32 KiB 正例，64 KiB 由
+> 46.76 → 38.76 的折算保留为决定时的测量值。`head-align-cap.zig` 已改成 32 KiB 正例，64 KiB 由
 > `rej-spawn-align-too-large` 编译期拒绝；规则见 `z-spec.md` §2。
 
 ### 6.3 分配器口径
 
 GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety/栈回溯与逐页归还的合成。用户向的建议
 （单线程用 libc/池、多线程每线程独立 loop、基准不要用 GPA 的 Debug 配置、池化不属于 std）落在
-`z-guide.md` §6；本档只保留读数（§4.1、§5.6）。
+`z-guide.md` §6；本档只保留测量值（§4.1、§5.6）。
 
 ### 6.4 大帧 × 二次幂 size-class
 
-帧 1064 → 2048（smp），1.9×；对持有 1 KB 级 buffer 的任务，选分配器的收益大于任何帧版式优化。池按
+帧 1064 → 2048（smp），1.9×；对持有 1 KB 级 buffer 的任务，选分配器的收益大于任何 frame layout 优化。池按
 64 B 粒度兜住即可，不需要新的编译器机制。
 
-### 6.5 `address_escape` 的保守面（`1853d5ab` 旧读数，已由 `PointerFlow.Flow` 取代）
+### 6.5 `address_escape` 的保守面（`1853d5ab` 旧测量值，已由 `PointerFlow.Flow` 取代）
 
-以下表格是 `1853d5ab` 上旧判据的读数，不是当前编译器的行为。2026-11-07 的
+以下表格是 `1853d5ab` 上旧判据的测量值，不是当前编译器的行为。2026-11-07 的
 `PointerFlow.Flow` 已把同 segment 的字段/下标/切片派生访问改为可留栈；2026-11-09 的 CFG 判据又把
-`different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧读数保留作水线，现行判据见
+`different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧测量值保留作基线，现行判据见
 `z-spec.md` §3.1。
 
 当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering/` 的
@@ -451,20 +451,20 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 同 1 KB buffer，跨挂起 | 1024 | 1064 | 2048 |
 
 语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”在旧判据下会直接变成每任务
-内存。旧读数与验收保留在 `docs/discussions/2026-11-07-alloc-storage-escape-analysis.md`；当时建议的
+内存。旧测量值与验收保留在 `docs/discussions/2026-11-07-alloc-storage-escape-analysis.md`；当时建议的
 workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
 
-### 6.6 头预算的钉子只覆盖 `void` 配置
+### 6.6 头预算的锁定用例只覆盖 `void` 配置
 
-`tests/task-head-layout.zig` 钉的是 24 B（`Result=void`），而语料 94% 是 `u32`（32 B）。补 `u32`/`u64`/
-`ctx` 台阶的钉子已落在 `tests/task-head-layout-{u32,u64,u8,ctx}.zig`；否则头预算的 tripwire 抓不到主导形状的漂移。
+`tests/task-head-layout.zig` 锁定的是 24 B（`Result=void`），而语料 94% 是 `u32`（32 B）。补 `u32`/`u64`/
+`ctx` 台阶的锁定用例已落在 `tests/task-head-layout-{u32,u64,u8,ctx}.zig`；否则头预算的 tripwire 抓不到主导形状的漂移。
 
 > **2026-11-06 落地注记**：u16 头落地后 `void` 是 **16 B**、`u32` 是 **24 B**；`u32`/`u64`/`ctx` 台阶已由
-> `tests/task-head-layout-{u32,u64,ctx}.zig` 钉住，另加 `u8` 的 24 B 钉子；本条“24 B/32 B”是修前读数。
+> `tests/task-head-layout-{u32,u64,ctx}.zig` 锁定，另加 `u8` 的 24 B 锁定用例；本条“24 B/32 B”是修前测量值。
 
 ### 6.7 已核对、不建议动的项
 
-* **帧版式重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测收益 ≤4%；不建议重开。
+* **frame layout 重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测收益 ≤4%；不建议重开。
 * **`alloc_align` vs 帧偏移**：u16 落地后存对齐是 2 B（偏移若存至少 4 B），且偏移可由 `S`/`A` 派生；
   旧“同为 4 B”的等价结论随 u16 失效，不再考虑存偏移。
 * **`canceling` 前移**：u16 后头尺寸不变（§6.2），只改声明索引/偏移；不要为了“符合文档”搬字段。
@@ -477,7 +477,7 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 
 | 活文档 | 对应内容 |
 |---|---|
-| `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、判“不做”的理由与重开判据（详细读数在 git 历史） |
+| `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、判“不做”的理由与重开判据（详细测量值在 git 历史） |
 | `z-spec.md` §3.1 | 形参 load 按 reader 位置分档的规则（判据与回退见 `docs/maintenance.md` 的形参 load 条目） |
 | `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.7 ＋ `tests-probe/cross-module-inline/` | 跨 `-M` 内联是 flag 顺序的测量假象：`-M` 不是代码生成边界 |
 | `z-spec.md` §2 | 任务头 `alloc_align` 的 u16 契约与 32768 上限 |
@@ -488,15 +488,15 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 ## 8. 诚实边界
 
 * **语料测得，不是证明**：帧与占用覆盖当前语料；墙钟与 RSS 还只覆盖这台机器。跨语料不可直接比较。
-* **跨机不可比**：墙钟与 RSS 的绝对值只在本机同一批读数内可比（本文只报本机 2026-11-05 的一批）。
+* **跨机不可比**：墙钟与 RSS 的绝对值只在本机同一批测量值内可比（本文只报本机 2026-11-05 的一批）。
   同一二进制的 run-to-run 漂移在 ±10–20%（虚拟机频率/热状态）；文中给的是 best-of-N，不是分布。
-* **配对读数的边界**：`bench-resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。绝对成本
+* **配对测量值的边界**：`bench-resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。绝对成本
   的重复性好于比值。
 * **折算误差**：§2.3 的“头”按 `Result` 类型推导，`ctx` 非空与结构体载荷会低估；误差约 ±2 B。
 * **RSS 粒度**：页级，含分配器元数据与页打包；`/proc/self/statm` 不含未触碰页的细账。
-* **头偏移不是 ABI**：§3.1 的偏移是本构建的自动布局读数；`z-spec.md` 明确用户不得依赖偏移，只有字段
+* **头偏移不是 ABI**：§3.1 的偏移是本构建的自动布局测量值；`z-spec.md` 明确用户不得依赖偏移，只有字段
   的**声明索引**是 pass 的契约。
 * **未测**：二进制尺寸、跨线程驱动、NUMA/PMU 计数、`@cancel` 的时延分布、DebugAllocator 之外的
   自定义分配器。跨线程迁移不在目标口径内（§2.1）。
 * **C++ 对照是 `sizeof`**，不是运行期对比；有栈协程的 8–64 KB 是参考区间，未在本仓实测。
-* **Debug 读数不代表 Release**：7.44 ns 与 21.9 µs 是未优化 ＋ safety ＋ 栈回溯的合成。
+* **Debug 测量值不代表 Release**：7.44 ns 与 21.9 µs 是未优化 ＋ safety ＋ 栈回溯的合成。
