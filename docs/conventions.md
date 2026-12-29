@@ -2,6 +2,9 @@
 
 > 违反即返工。Agent 照此直接执行，除方案选择、方向讨论外无需请示；必要时记档方便回溯。
 >
+> 本文与根目录 `AGENTS.md` 共同构成仓库规范：`AGENTS.md` 定义核心原则与入口，本文承载本仓的
+> 具体纪律、契约与判据；具体契约以本文为准。
+>
 > 本文是**纪律与判据**，不是实现说明。
 
 ## 1. 文件收纳纪律（禁用 /tmp）
@@ -796,6 +799,15 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
 的 friendly 程度（逻辑收敛到 lowering pass 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
 最小必要改动）。
+
+**禁用 `@constCast` 与契约式回收**：fork 新增或改写的代码禁止 `@constCast`，`@fieldParentPtr` 与
+`@ptrCast` 也不得用来丢弃 const——const 限定是编译器无法在 cast 处验证的承诺，绕过它会把 bug
+变成 UB。唯一允许的是契约式回收：值确实是某个可变外层对象的成员，这一成员关系是执行 cast 的
+API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现一处，doc comment 写明前提以及什么
+使该值可变；参考实现 `Task.from_ctx`：入参必须是 live task 的 `ctx` 字段，该 head 由 `@spawn`
+分配。其他位置一律用 `*const` 参数与 `*const` 结果。优先写 `@alignCast(@fieldParentPtr(...))` 而非
+`@alignCast(@ptrCast(...))`：字段偏移 comptime 已知且可能非零，`@ptrCast` 会把指针指向错误字节却
+仍然编译通过。上游既有文件不为本条批量改写。
 
 **禁链式枚举强转**：不要直接写 `@enumFromInt(@intFromEnum(x))`。单个 `@intFromEnum` 或
 `@enumFromInt` 各自只说明一侧（读值／构造），语义清楚；把两者串起来就是把一个 enum 的数字
