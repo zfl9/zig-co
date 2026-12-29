@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Ratchet spec section references in test comments.
 
-Test comments state the rule they rely on instead of citing a section number. Existing references
-live in `allowlist-spec-refs.txt` with the relied-on reading; the allowlist only shrinks and an
-empty scan with no test files fails.
+Test comments state the rule they rely on instead of citing a section number, whether written as
+`spec 5.2`, `z-spec.md §5.2`, or `docs/z-spec.md §5.2`. Existing references live in
+`allowlist-spec-refs.txt` with the relied-on reading; the allowlist only shrinks and an empty scan
+with no test files fails.
 
 Usage:
     check-spec-refs.py [--root DIR] [--allow PATH] [--list]
@@ -22,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 SCAN_DIRS = ("tests", "tests-reject", "tests-shape", "tests-probe", "tests-bug", "tests-fail")
-SPEC_REF = re.compile(r"[Ss]pec\s*§?\s*([0-9]+(?:\.[0-9]+)*)")
+SPEC_REF = re.compile(r"[Ss]pec(?:\.md)?`?\s*§?\s*([0-9]+(?:\.[0-9]+)*)")
 
 
 def parse_args(argv):

@@ -971,6 +971,12 @@ def specref(ctx: Fixtures):
 
 
 @case
+def specref_md(ctx: Fixtures):
+    ctx.write("tests/zz-injected.zig", "// z-spec.md §6.9\npub fn main() void {}\n")
+    return ExpectRed("new spec reference", ctx.gate("check-spec-refs.py", "--root", ctx.dir()))
+
+
+@case
 def zon(ctx: Fixtures):
     for name in ("zon-ordinary.zon", "zon-z-call.zon", "zon-z-fn.zon"):
         ctx.copy(ctx.tools / "testdata" / name, name)

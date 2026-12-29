@@ -131,6 +131,7 @@ srcparse
 irv
 docref
 specref
+specref_md
 zon
 view_liveness
 borrow_slash
