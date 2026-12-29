@@ -19,18 +19,10 @@
 | `maintenance.md` | **维护指南**：fork 跨轮维护事项与同步清单；当前包括 lowering pass 扩展契约 |
 | `port-checklist.md` | **上游同步清单**：拉取并 rebase 上游时的改动面、验证钉子与人工检查项 |
 | `fork-divergence.md` ★ | **fork 差异记录**：相对上游的基线、逐文件差异、行为改写点、个性化默认值与逐文件精读顺序 |
-| `event-loop-example.md` | **完整范例**：事件循环库与应用，覆盖 task/zcall 原语、`ResumeArg` 两条路径、取消幂等与 `on_finish` 收尾；代码位于 `tests/lib/event_loop.zig` 与 `tests/event-loop-task-contract.zig` |
+| `event-loop-example.md` | **完整范例**：事件循环库与应用，覆盖 task/zcall 原语、`ResumeArg` 两条路径、取消幂等与 `on_finish` 收尾 |
 
 > ★ 表示跨会话长期引用的文档。
 
 ## 讨论记录
 
-`docs/discussions/` 存放设计、实施与测量记录，文件按 `YYYY-MM-DD-主题.md` 命名，仅作参考，不作判据。检索使用 `ls`、`grep` 或 `git log`。讨论档随当前代码树更新机制、术语与路径；被推翻或已完成的记录直接删除，不设归档层。
-
-## 参考材料
-
-`research/` 存放第三方源码摘录与研究资料，非文档，不作判据：
-
-- `research/llvm/`：LLVM 协程文档、IR 原型，以及 `alias/` 中的 `noalias` 与 alias analysis 摘录。
-- `research/rust/`：Rust 协程布局参考（`coroutine_drop`/layout）。
-- `research/zig-0.10.1/`、`research/zig-history/`、`research/gcc/`：Zig 历史实现与 GCC 协程实现资料。
+`docs/discussions/` 存放设计、实施、讨论记录，文件按 `YYYY-MM-DD-主题.md` 命名。讨论档随当前代码树更新机制、术语与路径。
