@@ -1,77 +1,77 @@
 # Agent Directives & Engineering Guidelines
 
 All contributors and automated agents must follow these rules. This file defines the core
-engineering norms and serves as the entry point to `docs/conventions.md`, which owns the
+engineering norms and is the entry point to `docs/conventions.md`, which owns the
 repository-specific contracts: directory layout, scripts, commands, gates, caches and logs,
 source architecture, concrete naming tables, and detailed procedures. **Read `docs/conventions.md`
-before touching anything**, especially `work/`, `tests-*/`, or a gate. When the two files disagree,
-`docs/conventions.md` wins.
+before editing any file**, especially `work/`, `tests-*/`, or a gate. When the two files disagree,
+`docs/conventions.md` governs.
 
 ---
 
 ## 1. Language & Communication
 
-* **Bilingual Boundary:**
-  * Chinese is reserved EXCLUSIVELY for direct conversation with the user and the fork's narrative
+* **Language Boundary:**
+  * Chinese is reserved exclusively for direct conversation with the user and the fork's narrative
     documentation: the root `README.md` and files under `docs/`.
   * All other files -- source code, identifiers, inline comments, docstrings, system logs, commit
     messages, PR descriptions, branch names, research, tests, and tools -- MUST be written in clear,
-    natural, technical English. No Chinese characters or non-English terminology.
+    natural, technical English; Chinese characters and non-English prose are not allowed.
   * Upstream-sourced files are English and stay that way. A file under `docs/` may quote an English
-    artifact verbatim, but its prose follows the Chinese rule above.
+    artifact verbatim, but its surrounding prose follows the rule above.
 
 ---
 
 ## 2. Comments & Documentation Standards
 
-* **Context, Intent, and Rationale ("Why", Not "What"):**
-  * Do not restate self-explanatory code in comments. Comments exist to explain why a solution was
-    chosen, document complex algorithm logic, explain non-obvious workarounds, or record critical
+* **Explain Why, Not What:**
+  * Do not restate self-explanatory code in comments. Use comments to explain why a solution was
+    chosen, document complex algorithms, record non-obvious workarounds, or capture critical
     architectural context.
-* **Record Present State and Rationale, Never Change History:**
-  * Files, comments, and docs state what is true now and why. Change history belongs to git, not to
-    a hand-maintained second ledger. Apply the retention test: if deleting a sentence still leaves a
-    reader acting correctly, it is history.
-  * Dates survive only for measurement vintages, decision provenance, and corrections that prevent
-    misreading. Complete rules and examples: `docs/conventions.md` §10.
-* **Affirmative Definitions for Current Names:**
-  * Define a term by its present role in one affirmative statement. Rejected spellings, aliases,
+* **State the Present, Not the History:**
+  * Documents and comments state what is true now and why. Change history belongs to git, not to a
+    hand-maintained second ledger. Retention test: if deleting a sentence still leaves a reader able
+    to act correctly, it is history.
+  * Dates are allowed only for measurement vintages, decision provenance, and corrections that
+    prevent misreading. Complete rules and examples: `docs/conventions.md` §10.
+* **Define Current Names Affirmatively:**
+  * Define each term by its present role in one affirmative statement. Rejected spellings, aliases,
     and abandoned designs belong in git; cite one in reader-facing prose only when an existing
     artifact would otherwise be misread, and name that artifact in the same sentence.
-  * Delete contrastive clauses (`not`, `rather than`, `instead of`, `never`) when the remaining text
+  * Omit contrastive clauses (`not`, `rather than`, `instead of`, `never`) when the remaining text
     still states the current rule.
-* **Minimal Cross-References (Necessary vs. Noise):**
+* **Keep Cross-References Minimal:**
   * Each document owns its subject and states what the reader needs directly. Add a reference only
     when the reader must consult the target for one of: (1) binding authority, (2) complete detail,
-    (3) executable proof; name what the target supplies. Delete completeness links, "see also",
-    reciprocal pointers, and pointers whose removal leaves the text fully actionable.
+    (3) executable proof; name what the target supplies. Delete completeness links, "see also"
+    links, reciprocal pointers, and pointers whose removal leaves the text fully actionable.
   * Place a necessary reference once at the end of the paragraph or section it serves (or in an
     index table), and do not repeat it. Index documents (`docs/README.md`, root `README.md`) own
     navigation; other documents do not double as indexes.
-* **Eliminate Transient and Arbitrary Labels:**
+* **Avoid Transient Labels:**
   * Never use transient phase/version markers or temporal identifiers (`Phase 1`, `P2`, `v2_fix`)
-    in code or comments. Temporary work carries a standard tag (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`)
-    with a clear technical description.
-* **Tone and Phrasing:**
-  * Use active verbs and imperative mood for function/method descriptions. Keep language precise
+    in code or comments. Unfinished or deferred work must use a standard tag (`TODO:`, `FIXME:`,
+    `HACK:`, `NOTE:`) with a clear technical description.
+* **Write Precise, Active Prose:**
+  * Use active verbs and imperative mood for function and method descriptions. Keep language precise
     and unambiguous; avoid archaic terms, obscure vocabulary, and over-engineered jargon.
 
 ---
 
 ## 3. Naming Conventions
 
-* **Meaningful Names:** Names express intent without comments. Do not use cryptic or aggressive
-  abbreviations (`usr_mgr`, `ret_val`, `proc_data`), and do not swing to redundant verbosity
+* **Use Meaningful Names:** Names must express intent without requiring comments. Avoid cryptic or
+  ad hoc abbreviations (`usr_mgr`, `ret_val`, `proc_data`) and redundant verbosity
   (`ConvertUserAuthenticationDataTransferObjectToDatabaseModelEntity`); prefer `user_manager`.
-* **No Opaque Codenames:** Never use bare letter-number tags, incident or bug ordinals, or
-  phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or
-  conversation. Name the thing by symptom and mechanism; cross-references use section names.
-  Complete naming rules: `docs/conventions.md` §8.
-* **Short Names Only in Local Scope:** Single-letter names are allowed for loop indices (`i`, `j`,
-  `k`), well-known mathematical/domain notation (`x`, `y`, `r`, `w`), and brief error bindings
-  (`err`, `e`).
-* **Idiomatic Style:** Follow the language's casing convention (`snake_case` for C/Rust/Python,
-  `camelCase`/`PascalCase` for Go/TypeScript/Java).
+* **Reject Opaque Codenames:** Never use bare letter-number tags or incident/bug ordinals in code,
+  comments, docs, filenames, commit messages, branch names, or conversation. Name the thing by
+  symptom and mechanism; cross-references use section names. Complete naming rules:
+  `docs/conventions.md` §8.
+* **Reserve Single-Letter Names for Trivial Scopes:** Single-letter names are allowed for loop
+  indices (`i`, `j`, `k`), established mathematical or domain notation (`x`, `y`, `r`, `w`), and
+  brief error bindings (`err`, `e`).
+* **Follow Idiomatic Casing:** Use the language's native casing conventions (`snake_case`,
+  `camelCase`, `PascalCase`, depending on the language and identifier kind).
 
 ---
 
@@ -80,32 +80,32 @@ before touching anything**, especially `work/`, `tests-*/`, or a gate. When the 
 * **Imperative Commit Messages:** Use `<type>(<scope>): <short imperative description>`, where the
   description completes "If applied, this commit will...".
 * **Respect the Shared Working Tree:** Other agents and human sessions edit this checkout
-  concurrently, often with uncommitted changes. Never use tree-wide destructive or staging commands
-  (`git add -A`, `git commit -a`, bare `git stash`, `git reset --hard`, `git checkout .`,
-  `git clean`). Before every commit, read `git status --short` to separate your work from others'
-  and stage only your own named paths. Rewriting unpushed commits is allowed; never rewrite pushed
-  history.
-* **Commit as You Finish:** Land each self-contained change as its own commit, state in the message
-  how far it was verified, and remove temporary files first. Complete git procedures and hunk-level
-  conflict handling: `docs/conventions.md` §5.
+  concurrently, often leaving uncommitted changes. Never use tree-wide destructive or staging
+  commands (`git add -A`, `git commit -a`, bare `git stash`, `git reset --hard`, `git checkout .`,
+  `git clean`). Before every commit, inspect `git status --short` to distinguish your changes from
+  others', and stage only your own named paths. Rewriting unpushed commits is allowed; never rewrite
+  pushed history.
+* **Commit Incrementally:** Land each self-contained change as its own commit, state in the commit
+  message how far it was verified, and remove temporary files before committing. Complete git
+  procedures and hunk-level conflict handling: `docs/conventions.md` §5.
 
 ---
 
 ## 5. Agent Workflow Rules
 
-1. **Keep Edits Surgical:** Keep changes minimal and focused on the requested task. Do not touch
-   unrelated code or reformat untouched files. Always verify boundary conditions, lifecycle
-   allocations, and failure paths when refactoring.
-2. **Verify Before Execution:** Inspect existing patterns and conventions in the target directory
+1. **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not touch
+   unrelated code or reformat untouched files. When refactoring, verify boundary conditions,
+   lifecycle allocations, and failure paths.
+2. **Verify Before Editing:** Inspect existing patterns and conventions in the target directory
    before writing code; understand how and why the code is shaped that way.
-3. **Review Diffs:** After editing, read every hunk of `git diff` and confirm no language, naming, or
-   formatting violations and no unrelated changes slipped in.
-4. **Tests Are Specification:** A legitimate failing test indicts the product, not the test. Never
-   rewrite expectations to match implementation behavior; suspect implementation first. Changing
-   what a test pins requires a user-confirmed product decision or an articulated reason the test is
-   stale. Precedence: spec (`docs/z-spec.md`) > pinned tests > implementation. When the spec mandates
-   a behavior, a test pinning anything else is stale by definition; never "fix" the product to
-   satisfy it.
+3. **Review Every Diff Hunk:** After editing, read all of `git diff` and confirm every hunk is
+   intentional, compliant with language, naming, and formatting rules, and free of unrelated changes.
+4. **Treat Tests as Specification:** A legitimate failing test indicts the product, not the test.
+   When implementation and test disagree, suspect the implementation first; never rewrite
+   expectations to match current behavior. Changing what a test pins requires either a user-confirmed
+   product decision or a concrete reason the test is stale, presented to the user before editing.
+   Precedence: `docs/z-spec.md` > pinned tests > implementation. When the spec mandates a behavior, a
+   test pinning anything else is stale by definition; never change the product to satisfy it.
 5. **Rename Identifiers With the Tool:** Use `work/rename-identifiers.py` for every identifier
    rename; never use ad-hoc search-and-replace scripts. Complete workflow and verification:
    `docs/conventions.md` §8.10.
