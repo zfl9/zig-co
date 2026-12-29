@@ -28,9 +28,12 @@ file disagrees with a repository document, the repository document governs.
 * **Explain Why, Not What:** Do not restate self-explanatory code in comments. Use comments to
   explain why a solution was chosen, document complex algorithms, record non-obvious workarounds, or
   capture critical architectural context.
-* **Write Precise, Active Prose:** Use active verbs and imperative mood for function and method
-  descriptions. Keep language precise and unambiguous; avoid archaic or obscure vocabulary and
-  unnecessary jargon.
+* **Write Clear, Concise, Active Prose:** Use active verbs and imperative mood for function and
+  method descriptions. State one main point per sentence or paragraph; keep pronouns, conditions,
+  and quantifiers unambiguous; and split dense multi-clause sentences without losing logical
+  relations. Prefer concrete, direct wording over filler, hedging, archaic or obscure vocabulary,
+  and unnecessary jargon. Delete repetition and text that adds no information while preserving
+  every contract, invariant, criterion, rationale, example, and measurement needed to act correctly.
 
 ---
 
@@ -51,9 +54,7 @@ file disagrees with a repository document, the repository document governs.
   documents state only the conclusion their reader needs without repeating the full explanation,
   enumeration, or derivation. Move material that belongs elsewhere to its owner, keeping at most the
   required conclusion or reference at the original location; duplicated explanations drift into
-  competing authorities. Write concise, coherent prose: remove repetition and text that adds no
-  information, while preserving every contract, invariant, rationale, criterion, example, and
-  measurement needed to act correctly.
+  competing authorities.
 * **Keep Cross-References Minimal:** Each document owns its subject and states what the reader needs
   directly. Add a reference only when the reader must consult the target for binding authority,
   complete detail, or executable proof, and name what the target supplies; delete links added only
@@ -61,6 +62,11 @@ file disagrees with a repository document, the repository document governs.
   text fully actionable. Place a necessary reference once at the end of the paragraph or section it
   serves (or in an index table), and do not repeat it. Index documents (`docs/README.md`, root
   `README.md`) own navigation; other documents do not double as indexes.
+* **Format for Readability:** Use descriptive headings that state the topic directly, lead each
+  section with its rule or conclusion, and keep paragraphs focused. Use lists for parallel rules
+  or steps, tables for comparisons across repeated fields, and code formatting consistently.
+  Reserve emphasis for key conclusions or labels, and break lines at sentence or clause
+  boundaries.
 
 ---
 
