@@ -68,7 +68,7 @@ When the two files appear to disagree, `docs/conventions.md` wins and this file 
   * Use clear, semantic names that express intent without requiring comments.
   * Strictly forbid arbitrary, cryptic, or overly aggressive abbreviations (e.g., do NOT use `usr_mgr`, `chk_auth`, `ret_val`, `proc_data`, `idx_map`).
 * **No Opaque Process Codenames:**
-  * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`), incident ordinals (`坑 14`, `pit 14`, `bug #7`), or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
+  * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`), incident or bug ordinals, or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
   * An ordinal means something only to whoever kept the counter. A reader who arrives later cannot decode it, and the counter's list is itself history that git already holds. Cite the incident by what it was -- the symptom and its mechanism -- and a reader needs no lookup table.
   * Name the thing instead: symptom + mechanism + case filename (e.g., `cancel rollback skipping user defer`). Cross-references use section names in parentheses after the real name, never a bare number.
   * `docs/discussions/**` is maintained, not frozen: mechanism, terminology, paths and code
