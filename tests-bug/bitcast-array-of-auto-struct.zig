@@ -7,7 +7,7 @@
 // Reproduce with the stage3 binary built at source stamp 4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab:
 //   ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/global \
 //     ./zig build-exe -fno-emit-bin -O Debug \
-//       tests-bug/bitcast-array-auto-struct-layout.zig
+//       tests-bug/bitcast-array-of-auto-struct.zig
 // rc=134 (SIGABRT). `./zig ast-check` returns 0; the crash needs Sema, not just parsing.
 // `-O ReleaseFast` aborts the same way. Control: casting `Auto` directly to `u16` is refused
 // gracefully by the `.struct` branch of `zirBitcast`.

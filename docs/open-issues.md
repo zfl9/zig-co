@@ -132,8 +132,8 @@ load、slot store/load、`resume-value-placement`/`resume-value-load` 与 `frame
 **优先级：最低（上游既有 bug，不是本 fork 引入；修法明确，排在所有 open 条目之后）。**
 
 **当前状态：** 在指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上，
-`tests-bug/bitcast-array-auto-struct-layout.zig`、`...-optional-layout.zig`、
-`...-error-set-layout.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
+`tests-bug/bitcast-array-of-auto-struct.zig`、`...-of-optional.zig`、
+`...-of-error-set.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
 ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitCast` 都是 `rc=134`
 （SIGABRT）；第一份在 `-OReleaseFast` 下同样中止。`./zig ast-check` 返回 0，必须走到 Sema
 才现形。同一 auto-struct 数组改成运行期未知值反而编译通过，comptime 与 runtime 两条路径
@@ -155,7 +155,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 **候选修法与验收：** 在 `zirBitcast` 对 `.array`／`.vector` 的 dest 与 operand 各查一次元素
 类型的 `hasWellDefinedLayout`，沿用现有 “does not have a guaranteed in-memory layout” 诊断
 优雅拒绝；不要把 `bitCastInner` 的断言改成返回错误作为 fallback，那会让前端继续放行非法类型。修后
-三份 exhibit 转成 `tests-reject/rej-bitcast-array-<variant>-no-layout.zig`，用 `// error:`
+三份 exhibit 转成 `tests-reject/rej-bitcast-array-of-<variant>-no-layout.zig`，用 `// error:`
 校验诊断，`run-reject.sh` 全绿、`annot` gate mismatch=0，`run-bug.sh` 空池（rc=2），
 `gates.sh` 默认全量绿；comptime 与 runtime 两条路径都不得再接受该形状。
 
@@ -462,6 +462,6 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 - Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**（含新增 flat-yield 审计单测；tests 计数含新增 `zfn-register-value-load-loop-arms` 等）。
 - 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**（含新增 `main-module-context`）；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**（本轮已重跑，含更新后的 `airdata_form`／`walk`／`walk_record` mutation anchors）。
 - Release 定向：本轮未重跑（最近一次测量值：`-OReleaseFast` 与 `-OReleaseSmall` 各跑 61 个定向用例，关键词 `zst drive-status resume-in-defer spawn-result-errset-subset zcall-result-type-free zcall-void-result cancel-cleanup-errdefer zcall-tail-cleanup-noop zfn-inline-cancel`；各 61/61 PASS，mode-scope 排除 3 例）；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
-- 在账 bug：`tests-bug/` 保留三份 `bitcast-array-*-layout` 与 `void-switch-ordinary`（`run-bug.sh` 本轮已重跑，crash=4/4）。
+- 在账 bug：`tests-bug/` 保留三份 `bitcast-array-of-*` 与 `void-switch-ordinary`（`run-bug.sh` 本轮已重跑，crash=4/4）。
 
 适用范围：每条测量值在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟测量值跨机不可比。

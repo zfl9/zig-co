@@ -5,7 +5,7 @@
 // Reproduce with the stage3 binary built at source stamp 4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab:
 //   ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/global \
 //     ./zig build-exe -fno-emit-bin -O Debug \
-//       tests-bug/bitcast-array-error-set-layout.zig
+//       tests-bug/bitcast-array-of-error-set.zig
 // rc=134 (SIGABRT). Control: a direct `@bitCast` from `anyerror` is rejected gracefully by the
 // `.error_set` branch of `zirBitcast`; wrapping it in an array bypasses that guard.
 //
