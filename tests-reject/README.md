@@ -19,8 +19,8 @@ in its allowlist. `ls` is the listing.
 
 ## Helper modules
 
-`lib/` holds modules imported by cases: `nonpub-zfn.zig` (for `zfor`) and `nonpub.zig` (for
-ordinary `for`); both declare a cross-file `next` that is not `pub`. The engine scans only
+`lib/` holds modules imported by cases: `zfor-private-next.zig` (for `zfor`) and
+`for-private-next.zig` (for ordinary `for`); both declare a cross-file `next` that is not `pub`. The engine scans only
 top-level `*.zig`, and the annotation gate reads the same set, so a helper is not a case: it carries
 no `// error:` annotation and is never run. Keep such modules here so the directory listing stays
 the case list; a helper placed among the cases would be compiled as one.
