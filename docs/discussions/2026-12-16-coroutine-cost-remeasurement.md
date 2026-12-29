@@ -61,8 +61,8 @@
 ./work/run-coroutine-cost.sh          # 快速表，重复三轮取样
 ./work/run-coroutine-cost.sh --slow   # 追加 GPA/Debug 行
 ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
-python3 work/instruments/frame-bytes.py work/log/run-tests-1216-095156
-python3 work/instruments/corpus-footprint.py work/log/run-tests-1216-095156
+python3 work/instruments/frame-bytes.py work/log/run-tests
+python3 work/instruments/corpus-footprint.py work/log/run-tests
 ```
 
 构建结果 `BUILD OK`，stage3 `0.15.2+co.d32025f6...`；快速表 `ran=45 failed=0`，慢表 `ran=49 failed=0`；

@@ -228,7 +228,7 @@ Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直�
 
 `mergeBranchGroups` 因此要求“某条路径确实读到两个组的读者”（`groupsReadTwice`），只有一臂读、或两臂互斥而不读同一路径的形状继续各留一条。
 
-分支点在后一种形状上是纯亏：`tests/zfn-call-result-load-if-arms`（两臂各读一次，`readers=2 loads=2`、两组各一条 `def_reader`）与 `zfn-register-value-load-if-arms`、`zfn-resume-value-load-direct-if-arms` 锁定它。
+分支点在后一种形状上是纯亏：`tests/zfn-call-result-load-if-arms.zig`（两臂各读一次，`readers=2 loads=2`、两组各一条 `def_reader`）与 `zfn-register-value-load-if-arms`、`zfn-resume-value-load-direct-if-arms` 锁定它。
 
 **有共同读者（臂 + join）的形状不属于本条**：那条路径上 2 条变 1 条，规则与锁定用例在 `maintenance.md` §1.2.9（`zfn-register-value-load-branch-merge`、`zfn-param-branch-merge`）。
 

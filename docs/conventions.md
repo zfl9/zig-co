@@ -48,7 +48,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 `work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
 “上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
 
-- 编译用例的 cache 一律用项目内路径：缓存变量由 `lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §1.1 与 §2.3），
+- 编译用例的 cache 一律用项目内路径：缓存变量由 `work/lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §1.1 与 §2.3），
   `femit-bin` 同理落 `work/tmp` 或运行目录。
 - `work/build.sh` / `run-*.sh` 的 TMPDIR 统一为 **`work/tmp/transient/`**，2h TTL 只作用于
   该子目录。
@@ -220,7 +220,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | **问 `*.zig` 源码的结构问题**（哪个函数／哪条 switch／哪个循环／哪个容器／某个 token 在哪、某段表达式是什么形状） | **`work/source-ast/`**：`zig_source_ast_client.load_file`／`load_files`／`SourceText`／`find_container`／`fields_for_container`／`members_for_container`／`declarations`，以及在其上的 `air_facts.py`／`expression_facts.py`。**禁止**行窗口、正则边界、手写 brace 计数器、`splitlines()` 后按缩进猜作用域 |
 | 问“这次调用的某个实参是什么”（格式串、消息字面量、参数表边界） | `token_facts` 里的 `call` 事实：`parts` 是实参 span，`arg_literals` 与之一一对应并给出该实参的字符串字面量 run（`complete` 区分"整段就是字面量"与"`++` 前的头部"）。**禁止**用"从这里往后 N 行"的窗口定调用边界 |
 | 问“这段文本去掉注释后说什么” | `work/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
-| 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当测量值 |
+| 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `work/lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当测量值 |
 | 问某次 pre-opt IR 里帧字段／alloca 的 load 与 reader 数（container、alloc 等没有放置事件读写回 load 的来源） | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`：按 `frame[N]`／`alloca` 解析直接 load、非 debug use 与 store；cast/GEP 跟随，其余指针形状报 `other`；只读，不改编译器，也不替代逐例 gate |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：facade 与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
 | 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | gate `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间；容器能否离开文件按公开签名、字段与根别名推导，并沿根别名追到它调用的类型构造器，所以私有泛型工厂的 `return struct` 也算可达）；decl literal 调用 `.name(args...)`（§7.6）的期望类型不在表达式事实里，空的接收者 call fact 对已暴露容器上的同名静态函数保留 `pub`，非调用的 `.name` 字面量不产生证据。红行表示 gate 未找到显式引用；按 §7.2 的真实外部命名需求判定：需要外部显式命名的声明保留 `pub` 并修工具盲区，无需外部命名的声明才去 `pub`，不得用显式类型标注制造引用证据；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
@@ -269,7 +269,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 所以判据是**结构问题看 AST，文本问题看文本**：
 
 - 结构问题（“哪段范围”、“属于哪个函数 / 容器 / switch 臂”）——桥给 span，不自己算。
-- 真正只需要词法的问题（“这行注释里说了什么” 、“抹空字符串字面量前这段文本长什么样”）——`lib/strip_comments.py`，
+- 真正只需要词法的问题（“这行注释里说了什么” 、“抹空字符串字面量前这段文本长什么样”）——`work/lib/strip_comments.py`，
   它保字节长度，所以行号能直出；**但它不是结构信息的替代品**。
 - 非 `*.zig` 的输入（`.ll` IR、`*.log` 运行日志、`manifest.tsv`）——桥不管，按各工具自己的格式解析，这是合理的例外。
 - 扫全体源文件的文档引用／spec 编号——只需要行文本，不需要结构，允许直接读行。
@@ -292,7 +292,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   `guard_literals` 的 `"[^"]+"` 读不了 `\"`，`sed -E` 抽不出跨行拼接的消息，`grep -c` 的行数统计当不了“某条消息还在”。
   实测一次迁移：同一份 guard 清单，正则版把两条 `++` 拼接的消息截成带尾空格的碎片，并把两条经 `zFnScopeTopOrFail`
   转发的消息漏在清单外——**测量值差 2，而 gate 是绿的**。
-- **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source lib/dir.sh` 的 cache/锁/TMPDIR guard、
+- **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source "$SCRIPT_DIR/lib/dir.sh"` 的 cache/锁/TMPDIR guard、
   以及“起一个进程并判退出码”的薄检查脚本（`check-c-opt-flags.sh` 这类）。这些的复杂度不在逻辑，在环境正确。
 - 判据一句话：**要遍历数据结构的写 `.py`，要摆好环境的写 `.sh`**。`.sh` 里出现 `awk` 状态机或多个嵌套
   `while read` 校验循环，就是该迁的信号——`check-guard-coverage.sh`（282 行 awk + sed + 三段 pin 校验）
@@ -321,8 +321,8 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 目录与锁全部来自 **`work/lib/dir.sh`**（shell）与 **`work/lib/repo.py`**（Python）。**一个目录概念
 只有一份实现**，入口不得自己 `mkdir` 一套，也不得教 `..` 层数：数层数的工具在树搬完家后会默默指向别处。
 
-- 入口第一件事 `source "$SCRIPT_DIR/lib/dir.sh"`（根入口直取 `lib/dir.sh`，`work/gates/`
-  下一层的 gate 取 `../lib/dir.sh`；两者指同一份实现）；它设定 `PROJ_ROOT`
+- 入口第一件事 `source "$SCRIPT_DIR/lib/dir.sh"`（根入口在 `work/` 直取 `work/lib/dir.sh`，
+  `work/gates/` 下一层的 gate 取 `../lib/dir.sh`；两者指同一份实现）；它设定 `PROJ_ROOT`
   （向上找 `.git`）、`CACHE_ROOT`/`LOG_ROOT`/`TMP_ROOT`，盯住 `PYTHONDONTWRITEBYTECODE`，并规定 cache 预算。
   那条 export 是**唯一**阻止解释器把 `.pyc` 写在源码旁边的机制：漏了它的入口会把 `work/**/__pycache__`
   写进源码树，而这种文件被 gitignore、不随源文件消失，所以 `work-tree` gate 替人盯着它。
@@ -502,7 +502,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 ### 4.2 `work/tmp` 契约
 
 `work/tmp` 是**可丢的**：任何东西消失都不应影响复现性（要留的形状当时就进 `tests-probe/` 或 `docs/`）。
-没有形状约束时它会变成无主散件堆——顶层没有任何人敢删的东西。现在只有六种形状，全部由 `lib/dir.sh` 产生：
+没有形状约束时它会变成无主散件堆——顶层没有任何人敢删的东西。现在只有六种形状，全部由 `work/lib/dir.sh` 产生：
 
 | 顶层条目 | 谁建 | 保留 |
 |---|---|---|
@@ -559,7 +559,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独跑，未设时保持一文件一用例的旧行为 |
 | `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器出逐例 plan（unit=case），不做批量分组；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它。**不是全量基线的第二遍**（§2；用户裁定 2026-11-09） |
 | `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位（`-jN` 也改它）；每个编译自身已开线程，默认不再叠满核心 |
-| `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可含多例）墙钟上限（秒）；默认值由 `lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
+| `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可含多例）墙钟上限（秒）；默认值由 `work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
 | `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每个编译 unit 的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；legacy unit 即一例，批量 unit 的 case 口径是 unit，逐例测量值要叠 `ZIG_CO_NO_BATCH=1`。矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按 unit 命名 |
@@ -591,7 +591,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 
 ## 5. 提交纪律
 
-- 每轮收口：`tests-bug/README` 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
+- 每轮收口：`tests-bug/README.md` 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
   收口状态（HEAD、矩阵数、在账清单、下一步坐标）写进提交信息；**不写纯交接档**——git 提交已经
   保存过程，交接档是第二本会过期的账。机制级确认的结论必须写进拥有它的活文档（spec／台账／源码
   注释）；讨论档按 §8.7 同批更新。取证原件与过程测量值归 git 历史，不另立归档目录。
@@ -719,7 +719,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
 **两个会话改同一批文件**它一点忙也帮不上。
 
 **工具的根判定依赖 `.git` 存在**：普通克隆里 `.git` 是目录，worktree 里它是一个几十字节的文本指针
-文件，`work/lib/dir.sh` 与 `lib/repo.py` 都只判 `-e .git`／`exists()`，所以每棵 worktree 天然得到
+文件，`work/lib/dir.sh` 与 `work/lib/repo.py` 都只判 `-e .git`／`exists()`，所以每棵 worktree 天然得到
 自己的 `PROJ_ROOT` 与整份 `work/` 树。新增代码若把“本仓”写成“有 `.git` 目录”，它在 worktree 里会
 静默指错树根——判据是 `.git` **存在**，不是它的类型。
 

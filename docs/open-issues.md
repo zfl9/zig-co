@@ -165,8 +165,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 
 **当前状态：** `tests-bug/void-switch-ordinary.zig` 从 `tests-probe/` 移入；在 stage3 构建指纹
 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上 `CRASH rc=134`，栈首是
-`src/codegen/llvm.zig:6818 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
-`run-probe.sh void-switch-ordinary` 的 1/1 测量值见 `work/log/run-probe-1207-145810`）。
+`src/codegen/llvm.zig:6818 airSwitchBr` 的 tag 白名单 `else => unreachable`。
 `tests/zst-loop-switch-*` 锁定的是 z pass 内已折叠的同形状，两者仍可对照。
 
 **机理：** 带 `continue :sw` 的 switch 使操作数留在运行期；0.15.2 Sema 只拦 comptime-only 类型，
@@ -184,15 +183,6 @@ pass 内正例。
 吞掉错误的 fallback。修后该文件的 `machine()` 应返回 1（自带 `@panic` 断言），转正到
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
-
-### `src/z_lowering` 发布前全文 review 账本待逐项对账
-
-**优先级：中（发布前 review；§2.2 另列低优先级候选）。**
-
-**当前状态：** 按模块分 8 组完成 `src/z_lowering` 全文 review，问题与修复记录在
-`docs/discussions/2026-12-27-z-lowering-release-review.md`。§1.1／§1.2／§1.3／§2.1／§2.3
-已收口，规则见该档与对应 gate；§2.2 的 frame call-result 指针重复派生另列下一条候选。帧槽 load
-同锚点合并由 `tests/zfn-register-value-load-loop-arms.zig` 与 `register-value-load` gate 锁定。
 
 ### frame call-result 帧槽指针在 prologue 与 call-site 各派生一次（候选）
 

@@ -353,7 +353,7 @@ zig_co_use_cache local
 mkdir -p work/tmp/scratch/eu-abi
 ```
 
-最小源文件 `work/tmp/scratch/eu-abi/eu.zig`：
+把最小源文件写入 `work/tmp/scratch/eu-abi/eu.zig`：
 
 ```zig
 pub noinline fn make_u32(x: u32) anyerror!u32 {
@@ -383,7 +383,7 @@ LLVM IR：
     work/tmp/scratch/eu-abi/eu.zig
 ```
 
-查看 `@sizeOf` / `@alignOf`：
+把 `@sizeOf` / `@alignOf` 探针写入 `work/tmp/scratch/eu-abi/size.zig`：
 
 ```zig
 const std = @import("std");

@@ -477,7 +477,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 `return` 之间出现任何节点（包括 identity `@as`）都不满足“站点是 `ret` 的操作数本身”。理由有三条：
 
 1. 判据不依赖 coercion 是否恒等、类型布局或读者计数，任何优化档、任何数据类型下判决相同；
-2. 现有 pass 侧的 `delegated_direct_return` guard 省列 gate 需要继续看到这类站点（`tests/zcall-tail-cancel-pure`
+2. 现有 pass 侧的 `delegated_direct_return` guard 省列 gate 需要继续看到这类站点（`tests/zcall-tail-cancel-pure.zig`
    等用 identity `@as` 把站点留在普通路径），源码判据与 AIR 判据的重合面因此可测；
 3. 恒等 coercion 的收益只是多合一层；当前选择是性能上的保守，不是语义上的不可能（见下段）。
 

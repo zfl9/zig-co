@@ -383,9 +383,9 @@ Emitter：
   `valueContainerReaches`、`ReadSource.single` 的 `value_container` 来源；
 - `SuspensionGraph.LiveAcrossSuspendKind.value_container`；
 - `Emitter.valueContainerPtr` 与 `emitBr` 的容器 store 分支；
-- `work/gates/check-value-container-load.py`、`check-placement-reach.py` 的容器段、
-  `check-log-schema.py` 的 `value-container-*` 条目、`work/gates/sweep/cases_ir_pins.py`
-  中的 value-container 用例与 `case-names.txt` 对应项；
+- 旧 value-container gate 与用例由 `work/gates/check-block-param-load.py`、
+  `check-placement-reach.py` 的容器段、`check-log-schema.py` 的 block-param 条目、
+  `work/gates/sweep/cases_ir_pins.py` 与 `case-names.txt` 的对应项接管；
 - 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 中的
   value-container 机制/计数说明。
 
@@ -518,7 +518,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 建议验收用例与锁定用例：
 
-- `zfn-value-container-*` 改名为块参数用例并保留值断言，覆盖：
+- `zfn-block-param-*` 保留值断言，覆盖：
   - 同段两读：IR 中 join 为 LLVM `phi`，没有容器 alloca/容器 store/容器 load；
     `block-param-placement total=1 direct=1 frame=0`，无 `block-param-load`；
   - 跨 `@yield`/zcall 的读：label 后出现帧槽 spill store，读者按 `SlotLoads` 分组 load，
@@ -527,7 +527,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   - by-ref 聚合块参数：LLVM 为指针 `phi`，incoming 全部同指针类型；
   - 多个 `zcall` 结果汇入同一块参数、指针经块参数值跨挂起（延伸
     `tests/alloc-br-block-result.zig` 与 `tests/block-multi-zcall-result.zig`）；
-  - cleanup reader 经块参数跨挂起（延伸 `cancel-cleanup-value-container-*`）；
+  - cleanup reader 经块参数跨挂起（延伸 `cancel-cleanup-block-param-*`）；
   - 零宽/void 块参数保留原类型 `T`（零宽 `z_br` 带唯一值实参、void 带 `.void_value`），
     LLVM 不建 phi/槽；零宽读者若存在由 one-possible-value 路径解析；并补
     `const x: void = b: { break :b {}; };`（Sema 消块）与 `Empty` 零宽块（Sema 保留并带常量）
@@ -556,9 +556,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - gate/脚本：`check-air-data-lockstep.py`、`check-walk-lockstep.py`、
   `check-tag-placement.py`、`check-suspension-graph-arms.py`、`check-role-coverage.py`
   与 `role-coverage-allowlist.txt`、`check-log-schema.py`、`check-placement-reach.py`、
-  `check-live-across-suspend-reach.py`、`check-register-value-load.py`、以
-  `check-block-param-load.py` 替换 `check-value-container-load.py`、`work/gates/sweep/`
-  用例与 `case-names.txt`、`work/gates.sh`；
+  `check-live-across-suspend-reach.py`、`check-register-value-load.py`、
+  `check-block-param-load.py`、`work/gates/sweep/` 用例与 `case-names.txt`、
+  `work/gates.sh`；
 - 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
   `docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
 - `tests-probe`/`tests-reject` 不需要新增用户可见拒绝（这是编译器内部表示能力，不改变
@@ -841,14 +841,13 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   只允许 store 的地址值形态。容器 `noreturn` 跳过 synthetic join，其 child 以终止符收尾。
 - **FrameSignature**：spawn 展开后 rebuild 可能追加 new expansion void block 的物化 label；只放行
   `BlockParams.isLabel` 且类型无运行期位的 appended label，有运行期位则 abort（frame 未为该槽预留）。
-- **测试与 gate**：`tests/zfn-value-container-*`/`cancel-cleanup-value-container-*`/`value-container-placement`
-  更名为 block-param 名称并改写注释；新增 `tests/zfn-block-param-loop-carried.zig` 以命中
-  `live-across-suspend kind=block_param`；`check-value-container-load.py` 替换为
-  `check-block-param-load.py`（九例：事件 total/direct/frame/bytes 与 IR 的 phi、spill store、slot load
-  数与每个 load 的读者数），`work/gates.sh` gate 名改为 `block-param-load`；`check-placement-reach.py`
-  改读 `block-param-placement`（direct/frame 两档）；`check-live-across-suspend-reach.py` kind 改为
-  `block_param` 并加入新 pin；`check-log-schema.py` 事件表替换；`cases_ir_pins.py` 六个用例改为
-  block-param 的 phi/帧槽 load/锚点/cleanup 变体。
+- **测试与 gate**：`tests/zfn-block-param-*`、`tests/cancel-cleanup-block-param-*`、
+  `tests/block-param-placement.zig` 覆盖 block-param 形状并带注释；`tests/zfn-block-param-loop-carried.zig`
+  命中 `live-across-suspend kind=block_param`；`check-block-param-load.py`（九例：事件 total/direct/frame/bytes
+  与 IR 的 phi、spill store、slot load 数与每个 load 的读者数）、`work/gates.sh` gate `block-param-load`、
+  `check-placement-reach.py` 的 `block-param-placement`（direct/frame 两档）、
+  `check-live-across-suspend-reach.py` 的 `block_param` pin、`check-log-schema.py` 事件表与
+  `cases_ir_pins.py` 六个 block-param phi/帧槽 load/锚点/cleanup 变体。
 
 ### 13.2 实施取舍与需用户过目的点
 
@@ -892,9 +891,6 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 指纹 `682292d9f8112baf31368e27ad4c39892062ccd7a2d692ef7659b38b80a4c154`：Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT**、
 `run-unit.sh` **158/158 PASS**、`gates.sh` **pass=65 red=0 skip=0**。Release 定向
 （`-OReleaseFast`/`-OReleaseSmall`）：块参数/指针流定向 14 例（`block-param-placement`、`zfn-block-param-*`、`cancel-cleanup-block-param-*`、`alloc-br-block-result`、`zfor-pointer-operand-cross-suspend`）**各 14/14 PASS**。
-逐项日志：build `work/log/build-1219-032538.log`；tests `run-tests-1219-033356`；reject `run-reject-1219-033435`；
-unit `run-unit-1219-033456`；gates `run-gates-1219-033540`；ReleaseFast `run-tests-1219-033717`；
-ReleaseSmall `run-tests-1219-033731`。
 
 ## 14. 独立消费者一落地：stack params merge_label 改为块参数（2026-12-19）
 
@@ -969,8 +965,8 @@ ReleaseSmall `run-tests-1219-033731`。
   直接从 `Session` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
   事件改为 `total/direct/frame/direct_bytes/frame_bytes`：全部操作数走 `direct` 块参数，
   `frame`/`frame_bytes` 恒 0。
-- 测试 `tests/loop-switch-stack-placement.zig` 更名为 `tests/loop-switch-head-placement.zig`，注释改写为
-  head 块参数跨挂起回边语义；`check-placement-reach.py` 更新事件形状并新增 pre-opt IR 检查：
+- 测试 `tests/loop-switch-head-placement.zig` 覆盖 head 块参数跨挂起回边语义；
+  `check-placement-reach.py` 更新事件形状并新增 pre-opt IR 检查：
   `loop-switch-head-placement.machine` 无 `alloca`，switch 的操作数是带多条 incoming 的块参数 `phi`。
   `check-param-load.py` 的 `switch-head-preheader` 检查改为确认参数 load 经 head `phi` 进入
   `switch`；`check-call-result-load.py` 允许回边 load 的值出现在文本序更早的 head `phi` incoming
@@ -1012,9 +1008,6 @@ Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT*
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向：`-OReleaseFast` 与 `-OReleaseSmall` 各对
 `block-param`、`zstack-param`、`loop-switch`、`switch-continue`、`zfn-call-result-load-dispatch`、
 `zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield` 共 **46/46 PASS**（`ZIG_CO_NO_BATCH=1`）。
-逐项日志：build `work/log/build-1219-072914.log`；tests `run-tests-1219-073725`；reject
-`run-reject-1219-073808`；unit `run-unit-1219-073833`；gates `run-gates-1219-073916`；
-ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
 
 ## 16. 后续调整：loop-switch head 并入 block-param 家族（2026-12-19）
 
@@ -1089,11 +1082,11 @@ ReleaseFast `run-tests-1219-074052`；ReleaseSmall `run-tests-1219-074133`。
 
 ### 16.4 验证测量值（2026-12-19）
 
-指纹 `24869f75bab32131aa26317f565ada190b6a503edeb37ad1a823df1d5ce1d6eb`：`./work/build.sh` BUILD OK（`work/log/build-1219-111552.log`）；
-Debug 全量 `run-tests.sh` **865/865 PASS**（`run-tests-1219-114828`；此前 `run-tests-1219-112708` 为 864 例，新增 `zfn-loop-switch-break-value` 后为 865 例，`zfn-loop-switch-capture` 亦在其中）、
-`run-reject.sh` **150/150 REJECT**（`run-reject-1219-112750`）、`run-unit.sh` **158/158 PASS**（`run-unit-1219-112805`）、
-`gates.sh` **pass=65 red=0 skip=0**（`run-gates-1219-113101`）。Release 定向：`-OReleaseFast` 与
-`-OReleaseSmall` 各 **47/47 PASS**（`run-tests-1219-113228`、`run-tests-1219-113313`），覆盖
+指纹 `24869f75bab32131aa26317f565ada190b6a503edeb37ad1a823df1d5ce1d6eb`：`./work/build.sh` BUILD OK；
+Debug 全量 `run-tests.sh` **865/865 PASS**（此前 864 例，新增 `zfn-loop-switch-break-value` 后为 865 例，`zfn-loop-switch-capture` 亦在其中）、
+`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
+`gates.sh` **pass=65 red=0 skip=0**。Release 定向：`-OReleaseFast` 与
+`-OReleaseSmall` 各 **47/47 PASS**，覆盖
 `block-param`、`zstack-param`、`loop-switch`（含新 capture 用例）、`switch-continue`、
 `zfn-call-result-load-dispatch`、`zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield`
 （`ZIG_CO_NO_BATCH=1`）。未跑全量 Release 矩阵。
@@ -1197,9 +1190,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 ### 17.2 验证测量值（2026-12-19）
 
 指纹 `32fe269986f0e60a0cf2e262b7ee53a7b726d301ccc555b3b163ef03f6ed314f`：`./work/build.sh`
-BUILD OK（`work/log/build-1219-175138.log`）；Debug 全量 `run-tests.sh` **867/867 PASS**
-（`run-tests-1219-180255`）、`run-reject.sh` **150/150 REJECT**（`run-reject-1219-180325`）、
-`run-unit.sh` **160/160 PASS**（`run-unit-1219-180210`）、`gates.sh` **pass=65 red=0 skip=0**
-（`run-gates-1219-180341`）。Release 定向（`ZIG_CO_NO_BATCH=1`）：`-OReleaseFast` **31/31 PASS**
-（`run-tests-1219-180106`）、`-OReleaseSmall` **31/31 PASS**（`run-tests-1219-180152`），覆盖
+BUILD OK；Debug 全量 `run-tests.sh` **867/867 PASS**、
+`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **160/160 PASS**、
+`gates.sh` **pass=65 red=0 skip=0**。Release 定向（`ZIG_CO_NO_BATCH=1`）：
+`-OReleaseFast` **31/31 PASS**、`-OReleaseSmall` **31/31 PASS**，覆盖
 `zstack-param`、`block-param`、`loop-switch` 与新增 `zfn-block-param-unified`。

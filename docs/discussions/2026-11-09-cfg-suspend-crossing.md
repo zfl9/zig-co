@@ -381,7 +381,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 **节点 1 验收测量值**（指纹 `b913b356…`，Debug）：`run-tests` **661/661**、`run-reject` **98/98**、
 `run-unit` **76/76**、`gates` **40/40**、ReleaseSafe **661/661**、ReleaseFast **660/661**
-（唯一 `resume-after-done-panics` 是 safety-only 用例，与基线一致）；`tests-probe/alloc-loop-exit-not-carried.zig`
+（唯一 `resume-after-done-panics` 是 safety-only 用例，与基线一致）；`tests/alloc-loop-exit-not-carried.zig`
 通过。
 
 **语料级对照测量值**（同一构建，`ZIG_CO_ZFLAGS="--debug-log z_lowering"` 全量）：`segment-decisions`
@@ -395,8 +395,8 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 这是节点 2 的安全前提：换判据不会丢掉任何旧判据认定的跨挂起。
 
-**节点 2 的 before 基线**（同一指纹 `b913b356…`，Debug，661 例，`frame-bytes.py` 读
-`run-tests-1108-164407`；放置尚未改动，所以这就是"换判据之前"的基线）：
+**节点 2 的 before 基线**（同一指纹 `b913b356…`，Debug，661 例，`frame-bytes.py` 测量；
+放置尚未改动，所以这就是"换判据之前"的基线）：
 
 | 量 | 测量值 |
 |---|---|
