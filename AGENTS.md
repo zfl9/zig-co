@@ -75,19 +75,7 @@ before touching anything**, especially `work/`, `tests-*/`, or a gate. When the 
 
 ---
 
-## 4. Code Maintenance & Integrity
-
-* **Surgical Modifications:** Keep edits minimal and focused on the requested task. Do not touch
-  unrelated code or reformat untouched files. Always verify boundary conditions, lifecycle
-  allocations, and failure paths when refactoring.
-* **Const and Pointer Casts:** Forbid `@constCast` and casts that discard const; the sole exception
-  is a documented contract-based recovery whose complete rule and repository reference case are in
-  `docs/conventions.md` §7. Prefer `@alignCast(@fieldParentPtr(...))` over
-  `@alignCast(@ptrCast(...))`: the field offset is comptime-known and may be nonzero.
-
----
-
-## 5. Git & Commit Guidelines
+## 4. Git & Commit Guidelines
 
 * **Imperative Commit Messages:** Use `<type>(<scope>): <short imperative description>`, where the
   description completes "If applied, this commit will...".
@@ -103,18 +91,21 @@ before touching anything**, especially `work/`, `tests-*/`, or a gate. When the 
 
 ---
 
-## 6. Agent Workflow Rules
+## 5. Agent Workflow Rules
 
-1. **Verify Before Execution:** Inspect existing patterns and conventions in the target directory
+1. **Keep Edits Surgical:** Keep changes minimal and focused on the requested task. Do not touch
+   unrelated code or reformat untouched files. Always verify boundary conditions, lifecycle
+   allocations, and failure paths when refactoring.
+2. **Verify Before Execution:** Inspect existing patterns and conventions in the target directory
    before writing code; understand how and why the code is shaped that way.
-2. **Review Diffs:** After editing, read every hunk of `git diff` and confirm no language, naming, or
+3. **Review Diffs:** After editing, read every hunk of `git diff` and confirm no language, naming, or
    formatting violations and no unrelated changes slipped in.
-3. **Tests Are Specification:** A legitimate failing test indicts the product, not the test. Never
+4. **Tests Are Specification:** A legitimate failing test indicts the product, not the test. Never
    rewrite expectations to match implementation behavior; suspect implementation first. Changing
    what a test pins requires a user-confirmed product decision or an articulated reason the test is
    stale. Precedence: spec (`docs/z-spec.md`) > pinned tests > implementation. When the spec mandates
    a behavior, a test pinning anything else is stale by definition; never "fix" the product to
    satisfy it.
-4. **Rename Identifiers With the Tool:** Use `work/rename-identifiers.py` for every identifier
+5. **Rename Identifiers With the Tool:** Use `work/rename-identifiers.py` for every identifier
    rename; never use ad-hoc search-and-replace scripts. Complete workflow and verification:
    `docs/conventions.md` §8.10.
