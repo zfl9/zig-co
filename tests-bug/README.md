@@ -4,7 +4,7 @@ This directory holds genuine bug exhibits only: a case that fails, crashes, or r
 value while a compiler fix is pending. `./work/run-bug.sh` runs the pool; it reports `CRASH` for a
 booked crash, and an empty or unmatched pool exits rc=2 with `no cases matched in tests-bug/`.
 
-Booking and disposition rules live in `docs/conventions.md` §3. Current diagnosis, repair route,
+Booking and disposition rules live in `docs/workflow.md` §4. Current diagnosis, repair route,
 and acceptance criteria live in `docs/open-issues.md`; each file header carries its own reproduction
 command and assertion.
 

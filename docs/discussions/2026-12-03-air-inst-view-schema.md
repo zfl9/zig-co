@@ -190,7 +190,7 @@ const IndexWindow = BodyRef;
 ```
 
 `Window` 的价值不是省内存，而是生命周期：`air_extra` 追加会 realloc，`Window` 只在读取的瞬间
-`get()`；这与 `BodyRef` 的偏移句柄是同一类做法，符合 `conventions.md` §7.1。`extra_len` 复现
+`get()`；这与 `BodyRef` 的偏移句柄是同一类做法，符合 `docs/code-rules.md` §11。`extra_len` 复现
 `BodyRef` 的 rollback 绊线：`air_extra` 被回滚缩短后再读会 `abortCompilation`，而不是读旧内容。
 
 借用规则复用现有 gate，不另写第二套：
@@ -473,7 +473,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 | schema 本身写错，所有 consumer 一起错 | schema 是单一可信基；`check-air-data-lockstep.py`（`schema_agreement`）与 `check-walk-lockstep.py`（`schema_payload_agreement`）对账 `Air.zig` 文档/struct 与上游 liveness；对 schema 做 fault injection |
 | 新增 extra 字段后 schema 没更新 | 固定记录头窗口来自 `Air` struct 实际大小，raw 审计能看到字段；完整窗口缺失由 gate 发现；未知 tag 拒绝 |
 | 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLoweredAir`（主头解码） |
-| `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `conventions.md` §7.1 |
+| `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `docs/code-rules.md` §11 |
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
 | 语义分类被误当成载荷形状 | `TagSets`/`PointerFlow.useRole` 回答语义；视图只解码操作数 |
@@ -573,4 +573,4 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。
 - `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
   `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 missed-ref failure 字段；
-  `docs/conventions.md` §7.1；`docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
+  `docs/code-rules.md` §11；`docs/maintenance.md` §1.0/§1.2.3/§1.2.4。

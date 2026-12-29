@@ -1,11 +1,12 @@
 # Agent Directives & Engineering Guidelines
 
 All contributors and automated agents must follow these rules. This file defines the core
-engineering norms and is the entry point to `docs/conventions.md`, which owns the
-repository-specific contracts: directory layout, scripts, commands, gates, caches and logs,
-source architecture, concrete naming tables, and detailed procedures. **Read `docs/conventions.md`
-before editing any file**, especially `work/`, `tests*/`, or a gate. When the two files disagree,
-`docs/conventions.md` governs.
+engineering norms and is the entry point to the repository documents indexed by `docs/README.md`,
+which own the repository-specific contracts: directory layout, scripts, commands, gates, caches
+and logs, source architecture, concrete naming tables, and detailed procedures. **Read
+`docs/README.md` and the applicable documents before editing any file**, especially `work/`,
+`tests*/`, or a gate. When this file disagrees with a repository document, the repository document
+governs.
 
 ---
 
@@ -42,7 +43,7 @@ before editing any file**, especially `work/`, `tests*/`, or a gate. When the tw
   change history belongs to git, not to a hand-maintained second ledger. Apply the retention test: if
   a sentence can be deleted without preventing a reader from acting correctly, it is history. Dates
   are allowed only for measurement vintages, decision provenance, and corrections that prevent
-  misreading. Full rules and examples: `docs/conventions.md` §10.
+  misreading. Full rules and examples: `docs/writing.md`.
 * **Define Current Names Affirmatively:** Define each term by its present role in one affirmative
   statement. Rejected spellings, aliases, and abandoned designs belong in git; cite such a name in
   reader-facing prose only when an existing artifact would otherwise be misread, and name that
@@ -77,8 +78,7 @@ before editing any file**, especially `work/`, `tests*/`, or a gate. When the tw
   technical description.
 * **Reject Opaque Codenames:** Never use opaque letter-number tags or incident/bug ordinals in code,
   comments, docs, filenames, commit messages, branch names, or conversation. Name the thing by
-  symptom and mechanism; cross-references use section names. Full naming rules:
-  `docs/conventions.md` §8.
+  symptom and mechanism; cross-references use section names. Full naming rules: `docs/naming.md`.
 * **Reserve Single-Letter Names for Trivial Scopes:** Use single-letter names only for loop indices
   (`i`, `j`, `k`), established mathematical or domain notation (`x`, `y`, `r`, `w`), and brief error
   bindings (`err`, `e`).
@@ -99,7 +99,7 @@ before editing any file**, especially `work/`, `tests*/`, or a gate. When the tw
   pushed history.
 * **Commit Incrementally:** Land each self-contained change as its own commit, state in the commit
   message how far it was verified, and remove temporary files before committing. Full git procedures
-  and hunk-level conflict handling: `docs/conventions.md` §5.
+  and hunk-level conflict handling: `docs/workflow.md` §5.
 
 ---
 
@@ -121,4 +121,4 @@ before editing any file**, especially `work/`, `tests*/`, or a gate. When the tw
   the implementation to satisfy it.
 * **Rename Identifiers With the Tool:** Route every identifier rename through
   `work/rename-identifiers.py`; never use ad-hoc search-and-replace scripts. Full procedure and
-  verification: `docs/conventions.md` §8.10.
+  verification: `docs/naming.md` §11.

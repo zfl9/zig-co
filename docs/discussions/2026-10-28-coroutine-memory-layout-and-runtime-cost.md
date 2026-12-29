@@ -116,7 +116,7 @@ ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
 python3 work/instruments/frame-bytes.py        # 默认取最新 work/log/run-tests-*
 python3 work/instruments/corpus-footprint.py
 
-# 需要优化后 IR / 汇编时（取证例外，见 conventions §2.2）
+# 需要优化后 IR / 汇编时（取证例外，见 docs/workflow.md §3）
 ./zig build-exe tests-probe/coroutine-cost/chain-depth-4.zig -OReleaseFast \
   --cache-dir work/cache/local --global-cache-dir work/cache/global \
   -femit-llvm-ir=work/tmp/chain4.opt.ll -fno-emit-bin

@@ -45,4 +45,4 @@ Placement and load-sharing probes (`./work/run-probe.sh`; each header states its
 Run `./work/run-probe.sh <keyword>` and record the verdict. PASS with a checked value goes to
 `tests/` with strict assertions; graceful reject to `tests-reject/` with `// error:`; wrong value or
 crash to `tests-bug/`; obsolete probes are deleted. A promoted probe leaves this directory. The full
-booking and disposition contract is in `docs/conventions.md` §3.
+booking and disposition contract is in `docs/workflow.md` §4.

@@ -49,7 +49,7 @@
   通道）；`replace` 只接受 `WritableWalker`，只读 walker 在类型上不能请求写。删除 `.collect`/`.find`/
   可写 `.replace` 调用点的不可达 `!ok` 分支，以及 `replace-on-read-only-walker`、`rewrite-unmodeled`、
   `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的 `on_refuse` hook；同步
-  `failure-handling.md`/`maintenance.md`/`conventions.md`/架构讨论档与 `log-schema`/`walk-lockstep` gate。
+  `docs/failure-handling.md`/`docs/maintenance.md`/工作规范文档/架构讨论档与 `log-schema`/`walk-lockstep` gate。
 - **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`，类型修正
   `6d225dd0`），已通过本轮 build/unit/tests/reject/gates-tests（见头部测量值）。
 - **备注**：不建议只删个别分支，否则 `Failure`/origin 封闭集合仍留死名字。

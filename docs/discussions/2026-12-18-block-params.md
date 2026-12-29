@@ -972,8 +972,8 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `switch`；`check-call-result-load.py` 允许回边 load 的值出现在文本序更早的 head `phi` incoming
   中（它是前驱 branch 处的消费，不是发射在 load 前的 reader）。
 - `check-live-across-suspend-reach.py`、`check-placement-reach.py` 的 case 名同步；`docs/z-spec.md`、
-  `docs/maintenance.md`、`docs/failure-handling.md`、`docs/glossary.md`、`docs/conventions.md`、
-  `docs/open-issues.md` 与 placement/architecture 讨论档同步删除 loop-switch 槽表述。
+  `docs/maintenance.md`、`docs/failure-handling.md`、`docs/glossary.md`、`docs/workspace.md`、
+  `docs/workflow.md`、`docs/code-rules.md`、`docs/naming.md`、`docs/writing.md`、`docs/open-issues.md` 与 placement/architecture 讨论档同步删除 loop-switch 槽表述。
 
 ### 15.2 实施取舍与待过目点
 
@@ -1038,7 +1038,8 @@ Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT*
   `check-placement-reach.py` 删除独立 loop-switch line/字段解析，把 `loop-switch-head-placement`
   并入 `block-param-placement` 精确 pin（`total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`），
   保留 pre-opt IR 的 head phi/无 alloca 检查；`docs/failure-handling.md`、`docs/z-spec.md`、
-  `docs/glossary.md`、`docs/conventions.md`、`docs/maintenance.md`、`work/README.md` 与 placement
+  `docs/glossary.md`、`docs/workspace.md`、`docs/workflow.md`、`docs/code-rules.md`、`docs/naming.md`、
+  `docs/writing.md`、`docs/maintenance.md`、`work/README.md` 与 placement
   讨论档同步；新增 `tests/zfn-loop-switch-capture.zig` 锁定带 union payload capture 的 loop switch。
 
 ### 16.2 为什么不改变语义，为什么必为 direct

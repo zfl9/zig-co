@@ -267,7 +267,7 @@ t: ELF 64-bit LSB executable, ARM aarch64, statically linked
 ### 6.4 缓存位置
 
 全局缓存默认 `~/.cache/zig`，可用 `ZIG_GLOBAL_CACHE_DIR` 覆盖；本仓的构建与测试一律改用
-`work/cache/` 下的分组目录（`docs/conventions.md` §1.1），不写系统路径。典型产物：
+`work/cache/` 下的分组目录（`docs/workspace.md` §2），不写系统路径。典型产物：
 
 ```text
 <global-cache>/o/<hash>/

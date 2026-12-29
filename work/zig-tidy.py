@@ -10,7 +10,10 @@ refuses rewrites across free-standing comments or ambiguous types.
 `--order MANIFEST` moves named top-level declarations into manifest order; `--order-dump PATH`
 writes the current order. `--unused-decls` reports unreachable file-scope declarations; `--check`
 reports pending layout rewrites and exits 1; `--literal-check` reports typed literals that would be
-rewritten. The tool is a dry run unless `--apply`; writes are proven idempotent by re-indexing.
+rewritten. `--literal-check` skips `[_]T` values whose inferred length cannot appear in an
+annotation, anonymous container types declared in place, annotations whose type differs from the
+literal type, and ranges with comments between type and brace (the rewrite would delete them).
+The tool is a dry run unless `--apply`; writes are proven idempotent by re-indexing.
 
 Usage:
     python3 work/zig-tidy.py [--root DIR|FILE] [--apply|--check] [--unused-decls]

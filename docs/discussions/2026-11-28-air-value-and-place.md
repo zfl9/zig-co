@@ -436,4 +436,4 @@ Zig 把“值放在哪里、怎么写”暴露成源码层的语义选择（`.{}
 | 容器级变量与 `internal unnamed_addr constant` 示例 | `doc/langref.html.in` |
 | 运行期物化槽的悬垂用法与 comptime 变量拒绝 | `test/cases/compile_errors/comptime_var_referenced_at_runtime.zig` |
 | RL 语义、拷贝与可观察行为的既有取证 | `docs/discussions/2026-10-29-result-location-semantics.md` |
-| 术语与退役词约束 | `docs/conventions.md` §8.1、`docs/glossary.md` |
+| 术语与退役词约束 | `docs/naming.md` §2、`docs/glossary.md` |

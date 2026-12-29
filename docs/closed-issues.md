@@ -27,9 +27,9 @@
   `docs/discussions/`；本文件不复述数字。
 - **变更史。** 何时改的、改了哪些文件或多少处、在哪个提交、谁先做的、改名前后、上一版是什么。
   这些用 `git log` / `git blame` / `git log -S` 查，本文件不承接变更史。
-- **指向别处的重复。** 同一判词已经由 `z-spec.md`、`conventions.md`、`failure-handling.md`、
-  `glossary.md`、源码注释或测试表达。删除副本并更新指针；指针必须可达，但可达性不构成保留
-  重复内容的理由。
+- **指向别处的重复。** 同一判词已经由 `z-spec.md`、工作规范文档（`workspace.md`、`workflow.md`、
+  `code-rules.md`、`naming.md`、`writing.md`）、`failure-handling.md`、`glossary.md`、源码注释或测试
+  表达。删除副本并更新指针；指针必须可达，但可达性不构成保留重复内容的理由。
 - **待办。** 尚未决定或尚未完成的工作属于 `open-issues.md`，不放在这里。
 
 ## 写入、关闭与重开
@@ -85,7 +85,7 @@ deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派
 
 `cross-targets/` 用静态 `FixedBufferAllocator`，没有“泄漏”这个概念，断言在目标代码生成；`cross-module-inline/` 与 `multi-module-context/` 是手工测量 fixture，`run-probe` 不会执行它们。
 
-**重开判据：** 某个 fixture 被升格为套件常驻语料（进入 `tests/` 或某个 `run-*.sh` 的语料目录）；那时它按 `conventions.md` §3 持 `Heap` 并释放每个任务句柄，本条随之失效。
+**重开判据：** 某个 fixture 被升格为套件常驻语料（进入 `tests/` 或某个 `run-*.sh` 的语料目录）；那时它按 `docs/workflow.md` §4 持 `Heap` 并释放每个任务句柄，本条随之失效。
 
 ### 给 `src/z_lowering/` 加子目录分层
 

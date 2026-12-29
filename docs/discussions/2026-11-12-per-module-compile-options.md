@@ -563,4 +563,4 @@ pub fn main() void {
 ./crash; echo $?    # 139（SIGSEGV）
 ```
 
-约束口径：所有探针落在 `work/tmp/scratch/` 下，cache 走 `work/cache/`（`docs/conventions.md` §1）。
+约束口径：所有探针落在 `work/tmp/scratch/` 下，cache 走 `work/cache/`（`docs/workspace.md` §1）。

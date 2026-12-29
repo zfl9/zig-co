@@ -577,7 +577,7 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
    自然转为 `stack`、哪些仍是 `frame`；新增/调整语料时遵守“tests are specification”的纪律：
    为每档保留真实 reader 形状的锁定用例，不把旧 frame 放置锁定用例简单删成 stack 断言，也不为了维持旧 IR
    给测试加无意义的 post-yield 读来伪装 crossing。
-6. **测量值与登记**：落地后按 `conventions.md` 的取证命令采 `frame-bytes` 的 `params`／`child` 组、
+6. **测量值与登记**：落地后按 `docs/workspace.md` §4 的取证命令采 `frame-bytes` 的 `params`／`child` 组、
    `param-crossing`／`param-load` 计数与优化面 IR 测量值，更新 `open-issues.md` 基线及本档对应段落；
    未跑的优化档与矩阵不隐含通过。
 

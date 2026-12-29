@@ -31,7 +31,7 @@ AIR     │ 普通函数: drive/  │   │ LabelTables       │   │ frame la
 一条不变量贯穿五段：**只读相位不增长 AIR，增长之后的读不再用旧视图**。`Session.assertNoAirGrowth`
 把这条线写成可断言的边界：相位 1–2 结束时表长必须与入口相等，否则 `abortCompilation` 报
 `plan layer appended AIR tables before the first growth`。线的一侧是"可以持有切片"，另一侧是
-"每次读都要重新取视图或按索引"（`conventions.md` §7.1 的 `air_extra` 借用纪律）。
+"每次读都要重新取视图或按索引"（`docs/code-rules.md` §11 的 `air_extra` 借用纪律）。
 **阅读一个文件时，先判断它在线的哪一侧。**
 
 扁平 CFG 发射器的完整设计记录见 `docs/discussions/2026-12-17-flat-cfg-emitter.md`；
@@ -776,4 +776,4 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 只回答它该回答的问题**——判据是 §3 与 §7 的"不做"一栏与各组 gate。
 
 > 用法：每次阅读取一个文件，先读本文 §7 对应卡片与 §8 的跨切面，再打开源码。
-> 发现本文与源码不一致时，以源码和活文档为准，并在同一改动里修正本文（`conventions.md` §8.7）。
+> 发现本文与源码不一致时，以源码和活文档为准，并在同一改动里修正本文（`docs/naming.md` §8）。

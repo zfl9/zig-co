@@ -16,7 +16,7 @@
 
 ### 0.3 约束（既有，不重议）
 
-- 分支 z-dialect；conventions 唯一工具链（build/run-probe 等，不加 -j；build 前 git diff 自审，fmt/ast 由 preflight gate 覆盖；行为改动全量回归）。
+- 分支 z-dialect；按 `docs/workflow.md` 使用唯一工具链（build/run-probe 等，不加 -j；build 前 git diff 自审，fmt/ast 由 preflight gate 覆盖；行为改动全量回归）。
 - `/tmp` 禁用；有价值探针进 `tests-probe/`；每步 commit。
 - fail-fast：未知形状响亮拒绝（LLVM TODO），绝不错码——剩余风险是进度风险，不是正确性风险。
 

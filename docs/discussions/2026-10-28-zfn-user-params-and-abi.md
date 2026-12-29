@@ -276,7 +276,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 IR 形状核对（`-OReleaseFast` 默认没有 error trace；Debug 会多一个前导 trace 指针）：
 
 ```sh
-# 手跑 cache 对，见 docs/conventions.md §1.1
+# 手跑 cache 对，见 docs/workspace.md §2
 ./zig build-obj -OReleaseFast tests/zcall-param-frame-transfer.zig \
     --cache-dir work/cache/local --global-cache-dir work/cache/global \
     --verbose-llvm-ir -femit-bin=work/tmp/zcall-param.o 2> work/tmp/zcall-param.ir
@@ -327,7 +327,7 @@ python3 work/instruments/frame-bytes.py
 分支，判据 `readerInLoop`／`bodyIsInLoop`，均已删除）。删掉它、一律按 reader 放置，逻辑少约 80 行
 （`readerBodyId`／`bodyIsInLoop`／`readerInLoop` 与其结果类型），代价只剩
 “LLVM 能不能自己把那条 `load` 提出环”。下面两组测量值回答这个问题；做法都是手改 pre-IR 的副本再重跑
-系统 `opt`（`opt-20`，不是编译路径），即 `docs/conventions.md` §4 的隔离实验。
+系统 `opt`（`opt-20`，不是编译路径），即 `docs/workspace.md` §4 的隔离实验。
 
 **A. 带挂起的环：LLVM 提不出来**
 
@@ -373,7 +373,7 @@ natural loop 用 header/preheader，环内没有这样的块时退回序言。�
 `load`”，成本是在扁平 body 上算支配关系。**重开判据**：真实负载上出现“不进环的 drive 占多数且序言
 `load` 可测”，并给出同机配对测量值；或语料里多轮 / 多 drive 挂起环的占比明显变化。
 
-**复现**（手跑 cache 对见 `docs/conventions.md` §1.1）：
+**复现**（手跑 cache 对见 `docs/workspace.md` §2）：
 
 ```sh
 # A：带挂起的环

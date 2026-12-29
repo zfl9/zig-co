@@ -139,7 +139,7 @@ def main(argv: list[str]) -> int:
     if found:
         print(
             f"source parsing: {len(found)} re-implementation(s) over {len(files)} tool(s);"
-            " docs/conventions.md section 2.2 names work/source-ast/",
+            " docs/workflow.md section 3 names work/source-ast/",
             file=sys.stderr,
         )
         return 1

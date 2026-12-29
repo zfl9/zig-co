@@ -42,7 +42,7 @@ TAG = "0.15.2"
 SUFFIX = "-upstream"
 # The one upstream entry that cannot be displaced: git reads a single .gitignore, at the root, so
 # the fork appends its block below upstream's instead of taking the name. See
-# docs/conventions.md section 1.
+# docs/workspace.md section 1.
 APPEND_ONLY = ".gitignore"
 # The old home of the compiler tree. Nothing tracked may live there again: that layout is what made
 # the fork's own additions unreadable next to upstream's.
@@ -147,7 +147,7 @@ def check_append_only(root, entry, problems):
         problems.append(
             f"{entry}: upstream's {len(expected.splitlines())} lines are no longer a verbatim prefix;"
             " appending the fork block below them is the only allowed edit"
-            " (docs/conventions.md section 1)"
+            " (docs/workspace.md section 1)"
         )
 
 

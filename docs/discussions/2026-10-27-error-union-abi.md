@@ -345,7 +345,7 @@ store i16 0, ptr %5, align 2
 
 ## 9. 复现
 
-需要保留的探针放 `tests-probe/`（git 跟踪）；一次性的测量值放 `work/tmp/scratch/`。下面的命令都在仓库根执行，cache 按 `docs/conventions.md` 指向 `work/cache/local` 与共享的 `work/cache/global`：
+需要保留的探针放 `tests-probe/`（git 跟踪）；一次性的测量值放 `work/tmp/scratch/`。下面的命令都在仓库根执行，cache 按 `docs/workspace.md` §2 使用 `work/cache/local` 与共享的 `work/cache/global`：
 
 ```sh
 source work/lib/dir.sh

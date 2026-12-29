@@ -140,7 +140,7 @@ ICE 报文不属于 log schema：`abortCompilation` 的 94 个调用点是崩溃
 - `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
   （`lowered-z-inst-remaining`、`lowered-dangling-or-out-of-order-use`…），不把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
-  一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
+  一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表（见 `docs/naming.md` §10）；
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
   this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
 
@@ -156,7 +156,7 @@ ICE note 与 `unlowered:` 的 `failure_detail=`。八条都带 `lowered-` 是因
 三条族前缀的词数不同（`emit-verify-` 与 `body-tree-` 两词，`lowered-` 一词）不是笔误，也不为“每条前缀
 词数一致”而改名：前缀点名的是**哪份产出或哪个审计**（发射期的体检查／提交后的整份 AIR／输入体树），
 token 余下的部分才是那条不动量。`emit-verify-` 的第二个词说明这是一条**裁决**而不是 `emit:` 那行
-相位记录；它不是 `verify*` 动词族的复活（§8.4 禁的是新函数名，这里是族名）。按产出轴统一
+相位记录；它不是 `verify*` 动词族的复活（`docs/naming.md` §5 禁的是新函数名，这里是族名）。按产出轴统一
 （`emitted-*`）会让 `emitted-dominance` 读成“被发射的支配性”——`dominance` 是性质不是东西；把前缀
 改成成员名连字符化（`lowered-air-*`）则让 note 的主语与 token 前缀在同一行重复，最长 token 涨到 44 字符。
 读者按这条规则就能解码，不需要 18 个 token 字面量的整形。
@@ -199,7 +199,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 | `Failure.emittedBody`（调用点 `.emittedBody(...)`） | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交 gate（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写；`EmittedBody.checkFlatBranchArgs` 检查 flat `z_br`/`z_cond_br`/`z_switch_br` 与 `z_label(T)` 的目标/类型契约，违规按内部不变量 `abortCompilation`，不占 `Failure` token |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.fail` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
-表中的六个声明属于 `Failure` 命名空间，按 §7.6 的 decl literal 规则在期望类型为 `Failure` 的
+表中的六个声明属于 `Failure` 命名空间，按 `docs/naming.md` §12 的 decl literal 规则在期望类型为 `Failure` 的
 位置书写（`sink.fail(.decodeAir("..."))`）；需要完整命名空间时写 `Failure.decodeAir(...)`。
 上表的 `origin` 形参全部是 `comptime`（`.decodeAir`、`.decodeAirFmt`、`.decodeCallee`、
 `.operandWalk`、`.decodeDrive`、`spawnRefusal`）：日志记录与 `Failure` 载荷取自同一个静态

@@ -114,3 +114,24 @@ bootstrap 链变化时才需要 `--full` 走完整 CMake。构建成功后根目
    不要把 `-j` 放进该变量。
 3. Ubuntu 24.04 没有官方 llvm-20 包；必须使用 apt.llvm.org 并确认路径是 `/usr/lib/llvm-20`。
 4. LLVM 版本不匹配会在 configure 或链接期失败；保持 major 20。
+
+## 6. 版本策略
+
+**核心目标**：跟随上游 zig 版本，保持与现有 zig 代码库及项目兼容；本 fork 以最小侵入方式增加 z 语义扩展。
+
+**版本格式**采用 semver build metadata（`+` 之后不参与优先级比较）：
+
+```
+release：0.15.2+co
+  zig2（bootstrap）：0.15.2+co.<commit_hash>
+  stage3（测试对象）：0.15.2+co.<source_fingerprint>
+```
+
+- **patch 跟随上游**：不修改上游版本号，使程序检查 `patch == 2`、`zig_version.order(上游) == .eq` 等继续通过。
+- **`+co` 标识 fork**：官方 dev 使用 `-dev.N+hash`（pre-release，排序低于上游，可能被版本检查拒绝）；本仓使用 `+co.<metadata>`（build metadata，与上游排序相等），避免 pre-release 语义差异。
+- **metadata 随产物内容变化**：`+` 后内容参与缓存键，因此必须跟随该二进制自身的内容，而不是仓库历史。zig2 只在 `--full` 时改变，使用 commit hash；stage3 在每次编辑编译器源码后改变，使用源码指纹（`build.zig` 的 `sourceFingerprint`，与陈旧检查共用同一实现）。
+- **缓存隔离**：cache manifest 以版本串为键，`+co` 后缀用于区分上游版本和本仓旧版本，避免复用旧缓存条目。
+- **缓存位置**：全部位于项目内，按失效事件分组（见 `docs/workspace.md` §2）。构建缓存的失效点是 zig2 变化，测试缓存的失效点是 stage3 变化；`run.sh` 的版本戳校验在 stage3 变化时整删自用缓存。两者共用目录会连带删除增量构建缓存。清理一律整删，预算旋钮见 `docs/workspace.md` §6 的九条 `*_CACHE_MB`。
+- **版本戳外置**：`run.sh` 的编译器指纹保存在 `work/log/.test-cache-stamp`，不放在缓存目录内。整删缓存不会删除该戳，避免下次运行触发无谓的双缓存全清。
+
+**实施位置**：版本串拼装只在 `build.zig` 一处进行。`zig2` 的 hash 由 `CMakeLists.txt` 的 `ZIG_VERSION_*` 块追加，stage3 的指纹由同一文件中的 `sourceFingerprint` 现算，调用方不需要提供。机制与特殊覆盖（`-DZIG_VERSION`、`-Dversion-string`、`-Dversion-metadata`）见 §2。禁止在 `work/build.sh` 中硬编码版本串，也禁止在其他位置重新实现指纹（脚本只查询 `zig build -Dprint-source-stamp`），以免出现第二个构造点。

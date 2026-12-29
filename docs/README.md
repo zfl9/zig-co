@@ -1,6 +1,6 @@
 # 文档索引
 
-> 文档冲突时，优先级为 `z-spec.md` > `open-issues.md` / `closed-issues.md` > `conventions.md`。
+> 文档冲突时，优先级为 `z-spec.md` > `open-issues.md` / `closed-issues.md` > 工作规范文档（`workspace.md`、`workflow.md`、`code-rules.md`、`naming.md`、`writing.md`）。
 
 本目录收录 zig-co 的语言规范、使用指南、开发与维护文档。
 
@@ -8,7 +8,11 @@
 
 | 文档 | 内容 |
 |---|---|
-| `conventions.md` ★ | **工作规范**：文件收纳、脚本使用、提交纪律、命名规范、代码纪律与编译器源码不变式、Agent 执行纪律 |
+| `workspace.md` ★ | **工作区与运行环境**：文件存放、缓存树、日志与临时目录、脚本公约、`ZIG_CO_*` 环境变量 |
+| `workflow.md` ★ | **构建、测试与提交流程**：命令与判定、单测、工具选择、用例纪律、提交与共享工作区 |
+| `code-rules.md` ★ | **代码结构纪律**：模块边界、owner API、借用、失败顺序、ZIR 载荷不变式 |
+| `naming.md` ★ | **命名规范**：概念用词、后缀与动词、缩写、审查流程、z 方言专名 |
+| `writing.md` ★ | **文档与注释写作**：现状与理由、日期使用、文档职责与引用、注释规则 |
 | `open-issues.md` ★ | **待办台账**：当前 open 事项与测量基线 |
 | `closed-issues.md` ★ | **已关闭事项**：已评估、不做的事项与重开判据 |
 | `z-spec.md` ★ | **语义 spec**：z 协程语义与原语、`ZContext` 契约声明、帧与 ABI、拒绝清单 |

@@ -510,7 +510,7 @@ compositor，不需要放宽任何分类 gate。
 
 普通 `for` 的用例不依赖 z 方言，但测的是本 fork 的语言面，因此按与 z 语料相同的规则转正：正例
 必须带严格断言，反例必须优雅拒绝。批量根按 `ZContext` 契约分单元；没有 `ZContext` 的普通循环
-用例共享默认单元，而每例仍在自己的进程里运行，语义不变（域规则见 `docs/conventions.md` §3）。
+用例共享默认单元，而每例仍在自己的进程里运行，语义不变（域规则见 `docs/workflow.md` §4）。
 
 **断言风格。** `tests/iterator-*.zig` 的值断言用 `tests/lib/assert.zig` 的 panic 断言（带
 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，会被优化掉，不能用来证明
@@ -569,6 +569,6 @@ Release* 才现形」的危险类，改动它们时随改动补一次 ReleaseFas
   `tests-reject/` 的用户代码里**，编译器自身与标准库用旧语法写。让它们能用新语法需要重建
   `zig1.wasm`，那不是本协议的验收项，也不改变协议本身。
 - **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于「z 方言循环」；两者的用例命名、套件
-  入口与 gate 都按这个域划分（`docs/conventions.md` §3）。
+  入口与 gate 都按这个域划分（`docs/workflow.md` §4）。
 - **命名。** `value_operand`／`pointer_operand`／`iterator_slot`／`iterator_ptr`／`payload_slot`／
   `receiver` 是本协议的词表，`for` 与 `zfor` 共用，不引入第二套。

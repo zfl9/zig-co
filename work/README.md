@@ -1,7 +1,8 @@
 # work
 
 Inventory of the `work/` tree. Cross-cutting layout, cache, logging, script and naming contracts
-live in `docs/conventions.md`; each tool's docstring owns its exact criterion and options.
+live in the documents indexed by `docs/README.md`; each tool's docstring owns its exact criterion
+and options.
 
 | directory | what it holds |
 |---|---|

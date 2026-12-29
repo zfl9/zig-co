@@ -1,6 +1,6 @@
 #!/bin/bash
 # check-work-tree-hygiene.sh -- enforce the work/log, work/tmp, work/cache and source hygiene
-# contracts (docs/conventions.md sections 1, 4.1 and 4.2).
+# contracts (docs/workspace.md sections 1, 3.2 and 3.3).
 #
 # Checks allowed top-level shapes and retention on work/log, allowed directories and caps on
 # work/tmp, configured groups and budgets on work/cache, absence of __pycache__/.pyc under work/,
