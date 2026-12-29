@@ -40,6 +40,16 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
     artifact would otherwise be misread, and name that artifact in the same sentence.
   * Omit contrastive clauses (`not`, `rather than`, `instead of`, `never`) when the remaining text
     still states the current rule.
+* **Give Each Document One Subject:**
+  * Every document has a defined responsibility and contains only material belonging to it. Each rule,
+    fact, or decision has one authoritative location; other documents state only the conclusion
+    their reader needs and do not repeat the full explanation, enumeration, or derivation.
+  * Move material that belongs elsewhere to its owner; the original location keeps at most the
+    required conclusion or reference. Duplicated explanations are defects because they drift into
+    competing authorities.
+  * Write concise, coherent prose: remove repetition and text that adds no information, while
+    preserving every contract, invariant, rationale, criterion, example, and measurement needed to
+    act correctly.
 * **Keep Cross-References Minimal:**
   * Each document owns its subject and states what the reader needs directly. Add a reference only
     when the reader must consult the target for one of: (1) binding authority, (2) complete detail,
