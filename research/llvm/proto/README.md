@@ -1,29 +1,30 @@
-# LLVM IR 协程原型验证报告
+# LLVM IR Coroutine Prototype Validation Report
 
-> 日期：2026-08-13
-> 工具链：系统 LLVM 22.1.8（opt/llc/lli）
-> 目标集成版本：zig 0.15.2（内置 LLVM 20.1.2）
-> 目标：为 Zig 添加 suspend fn（多次暂停&恢复、零动态分配、无 yield 生成器）
+> Date: 2026-08-13
+> Toolchain: system LLVM 22.1.8 (opt/llc/lli)
+> Target integration version: zig 0.15.2 (bundled LLVM 20.1.2)
+> Goal: add suspend fn to Zig (multiple suspend/resume, zero dynamic allocation, no yield generator)
 
-## 结论速览
+## Summary
 
-| 验证项 | 结果 | 文件 |
+| Validation item | Result | File |
 |---|---|---|
-| 调用者提供存储 = 确定性零堆分配 | ✅ 汇编确认 0 处 malloc/free | `01-basic.ll` |
-| 帧大小/对齐编译期回读（coro.size → 常量） | ✅ size=24, align=8 | `02-frame-size.ll` |
-| 多挂起点 + 跨挂起 spill + coro.save 分离 | ✅ | `03-multi-suspend.ll` |
-| await 父子帧 + final suspend + coro.done + 级联销毁 | ✅ | `04-await.ll` |
-| await 的 awaiter 链（waiter 注册 + 完成时级联唤醒，Zig 0.9 模型） | ✅ | `05-waiter.ll` |
-| 子帧作为父协程 local var 自动嵌套进父帧（帧链 = 逻辑栈） | ✅ | `06-nested.ll` |
-| O2 下索引 switch 折叠为直接分支 | ✅（内联后零间接调用） | `01-basic.O2.ll` |
+| Caller-provided storage = deterministic zero heap allocation | ✅ assembly confirms 0 malloc/free | `01-basic.ll` |
+| Compile-time frame size/alignment read-back (coro.size -> constant) | ✅ size=24, align=8 | `02-frame-size.ll` |
+| Multiple suspend points + spill across suspends + coro.save separation | ✅ | `03-multi-suspend.ll` |
+| Await parent/child frames + final suspend + coro.done + cascading destroy | ✅ | `04-await.ll` |
+| Await awaiter chain (waiter registration + cascading wakeup on completion, Zig 0.9 model) | ✅ | `05-waiter.ll` |
+| Child frame as a parent coroutine local var automatically nested in the parent frame (frame chain = logical stack) | ✅ | `06-nested.ll` |
+| Index switch folds to direct branches at O2 | ✅ (zero indirect calls after inlining) | `01-basic.O2.ll` |
 
-**总结论：用 switched-resume ABI + 前端提供帧存储，可以在纯 LLVM 基础设施上
-实现"零动态分配、可多次暂停&恢复、可销毁"的 suspend fn。C++20 的
-"强制 malloc + 玄学 HALO"完全来自其语言规范，不是 LLVM 的限制。**
+**Main conclusion: with the switched-resume ABI and frontend-provided frame storage, a suspend fn
+with zero dynamic allocation, multiple suspend/resume points, and destruction can be implemented on
+pure LLVM infrastructure. C++20's "mandatory malloc + magical HALO" comes entirely from its language
+specification, not from an LLVM limitation.**
 
-## 实验 01：零分配基本模型
+## Experiment 01: zero-allocation basic model
 
-对应 Zig 语义：
+Corresponding Zig semantics:
 
 ```zig
 suspend fn counter(start: i32, limit: i32) void {
@@ -32,175 +33,189 @@ suspend fn counter(start: i32, limit: i32) void {
 }
 ```
 
-关键 IR 模式（就是将来 Zig LLVM 后端要生成的代码）：
+Key IR pattern (the code the future Zig LLVM backend should generate):
 
 ```llvm
-; ramp 签名: (ptr frame.storage, 参数...)
+; ramp signature: (ptr frame.storage, args...)
 %id  = call token @llvm.coro.id(i32 16, ptr null, ptr null, ptr null)
-%hdl = call ptr @llvm.coro.begin(token %id, ptr %frame.storage)  ; ← 无 malloc
+%hdl = call ptr @llvm.coro.begin(token %id, ptr %frame.storage)  ; <- no malloc
 %sus = call i8 @llvm.coro.suspend(token none, i1 false)
 switch i8 %sus, label %suspend.block [i8 0, label %resume; i8 1, label %destroy]
 ```
 
-**发现**：
-1. 本实验下 `coro.begin` 返回句柄 == 传入 storage（文档警告可能偏移，需按
-   align 预留余量，Zig 的 @Frame 布局要留 slack）。
-2. `coro.free` 在"前端从未分配"模式下**返回 storage 指针（非 null）**！
-   所以 C++ 文档里 `free.mem != null 才 free` 的协议不适用——正确做法是
-   Zig 前端根本不生成 free 调用。
-3. destroy 分支（case 1）正确执行"模拟 defers"的清理代码。
-4. 完成后 destroy 仍然合法且必要。
+**Findings**:
+1. In this experiment, the handle returned by `coro.begin` equals the passed storage (the docs warn
+   it may be offset; reserve extra space according to alignment; Zig's @Frame layout needs slack).
+2. In the "frontend never allocated" mode, `coro.free` **returns the storage pointer (non-null)**!
+   Therefore the C++ documentation protocol "free only when free.mem != null" does not apply—the
+   correct approach is for the Zig frontend not to emit a free call at all.
+3. The destroy branch (case 1) correctly executes cleanup code that "simulates defers".
+4. Destroy after completion is still legal and necessary.
 
-## 实验 02：帧大小回读（Zig comptime 核心难题）
+## Experiment 02: frame size read-back (the core Zig comptime challenge)
 
-`coro.size`/`coro.align` 在 CoroSplit 后折叠为常量：
+`coro.size`/`coro.align` fold to constants after CoroSplit:
 
 ```llvm
 define i64 @counter.frame.size() {
 entry:
-  store i64 8, ptr @counter.align, align 4   ; coro.align → 8
-  ret i64 24                                 ; coro.size → 24
+  store i64 8, ptr @counter.align, align 4   ; coro.align -> 8
+  ret i64 24                                 ; coro.size -> 24
 }
 ```
 
-**结论**：生成一个"尺寸函数"→ 跑 CoroSplit → 回读常量，即可让
-`@Frame(T)` 成为编译期可知大小的值类型。这就是 Zig 0.10 路线，IR 层已验证可行。
+**Conclusion**: generate a "size function" -> run CoroSplit -> read back the constants; this makes
+`@Frame(T)` a value type with a compile-time known size. That is Zig 0.10's route; it is verified
+feasible at the IR level.
 
-帧布局示例（LLVM 自动构建，前端不关心）：
+Frame layout example (LLVM builds it automatically; the frontend does not care):
 
 ```llvm
 %counter.ramp.Frame = type { ptr, ptr, i32, i32, i1 }
-;  resume fn | destroy fn | limit spill | i spill | 挂起索引
+;  resume fn | destroy fn | limit spill | i spill | suspend index
 ```
 
-## 实验 03：多挂起点 + coro.save
+## Experiment 03: multiple suspend points + coro.save
 
-- 多个挂起点 → frame 里存挂起索引，resume/destroy 里 switch 跳回（LLVM 自动生成）。
-- 跨挂起存活的局部变量自动 spill 进帧（无需前端做任何事）。
-- `coro.save` 与 `coro.suspend` 分离：先让帧进入"可恢复"状态再注册回调——
-  io_uring/epoll 场景（回调可能在 suspend 前触发 resume）必须用此模式。
+- Multiple suspend points -> the frame stores a suspend index, and resume/destroy switch back
+  (LLVM generates this automatically).
+- Local variables live across a suspend point automatically spill into the frame (the frontend does
+  nothing).
+- `coro.save` and `coro.suspend` are separate: make the frame resumable first, then register the
+  callback—this pattern is required for io_uring/epoll (the callback may trigger resume before suspend).
 
-## 实验 04：await 父子帧
+## Experiment 04: await parent/child frames
 
-对应 Zig 语义：
+Corresponding Zig semantics:
 
 ```zig
 suspend fn parent(max: i32, out: *i32) void {
-    const h = child(max, out);                  // async 调用: 跑到首个挂起点
+    const h = child(max, out);                  // async call: run to first suspend point
     while (!h.done()) { resume h; suspend; }    // await
 }
 ```
 
-验证通过：
-- `async 调用` = 调 ramp（同步跑到第一个挂起点），拿句柄。
-- `await` = 循环 resume + `coro.done` 判断（**子协程需要 final suspend 才能用
-  coro.done**——Zig 代码生成时要自动注入 final suspend）。
-- 子帧句柄跨父挂起点存活 → 自动 spill 进父帧（`%parent.ramp.Frame` 含 child.hdl 槽）。
-- 销毁父帧 → 父帧 cleanup 里 destroy 子帧 = **级联销毁**（Zig 帧生命周期语义的基础）。
+Verified:
+- `async call` = call ramp (synchronously runs to the first suspend point), get a handle.
+- `await` = loop resume + `coro.done` check (**the child coroutine needs a final suspend before
+  coro.done can be used**—Zig codegen must inject final suspend automatically).
+- Child frame handle lives across a parent suspend point -> automatically spilled into the parent
+  frame (`%parent.ramp.Frame` contains a child.hdl slot).
+- Destroying the parent frame -> destroying child frames in the parent cleanup = **cascading destroy**
+  (the foundation of Zig frame lifetime semantics).
 
 ```llvm
-%child.ramp.Frame  = type { ptr, ptr, ptr, i32, i32, i1 }  ; 含 result.slot、i、max spill
-%parent.ramp.Frame = type { ptr, ptr, ptr, i1 }            ; 含 child.hdl spill
+%child.ramp.Frame  = type { ptr, ptr, ptr, i32, i32, i1 }  ; contains result.slot, i, max spill
+%parent.ramp.Frame = type { ptr, ptr, ptr, i1 }            ; contains child.hdl spill
 ```
 
-## 实验 05：awaiter 链（await 的最终语义模型）
+## Experiment 05: awaiter chain (the final semantic model for await)
 
-04 的驱动轮询是 pull 模型（最小验证原语）；**真正的 await 应该用 push 模型**：
+The driver polling in 04 is a pull model (minimal verification primitive); **real await should use a
+push model**:
 
 ```
 parent await child:
-  child.done() ? 直接读结果                        // 快路径
-  : child.awaiter = parent_hdl; parent.suspend()   // 注册 waiter + 挂起
-child 完成路径（前端生成）:
-  跑 defers → awaiter != null ? resume(awaiter) → final suspend
-事件循环: 回调 fire → resume(child)
+  child.done() ? read result directly                     // fast path
+  : child.awaiter = parent_hdl; parent.suspend()          // register waiter + suspend
+child completion path (generated by frontend):
+  run defers -> awaiter != null ? resume(awaiter) -> final suspend
+event loop: callback fires -> resume(child)
 ```
 
-验证通过（`05-waiter.ll`），运行时输出：
+Verified (`05-waiter.ll`); runtime output:
 
 ```
 [child] produce i=0
 [child] produce i=1
 [child] produce i=2
-[child] defers run        ← 完成：defers → 唤醒 waiter → final suspend
-[parent] woken result=2   ← parent 被级联唤醒，读结果
+[child] defers run        <- completion: defers -> wake waiter -> final suspend
+[parent] woken result=2   <- parent woken by cascade, reads result
 [parent] defers run
 ```
 
-关键结论：
-- **完成后的 child 无需 destroy**（值类型帧的红利）：defers 已由自己跑完，
-  帧内存归拥有者（父帧/调用者栈）。destroy 只用于"取消挂起中的帧"。
-- child 在"运行中"唤醒 waiter 是合法的；waiter 的契约：只读 result、
-  不 resume/destroy child。代价：嵌套调用（栈深 = 链深），平栈需要 async ABI 的 musttail。
-- parent 在"注册 waiter → 挂起"窗口必须用 coro.save（防止注册窗口内被提前唤醒）。
-- @Frame(f) 布局 = { LLVM frame buffer, awaiter, result, 前端状态 }：
-  awaiter/result 是前端字段，在 buffer 之外，与 LLVM spill 不冲突。
+Key conclusions:
+- **A completed child needs no destroy** (a benefit of value-type frames): its defers have already
+  run, and the frame memory belongs to the owner (parent frame or caller stack). Destroy is only for
+  "canceling a suspended frame".
+- A child waking its waiter while "running" is legal; the waiter contract is to only read the result
+  and not resume/destroy the child. Cost: nested calls (stack depth = chain depth); a flat stack
+  requires musttail from the async ABI.
+- The parent must use coro.save in the "register waiter -> suspend" window (to prevent an early
+  wakeup during registration).
+- @Frame(f) layout = { LLVM frame buffer, awaiter, result, frontend state }: awaiter/result are
+  frontend fields outside the buffer and do not conflict with LLVM spills.
 
-## 实验 06：子帧自动嵌套进父帧（帧链 = 逻辑栈）
+## Experiment 06: child frame automatically nested in the parent frame (frame chain = logical stack)
 
 ```zig
 suspend fn parent() void {
-    var cf: ChildFrame = .{...};     // 子帧 = 父协程的局部变量
+    var cf: ChildFrame = .{...};     // child frame = local var of the parent coroutine
     const h = child(&cf.buffer, ...);
     while (!h.done()) { resume h; suspend; }
-    log("{}", cf.result);            // 挂起后继续使用 cf → 跨越挂起点
+    log("{}", cf.result);            // cf used after suspend -> lives across suspend point
 }
 ```
 
-split 后铁证：
+Direct evidence after splitting:
 
 ```llvm
 %parent.ramp.Frame = type { ptr, ptr, ptr, i1, %ChildFrame }
-;                           ↑ resume fn ↑ destroy fn ↑ child.hdl spill ↑ index ↑ 子帧整体嵌入
+;                           ^ resume fn ^ destroy fn ^ child.hdl spill ^ index ^ child frame embedded
 ```
 
-结论：
-- callee 的帧内存 = caller 的 local var；该 local 跨越 caller 的挂起点存活
-  → LLVM def-use 分析自动把整个子帧提升进父帧，**无需前端做任何事**。
-- 父帧的 `coro.size` 会自动包含嵌套子帧的大小（总大小 = 编译期常量）。
-- 驱动只持有根帧一个 handle；**整棵任务树只有一处内存**：
-  生命周期闭合在普通函数内 → 栈上；事件循环后台任务 → 每任务一次 malloc。
-- 限制：静态递归（A→B→A）会使帧大小 comptime 无限递归 → 需要语言层规则。
+Conclusions:
+- The callee's frame memory = the caller's local var; that local lives across the caller's suspend
+  point -> LLVM def-use analysis automatically promotes the entire child frame into the parent frame,
+  **with no frontend work**.
+- The parent frame's `coro.size` automatically includes the nested child frame size (total size =
+  compile-time constant).
+- The driver holds only the root frame handle; **the whole task tree has only one allocation site**:
+  lifetime closed within an ordinary function -> stack; event-loop background task -> one malloc per task.
+- Limitation: static recursion (A->B->A) makes the frame size recurse infinitely at comptime -> needs
+  a language-level rule.
 
-## 优化行为（对性能疑问的答复）
+## Optimization behavior (answer to performance questions)
 
-未内联时：resume = 经帧内函数指针间接调用 + 索引 switch（与 async ABI 存
-resume 指针的方案开销同级）。
+Without inlining: resume = indirect call through a frame function pointer + index switch (same order
+of overhead as the async ABI storing a resume pointer).
 
-O2 内联后（帧不逃逸的常见情况）：**ramp 内联进调用者，帧直接落在调用者栈上，
-索引 switch 折叠为直接分支，零间接调用**——"Avoiding Heap Allocations" 文档里
-描述的效果（main 变成几条直行代码）实测复现。
+With O2 inlining (the common case where the frame does not escape): **the ramp inlines into the
+caller, the frame lands directly on the caller stack, the index switch folds to direct branches, and
+there are zero indirect calls**—the effect described in the "Avoiding Heap Allocations" document
+(main becomes a handful of straight-line instructions) is reproduced in practice.
 
-## LLVM 版本差异（集成 zig 时必须注意）
+## LLVM version differences (must note when integrating with zig)
 
-| 项 | LLVM 20.1.2（zig 0.15.2） | LLVM 21+（本实验环境 22.1.8） |
+| Item | LLVM 20.1.2 (zig 0.15.2) | LLVM 21+ (this environment's 22.1.8) |
 |---|---|---|
-| `coro.end` 返回类型 | `i1` | **`void`**（21 起变更，且语义措辞改为"此后不得访问帧"） |
-| `coro.size`/`coro.align` | `.i32`/`.i64` 变体都存在 | 同左 |
-| `coro.id` 参数 | `(i32 align, ptr, ptr, ptr)` | 同左 |
-| 其余 switched intrinsic | 不变 | 不变 |
+| `coro.end` return type | `i1` | **`void`** (changed in 21, and wording changed to "frame must not be accessed after this") |
+| `coro.size`/`coro.align` | both `.i32`/`.i64` variants exist | same |
+| `coro.id` arguments | `(i32 align, ptr, ptr, ptr)` | same |
+| other switched intrinsics | unchanged | unchanged |
 
-**集成时以 20.1.2 的实际行为为准**（用 zig 的 libLLVM 复验一遍原型 IR）。
+**Use 20.1.2's actual behavior when integrating** (re-verify the prototype IR with zig's libLLVM).
 
-## 遗留问题（Zig 侧设计，原型未覆盖）
+## Open questions (Zig-side design, not covered by the prototype)
 
-1. `@Frame(T)` 布局：storage buffer 大小 = coro.size + align slack；
-   Zig 自有的状态字段（awaiter 链、result 等）放在 buffer 之后，不与 LLVM spill 重叠。
-2. 回读时机：Zig 需要"生成尺寸函数 → 跑 CoroSplit → 回读常量"的编译期机制
-   （参考 Zig 0.10 实现）。
-3. 帧生命周期规则：未完成帧离开作用域 = 编译错误 or 自动 destroy（跑 defers）？
-4. 递归限制：值类型帧直接递归会无限嵌套（comptime 大小爆炸）→ 需要语言层规则。
-5. defers/errdefer 在 suspend 点的语义（哪些 defer 跨挂起存活）。
-6. 异常路径：Zig 无异常，`coro.end` 的 unwind 分支走简单路径即可。
-7. debug info：DWARF 对协程帧的支持需要验证。
+1. `@Frame(T)` layout: storage buffer size = coro.size + align slack; Zig-owned state fields
+   (awaiter chain, result, etc.) go after the buffer and do not overlap LLVM spills.
+2. Read-back timing: Zig needs a compile-time mechanism for "generate size function -> run CoroSplit
+   -> read back constants" (see the Zig 0.10 implementation).
+3. Frame lifetime rule: unfinished frame leaves scope = compile error or automatic destroy (run defers)?
+4. Recursion limit: direct recursion of value-type frames nests infinitely (comptime size explosion)
+   -> needs a language-level rule.
+5. Semantics of defers/errdefer at suspend points (which defers survive across suspend).
+6. Exception path: Zig has no exceptions; the unwind branch of `coro.end` can take a simple path.
+7. debug info: DWARF support for coroutine frames needs verification.
 
-## 管道备忘（LLVM 22）
+## Pipeline notes (LLVM 22)
 
 ```bash
-# 仅协程 pass（注意: 22 里 coro-early/coro-cleanup 是 module pass）
+# Coroutine passes only (note: in 22, coro-early/coro-cleanup are module passes)
 opt -passes='coro-early,cgscc(coro-split),function(coro-elide),coro-cleanup' -S in.ll -o out.ll
-# 完整优化管道（default 管道已自动包含协程 pass）
+# Full optimization pipeline (the default pipeline already includes coroutine passes)
 opt -passes='default<O2>' -S in.ll -o out.ll
-# 运行
+# Run
 lli out.ll
 ```

@@ -1,89 +1,95 @@
-# Zig async/await 历史演进考古报告
+# Zig async/await Historical Evolution Report
 
-> 调查方法：按版本 tag 抓取 zig_llvm.cpp / codegen.cpp / parser.cpp / langref / release-notes，
-> 统计 `llvm.coro*`（LLVM 协程 intrinsic）与 `resume_index`（自研状态机）的出现情况。
+> Method: fetched `zig_llvm.cpp` / `codegen.cpp` / `parser.cpp` / langref / release notes by version tag,
+> and counted the occurrence of `llvm.coro*` (LLVM coroutine intrinsics) and `resume_index` (self-hosted state machine).
 
-## 结论：Zig 两条路线都亲自走过，最终选择了自研
+## Conclusion: Zig walked both routes and ultimately chose its own state machine
 
-| 阶段 | 版本 | 实现机制 | 证据 |
+| Phase | Version | Mechanism | Evidence |
 |---|---|---|---|
-| 引入期 | **0.3.0**（2018-09） | **LLVM coro**（switched ABI） | codegen: llvm.coro=12 处, resume_index=0 |
-| 稳定期 | **0.4.0**（2019-04） | **LLVM coro**（全套 C++20 协议） | 12 个 coro intrinsic 全用 + `addCoroutinePassesToExtensionPoints` |
-| **重写** | **0.5.0**（2019-09） | **自研状态机** | llvm.coro=0, resume_index=9；release notes: "Async Functions redesigned" |
-| 事件循环期 | 0.6.0（2020-04） | 自研 | std/event/: batch/channel/future/group/loop/lock...（epoll/kqueue/io_uring） |
-| 长期维护 | 0.6.0–0.10.1 | 自研 | resume_index 机制贯穿；0.10.1 源码在 src/stage1/ |
-| 移除 | **0.11.0**（2023-08） | — | C++ stage1 **整体删除**（release notes: "the C++ implementation of Zig was deleted"），async 语义随 stage1 消失，无独立 diff |
-| 语法层存续 | **0.10.1–0.14.1** | 语法全链路保留 | stage2 的 lib/std/zig 中 Ast(22–23处)/AstGen(25处)/Parse(5处) 的 async 节点；Sema 报错 "async has not been implemented in the self-hosted compiler yet"（0.11.0:2242→0.14.1:2432）；行为测试 1911 行全 SkipZigTest |
-| 语法层删除 | **0.15.0**（2025） | — | Ast/AstGen/Parse/tokenizer 的 async 归零；Sema 报错残留至 0.15.2（:2478） |
-| 残留清除 | **0.16-dev** PR #24362（2025-07-08） | — | 删除 async/await 关键字 token、@frameSize、Sema 报错、旧测试文件 |
+| Introduction | **0.3.0** (2018-09) | **LLVM coro** (switched ABI) | codegen: llvm.coro=12 occurrences, resume_index=0 |
+| Stabilization | **0.4.0** (2019-04) | **LLVM coro** (full C++20 protocol) | all 12 coro intrinsics used + `addCoroutinePassesToExtensionPoints` |
+| **Rewrite** | **0.5.0** (2019-09) | **Self-hosted state machine** | llvm.coro=0, resume_index=9; release notes: "Async Functions redesigned" |
+| Event-loop era | 0.6.0 (2020-04) | Self-hosted | std/event/: batch/channel/future/group/loop/lock... (epoll/kqueue/io_uring) |
+| Long-term maintenance | 0.6.0–0.10.1 | Self-hosted | resume_index mechanism throughout; 0.10.1 sources in src/stage1/ |
+| Removal | **0.11.0** (2023-08) | — | C++ stage1 **deleted entirely** (release notes: "the C++ implementation of Zig was deleted"); async semantics disappeared with stage1, no separate diff |
+| Syntax-layer survival | **0.10.1–0.14.1** | Full syntax chain retained | async nodes in stage2 lib/std/zig: Ast (22–23), AstGen (25), Parse (5); Sema error "async has not been implemented in the self-hosted compiler yet" (0.11.0:2242→0.14.1:2432); behavior tests: 1,911 lines all SkipZigTest |
+| Syntax-layer deletion | **0.15.0** (2025) | — | async reaches zero in Ast/AstGen/Parse/tokenizer; Sema error remains through 0.15.2 (:2478) |
+| Cleanup | **0.16-dev** PR #24362 (2025-07-08) | — | Removed async/await keyword tokens, @frameSize, Sema error, old test files |
 
-> ★ 2026-08 用 GitHub API 实证（原始报告在 git 历史）。
+> ★ Verified via GitHub API in 2026-08 (the original report is preserved in git history).
 
-## 0.4.0（LLVM coro 时代）用的 intrinsic 清单
+## Intrinsics used by 0.4.0 (the LLVM coro era)
 
 ```
 llvm.coro.alloc / begin / destroy / end / frame / free / id /
-promise / resume / save / size.i / suspend        ← 共 12 个
+promise / resume / save / size.i / suspend        <- 12 total
 ```
 
-——**正是我们 01–04 原型研究的那套 switched ABI + C++20 式 alloc/free/promise 协议**。
-也就是说：我们的 LLVM 原型无意中重走了 Zig 0.4.0 的老路（连协议细节都一样）。
+—**exactly the switched ABI + C++20-style alloc/free/promise protocol from our 01–04 prototype work**.
+In other words, our LLVM prototype unwittingly retraced Zig 0.4.0's path, down to the protocol details.
 
-### 0.4.0 的帧模型：不透明句柄 + 堆分配（证据）
+### 0.4.0 frame model: opaque handle + heap allocation (evidence)
 
-1. **帧不是值类型**：ir.cpp / analyze.cpp 中 `@Frame`/`@frame` 出现 0 次；
-   帧是完全不透明的句柄（`entry_promise` 类型 = 帧指针）。
-2. **默认堆分配**：async fn 有隐藏的 allocator 参数
-   （`get_async_allocator_arg_index`：err_ret_stack, allocator_ptr, err_code, args...），
-   帧经 `__zig_coro_alloc_helper`（调 allocator + coro.size）分配；
-   **分配失败 → 存错误码、返回 null 句柄**（`ir_render_coro_alloc_fail`）。
-3. 另有 `new_stack` 自定义 buffer 路径：从用户 slice 尾部对齐取地址放帧，
-   大小检查发射符号比较 `given_len >= coro.size()`（pass 后折叠），
-   **前端自始至终不需要帧大小的数值**。
+1. **Frame is not a value type**: `@Frame`/`@frame` occur 0 times in ir.cpp / analyze.cpp;
+   the frame is a completely opaque handle (`entry_promise` type = frame pointer).
+2. **Heap allocation by default**: async fn has hidden allocator arguments
+   (`get_async_allocator_arg_index`: err_ret_stack, allocator_ptr, err_code, args...),
+   and the frame is allocated via `__zig_coro_alloc_helper` (calls allocator + coro.size);
+   **allocation failure -> store error code, return null handle** (`ir_render_coro_alloc_fail`).
+3. There is also a `new_stack` custom-buffer path: take an aligned address from the end of the
+   user slice to store the frame, and emit a symbolic size check `given_len >= coro.size()`
+   (folded after passes); **the frontend never needs the frame-size value**.
 
-### 关键结论：comptime 帧大小需求从未与 LLVM coro 共存过
+### Key conclusion: the comptime frame-size requirement never coexisted with LLVM coro
 
-- 0.3/0.4：帧不透明 → **不需要编译期大小** → 无 sema/codegen 循环依赖 →
-   LLVM coro 可用（需求不存在，问题被绕开，不是被解决）；
-- 0.5.0 重写：引入 `@Frame`/`@frame`（值类型帧、comptime 大小、用户可控布局、
-   awaiter 字段暴露）→ 与 LLVM coro 根本冲突（帧布局是 pass 私有的、
-   大小 sema 阶段不可得）→ **Zig 选择重写状态机，不做回读 hack**。
-- 即：coro.size 回读这个循环依赖，Zig 历史上从未解决过——它直接抛弃了产生它的路线。
+- 0.3/0.4: opaque frame -> **no compile-time size needed** -> no sema/codegen circular dependency ->
+  LLVM coro usable (the requirement did not exist; the problem was bypassed, not solved);
+- 0.5.0 rewrite: introduces `@Frame`/`@frame` (value-type frame, comptime size, user-controlled layout,
+  exposed awaiter fields) -> fundamentally conflicts with LLVM coro (frame layout is pass-private;
+  size is unavailable at sema) -> **Zig chose to rewrite the state machine rather than use a read-back hack**.
+- That is, Zig never solved the coro.size read-back circular dependency; it abandoned the route that produced it.
 
-## 0.5.0 重写为自研的机制（延续到 0.10.1）
+## 0.5.0 rewrite to a self-hosted mechanism (continuing through 0.10.1)
 
-- 每个 async fn = 一个 LLVM 函数 + 入口 `switch (frame.resume_index)` 分发器
-- 挂起 = 分配新 index、建 resume 块、加入 switch case、存 index、`ret void`
-- await = 原子 xchg 帧指针进目标帧的 awaiter 字段（0=挂起/全1=已完成/其他=panic BadAwait）
-- 完成 = resume_index 置全1 + 尾调用级联 resume(awaiter)
-- 帧 = `{ fn_ptr, resume_index, awaiter, 结果槽, err_trace, locals_struct }`（Zig 自建）
-- 帧大小 = **函数机器码前缀字（prefix data）**，编译期常量，`gen_frame_size` 直接读取
-  → 完全没有 coro.size 回读问题
+- Each async fn = one LLVM function + entry `switch (frame.resume_index)` dispatcher
+- Suspend = allocate a new index, create a resume block, add a switch case, store the index, `ret void`
+- Await = atomic xchg the frame pointer into the target frame's awaiter field (0 = suspended / all ones = done / other = panic BadAwait)
+- Completion = set resume_index to all ones + tail-call cascade resume(awaiter)
+- Frame = `{ fn_ptr, resume_index, awaiter, result slot, err_trace, locals_struct }` (built by Zig)
+- Frame size = **prefix data on the function machine code**, a compile-time constant read directly by
+  `gen_frame_size` -> no coro.size read-back problem at all
 
-## 为什么放弃 LLVM coro？（推断，供路线决策参考）
+## Why LLVM coro was abandoned (inference, for route decisions)
 
-1. **帧布局必须前端可控**：`anyframe` 类型擦除、`@Frame` 暴露字段（awaiter 等）需要
-   自定义帧结构，而 LLVM coro 的帧布局是 pass 私有的；
-2. **帧大小必须 comptime 可知**：值类型帧要求编译期大小，LLVM 路线需要回读 hack；
-3. **alloc/free 协议是负担**：coro.alloc/promise 协议为 C++20 堆分配设计，与
-   "帧=值、调用者控制存储" 的语义冲突；
-4. **事件循环需要细粒度控制**：0.6.0 的 suspend 块/回调唤醒需要 save 之外的语义
-   （原子 awaiter 协议），LLVM coro 的 pass 行为不可控。
+1. **Frame layout must be frontend-controlled**: `anyframe` type erasure and `@Frame` exposing fields
+   (awaiter, etc.) require a custom frame structure, while LLVM coro's frame layout is pass-private.
+2. **Frame size must be comptime-known**: value-type frames require a compile-time size, and the
+   LLVM route needs a read-back hack.
+3. **The alloc/free protocol is a burden**: the coro.alloc/promise protocol is designed for C++20 heap
+   allocation and conflicts with the "frame = value, caller controls storage" semantics.
+4. **Event loops need fine-grained control**: 0.6.0's suspend blocks and callback wakeups need semantics
+   beyond save (the atomic awaiter protocol); LLVM coro's pass behavior is not controllable.
 
-## 0.11.0 官方表态（langref 原文）
+## 0.11.0 official statement (langref verbatim)
 
 - "Async functions are being temporarily regressed and will be re-introduced."
-- 路线图条目："**The overhead of Async Functions becomes equivalent to function call overhead.**"
+- Roadmap item: "**The overhead of Async Functions becomes equivalent to function call overhead.**"
 
-——这正是我们项目的目标（零分配、接近函数调用开销）。
+—which is exactly our project's goal (zero allocation, close to function-call overhead).
 
-## 对我们的意义
+## Significance to us
 
-1. **路线决策有了最强证据**：Zig 亲手走过 LLVM coro 路线（0.3–0.4）后**主动放弃**，
-   转向自研状态机并维护了 4 年多。若重新引入，自研路线是有先例验证的"正确形态"。
-2. **我们的 01–06 原型 = 0.4.0 路线的现代复刻**，价值在于：确认了 LLVM coro 路线
-   依然可行（作为备选/对照），并验证了目标语义（零分配、awaiter 链、帧嵌套）。
-3. **stage1 源码（0.10.1，src/stage1/）= 自研路线的完整图纸**：ir.cpp 的 spill
-   决策、analyze.cpp 的帧构建、codegen.cpp 的挂起/await/恢复渲染。
-4. 移植源：0.5.0 重写 diff（0.4.0→0.5.0）+ 0.10.1 stage1 最终形态（**语义图纸**）；
-   ~~0.11.0 移除 diff~~（已实证无意义）；+ **0.14.1 语法层**（语法移植源，同架构、只隔一次删除）。
+1. **Strongest evidence for the route decision**: Zig walked the LLVM coro route (0.3–0.4) and then
+   **actively abandoned it**, moving to a self-hosted state machine and maintaining it for more than
+   four years. If coroutines are reintroduced, the self-hosted route has precedent showing it is the
+   right shape.
+2. **Our 01–06 prototypes are a modern recreation of the 0.4.0 route**; their value is confirming that
+   the LLVM coro route is still viable (as an alternative/control) and validating the target semantics
+   (zero allocation, awaiter chain, nested frames).
+3. **The stage1 sources (0.10.1, src/stage1/) are the complete blueprint of the self-hosted route**:
+   spill decisions in ir.cpp, frame construction in analyze.cpp, and suspend/await/resume rendering in
+   codegen.cpp.
+4. Porting sources: 0.5.0 rewrite diff (0.4.0->0.5.0) + 0.10.1 stage1 final form (**semantic blueprint**);
+   ~~0.11.0 removal diff~~ (empirically meaningless); + **0.14.1 syntax layer** (syntax porting source,
+   same architecture, separated only by one deletion).
