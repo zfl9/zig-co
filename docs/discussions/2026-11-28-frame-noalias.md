@@ -48,13 +48,13 @@ LangRef（`research/llvm/alias/LangRef-noalias-and-based-on.rst`）：
 
 1. **取址逃逸的局部进帧**。`PointerFlow.PromotionReason` 只有两档：`crosses_suspend` 与
    `address_escape`；后者不需要挂起——地址进普通调用、进不透明存储、经整数丢 provenance，
-   都会让局部落进 `Frame.locals`（`src/z_lowering/Storage.zig`）。
+   都会让局部落进 `Frame.locals`（`ValueRequests.classifyAllocs`，`src/z_lowering/ValueRequests.zig`）。
 2. **自引用局部**。`docs/discussions/2026-10-26-self-referential-locals-across-suspend.md` §3.3：
    发射前把 `&node` 改写成帧槽地址，`node.next = &node` 实际写入的是帧地址；跨挂起读回它，
    再经它访问 `node`。§3.4 的"帧地址在 task 生命周期内不变"正是这种指针能活过挂起的根据。
-3. **`zcall` 子帧**。子帧是父帧的 `child` 槽（`src/z_lowering/Storage.zig`：**一个共享的 child 槽**，取候选帧的
-   最大者，顺序调用至多一个活跃）；父帧在首驱前写它的 `pc` 与全部参数槽，之后从不读它
-   （`Emitter.emitChildCall`）。但子帧在父帧内部，子帧的参数槽可以存父帧地址——`zcall child(&parent_local)`
+3. **`zcall` 子帧**。子帧是父帧的 `child` 槽（`CallSites.childSlotSummary` 汇总最宽的候选帧，
+   `Storage.build` 追加**一个共享的 child 槽**；顺序调用至多一个活跃）；父帧在首驱前写它的 `pc`
+   与全部参数槽，之后从不读它（`Emitter.emitChildCall`）。但子帧在父帧内部，子帧的参数槽可以存父帧地址——`zcall child(&parent_local)`
    就是把父帧地址写进父帧的 child 槽，子帧之后读回它。
 
 `tests/frame-address-taken-cross-suspend.zig` 的四种形状（裸指针、全局持有者、普通调用返回、整数

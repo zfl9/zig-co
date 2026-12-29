@@ -1,12 +1,12 @@
 # LLVM `noalias` on an ABI pointer: source extracts and probes
 
-Material for `docs/discussions/2026-11-28-frame-noalias.md`. Not a criterion: the rule lives in
-`docs/z-spec.md` §4.1, this directory only keeps the third-party text and the probes that
-measure it.
+Material for `docs/discussions/2026-11-28-frame-noalias.md`. The rule lives in `docs/z-spec.md`
+§4.1; this directory keeps the third-party text and the probes that measure it.
 
 Provenance: `llvm-project` `release/20.x`, fetched 2026-11-28. The alias-analysis sources come from
 a sparse clone (`llvm/lib/Analysis` et al.), the LangRef from the raw file of the same branch. The
-host toolchain used for the probes is LLVM 20.1.8, the major version Zig 0.15.2 builds against.
+host toolchain used for the probes is LLVM 20.1.8, the major version Zig 0.15.2 builds against;
+the probe IR and readings come from the 2026-11-28 stage3 build.
 
 ## Files
 
@@ -21,7 +21,7 @@ host toolchain used for the probes is LLVM 20.1.8, the major version Zig 0.15.2 
   through a global, and the documented self-referential local. Both are frame-resident, both read
   the frame slot again after a non-frame-derived write into it.
 
-## The load-bearing definition
+## The based-on definition
 
 LangRef defines "based on" by a closed list: `getelementptr`, `bitcast`, `inttoptr` (transitive).
 A `load` is not on the list. A pointer value stored into memory and read back is therefore *not*
@@ -51,7 +51,8 @@ pointer is assumed not to touch `%p`.
 
 ## The zfn frame shape
 
-`src/z_lowering/Storage.zig` (`promoteAllocs`) places address-taken locals in the frame (`address_escape`), and
+`ValueRequests.classifyAllocs` (`src/z_lowering/ValueRequests.zig`) uses `PointerFlow` to classify
+address-taken locals as `address_escape` and places them in the frame, and
 `docs/discussions/2026-10-26-self-referential-locals-across-suspend.md` §3.3 rewrites `&node` uses
 to frame slot addresses. So the frame is where pointer values that point into the frame itself are
 stored and reloaded. The pre-optimization IR of `probe/self_link.zig`, trimmed to the lowered zfn (`%1` is the frame
@@ -127,7 +128,7 @@ Run: control prints `ok` (507), the `noalias` build prints `got 505, want 507`.
 
 ## Reproduce
 
-From the tree root; `lib` is the usual `tests/lib` symlink for probe programs.
+From the tree root:
 
 ```bash
 # `lib` is the tests-probe convention (a symlink to tests/lib); it is not committed here.
@@ -157,5 +158,5 @@ done
 ```
 
 The attribute has to be added by hand because the compiler does not emit it: `addZfnHiddenParamAttrs`
-(`src/codegen/llvm.zig`) declares alignment and extent for the three hidden parameters, and no
+(`src/codegen/llvm.zig`) declares alignment and extent for the hidden parameters, and no
 `noalias`.
