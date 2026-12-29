@@ -781,7 +781,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    只能由步骤 3 的块参数生产者首先触发；因此本轮 862/150/158/65 只验证 void label 路径与
    AIR/schema/走查/打印/防御检查。步骤 3 必须补：前向边 + 后向边/loop 回边的非 void `z_label(T)`、
    零宽（不建 phi）、by-ref（指针 phi）、跨挂起 spill 的 IR 与 displacement/load 断言；若希望
-   在步骤 3 前先单独要一个合成后端单测，可另行批准（当前未在 `Builder.zig`/测试 harness 中
+   在步骤 3 前先单独要一个合成后端单测，可另行批准（当前未在 `Builder.zig`/测试夹具中
    增加 LLVM 级单测）。
 5. **`z_label(T)` 定义可见性**：按“块参数定义在 label 处、读者在 label 之后”删除同块 label
    不可见特例；因此同块 `z_label` 后读者现在按普通前序定义可见，跨块仍要求支配。若将来要禁止

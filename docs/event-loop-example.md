@@ -1,6 +1,6 @@
 # 完整范例：事件循环库 + 应用
 
-> 面向使用者 ✓。本文把原语组合成一个**真实程序的完整形状**：一个事件循环库 + 一个业务应用，
+> 面向使用者。本文把原语组合成一个**真实程序的完整形状**：一个事件循环库 + 一个业务应用，
 > 覆盖核心 task/call 原语、多任务、多次挂起/恢复、库侧取消、终态校验与释放。
 >
 > **代码是判据，本文不复制全文。** 两份源文件由 `./work/run-tests.sh event-loop-task-contract` 钉住，
@@ -411,8 +411,3 @@ API 面和所有权关系不变，变的只是 Loop 内部如何等待与唤醒�
 5. `Loop.run`／`advance`／`deliver`：看 pass、done 判据与恰好一次交付。
 6. `onComplete`：看 callback 如何变成 `.req_done` 的 resume。
 7. 回读 `on_finish`：看终态校验与释放如何收尾。
-
-## 12. 参考
-
-`docs/z-guide.md`（原语与拒绝清单 ✓）· `docs/z-spec.md`（语义与 ABI ✓）· `docs/glossary.md`（术语 ✓）·
-`tests/event-loop-task-contract.zig` 与 `tests/lib/event_loop.zig`（本范例的可执行代码 ✓）

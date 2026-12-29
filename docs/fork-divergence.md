@@ -339,7 +339,7 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 | 8 | 驱动 / 构建 | `CMakeLists.txt`、`build.zig`、`dev`、`main`、`Compilation/Config`、`Compilation`、`build_runner` | 版本推导的确定性；`dev.check` 的分类是否穷尽；`-fno-llvm`/`-fno-lld` 的忽略路径；C 优化级别转发与缓存键 |
 | 9 | 链接 | `link/MachO/Atom`、`link/Dwarf` | MachO 重定位放宽的范围；aligned tuple 的成员偏移/对齐 |
 | 10 | 文档与 fixture | `doc/langref.html.in`、`for.zig`、`for_loop_error_union.zig` | langref 判词与实现一致；两个上游 fixture 的差异是措辞而非行为 |
-| 11 | 新文件 API 面 | `z_lowering.zig` ＋ `z_lowering/` 41 个文件、`lib/std/co.zig` | `lowerFnBody` 的调用契约（时机、失败通道、快照事务）；`maintenance.md` §1 的扩展清单；`std.co` 的公开面与 `ZContext` 钩子 |
+| 11 | 新文件 API 面 | `z_lowering.zig` ＋ `z_lowering/` 46 个文件、`lib/std/co.zig` | `lowerFnBody` 的调用契约（时机、失败通道、快照事务）；`maintenance.md` §1 的扩展清单；`std.co` 的公开面与 `ZContext` 钩子 |
 
 十一批已按本表在当前树上读完，跨批表为空；拉新上游基线后先按 §1 重测差异，再按同一顺序从左边重读。
 
