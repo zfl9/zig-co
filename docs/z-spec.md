@@ -292,7 +292,7 @@ Frame(f) = {
                // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃）。
                // 内联后的站点不产生 child 槽，也不产生参数槽（§5.2）
 };
-// 无 result 字段。结果由发起者提供的 result 指针承接（见 §4、§5.2 与 result 指针模型条）
+// 无 result 字段。结果由发起者提供的 result 指针承接（见 §4.2）
 ```
 
 **pc 是逻辑地址**：`pc` 的取值空间是 `0..N`（`N = suspend_points.items.len`）。地址 `0` 对应 entry
@@ -383,28 +383,8 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
 - **`params`** 是 `?*const anyopaque`：首驱由 `@spawn` 或 `zcall` 的 caller 指向本次 drive 的
   `StackParams` tuple（没有 `stack` 参数时为 `null`）；`@resume`／`@cancel` 以及 `zcall` 的续体路径
   恒传 `null`（tuple 只在首驱、第一个挂起点之前有效，不跨挂起存活）
-- **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
-  lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
-  内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）。
-  `zcall` 站点的结果位置只有三种来源：caller 隐藏结果位置（`.caller_result`，仅当唯一
-  laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`、两侧 UserRet 经
-  `resolveInferredErrorSetUnion` 解析后精确相同且 caller 有运行期结果位置时委托；callee 的
-  终态写入由 §6 第 4 条的结果位置契约保证）、caller-side 共享 entry-zone 结果槽（`.stack`，
-  所有 `.stack` 站点共用一个按最大 `abiSize`/`abiAlignment` 开的 alloca）或 frame locals 槽
-  （`.frame`，读者跨挂起时）。源码可见目的地不承接 direct 投递：callee 只写结果槽/隐藏结果
-  位置，caller 的源 store 在站点 guard 之后照常复制；取消时源目的地保持调用前最后一次写入。
-  callee 的复合返回 `ret_ptr` 访问若跨挂起或逃逸，由 callee 自己在 `frame.locals` 开结果位置
-  槽并在终态复制到 caller 结果位置（§6 第 4 条），调用站点不按 callee terminal 布尔分档。
-- **结果投递沿用源 return 的 safety 判决**：源 `.ret_safe`（`Sema.analyzeRet` 按所在 block 的
-  `block.wantSafety()` 选定，含 `@setRuntimeSafety` scope）投递为 `.store_safe`；值静态为
-  `undefined` 且结果有运行期比特时，后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与
-  普通函数 `airRet(..., safety=true)` 对结果槽的处理一致。`.ret` 仍是普通 `store`；共享退出尾的
-  两条 `.ret` 只携带 `DriveStatus`，看不到返回值，不是这条判决的落点。回归用例：
-  `tests/zfn-return-safe-fill.zig`（`mode-scope: safety-only`）。
-  **内联后的站点没有自己的 `ret` 投递**：内联后执行 store 的是 caller 的 `ret`，所以 safety
-  判决取 caller 的 `block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖内联后的 body 内部。
-  defined 值没有可观察差异；`undefined` 的 fill 归属在内联后无法通过被覆盖的预填目的地观察
-  （非委派结果槽由 callee 写入，caller 复制回来），该判断只由非内联对照验证。
+- **result 指针由发起者提供**（spawn/resume/zcall 的 caller；无 result 时传 null）：正常终态写入、
+  zcall 站点的三种结果位置、取消路径行为与 safety 判决统一见 §4.2。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；
   dispatch 本身不产生 `blockaddress` 与 `indirectbr`，非 `-ffuzz` 构建整个 lowered zfn 两者均为 0 ——
   与 §1.1、§3 的帧草图一致，gate 见 `work/gates/check-dispatch-shape.py`）；
@@ -475,6 +455,53 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 补的机器参数，不出现在 `@TypeOf`/`@typeInfo` 的参数表里。zfn 本身不是可用的调用通道：普通调用、`@call`
 与函数指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、
 不能误用。按参数个数生成代码的 comptime 助手要把这四个位置算进去（`AstGen.z_hidden_param_count`）。
+
+### 4.2 结果位置与结果投递
+
+**来源与写入**：`result` 指针由发起者提供：root 的 `@spawn`／`@resume`／`@cancel` 指向
+`&task.state.done` 的 payload 槽；`zcall` 站点指向下表的三种结果位置之一；无 result 时传 null，跳过
+store。callee 正常终态 `return` 时 lowering 为 `result.* = value; return .done`；取消臂不执行这条投递。
+跨挂起保存的结果指针/地址按普通 spill value 保存，不做重发或重定位。`.stack` 是每次 drive 重新
+发放的共享 entry-zone alloca，`.frame` 是持久帧槽。非 generic 地址空间的地址没有可投递形状：
+结果指针 ABI 为 generic 地址空间的 `*anyopaque`，投递只做 bitcast。
+
+**`zcall` 站点结果位置（三种来源）**：
+
+| 来源 | 条件与位置 | 谁写 | 取消路径 |
+|---|---|---|---|
+| `.caller_result` | caller 隐藏结果位置；唯一 laid-down reader 是紧跟站点的 `.ret`/`.ret_safe`，两侧 UserRet 经 `resolveInferredErrorSetUnion` 解析后精确相同，且 caller 有运行期结果位置 | 这条链上首个执行自己终态 `ret` 投递的 lowered zfn，通常是 leaf | 写 caller 隐藏结果位置（root 为 `task.state.done` payload，嵌套为 caller 侧槽或上游隐藏位置）；源码与 cleanup 不可寻址 |
+| `.stack` | 其余非委托站点，读者全在产生结果的同一 segment；所有 `.stack` 站点共用一个按最大 `abiSize`/`abiAlignment` 开的 entry-zone alloca | callee 终态写 caller-side 结果槽；caller 的源 store/ret/br 在 guard 之后复制 | guard 在源 store/ret/br 之前切断，源目的地保持调用前最后一次写入 |
+| `.frame` | 读者跨挂起；callee `frame.locals` 槽 | 同 `.stack` | 同 `.stack` |
+
+调用站点不按 callee terminal 布尔分档。源码可见目的地只由 caller 的普通尾代码写；callee 只写结果槽
+或隐藏结果位置。取消时源目的地保持调用前最后一次写入，与结果放置形式和 callee 形状无关；callee
+已写入的结果槽/隐藏结果位置不读取、不消费、不跑 defer，内层 compositor 的取消臂不执行自己的 `ret`
+投递，root 的 payload 由终局 tag `.canceled` 使其不可达（`.canceled` 与 `.done` 互斥）。root lowered
+zfn 与嵌套 callee 语义一致：结果被丢弃是设计如此。frame 不被“切断”，字节也没有被改写成 undef；
+`var x: T = undefined` 读到的是用户自己声明的东西，与 lowering 无关。leaf 在 canceling 下正常 return
+的值同样不可观察。
+
+**复合返回与 `ret_ptr`**：`ret_ptr` 的派生/访问/逃逸按与 `.alloc` 共用 `PointerFlow` 的指针派生
+闭包判定。无跨挂起访问、无逃逸且所有访问都在 terminal 段时，`ret_ptr` uses 直接重定向到 caller
+隐藏 `result` 位置（无槽、无 copy）；只要存在跨挂起访问或指针逃逸，callee 就在 `frame.locals` 开
+`UserRet` 结果位置槽，所有 `ret_ptr` 派生指针指向它，终态返回时复制到隐藏 `result` 位置
+（`.ret`/`.ret_safe` 仍直接终态写 `result`）。因此 hidden `result` 对 root、嵌套 zcall、
+spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会被挂起前部分字段写触碰，也不会
+被后续 `.resuming` 实参覆盖。
+
+**错误变体**：`E!T` 的错误是结果槽里的纯标量 tag（`DriveStatus` 只有 `.yielded`/`.done`，错误不走
+该通道），取消路径下错误同样不传播：`try`/`catch` 属 caller 代码，随被切断的尾巴一起跳过；放弃错误
+不涉及资源。
+
+**结果投递的 safety 判决**：源 `.ret_safe`（`Sema.analyzeRet` 按所在 block 的 `block.wantSafety()`
+选定，含 `@setRuntimeSafety` scope）投递为 `.store_safe`；值静态为 `undefined` 且结果有运行期比特时，
+后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与普通函数 `airRet(..., safety=true)` 对结果槽的
+处理一致。`.ret` 仍是普通 `store`；共享退出尾的两条 `.ret` 只携带 `DriveStatus`，看不到返回值，
+不参与这条判决。回归用例：`tests/zfn-return-safe-fill.zig`（`mode-scope: safety-only`）。内联后的站点
+没有自己的 `ret` 投递：内联后执行 store 的是 caller 的 `ret`，所以 safety 判决取 caller 的
+`block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖内联后的 body 内部。defined 值没有可观察差异；
+`undefined` 的 fill 归属在内联后无法通过被覆盖的预填目的地观察（非委派结果槽由 callee 写入，caller
+复制回来），该判断只由非内联对照验证。
 
 ## 5. 生命周期闭环
 
@@ -562,7 +589,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    存储也不存在。
 3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒四参
    `(task, frame, result, params)`；user args 只经 `frame.params` 与 `params` tuple 传递，单值参数除外
-   （见 §3.1）；传 result_ptr = caller-result 委托的隐藏结果位置或 caller-side 结果槽，见下条）。每个站点只发**一条** `.call`：setup 路径把
+   （见 §3.1）；传 result_ptr 取 §4.2 定义的结果位置）。每个站点只发**一条** `.call`：setup 路径把
    tuple 指针作为分支实参跳到 merge label；resume 续体路径带 `null` 分支实参到达同一 merge label，
    merge 的块参数直接交给 call，只发一次 call 与一次 DriveStatus 比较。因此 resume 的第四个实参
    恒为 `null`（`stack` 参数的读者全部在首驱第一个挂起点之前，tuple 无需跨挂起存活）：
@@ -570,30 +597,17 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：「恢复点在 call 之前」指「参数就绪之后、整个表达式之前」；否则子永不推进，
    与 §5.4 第 2 步矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
-4. **用户责任条款（结果位置与取消路径）**：这个站点把 callee 的结果投递到**结果位置**
-   （`callResultLocation` 解析出的地址），不是单一的“caller 的本地变量”。结果位置只有三种来源：
-
-   | 结果位置的来源 | 谁写它 | 取消路径 |
-   |---|---|---|
-   | `.caller_result`（`return zcall f()` 且满足唯一 immediate `.ret`/`.ret_safe`、解析后 UserRet 精确相同、caller 有隐藏结果位置；callee 只终态写由 §6 第 4 条保证） | 这条链上首个执行自己终态 `ret` 投递的 lowered zfn，通常是 leaf | 写的是 caller 隐藏结果位置（root 是 `task.state.done` 载荷、嵌套是 caller 侧槽或上游隐藏位置），源码与 cleanup 不可寻址 |
-   | `.stack`（其余非委托站点，读全在产生结果的同一 segment） | callee 终态写 caller-side 共享 entry-zone 槽；caller 的源 store/ret 在 guard 之后复制 | caller 的 guard 在源 store/ret 前切断，源目的地保持调用前最后一次写入 |
-   | `.frame`（读者跨挂起） | callee 终态写 frame locals 槽；caller 的源 store/ret 在 guard 之后复制 | 同上，源目的地不变 |
-
-   因此：源码可见的目的地永远只由 caller 的普通尾代码写；取消时它保持调用前最后一次写入，
-   不依赖站点形状或 callee 是 leaf/compositor。`.caller_result` 只写隐藏位置；内层 compositor 的
-   取消臂不执行自己的 `ret` 投递，那个隐藏/槽位置保留最后一次写入，但无人读取。
-   子帧无合成析构：回卷即逐级 `return .done`，每级在站点取消 cleanup 中执行其 live 的 plain `defer` 与
-   `errdefer`（错误退出 cleanup 集合，顺序同普通错误退出；`errdefer |err|` 绑定 `error.ZTaskCanceled`，
-   见 §5.5）——**用户的 `defer` 与 `errdefer` 就是子帧析构机制**；
-   **leaf 的 cancel 分支不得返回需析构的 result**。
+4. **站点结果与清理**：callee 的结果按 §4.2 的结果位置投递；取消时源目的地保持调用前最后一次
+   写入，站点取消 cleanup 集合与 `errdefer` 绑定见 §5.5。子帧无合成析构：回卷即逐级
+   `return .done`，每级执行该站点 cleanup 集合中的 live plain `defer` 与 `errdefer`——
+   **用户的 `defer` 与 `errdefer` 就是子帧析构机制**；**leaf 的 cancel 分支不得返回需析构的 result**。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
-   子 done 显式析构＋`is_canceled → return`（≈§5.5 的「回卷」条 done-case 检查）]；差异仅两项语言层：
+   子 done 显式析构＋`is_canceled → return`（≈§5.5 的 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer/errdefer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构。）
 
-**大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 经
-caller 隐藏结果位置（仅 `.caller_result` 委托）或调用者侧结果槽（按读者跨挂起分 `.stack`／`.frame`）
-由 callee 终态 store、caller 读者 load/复制；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
+**大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 按 §4.2 的
+结果位置由 callee 终态 store、caller 读者 load/复制；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
 参数没有 LLVM `sret`／`noalias` 语义、yielded drive 不写结果、取消 guard 位于源 store 之前，因此
 不能依赖后端消除结果槽或目的地拷贝。通常 `UserRet` 是小标量，继续按值返回即可；超过约 32–64
 字节（按目标 ABI 与实测决定，无语言硬门槛）的聚合/error union 结果，推荐改写成显式 out 指针
@@ -693,102 +707,62 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
      无需单独 `if (@task().canceling)` 检查（代码更干净）。
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
-4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 或 errdefer 时先执行
-   错误退出 cleanup 集合：内层先、同层逆声明序；`errdefer |err|` 的 `err` 绑定为合成错误常量
-   `error.ZTaskCanceled`，类型是单元素错误集 `error{ZTaskCanceled}`，不并入函数返回错误集、不传播错误值）→
-   逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（cleanup body 无运行期
-   指令、结果经 caller-result 委托直写隐藏结果位置而本帧不读它，或站点结果零宽而返回不产生 store、
-   且 `.ret_load` 仅限 caller ret location 为 `.none`）时，省略 canceling 检查与
-   执行检查后的路可观察等价，终态翻译仍由 drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。
-   其余站点（包括所有源 store/ret/br 复制结果的站点）不得省略。
-   切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的 caller 代码）见本节之后的“取消切断边界”小节，
-   那里也是“被切断的尾巴”这个词的定义。
-   **且不发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6 第 4 条：根本没有
-   frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上把自己的结果写进
-   caller-side 槽或隐藏结果位置，那个值同样是 dead（见 §5.5 的「取消路径上的结果位置语义」条），
-   资源的责任在 callee（见 §5.5 的「资源所有权陷阱」条）。
+4. **回卷**：zcall 的 `.done` case 切断可观察尾巴（边界见下），按 §4.2 不执行被切断的投递；
+   有 live plain `defer`/`errdefer` 时先执行 cleanup 集合，之后逐级 `return .done`。检查是实现手段：
+   当 done 路只剩纯 return（cleanup body 无运行期指令、结果经 caller-result 委托直写隐藏结果位置
+   而本帧不读它，或站点结果零宽且返回不产生 store、`.ret_load` 仅限 caller ret location 为 `.none`）
+   时，省略 canceling 检查可观察等价，终态翻译仍由 drive tail 完成（canceling 置位时的 `.done` →
+   `.canceled`）；其余站点（包括所有源 store/ret/br 复制结果的站点）不得省略。
 5. 终局 → state = .canceled（与 .done 互斥）
-6. **取消路径上的结果位置语义（统一口径：root 与嵌套 callee 一致）**：
-   - 结果位置只有三种来源：`.caller_result`（caller 隐藏结果位置）、`.stack`/`.frame`（caller-side
-     槽）。callee 从不直接写源码可见目的地；源 store/ret/br 复制只在 caller 尾代码中执行，取消切断
-     它。因此 cleanup 看到的源目的地（局部、参数指向、全局、threadlocal）总是调用前最后一次写入。
-   - **正常 return 的 callee**：它的 `return` 确实写入发起者提供的隐藏结果位置或 caller-side 槽
-     （root/spawn 是 `&task.state.done` payload，`zcall` 是隐藏结果位置或栈/frame 槽，地址由
-     `callResultLocation` 解析；跨挂起保存的地址/指针按普通 spill value 保存，不做重发或重定位）；但回卷**不读取、
-     不消费、也不对它跑任何 defer** —— caller 在调用点 done 路上即被切断，该槽成为“写了没人看”的值，
-     root 情形再由终局 tag `.canceled` 使其不可达（`.canceled` 与 `.done` 互斥）。
-   - ⇒ **root lowered zfn 与嵌套 callee 的语义模型完全一致**：结果被丢弃是**设计如此**，而协作是全部前提。
-   - **被切断站点的 cleanup body 读到的值**：它读的是源码变量/目的地，与 callee 结果槽无关；这个值
-     永远保持调用前最后一次写入，不随 callee 是 leaf/compositor 或结果放置形式改变。frame 不被
-     “切断”，字节也没有被改写成 undef：`var x: T = undefined` 读到的是用户自己声明的东西，与本 lowering 无关。
-   - **含 `E!T` 的错误变体**：错误只是**结果槽里的一个普通 tag**（`DriveStatus` 只有 `.yielded`/`.done`，
-     错误不走那条通道 ⇒ “done 路的强制检查”对成功与错误一视同仁）⇒ 取消路径下**错误同样不会传播**
-     （`try`/`catch` 属 **caller 自己的代码**，与尾巴一起被切断）；错误是**纯标量 tag**，放弃它
-     **不涉及资源**，与 §5.5 的「资源所有权陷阱」条“拥有资源的成功值”性质不同。
-7. **资源所有权陷阱（用户可见）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
-   该句柄即不可达，由 **callee 自己负责**（这属于协作式取消的范畴）：正确做法是在 return 前查
-   `canceling` 决定**返回什么值**，或使用**按取消/所有权条件化**的释放。defer 链在**正常返回路**上照常执行；
-   取消回卷只切断 **caller** 的尾巴，不影响 callee 自己的返回路。因此**返回什么值本身就是协作式的**：
-   契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点。
-   - **errdefer 属于取消 cleanup 集合**：取消在当前帧的资源拓扑上与错误退出同构——后续转移/交付
-     代码被切断，资源仍归本帧。所以站点处 live 的 plain `defer` 与 `errdefer` 都进入 cancel cleanup，
-     顺序与普通错误退出一致（内层先、同层逆声明序）；plain `defer` 与 `errdefer` 同等进入该集合。Zig 只有 `defer`
-     与 `errdefer` 两种延后执行形式（后者可带 `|err|` 捕获），取消 cleanup 复用这两者，不引入
-     第三种清理原语；其成员与顺序直接复用上游 `genDefers` 的 scope 链遍历，没有 cleanup 专用排序。
-   - **`|err|` 捕获是合成错误常量**：cancel cleanup 是一个独立的合成错误退出站点，`errdefer |err|`
-     在该展开里的 `err` 是编译期常量 `error.ZTaskCanceled`，类型为单元素错误集
-     `error{ZTaskCanceled}`（与源码 `return error.Foo` 站点的按站点单元素绑定同构）。
-     `@TypeOf(err) == error{ZTaskCanceled}`、`@errorName(err) == "ZTaskCanceled"`；
-     `err == error.X` 对任意错误名合法，并在 cleanup 展开里折成 true/false；`switch (err)`
-     按该单元素集合严格检查（case 必须在集合内，无 `else` 时必须覆盖集合；跨站点兼容可 widen 到
-     `anyerror` 并带 `else`，或改用 `==`）。`@errorCast` 不能逃逸到不含 `ZTaskCanceled` 的集合。
-   - **不污染类型系统**：`error.ZTaskCanceled` 只存在于 cleanup side-block 的 AIR 常量；`ZTaskCanceled`
-     绝不进入任何 zfn 的 UserRet、`fn_ret_ty` 或推断/声明错误集，取消也不沿 zcall 链传播错误值。
-     普通错误退出站点的 `errdefer |err|` 仍绑定该站点自己的真实错误值，永远看不到 `ZTaskCanceled`。
-   - **leaf 仍按协作式处理**：leaf 没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 应
-     主动通过 `@task().canceling` 或 `ResumeArg`（如 tagged union 的 `.task_cancel`）感知取消，
-     按业务契约等待底层操作/回调真正完成后正常返回一个合法哨兵 `Result`（结果被 caller guard
-     丢弃），其 plain `defer` 照常运行，自己的 `errdefer` 只在真实错误返回路径上执行。leaf 不应
-     为触发 errdefer 而返回 `error.ZTaskCanceled`——那会向 leaf 的 UserRet/错误集注入一个取消时
-     不存在、caller 永远无法观察的静态错误并污染错误检查；leaf 的取消清理用 plain `defer` 或
-     显式协作代码。
-   - **取消会触发 `errdefer`**：其副作用可能由取消触发；需要区分取消与真实错误时用 `errdefer |err|`
-     捕获并比较 `err == error.ZTaskCanceled`。因没有真实错误出口而从未被分析的 `errdefer` body，
-     只要 live 于 zcall 站点，就会因 cleanup 展开而接受类型检查。
-   - **caller 的 post-call defer 不承担 fallback**：`const res = zcall f(); defer res.free();` 的 defer
-     在站点**之后**注册，不在站点 cleanup 的 live set（cleanup 取站点处 scope 链的快照）；
-     站点 cancel 时 guard 直接切断站点之后的 tail，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
-     资源，defer/errdefer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
-     所有权转移式 `errdefer`（成功时转移、失败/取消时释放）可直接写在调用之前。
+6. **结果与资源**：取消驱动的结果被丢弃，结果位置规则见 §4.2；被丢弃结果拥有的资源由 callee 负责
+   （见下）。
+
+#### 取消清理语义
+
+- **cleanup 集合与顺序**：站点处 live 的 plain `defer` 与 `errdefer` 都进入 cancel cleanup，顺序同普通
+  错误退出（内层先、同层逆声明序）；复用上游 `genDefers` 的 scope 链遍历，不引入第三种清理原语或
+  cleanup 专用排序。`live set` 的边界是语句在 zcall 站点的哪一侧：写在调用之前的已在作用域链上，
+  执行；写在调用之后尚未注册，不执行。用例：`tests/cancel-defer-unwind.zig`（调用前 `d1` 执行、
+  调用后 `d2` 不执行）、`tests/cancel-cleanup-errdefer.zig`、`tests/cancel-cleanup-reads-result-location.zig`。
+- **`errdefer |err|` 绑定**：cancel cleanup 是独立的合成错误退出站点；`err` 是编译期常量
+  `error.ZTaskCanceled`，类型为单元素错误集 `error{ZTaskCanceled}`（与源码 `return error.Foo` 站点的
+  按站点单元素绑定同构）。`@TypeOf(err) == error{ZTaskCanceled}`、`@errorName(err) == "ZTaskCanceled"`；
+  `err == error.X` 折成 true/false；`switch (err)` 按该单元素集合严格检查（跨站点兼容可 widen 到
+  `anyerror` 并带 `else`，或改用 `==`）；`@errorCast` 不能逃逸到不含 `ZTaskCanceled` 的集合。取消会
+  触发 live `errdefer`，其副作用可能由取消触发；需区分取消与真实错误时捕获并比较
+  `err == error.ZTaskCanceled`。
+- **类型系统边界**：`error.ZTaskCanceled` 只存在于 cleanup side-block 的 AIR 常量，不进入任何 zfn 的
+  UserRet、`fn_ret_ty` 或推断/声明错误集，取消也不沿 zcall 链传播错误值；普通错误退出站点的
+  `errdefer |err|` 仍绑定该站点自己的真实错误值。因没有真实错误出口而从未被分析的 `errdefer` body，
+  只要 live 于 zcall 站点，就因 cleanup 展开而接受类型检查。
+- **leaf**：没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 通过 `canceling` 或
+  `ResumeArg` 感知取消，等待底层操作/回调完成后正常返回合法哨兵 `Result`（被 caller guard 丢弃），
+  plain `defer` 照常执行，`errdefer` 只在真实错误返回路径执行。leaf 不返回 `error.ZTaskCanceled` 触发
+  errdefer，避免向 UserRet/错误集注入不可观察的静态错误；leaf 取消清理用 plain `defer` 或显式协作代码。
+- **资源所有权**：返回什么值本身就是协作式的——契约是取消驱动的结果会被丢弃，callee 必须知道
+  这一点。被丢弃结果若拥有资源（fd、已分配内存、句柄等），资源由 callee 负责：在 return 前查
+  `canceling` 决定返回值，或按取消/所有权条件化释放。defer 链在正常返回路照常执行；取消回卷只切
+  caller 尾巴，不影响 callee 返回路。caller 的 post-call defer 不承担 fallback：
+  `const res = zcall f(); defer res.free();` 的 defer 在站点之后注册，不在站点 cleanup 快照内，
+  取消时未注册也不绑定；保护调用前已有资源须在调用前写 defer/errdefer，调用返回的资源由 callee 负责。
+  所有权转移式 `errdefer`（成功时转移、失败/取消时释放）可直接写在调用前。
 
 #### 取消切断边界（`zcall` 站点级）
 
-cancel 的“切断”是一个**站点级**的契约，不是一个“函数级回卷”。它的全部内容就是下面四条；
-任何一条被读宽，都会得到与实现不同的语义。
+取消的“切断”是**站点级**契约，只包含以下四条：
 
-1. **切断点是 zcall 站点的 done 路**，只有这里。`@yield` 上**没有** guard，也就谈不上被切断：
-   cancel 遇到 yield 只是置 `canceling` 并 resume，body 从 continuation 继续执行，
-   之后的 defer 在正常退出其作用域时跑。所以“yield 被 cancel 强制打断”是不成立的说法 ——
-   yield 是**交出控制权**，不是一次可被取消的等待。
-2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
-   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 的「资源所有权陷阱」条）。
-3. **切断时唯一执行的 caller 代码是该站点的 cleanup body**（站点作用域链上 live 的 plain `defer` 与
-   `errdefer`，按错误退出序执行；`errdefer` 是合成错误退出，`|err|` 绑定见 §5.5 的「资源所有权陷阱」条）。
-   **“live set”的边界就是 `defer`/`errdefer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的
-   plain `defer`/`errdefer` 已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
-   它从未注册，不执行。两个方向都有用例覆盖：`tests/cancel-defer-unwind.zig`（`d1` 在调用前 ⇒ 跑、
-   `d2` 在调用后 ⇒ 不跑）、`tests/cancel-cleanup-errdefer.zig`（取消 cleanup 的 errdefer 绑定、
-   所有权转移、嵌套序与 `zfor` 头条目）、`tests/cancel-cleanup-reads-result-location.zig`（在调用前注册的
-   cleanup 读到的局部变量仍保持调用前的 7）。实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，
-   cleanup 的 join 是 `done_label`：跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。
-   没有 cleanup body 时 guard 的 cancel 分支直接进 `done_label`。
-4. **源码可见目的地保持调用前最后一次写入，不是 undefined、不是 UB**。callee 只写 caller-side
-   结果槽或 caller 隐藏结果位置，源 store/ret 复制是 caller 尾代码，guard 在它之前切断。所以
-   cleanup body 读局部/参数/全局/threadlocal 看到的就是调用前那次写入；caller-result 委托的隐藏
-   结果位置源码不可寻址，不参与这个观察面。
-
-**cleanup 读到的源目的地是调用前最后一次写入**，与 callee 写入的结果槽/隐藏结果位置无关。
-把两者当作同一件事的 cleanup 代码会随结果放置形式误读。
+1. **切断点是 zcall 站点的 done 路**。`@yield` 上没有 guard：cancel 遇到 yield 只置 `canceling`
+   并 resume，body 从 continuation 继续执行，之后的 defer 在正常退出其作用域时执行；yield 是
+   **交出控制权**。
+2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**以及其后继 zcall 站点**；已写入的字节
+   不动，frame 完好，callee 的返回路不受影响（见下文「取消清理语义」的资源所有权）。
+3. **切断时唯一执行的 caller 代码是该站点的 cleanup body**（集合与顺序见下文「取消清理语义」）。
+   实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，cleanup 的 join 是 `done_label`：
+   跑完 cleanup 就逐级退，**不会回到站点**；没有 cleanup body 时直接进 `done_label`。
+4. **源码可见目的地保持调用前最后一次写入**：callee 只写 caller-side 结果槽或 caller 隐藏结果
+   位置，源 store/ret/br 复制是 caller 尾代码，guard 在其之前切断。cleanup 读局部/参数/全局/
+   threadlocal 看到调用前那次写入；caller-result 委托的隐藏结果位置源码不可寻址，不参与这个
+   观察面（完整结果位置定义见 §4.2）。
 
 **内联后的站点**：内联把 callee 的 body 放到 caller 的站点位置；callee body 内部仍然存在的站点
 （来自 callee 的 compositor）带着自己的 guard/cleanup 原样保留，按本节第 1–4 条各自切断。被删掉的
@@ -813,31 +787,13 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload；
-   `zcall` 站点传 caller 隐藏结果位置（仅 caller-result 委托）、共享 `.stack` 槽或 `.frame` 槽），
-   callee 最终 return 时写入该位置；无 result 传 null。callee 从不直接写源码可见目的地；`.caller_result`
-   委托要求唯一 immediate `.ret`/`.ret_safe`、两侧解析后 UserRet 精确相同且 caller 有运行期结果位置；
-   其余运行期位站点由 callee 终态写 caller-side 槽（读者同段 `.stack`，跨挂起 `.frame`），caller 的源
-   store/ret/br 在 guard 之后复制。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；
-   leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）。
-   **result 写入的终态契约由每个 zfn 自己保证**：`ret_ptr`（return 的 pointer RL 占位）的派生/访问/逃逸
-   按与 `.alloc` 共用 `PointerFlow` 的指针派生闭包判定——无跨挂起访问、无逃逸且所有访问都在 terminal 段时，
-   `ret_ptr` uses 直接重定向到 caller 隐藏 `result` 位置（无槽、无 copy）；只要存在跨挂起访问或指针逃逸，
-   就在本 zfn 的 `frame.locals` 开一个 `UserRet` 结果位置槽，所有 `ret_ptr` 派生指针指向它，终态返回时
-   复制到隐藏 `result` 位置（`.ret`/`.ret_safe` 仍直接终态写 `result`）。因此 hidden `result` 指针对所有
-   zfn（root、嵌套 zcall、spawn/resume/cancel）只在终态写一次：root 的 `state.done` payload 不会被挂起前
-   部分字段写触碰，也不会被后续 `.resuming` 实参覆盖；spawn/resume/cancel/zcall 共用同一套结果交付规则。
-   `.stack` 是每次 drive 重新发放的共享 entry-zone alloca，`.frame` 是持久帧槽。非 generic 地址空间的地址
-   没有可投递的形状：结果指针的 ABI 是 generic 地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
+4. **结果传递**：无 `frame.result` 字段；结果位置由发起者提供。正常终态写入、三种 `zcall` 结果位置、
+   `ret_ptr` 与取消路径行为见 §4.2。取消臂不执行投递，leaf 在 canceling 下正常 return 的值不可观察。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
-6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
-   **“返回什么值”同样协作式**：取消回卷下 callee 写入的结果位置不被读取/消费/defer；
-   站点取消 cleanup 含 live plain `defer` 与 `errdefer`（错误退出 cleanup 集合），`errdefer |err|` 在
-   cleanup 展开绑定合成常量 `error.ZTaskCanceled`（单元素错误集 `error{ZTaskCanceled}`），不进入任何
-   UserRet/返回错误集；取消不传播错误值，leaf 的 errdefer 只随真实错误返回执行（见 §5.5 的「取消路径上的结果位置语义」条与
-   §5.5 的「资源所有权陷阱」条）
+6. **取消协作式**：canceling 是请求标志，终态 `.canceled` 与 `.done` 互斥；“返回什么值”同样协作式；
+   取消 cleanup 集合、`errdefer |err|` 的 `error.ZTaskCanceled` 绑定、资源所有权与 leaf 行为见 §5.5。
 7. **地址稳定性**（§10）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
    行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；

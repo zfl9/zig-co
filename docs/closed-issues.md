@@ -95,7 +95,7 @@ deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派
 
 **判词与依据：** **不做（用户裁定，2026-12-05）：把 cancel cleanup 前移到 Sema、由 Sema 合成普通 `if`／exit。** 现行 lowering 把 cleanup 当作普通 child body（body host 由 `z_call` 拥有），机制与取舍见 `docs/discussions/2026-12-13-cleanup-child-body.md`。前移方案有三项代价：
 
-1. **退出不能是普通 `ret`。** `Emitter.emitRet` 对非 call-site 操作数会 store 结果；spec §5.5 与 `tests/cancel-cleanup-reads-result-location.zig` 锁定取消臂不写结果位置，保留上一次写入（`computed` 的 caller cleanup 读到的仍是调用前的 7）。合成 `ret undefined` 会在 cleanup 之后覆盖它；合成 `ret <call-result>` 只在结果类型恰好等于函数返回类型时成立，`zfor` 的 `next` 站点没有这样的值。保持语义需要无 store 的退出原语（新的前端 tag 或等价物），特化仍然存在。
+1. **退出不能是普通 `ret`。** `Emitter.emitRet` 对非 call-site 操作数会 store 结果；spec §4.2 与 §5.5 以及 `tests/cancel-cleanup-reads-result-location.zig` 锁定取消臂不写结果位置，保留上一次写入（`computed` 的 caller cleanup 读到的仍是调用前的 7）。合成 `ret undefined` 会在 cleanup 之后覆盖它；合成 `ret <call-result>` 只在结果类型恰好等于函数返回类型时成立，`zfor` 的 `next` 站点没有这样的值。保持语义需要无 store 的退出原语（新的前端 tag 或等价物），特化仍然存在。
 2. **cleanup 是图外入口。** 现行 lowering 把 cleanup 当普通 child body：`SuspensionGraph` 有 `z_call -> cleanup entry` 的 cancel edge，`fillCutRows`/`closeResumeReachable` 从挂起点的全部 successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。前移到 Sema 会重新引入专用入口域。
 3. **guard 省略会分叉。** `CallSites.collectCallTails` 的 `cancel_guard_elided` 只对无运行期 cleanup 的纯尾站点生效；cleanup 站点移到 Sema 后，lowering 仍要为含运行期 cleanup 的站点保留 guard，要统一就得把 elision 也搬进 Sema／计划层，动态次数与代码量都变差。
 
@@ -135,18 +135,6 @@ deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派
 **判词与依据：** **不做：内部容量上界不承担工作量。** 宽度上的线性工作是 lowering 本来就欠的成本，上界只拦“装不下”，不拦“写得宽”；发射后支配检查同属此列（答案由 dominator 树给出）。现行判据在 `src/z_lowering/BodyTree.zig` 的 `max_body_nesting` 注释，宽度用例是 `tests/many-suspend-points-wide-dispatch.zig`。
 
 **重开判据：** 出现一个新内部容量上界把合法形状读成拒绝（给出 AIR、拒绝报文与宽度），或某处上界换来的是可测的 fail-fast 收益而结构上无法改成语义判据（给出同机测量值）。
-
-### 让用户表达式（`zcall` 实参、写进存储的地址值、TLS 指针）每次 drive 重求值
-
-**判词与依据：** **不做：取样点属于语言语义，不属于 lowering。** `z-spec.md` §6 第 9 条把线程上下文固定在**求值点**上；一个 zfn body 等价于显式的结构体状态 + 普通函数，挂起是保存状态并 return，resume 是按保存状态继续执行。任何跨挂起保存的 thread id、`&tls_var` 指针、`runtime_nav_ptr` 及其投影链都只是普通的 spill value，在定义点存入 `frame.locals`，恢复后读回同一份保存值；lowering 不做重定位、修补或在后续 drive 上 replay（用户裁定，2026-12-18）。重求值等于推翻 §6 第 2 条的参数不可变与“表达式求值一次”，并让 `zcall f(x++)` 这类代码的语义无法推理。需要当前 drive 上下文时，用户应在操作点显式调用线程 API／实时访问 TLS 变量。
-
-**重开判据：** 先有用户裁定改掉 §6 第 2 条的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-argument.zig`、`tests/spawn-threadlocal-frozen-argument.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
-
-### 在 lowering 里区分“被折进使用点的绑定”与 place，或让 frontend 不折
-
-**判词与依据：** **不做：上游前端的原生行为，本仓不干预。** 一个从未取址的 `const` 绑定会被前端折进它的使用点，于是 AIR 里既没有槽也没有 load，store 的目的地操作数直接是那条 `runtime_nav_ptr`；lowering 看不出源程序写的是 place 还是值，两者在 AIR 里同形。按用户裁定（2026-12-18），本 lowering 不干预折叠，也不在 reader 处重放地址链：折进后的 AIR 指令仍在它的发射位置求值，跨越挂起时按普通 spill value 保存并读回，因此 `const p = &g` 的跨挂起使用与经存储往返的指针值一样冻结在定义点线程实例上；需要当前 drive 的 TLS 实例必须在操作点实时访问变量。回归用例：`tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-argument.zig`（均按冻结值口径断言）。
-
-**重开判据：** 上游前端停止折进（ZIR/AIR 里重新出现 load 或槽），或用户再次裁定改 §6 第 9 条的这段措辞，或该形状在非迁移场景下也造成实测故障（给出配对测量值）。
 
 ### 在声明处标记 zfn 内联（`inline zfn`、新关键字或内置函数）
 
