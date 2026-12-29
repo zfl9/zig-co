@@ -44,6 +44,15 @@ When the two files appear to disagree, `docs/conventions.md` wins and this file 
   * Superseded spellings, rejected aliases, and abandoned designs belong in revision history. Cite one in reader-facing prose only when an existing artifact would otherwise be misread, and name that artifact in the same sentence.
   * Omit contrastive clauses that pair a definition with a rejected name. The rejected half adds no rule; keep it in the commit message or in a maintained naming-review record under `docs/discussions/**`.
   * Retention test: delete each clause introduced by `not`, `rather than`, `instead of`, or `never`. If the remaining text still conveys the same current rule, the deleted clause was noise.
+* **Minimal Cross-References (Necessary vs. Noise):**
+  * Each document owns its subject and presents the information its reader needs directly: a reader must be able to act on the text in front of them without following a chain of references. When a rule is owned elsewhere, state the needed conclusion here and point to the owner only when the reader must consult it. When the current context already states the rule, conclusion, or constraint, do not append a pointer to another file; the pointer adds no information.
+  * Add a reference only when the reader must consult the target to act or verify, and name what the target supplies. A reference is necessary only when it provides one of:
+    1. **Binding authority**: the spec, contract, or precedence rule governing a summary;
+    2. **Complete detail**: the full list, derivation, measurement, or edge cases this document intentionally does not carry;
+    3. **Executable proof**: the command, gate, test, or fixture that verifies the rule.
+  * Everything else is noise: completeness links, "see also", reciprocal pointers, pointers that repeat information already available in the current context, and pointers whose removal leaves the sentence fully actionable. Delete them. Do not use a reference to decorate a rule or to substitute for stating the rule in the document that owns it.
+  * Place a necessary reference once, at the end of the paragraph or section it serves (or in an index/table with one entry per target), and state the target's role (for example, "complete rejection list in `...`" or "commands in `...`"). Do not repeat the same pointer in every paragraph, and do not echo a pointer in both directions unless each direction serves a distinct reader action.
+  * Index documents (`docs/README.md` and the root `README.md`) own navigation. Other documents do not double as indexes or inventories of related files.
 * **Eliminate Transient and Arbitrary Labels:**
   * NEVER include transient phase/version markers or temporal identifiers in code or comments (e.g., `Phase 1`, `P2`, `Stage 3`, `v2_fix`, `Temp feature`).
   * Temporary tasks or deferred work must follow standard tags (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) accompanied by clear technical descriptions.
