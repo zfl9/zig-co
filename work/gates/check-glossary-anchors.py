@@ -42,11 +42,6 @@ LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
 
-# The glossary records retired names below this heading; those are history, not anchors. The
-# literal is the heading text it has to find in a Chinese document, so it is data, not prose.
-RECORD_HEADING = "## 历史代号"
-
-
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--glossary", default=REPO_ROOT / "docs/glossary.md")
@@ -80,7 +75,6 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     sources = list(DEFAULT_SOURCES) + args.source
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")
-    anchor_text = text
     lowering = lowering_sources.load()
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
     haystack += "\n" + lowering.source.text
@@ -91,7 +85,7 @@ def main(argv: list[str]) -> int:
     roots = {path.split(".")[0] for path in declared}
 
     allowed = set(args.allow)
-    anchors = set(TOKEN.findall(anchor_text))
+    anchors = set(TOKEN.findall(text))
     # The fallback asks one question per anchor -- does this identifier occur in the searched text
     # -- and a word-boundary regex over the whole haystack answers it by rescanning every byte, so
     # a few hundred anchors cost seconds. Tokenizing once answers the same question: an identifier

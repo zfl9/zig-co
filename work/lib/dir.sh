@@ -45,7 +45,7 @@ zig_co_cache_budget() {
         probes) echo "${ZIG_CO_PROBES_CACHE_MB:-128}" ;;
         source-ast) echo "${ZIG_CO_SOURCE_AST_CACHE_MB:-256}" ;;
         *)
-            echo "zig_co_cache: no cache group '$1' (see the tree at the top of lib/dir.sh)" >&2
+            echo "zig_co_cache: no cache group '$1'" >&2
             return 1
             ;;
     esac

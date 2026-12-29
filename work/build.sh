@@ -7,7 +7,7 @@
 # zig2's content-keyed cache. It still runs the shared cmake configure so the profile cannot go stale.
 #
 # Usage: build.sh [--full | --incremental] [--no-preflight]
-#   no argument   auto: incremental when build/zig2, build/config.h and build/CMakeCache.txt exist
+#   no argument   auto: incremental when build/zig2 and build/CMakeCache.txt exist
 #   --full        force the CMake path
 #   --incremental force the direct path; fails fast if the tree is missing
 #   --no-preflight skip `gates.sh --preflight` (ZIG_CO_NO_PREFLIGHT=1 also works)
@@ -25,8 +25,8 @@ usage() {
     cat <<'EOF'
 Usage: build.sh [--full | --incremental] [--no-preflight]
 
-  (no argument)    auto: incremental when build/zig2, build/config.h and
-                   build/CMakeCache.txt exist; full otherwise.
+  (no argument)    auto: incremental when build/zig2 and build/CMakeCache.txt
+                   exist; full otherwise.
   --full           cmake configure + build (zig2.c regen + C++ chain).
   --incremental    build/zig2 build stage3 only; needs an existing tree.
   --no-preflight   skip gates.sh --preflight (ZIG_CO_NO_PREFLIGHT=1 too).

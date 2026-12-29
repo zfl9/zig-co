@@ -181,7 +181,7 @@ for path in "$CACHE"/*; do
     name="${path##*/}"
     [ -d "$path" ] || { fail "work/cache/$name: a loose file at the top level"; continue; }
     [ -n "${groups[$name]:-}" ] ||
-        { fail "work/cache/$name: not a cache group (see lib/dir.sh for the tree)"; continue; }
+        { fail "work/cache/$name: not a cache group"; continue; }
     used="$(du -sm "$path" 2>/dev/null | cut -f1)"
     budget="$(zig_co_cache_budget "$name")"
     over[$name]="${used:-0}/$budget"
