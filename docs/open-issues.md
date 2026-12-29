@@ -187,16 +187,12 @@ pass 内正例。
 
 ### `src/z_lowering` 发布前全文 review 账本待逐项对账
 
-**优先级：中（发布前 review；§1.1/§1.2/§1.3/§2.1/§2.3 已收口并经本轮 build/test/gates/sweep 验证；§2.2 另列低优先级候选）。**
+**优先级：中（发布前 review；§2.2 另列低优先级候选）。**
 
-**当前状态：** 按模块分 8 组完成 `src/z_lowering` 全文 review，问题与修复详情记录在
-`docs/discussions/2026-12-27-z-lowering-release-review.md`。已修复并通过全量验证：
-`SlotLoads` 同锚点分组重复 load 合并（`4138ecfd`）、`EmittedBody.verify` 检查顺序使
-`label_id_duplicate` 失败通道可达（`7635a0a3`）；`SpillAnalysis` 的无挂起点早退已按裁定取消，
-两个 spill placement 分母保持完整（见该档 §2.1）；`Operands` 走查已改为按模式类型化返回
-（§1.2，`aa2f879c`，类型修正 `6d225dd0`），`BodyTree.scanBodies` 的 flat-yield 自审已降为线性
-（§2.3，`cd08f76a`）；§2.2 的 frame call-result 指针重复派生另列候选条目。帧槽 load 同锚点合并另由
-`tests/zfn-register-value-load-loop-arms.zig` 与 `register-value-load` 门 pin 钉住。
+**当前状态：** 按模块分 8 组完成 `src/z_lowering` 全文 review，问题与修复记录在
+`docs/discussions/2026-12-27-z-lowering-release-review.md`。§1.1／§1.2／§1.3／§2.1／§2.3
+已收口，规则见该档与对应门；§2.2 的 frame call-result 指针重复派生另列下一条候选。帧槽 load
+同锚点合并由 `tests/zfn-register-value-load-loop-arms.zig` 与 `register-value-load` 门钉住。
 
 ### frame call-result 帧槽指针在 prologue 与 call-site 各派生一次（候选）
 

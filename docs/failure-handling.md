@@ -524,10 +524,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `decodeAirFmt` 的 39 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 44 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的四参调用）或 pass 自己派生的 plan／体树表；DriveStatus 已由 Sema 在
-  任务类型派生时发布，不再由 drive 读取时兜底命名。
+  任务类型派生时发布，不由 drive 读取时兜底命名。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
-  剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
+  剩下三个看似形状、实际不可达的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
   前两个由 `tests/zcall-result-{cond,switch-operand}.zig` 证明走查拿到的是寄存器值而不是 call site，
   第三个要 `hasRuntimeBitsSema == false` 且 `singleValueRef == null` 还要有 case item，而这样的类型没有可写的
   item（Sema 拒掉任何 coerce 不进操作数类型的 item）——**三选一都不可达**，所以整族进 `.decode`。
