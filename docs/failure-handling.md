@@ -221,32 +221,6 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 的唯一性与 sticky 守卫，以及 `.failure` 值返回与 `FailureOr` 不得复现；新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
-## 借用纪律：AIR 表 append 会搬家
-
-本 pass 边读 AIR 表边改它，表一长就重新分配，所以 append 之前借出来的体切片在 append 之后就是
-悬垂的（三起事故：`writeBodyAt` 的 0xAA、`expandSpawn` v6、region 成员在 ReleaseFast 下静默
-降级）。下面的规则对新代码有约束力：
-
-- 体一律经 `BodyRef`（偏移句柄，`get()` 每次重读都从活表重新推基址）或 `BodyCursor`（循环形态，
-  `next()` 每步重推）持有。**绝不**把体切片绑住再跨过可能 append 的代码。句柄活过回滚时
-  `abortCompilation("stale body handle")` 绊线在所有构建模式下都会响。
-- 从走查里把体交出去的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`：调用方把那个切片
-  绑过自己的 append，正是句柄要防的那个 bug（`bodyRefById` 的形状）。
-- 所在函数可能 append 时，指令表按 `AirView.tagOf`／`tagNameOf`／`typeOf`／`typeOfIndex`／`valueOf`／
-  `mustLower`／`InstView.dataAs` 每次现读，不要绑
-  `.items(.tag)`／`.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
-  `air_instructions`（通常也搬 `air_extra`）。
-- 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
-- `work/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
-  lowering pass（`src/z_lowering/`）。`slice_return` 要求返回切片函数的每个 return 都由 source-ast
-  证明是所属容器（或文件根类型）own 型容器字段的 `.items` getter，`wrapper_slice` 拒绝把借用包在载体类型里（一个别名，或一个
-  结构体字段）；两者都不接受未证明的返回。
-- **跨调用不借**：`sema.resolveValue`、`pt.ensureFuncBodyUpToDate`（以及经它到达的
-  `PerThread.analyzeFnBodyInner`）会重入 Sema。切片或 Air view 不得跨过这类调用：被调函数今天各自
-  拥有自己的 AIR 表（每个体一个 `Sema`），但那条前提写在 `PerThread` 里，而借用门对跨文件调用
-  假定 pure，看不见这一侧。local lowering 的 `CallSite.decode`／`TaskSpawn.SpawnSite.decode` 就是
-  这条规则的两个实例：偏移先存成值，重入之后重新取表再读。
-
 ## fail-fast 原语与编译器的构建模式
 
 pass 的安全网不能取决于编译器自己是怎么构建的，所以 always-on 原语在设计上就与构建模式无关：

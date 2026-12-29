@@ -877,20 +877,30 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 ### 7.1 `air_extra` 借用纪律
 
-**背景**：`Sema.air_extra` 是 lowering 既**读**又**增**的单条数组，而 Zig 没有借用检查。
-**在增长之前取下的切片，增长之后即指向已释放内存**——Release 下不填充也不检查，body 里会静默
-留下任意残值（miscompile 且难查）。
+**背景**：`Sema.air_extra` 是 lowering 既读又增的单条数组，而 Zig 没有借用检查；在增长之前取下的
+切片在增长之后指向已释放内存，Release 下不检查，会静默留下残值。本 pass 边读 AIR 表边改它，
+表一长就重新分配，所以 append 之前借出的体切片同样悬垂。
 
-**写法**：lowering pass（以及任何新增的 `air_extra` 写入方）一律
-**先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`**；此后不得再出现可增长的
-`addExtra`/`append`。body 一律经 `BodyRef`（偏移句柄，每次 `get()` 从 live 表重算基址）或
-`BodyCursor`（循环形，每次 `next()` 重算基址）持有，禁止把切片绑在可能增长的语句两边。
-**跨调用不借**：`resolveValue`／`ensureFuncBodyUpToDate` 会重入 Sema（经它到达另一个体自己的
-`analyzeFnBodyInner`），切片与 `AirView` 不许跨过这类调用——借用门对跨文件调用假定 pure，
-这一侧的合法性只能靠“偏移先存值、重入后再取表”写出来。
+**写法**：
 
-完整规则与门（`work/gates/check-borrow-lifetimes.py`）见 `docs/failure-handling.md` 的
-“借用纪律”节，以该节为准；本节只记这条纪律本身。
+- body 一律经 `BodyRef`（偏移句柄，`get()` 每次从 live 表重算基址）或 `BodyCursor`（循环形态，
+  `next()` 每步重算）持有；不得把体切片绑过可能 append 的代码。句柄活过回滚时
+  `abortCompilation("stale body handle")` 在所有构建模式下都会响。从走查交出体的 helper 返回
+  `BodyRef`，不返回 `[]const Air.Inst.Index`。
+- 写出 `air_extra` 时先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`；此后
+  不得再出现可增长的 `addExtra`/`append`。
+- 所在函数可能 append 时，指令表按 `AirView.tagOf`／`tagNameOf`／`typeOf`／`typeOfIndex`／
+  `valueOf`／`mustLower`／`InstView.dataAs` 每次现读，不绑 `.items(.tag)`／`.items(.data)` 切片。
+  `addExtra` 搬 `air_extra`，`writer.` 追加搬 `air_instructions`（通常也搬 `air_extra`）。两个切片
+  原语（`bodyOf`、`BodyRef.get`）只准立即使用。
+- **跨调用不借**：`sema.resolveValue`、`pt.ensureFuncBodyUpToDate`（及经它到达的
+  `PerThread.analyzeFnBodyInner`）会重入 Sema；切片或 `AirView` 不得跨过这类调用。需要重入后读取时
+  先存偏移值，重入后再取表；`CallSite.decode`、`TaskSpawn.SpawnSite.decode` 是这一形态的实例。
+
+**门**：`work/gates/check-borrow-lifetimes.py`（门 `borrows`）的七条具名规则是强制检查；
+`slice_return` 要求切片返回函数的每个 return 都经 source-ast 证明为所属容器或文件根类型的 own 容器
+`.items` getter；`wrapper_slice` 拒绝把借用包在别名或结构体字段里；其余规则拒绝未证明返回与
+append 后旧视图。动过体遍历后重跑 lowering pass 与门。
 
 ### 7.2 代码是主，外围是派生
 
@@ -1399,28 +1409,17 @@ token 局部量按关键字命名（如 `zcall_token`）。
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`AirChecks.logViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
 | `.decodeAir` / `.decodeAirFmt` / `.decodeCallee` / `.operandWalk` / `.decodeDrive` / `.emittedBody` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个是 `Failure` 命名空间内的 `pub` 声明，调用点在期望类型为 `Failure` 处按 decl literal 写成 `sink.fail(.decodeAir(...))`（§7.6），直接返回 `Failure`；`spawnRefusal` 把它交给 `sink.fail` 并返回 tag。第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`.decodeCallee` 写 `.decode.callee`，`.operandWalk` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
-`report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
-（`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
-`log*` 只写调试 transcript（如 `air-check`），删掉它不改变任何消费者。
-`note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
+`report*` 与 `log*` 的分界是**读者**：`report*` 产出人或工具当作证据读的东西（诊断 note、门与
+仪器解析的度量行、统计报告）；`log*` 只写调试 transcript（如 `air-check`），删掉它不改变消费者。
+`note*` 改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
-- **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.fail(failure)`；编译器自检走 `check*` + 回滚，
-  拒绝同样经 `fail`；内部不变量或门后不可能走 `abortCompilation`。
-  `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是普通判定，语义不同，可以并存。
-- 拒绝不是值：`Failure` 只作为 `fail` 的实参和一个 `?Failure` 槽（`FailureSink.first`）；真正的 absence
-  用 `?T`，不要让 null 兼表拒绝，也不要为 spawn 另开一套结果联合（旧的 `FailureOr(T)` 已退役：
-  值返回会让 `errdefer` 失效）。
-- `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
-  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它；两者与
-  `requirePresent`（optional 解包的值位置形态）的报文都接受 fmt 与 args（无参数写 `.{}`），所以一条
-  不变量能在崩溃现场印出对不上的那两个值。
-- `.?` 与 `unreachable` 同禁：`x.?` 就是 `x orelse unreachable`，release 构建下同样是 UB。查表站位的
-  解包写 `requirePresent(x, "...", .{})`，其余写 `abortCompilation`。门 `unwrap` 钉住这两条，并拒绝 pass 内绕过 Sema 路径的 eager `abiSize`/`abiAlignment` 调用（延迟解析类型会命中其中的 `unreachable`）。
-- `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
-- `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
-  调用点已经判定 z 指令未被降时用 `failZUnlowered`，不要写成 `failIfZUnlowered`。
-- `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`；旧名随文件
-  演进收敛，不为改名而改名。
+失败通道与 fail-fast 原语（`abortCompilation`、`alwaysAssert`、`requirePresent`、`unreachable`／
+`.?` 禁令、构建模式、返回类型约定）的完整规则在 `failure-handling.md`；命名上只补充：
+
+- `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`。
+- `fail*` 用于本人已经确定要失败的站点，原因由函数写出；`failIf*` 表示函数自己检查条件。调用点
+  已判定 z 指令未降时用 `failZUnlowered`，不写 `failIfZUnlowered`。
+- `assert*` 不得用于用户可触发的拒绝：合法程序不应以编译器 panic 收场。
 
 ### 8.5 谓词
 
