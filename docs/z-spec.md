@@ -16,8 +16,6 @@
 
 ### 0.3 约束（既有，不重议）
 
-- 分支 z-dialect；按 `docs/workflow.md` 使用唯一工具链（build/run-probe 等，不加 -j；build 前 git diff 自审，fmt/ast 由 preflight gate 覆盖；行为改动全量回归）。
-- `/tmp` 禁用；有价值探针进 `tests-probe/`；每步 commit。
 - fail-fast：未知形状响亮拒绝（LLVM TODO），绝不错码——剩余风险是进度风险，不是正确性风险。
 
 本规范是用户可见语义与编译器合成类型的契约；lowering 判据在 §8–§10，验收口径在 §11。
@@ -342,7 +340,7 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 把它与地址观察合成一类会让规则声称读了一处它没读的字节，单独一类则让“这条 use 读什么”有唯一答案。
 发射器根本不落指令的调试记录（`dbg_var_*`）不在此列：没有读取点，就没有可跨的东西。
 读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
-`@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不一律触发第 ② 条；
+`@spawn`/`@resume`/`@cancel` 的用户操作数按 §6 第 8 条归为 drive 实参，不一律触发第 ② 条；
 跨 segment 使用仍是 UB，放置只承诺本次 drive。
 
 **frame layout 不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后 `params → locals → child` **按 `AppendRank` 递增**
@@ -662,7 +660,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
 ### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.label_tables.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
-3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
+3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6 第 5 条）→ 继续执行
 4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的
    `defer`，也不跑 `errdefer`。`defer` 与 `errdefer` 都留到该作用域正常/错误退出，
    或之后某个 zcall 站点的取消 cleanup；其中 `errdefer` 在 error 返回路径与取消
@@ -709,7 +707,7 @@ compositor，站点数不限），因为站点是被替换而不是与 callee �
    其余站点（包括所有源 store/ret/br 复制结果的站点）不得省略。
    切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的 caller 代码）见本节之后的“取消切断边界”小节，
    那里也是“被切断的尾巴”这个词的定义。
-   **且不发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
+   **且不发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6 第 4 条：根本没有
    frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上把自己的结果写进
    caller-side 槽或隐藏结果位置，那个值同样是 dead（见 §5.5 的「取消路径上的结果位置语义」条），
    资源的责任在 callee（见 §5.5 的「资源所有权陷阱」条）。

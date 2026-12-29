@@ -182,7 +182,6 @@
 - **上下文已限定角色时不加限定词**：`TaskAbi.Head.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的所有者已说明角色，不合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，因此 `appendPcSlot`、`appendParamSlot`、`appendLocalSlot`、`appendChildSlot` 整族带 `Slot`，用于消除“append 的是 slot 还是 frame/body”的角色歧义。除此之外仍按“限定词只用于消除歧义”处理，不机械扩散。
 - **公开名称与上游名称不内改**：公开 z 语法、`std.co` ABI、上游已有标识符以及 ZIR/AIR tag 的拼法，不因内部风格偏好改变；`zcall` 与 `z_call` 是分层示例。
-- **名称分工以 `README.md` 为准**：`README.md` 的命名契约按职责列出 `zig-co`、`std.co`、`+co`、`task`、`z` 前缀、`async`、`ztask`、`zio`，公开名称不内改规则适用其中。
 - **测试名按断言修改**：`arity` 从测试名与注释退场（文件名使用既有的 `arg-count` token，用户报文使用 `argument count`），不意味着可以把 `rej-spawn-arity` 机械改为 `...arg-count`。测试名必须描述断言；断言与名称冲突时先停下判断。
 - **测量值不随改名重写**：讨论档中的测量值保留各自测得的基线；改名只改变名称、路径与机制描述，不把旧测量值替换成今天复测的数字（需要复测时整段替换并标明新基线）。以改名为主题的审查档可以保留 old→new 映射，`--verify-sweep` 用精确文件前缀 `--except`，不整目录豁免。
 

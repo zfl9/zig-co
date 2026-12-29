@@ -173,7 +173,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 table 规划假定操作数有运行位且 case 列表非空：tag 白名单落到 `unreachable`，`lowerValue` 走到
 `Builder.intType(0)`，`switchCaseItemRange` 解包 null。上游自 0.16.0 起在 Sema 按
 `onePossibleValue` 折叠成 `loop`/`block`（`continue` 发 `repeat`），并让 `switchCaseItemRange` 返回
-`?[2]Value`（`docs/port-checklist.md` §9）。
+`?[2]Value`（`docs/port-checklist.md` 第 9 条）。
 
 **边界：** z pass 的零位 loop switch 折叠（`singleValueRef`）本来就覆盖 zfn 体内这类操作数；
 本条是后端／上游形状，不是 pass 引入，不靠改测试期望消掉。`tests/zst-loop-switch-*` 继续作为
@@ -182,7 +182,7 @@ pass 内正例。
 **候选修法与验收：** 把上游两处形状拉进来，或在本仓后端做等价折叠；不要把 `unreachable` 改成
 吞掉错误的 fallback。修后该文件的 `machine()` 应返回 1（自带 `@panic` 断言），转正到
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
-`gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
+`gates.sh` 默认全量绿，且按 `port-checklist.md` 第 9 条复核 pass 的折叠是否已冗余。
 
 ### frame call-result 帧槽指针在 prologue 与 call-site 各派生一次（候选）
 

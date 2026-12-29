@@ -106,7 +106,7 @@ stage3 编译用户程序不会进入 stub ELF linker。
 这两条路径都不依赖 stub ELF linker。
 
 `--full` 里还有**不受 `dev` 环境管辖的部分**：11 个 C/C++ 文件由系统 `gcc` + `cmake` 编译
-链接（`work/build.sh` 的 `JOBS` 注释称其为 “the make/gcc half”）。这部分使用系统 gcc 与系统
+链接（`work/build.sh` 的 C/C++ 自举段）。这部分使用系统 gcc 与系统
 `ld`/crt，在 Arch 上新 binutils 能处理 `.sframe`；失败发生在 zig 自己执行的链接阶段。
 
 `.llvm_only` 的白名单里，`macho_linker` 是唯一保留的原生 linker。保留理由是 ad-hoc 签名与

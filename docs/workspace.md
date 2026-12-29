@@ -48,7 +48,7 @@
 | `build` | `work/cache/build/{local,global}/` | 1024M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超出预算 |
 | `tests` | `work/cache/tests/local/` | 128M | `run-*.sh` 引擎 | 编译器变化、超出预算 |
 | `unit` | `work/cache/unit/local/` | 768M | `run-unit.sh` | 源码变化、超出预算 |
-| `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会启动编译器的 gate 与 `gates-tests.sh` | `gates.sh` 启动前、超出预算 |
+| `gates` | `work/cache/gates/<gate>/local/`（global 用共享 `global`） | 384M | 会启动编译器的 gate 与 `gates-tests.sh` | `gates.sh` 启动前、超出预算 |
 | `cross` | `work/cache/cross/{local,global}/` | 128M | 交叉矩阵 | 超出预算 |
 | `probes` | `work/cache/probes/local/` | 128M | 协程成本探针 | 超出预算 |
 | `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（本树构建的 stage3） | 超出预算 |
@@ -56,7 +56,7 @@
 - **默认对只供手跑**：`work/cache/{local,global}` 是唯一不按角色命名的两个目录。手跑命令的 local 条目落入 `local`，global 条目复用共享的 `global`。脚本必须用 `zig_co_use_cache` 指定自己的角色组（如 `zig_co_use_cache tests/local`）；卫生 gate 静态检查脚本引用默认对即报错。共享缓存会让脏缓存导致错误判定，而清理事件都按角色绑定。
 - **每个编译器代独立一份 global**：stage3 消费者共享 `global`，因为编译产物相同（`compiler_rt`、C 头文件）。自举链与 AST 索引桥各有一份：自举链的版本串相同但产物不同代；AST 索引桥使用本树构建的编译器、延续相同版本串，但其条目（工具自身目标文件与依赖）不属于 stage3 工作集。缓存裁剪与清空按组整删，共用目录会让任一方的清理丢弃全部条目；内容寻址保证正确性，代价是反复冷启动。
 - **local 按消费者各一份**：不同消费者的清理事件不同，且每次清理都整目录删除。
-- **预算取该组一次冷构建实测值的 2 倍并向上取整**，推导见 `dir.sh` 的注释。默认对没有单一 owner 且工作集小，两个目录共用 1024M 上限，避免排查途中被误清。预算是失控保护，低于工作集会导致每次运行都清理。`tests` 较小，是因为显式 `femit-bin` 让单次编译不经过对象缓存（上游行为），该组只保存依赖的 ZIR。`ZIG_CO_CACHE_KEEP=1` 是单次运行的豁免开关，不用于调参。
+- **预算取该组一次冷构建实测值的 2 倍并向上取整**。默认对没有单一 owner 且工作集小，两个目录共用 1024M 上限，避免排查途中被误清。预算是失控保护，低于工作集会导致每次运行都清理。`tests` 较小，是因为显式 `femit-bin` 让单次编译不经过对象缓存（上游行为），该组只保存依赖的 ZIR。`ZIG_CO_CACHE_KEEP=1` 是单次运行的豁免开关，不用于调参。
 - **清理一律整删，只在开工前执行**：manifest 没有稳定的“对象 → 引用它的 manifest”反向映射，删除单条会留下悬垂引用；在编译期间抽走目录会导致崩溃。
 - **每轮运行只裁剪一次，由所有者执行**：`gates.sh` 调用 `zig_co_trim_all` 裁剪整棵树并设置 `ZIG_CO_CACHE_TRIMMED`，其子进程（包括嵌套的引擎与 gate）看到标记后不再裁剪。否则某个 gate 可能在兄弟 gate 开工后清空共享组，删除其正在写入的目录。
 - **每组缓存一把 `flock`**：`zig_co_cache_lock` 在 `work/tmp/locks/<group>.lock` 取独占锁。`zig_co_use_cache` 在导出路径前锁定 local/global 两组，`zig_co_trim_all` 锁定全部组。顶层入口先取得锁，再清理、裁剪或编译；嵌套进程通过 `ZIG_CO_CACHE_LOCKED_GROUPS` 继承已持有的组，不重复加锁，请求父进程未持有的组会直接报错。冲突时默认打印组名并等待，`ZIG_CO_CACHE_LOCK_WAIT=0` 改为立即失败。锁文件位于 `work/tmp` 而非 `work/cache`，整组 `rm -rf` 不会删除其他进程持有的锁；进程退出或被 kill 时 `flock` 自动释放。`gates.sh` 通过 `zig_co_trim_all` 持有全部组锁，池内子进程共享这些锁，池并发不变。
@@ -93,7 +93,7 @@
 
 ### 3.3 `work/tmp` 契约
 
-`work/tmp` 是可丢弃目录：任何内容消失都不应影响复现性；需要长期保留的形状在产生时写入 `tests-probe/` 或 `docs/`。顶层只有以下六种形状，全部由 `work/lib/dir.sh` 创建：
+`work/tmp` 是可丢弃目录：任何内容消失都不应影响复现性；需要长期保留的形状在产生时写入 `tests-probe/` 或 `docs/`。顶层只有以下六种形状，由人工或 `work/lib/dir.sh` 创建：
 
 | 顶层条目 | 创建者 | 保留规则 |
 |---|---|---|

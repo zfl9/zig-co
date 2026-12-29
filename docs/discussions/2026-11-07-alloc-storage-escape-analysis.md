@@ -2,7 +2,7 @@
 
 本文解释 `PointerFlow.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。回归锁定用例在
-`tests/alloc-{derived-address,drive-arg}-*.zig` 与 gate `alloc-placement-reach`；本文只讲地址流这一半。
+`tests/alloc-{derived-address,drive-argument}-*.zig` 与 gate `alloc-placement-reach`；本文只讲地址流这一半。
 
 ## 判据
 
@@ -135,7 +135,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行
 目标 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问
-同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **borrow**，
+同一地址是 UB（`z-spec.md` §6 第 8 条）。因此这些原语的用户操作数一律归为 **borrow**，
 不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
@@ -449,5 +449,5 @@ gate `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-pl
   `Storage.build`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
-* `docs/z-spec.md` §3.1、§6.7 第 8 条；
+* `docs/z-spec.md` §3.1、§6 第 8 条；
   `work/gates/check-alloc-placement-reach.py`。

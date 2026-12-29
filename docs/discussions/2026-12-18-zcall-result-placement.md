@@ -196,7 +196,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   若后续发现大聚合热路径回退，优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是
   恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。
 - **取消语义与跨挂起 TLS 指针的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
-  源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6.9 的冻结值语义
+  源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6 第 9 条的冻结值语义
   更新；用户裁定（2026-12-18）已删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
   所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
 - **direct resume value 的 continuation 快照。** `ret_location == .direct` 时 `ret_ptr` 写直接落到隐藏

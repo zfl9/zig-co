@@ -56,10 +56,10 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **48**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 65 行、`src/z_lowering/` 46 个文件 27,653 行） |
+| 新增文件 | **48**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 65 行、`src/z_lowering/` 46 个文件 27,656 行） |
 | 上游侵入 | **+7,583 / −477** |
-| 新增总量 | 27,885 + 7,583 = **35,468 行** |
-| lowering 占比 | (65 + 27,653) / 35,468 = **78.1%** |
+| 新增总量 | 27,888 + 7,583 = **35,471 行** |
+| lowering 占比 | (65 + 27,656) / 35,471 = **78.2%** |
 | 改写强度 | 477 / (7,583 + 477) = **5.9%** |
 
 lowering pass 是 facade 加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在

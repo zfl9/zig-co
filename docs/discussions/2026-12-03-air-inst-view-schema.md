@@ -41,8 +41,8 @@ extra: std.ArrayListUnmanaged(u32),
 - 危险的是 **arm 存在、返回 `ok = true`，但读错了 `Data` 成员或漏了 extra 字段**。`try_ptr`
   就是这一类：`Data.ty_pl` 只有 `ty` + `payload`，没有 Ref；真正的操作数在 extra 的
   `Air.TryPtr.ptr`。只读 `Data` 的 walker 会让 `findRefPayloadOffset` 也只能扫 `Data`，旧 Ref 留在
-  extra 里而编译继续。`check-walk-lockstep.py` 的模块注释把这类漏读称为
-  “try_ptr class of miss (silent in release builds)”。
+  extra 里而编译继续。`check-walk-lockstep.py` 对账 walker 与上游 liveness 的 Data 成员和
+  extra 字段读法；这类漏读在 release 构建中静默，只能由该 gate 捕获。
 - extra 是共享且 append-only 的池：旧指令的 payload 不会因为指令被改写而消失，不同指令的 payload
   也相邻存放。扫全部 extra 找 old ref 既无法归属，也会打到别的指令或死 payload。
 

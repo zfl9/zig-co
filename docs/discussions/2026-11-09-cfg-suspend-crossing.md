@@ -347,7 +347,7 @@ tracked .address --br--> block_inst 成为 .carrier
 
 block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tree 里。要让「世界无 suspend」
 这条论证成立，必须知道 callee 是否把指针存下来——这是跨过程逃逸分析，callee 可能是
-`anytype` 实例、虚表、函数指针、`extern`。`z-spec.md` §3.1 与 §6.7 第 8 条已把「地址发布给看不见的持有者」定为
+`anytype` 实例、虚表、函数指针、`extern`。`z-spec.md` §3.1 与 §6 第 8 条已把「地址发布给看不见的持有者」定为
 语义边界，所以 A 类维持 fail-closed，不做摘要。
 
 ## 8. 实施计划

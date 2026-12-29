@@ -39,7 +39,7 @@
 10. **`zcall` 纯尾判据的静默假设**：形状判据（`AstGen.fnDeclInner` +
     `zTailIntervalIsBookkeeping`）把三件上游行为当事实用，任一件变了都要重估；机制、发射点普查与
     “为什么不用每函数 ZIR 列表/结构化路径”的记录在站点内联讨论档的「簿记表的边界」与「为什么读
-    全局指令表」两节（`discussions/2026-12-08-zcall-site-inline.md` §10.13、§10.14）。
+    全局指令表」两节（`docs/discussions/2026-12-08-zcall-site-inline.md` §10.13、§10.14）。
     * `callExpr` 先占 call 槽、再把每个实参发进**自己的 sub-block**；`tail_pos` 取在 `callExpr` 返回
       之后，所以实参前缀在区间之外。核对：`git diff <old> <new> -- lib/std/zig/AstGen.zig`，看
       `fn callExpr` 里占槽与 `arg_block` 的相对次序。

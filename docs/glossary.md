@@ -24,7 +24,7 @@
 | drive | 一次进入 lowered zfn 的调用：spawn 首驱、zcall callee、`@resume`／`@cancel`。 | `TaskDrive.emitSequence` / `TaskDrive.expand` |
 | drive primitive（驱动原语） | `z primitive` 子集：`z_spawn`／`z_resume`／`z_cancel`；在 caller 的同一次 segment 内执行，不产生挂起点。 | `expandSpawn` / `expandResume` / `expandCancel` |
 | driver | 执行一次 drive 的一侧；`z_spawn`／`z_resume`／`z_cancel` 是 driver z 指令。 | `lowerFnBody` / `lowerZFnBody` |
-| 执行上下文（execution context） | 一次求值所在的线程上下文（TLS 实例、线程标识、栈地址）；跨挂起保存的只是值，恢复后不 replay 线程上下文。 | `runtime_nav_ptr` / `SpillAnalysis`；`docs/z-spec.md` §6.9 |
+| 执行上下文（execution context） | 一次求值所在的线程上下文（TLS 实例、线程标识、栈地址）；跨挂起保存的只是值，恢复后不 replay 线程上下文。 | `runtime_nav_ptr` / `SpillAnalysis`；`docs/z-spec.md` §6 第 9 条 |
 | 求值点（evaluation point） | 承载表达式的 AIR 指令执行点；实参与地址表达式在该点求值，跨挂起保存为普通值。 | `appendUserParamStores` / `emitSpawnFrame` |
 | spawn | z_spawn 展开子阶段：计算 alloc size、写 entry store 并启动首驱。 | `expandSpawn` |
 | decode | 将 z instruction 的 packed payload 解包为 typed record；只读当前 body，可能触发 callee 分析。 | `decode` / `TaskDrive.decodeDriveInput` / `SpawnSite.decode` |

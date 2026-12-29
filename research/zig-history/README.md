@@ -26,8 +26,8 @@ llvm.coro.alloc / begin / destroy / end / frame / free / id /
 promise / resume / save / size.i / suspend        <- 12 total
 ```
 
-—**exactly the switched ABI + C++20-style alloc/free/promise protocol from our 01–04 prototype work**.
-In other words, our LLVM prototype unwittingly retraced Zig 0.4.0's path, down to the protocol details.
+—**exactly the switched ABI + C++20-style alloc/free/promise protocol from the earlier LLVM coroutine prototype work**.
+In other words, the earlier LLVM coroutine prototype unwittingly retraced Zig 0.4.0's path, down to the protocol details.
 
 ### 0.4.0 frame model: opaque handle + heap allocation (evidence)
 
@@ -84,8 +84,8 @@ In other words, our LLVM prototype unwittingly retraced Zig 0.4.0's path, down t
    **actively abandoned it**, moving to a self-hosted state machine and maintaining it for more than
    four years. If coroutines are reintroduced, the self-hosted route has precedent showing it is the
    right shape.
-2. **Our 01–06 prototypes are a modern recreation of the 0.4.0 route**; their value is confirming that
-   the LLVM coro route is still viable (as an alternative/control) and validating the target semantics
+2. **The earlier LLVM coroutine prototypes are a modern recreation of the 0.4.0 route**; their value
+   is confirming that the LLVM coro route is still viable (as an alternative/control) and validating the target semantics
    (zero allocation, awaiter chain, nested frames).
 3. **The stage1 sources (0.10.1, src/stage1/) are the complete blueprint of the self-hosted route**:
    spill decisions in ir.cpp, frame construction in analyze.cpp, and suspend/await/resume rendering in
