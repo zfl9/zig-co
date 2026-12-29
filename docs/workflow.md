@@ -28,8 +28,8 @@
 - **后台运行只用于调用方没有超时控制的场景**（例如人工盯着终端的长构建）：`nohup ./work/build.sh > /dev/null 2>&1 &`，然后轮询 `work/log/build.pid`；该文件为单入口单 pid，模式写在日志首行。这是备选方式；默认方式为前台阻塞运行。
 - **判定语义**（统一六个词，通过集合随 MODE 变化）：`PASS` 编译并运行成功；`REJECT` 编译期优雅拒绝；`COMPILED` reverse 模式下本应拒绝却编译通过；`RUNFAIL` 运行失败、运行超时或无 verdict；`TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，包含 OOM killer 的 SIGKILL；零容忍）。forward（tests/probe/bug）的通过判定是 `PASS`，reverse（tests-reject）的通过判定是 `REJECT`。收尾校验各桶之和等于 total 且 `other == 0`，否则输出 `SUITE-ACCOUNTING-ERROR` 并以 1 退出。
 - **结构 gate 的判定**（`./work/gates.sh`）：`pass` 表示已运行并接受当前树；`red` 表示已运行并拒绝（各 gate 自己输出原因，汇总行后列出名称）；`skip` 表示无法运行（只有读取 reject transcript 的 `annot`、`dup`、`z-unlowered` 会因缺少 transcript 被跳过）。退出码为 0（全部通过）、1（存在 red）或 2（无 red 但存在 skip，无法认证）。汇总行为 `pass=N red=N skip=N (total=N)`；校验每个 `gate` 行要么运行要么被 skip，不满足时输出 `GATES-ACCOUNTING-ERROR`。矩阵退出码 0 与 gate 退出码 0 含义不同，汇报基线时必须分别说明。`./work/gates.sh --quick` 运行低成本的源码形状档（成员见 `--list --quick`，汇总多一行 `profile: quick`），用于同一主题的迭代反馈。`./work/gates.sh --preflight` 运行为源码改动提供反馈、且修改后需要重新 build 的 gate（成员见 `--list --preflight`，汇总多一行 `profile: preflight`），由 `build.sh` 在编译前调用；测试语料覆盖、AST 桥自身与工作树 gate 仍留在默认全量中。默认全量是收口与里程碑判据：修改 gate 自身、profile 成员、核心 lowering 或合并上游时，收口必须运行默认全量，两个 profile 不能替代。
-- **矩阵规模按改动面选择**：只改注释或单个用例（包括新增、修改用例文件）时，使用 keyword 过滤子集（如 `./work/run-tests.sh <kw>`）。全量矩阵只用于编译器源码（`src/`、`lib/std/`）改动的收口或里程碑；不要为了获得新的总数而重跑全量；报数规则为“上一轮全量 + 本轮 keyword 子集”。
-- **批量 unit 以 unit 为编译单位**：`run-tests.sh` 将共享同一 `ZContext` 契约的用例编译为一个 unit；keyword 只筛选运行用例，不改变编译面，同一 unit 中任一 case 编译失败都会报告给被选中的 case。需要逐例编译或隔离排障时使用 `ZIG_CO_NO_BATCH=1`，生成器会输出逐例 plan（unit=case），分类与 mode-scope 规则不变。该变量不是第二次全量测量：用户裁定（2026-11-09），全量矩阵只运行批量一遍；plan 与批量加速的目的是让全量只支付一次编译。该变量只用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障。编译预算按 unit 计（`ZIG_CO_RUN_COMPILE_TIMEOUT`，Debug 默认 60 秒，三档 Release 默认 120 秒），运行预算按 case 计。
+- **矩阵规模按改动面选择**：只改注释或单个用例（包括新增、修改用例文件）时，使用 keyword 过滤子集（如 `./work/run-tests.sh <kw>`）。全量矩阵只用于编译器源码（`src/`、`lib/std/`）改动的收口或里程碑；不要为了获得新的总数而重跑全量；报数规则为“全量基线 + 当次 keyword 子集”。
+- **批量 unit 以 unit 为编译单位**：`run-tests.sh` 将共享同一 `ZContext` 契约的用例编译为一个 unit；keyword 只筛选运行用例，不改变编译面，同一 unit 中任一 case 编译失败都会报告给被选中的 case。需要逐例编译或隔离排障时使用 `ZIG_CO_NO_BATCH=1`，生成器会输出逐例 plan（unit=case），分类与 mode-scope 规则不变。该变量只用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障；全量矩阵只运行批量一遍（用户裁定，2026-11-09），plan 与批量加速使全量只支付一次编译。编译预算按 unit 计（`ZIG_CO_RUN_COMPILE_TIMEOUT`，Debug 默认 60 秒，三档 Release 默认 120 秒），运行预算按 case 计。
 - **迭代中抽样，收口时一次全量**：同一主题的多步修改（即使涉及 `src/`）不必每一步都运行全量；中间状态不会被引用，全量用于测量基线。按受影响的关键词族抽样（例如修改失败分类运行 `run-tests.sh zcall spawn`，修改 resume 路径运行 `run-tests.sh resume`），并在主题收口、交接或阶段判据处运行一次全量，用该次测量值汇报基线。需要确认抽样覆盖当前改动：若改动落在抽样覆盖不到的语料面，抽样通过不足以证明正确。
 - **运行模式**：日常验证只运行 Debug；`-OReleaseFast` 与 `-OReleaseSmall` 只在里程碑运行（并入主干、大切片落地、最终评估前）。例外是改动触及只在 Release* 下出现的危险类（悬垂指针、生命周期、未定义行为、类型解析延迟、`Air.Inst.Data` 读写面）时，随改动补跑对应模式，因为 Debug 下这些问题不可见，集中到里程碑会提高定位成本。汇报基线时必须写明运行的优化模式；未运行的模式不表示通过。
 - **纯标识符改名的验证**：`git diff` 自审、`work/build.sh` 以及按改动面选择 keyword 的抽样测试即可，不运行单测、四套矩阵与 `gates.sh`（用户裁定，2026-11-20）。该规则只适用于纯改名；改名同时修改语义、发射序或诊断文本时，按常规基线执行。
@@ -54,12 +54,12 @@
 | 函数或文件规模、注释占比、switch 臂行数、分支嵌套、重复调用 | `python3 work/instruments/source-metrics.py [FILE...]`；span 来自 `source-ast/`，注释与空白拆分来自 `strip_comments.py`。禁止用 `wc -l` 或缩进推断函数边界与嵌套深度 |
 | pre-opt IR 中帧字段、alloca 的 load 与 reader 数 | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`；按 `frame[N]`/`alloca` 解析直接 load、非 debug use 与 store，跟随 cast/GEP，其他指针形状记为 `other`。只读工具，不替代逐例 gate |
 | 模块入口与内部目录的 import 边界 | `python3 work/gates/check-import-boundaries.py`；facade 与内部文件从源码树和上游基线推导，import 路径来自 `source-ast/` 的 `call` 事实。禁止手写文件名白名单或用正则推断 import |
-| `pub` 声明是否被其他文件显式命名 | gate `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）判定；修复使用 `python3 work/audit-pub-visibility.py [--apply] [-v]`。声明与引用来自 `source-ast` 事实；判定规则与已知盲区由工具说明定义。修改导出面时按 `docs/code-rules.md` 的可见性规则处理 |
-| 文件根声明是否已无引用 | `python3 work/zig-tidy.py --unused-decls`（gate `unused-decls`）：私有声明只能被本文件引用，helper、数据表与 import 适用同一规则；引用来自 token 扫描（注释与字符串不计），对只被另一个死声明引用的声明迭代到不动点；`extern` 同样按文件私有检查；`export` 豁免（消费者是链接器）；没有其他文件显式调用的 `pub export fn` 仍会被 `pub-visibility` 报为多余 `pub`（去掉 `pub` 后符号照常导出）；退出码 1 表示发现未使用声明 |
-| 声明是否仍使用 typed literal（如 `var x: T = .{}` 之外的 `T{}`） | `python3 work/zig-tidy.py --literal-check` 逐条报告并以 1 退出，改写用 `--literal-types --apply`。声明与字面量来自 `source-ast` 的 `initializers` 事实，四类边界由事实判定，见工具说明 |
-| 内部模块单测是否被 `test-unit` 注册 | gate `test-registration`（`python3 work/gates/check-test-registration.py`）：内部文件集从目录推导，注册面读取 facade `test` 块的 `@import` call 事实；缺少 import 会导致该模块测试静默掉出 |
-| lowering pass 的 `test` 是否都在文件根作用域 | gate `test-scope`（`python3 work/gates/check-test-scopes.py`）：test 的 owner 来自 `source-ast` 的 `test_declarations`（`null` 为文件根），并与 `root_declarations` 对账 |
-| 合并源集（`lowering_sources`）的 span 是否为绝对偏移 | gate `source-set-rebase`（`python3 work/gates/check-source-set-rebase.py`）：逐实体验证每个 `{start,end}` 等于文件内 span 加文件偏移；span 字段集合从桥的输出推导，不维护键名清单 |
+| `pub` 声明是否被其他文件显式命名 | gate `pub-visibility`（`python3 work/gates/check-pub-visibility.py`）；修复使用 `python3 work/audit-pub-visibility.py [--apply] [-v]`；规则见 `docs/code-rules.md` §12 |
+| 文件根声明是否已无引用 | `python3 work/zig-tidy.py --unused-decls`（gate `unused-decls`）；退出码 1 表示发现未使用声明 |
+| 声明是否仍使用 typed literal（如 `var x: T = .{}` 之外的 `T{}`） | `python3 work/zig-tidy.py --literal-check` 逐条报告并以 1 退出；改写用 `--literal-types --apply` |
+| 内部模块单测是否被 `test-unit` 注册 | gate `test-registration`（`python3 work/gates/check-test-registration.py`） |
+| lowering pass 的 `test` 是否都在文件根作用域 | gate `test-scope`（`python3 work/gates/check-test-scopes.py`） |
+| 合并源集（`lowering_sources`）的 span 是否为绝对偏移 | gate `source-set-rebase`（`python3 work/gates/check-source-set-rebase.py`） |
 | `tests/` 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先运行 `gen-case-batches.py` 生成批量根与 plan） |
 | `tests/` 批量根生成与分类检查 | `python3 work/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 用于手工排查） |
 | `tests-reject/` 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
@@ -69,7 +69,7 @@
 | 拒绝注解与实际首错对账 | `./work/gates/check-reject-annotations.py [-v] [logdir]`（由 `gates.sh` 自动调用；transcript 中的用例已不存在时报告 `NOFILE` 并失败） |
 | 失败原点的日志与返回值同源 | `./work/gates/check-failure-origins.py`（gate `failure-origins`；规则见 `docs/failure-handling.md`） |
 | 日志事件与字段 schema | `./work/gates/check-log-schema.py`（gate `log-schema`：事件名 kebab-case、字段 snake_case、失败记录使用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） |
-| 缓存组锁 | `./work/gates/check-cache-lock.sh`（gate `cache-lock`：互斥、释放后重取、嵌套仅继承父锁） |
+| 缓存组锁 | `./work/gates/check-cache-lock.sh`（gate `cache-lock`；规则见 `docs/workspace.md` §2） |
 | `tests-probe/` 探针矩阵 | `./work/run-probe.sh [kw...]` |
 | `tests-bug/` 在账 bug 矩阵 | `./work/run-bug.sh [kw...]` |
 | 批量标识符重命名 | `./work/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界、双向字节等价证明与原子写），完成后运行 `--verify-sweep old[,old...] [--except PREFIX]` 确认旧名已从受控文件消失；禁止 `sed -i` 或临时脚本替换 |
@@ -94,7 +94,7 @@
 - 只需要词法处理的问题（注释内容、去掉注释与字符串后的文本）使用 `work/lib/strip_comments.py`；它保持字节长度并直接保留行号，但不提供结构信息。
 - 非 `*.zig` 输入（`.ll` IR、`*.log` 运行日志、`manifest.tsv`）由各工具按自身格式解析；扫描全体源文件的文档引用或 spec 编号只需要行文本，可以直接读行。
 
-桥的 span 单位是**字节偏移**（`std.zig.Ast` 的 tokenStart 即字节偏移），不是 Python 字符串下标。含非 ASCII 字符的文件中两者不同；错位切片仍可能切出看起来像代码的段落。因此必须使用 `SourceText.slice`／`SourceText.collapsed` 读取 span 文本，不得用 `read_text()` 的结果切 span；按字面量定位偏移时使用 `SourceText.index`。桥公布 `span_unit: "byte"`，客户端在拿不到该字段时拒绝运行，避免单位歧义。
+桥的 span 单位是**字节偏移**（`std.zig.Ast` 的 tokenStart 即字节偏移），不同于 Python 字符串下标。含非 ASCII 字符的文件中两者不同；错位切片仍可能切出看起来像代码的段落。因此必须使用 `SourceText.slice`／`SourceText.collapsed` 读取 span 文本，不得用 `read_text()` 的结果切 span；按字面量定位偏移时使用 `SourceText.index`。桥公布 `span_unit: "byte"`，客户端在拿不到该字段时拒绝运行，避免单位歧义。
 
 ## 4. 测试用例纪律
 

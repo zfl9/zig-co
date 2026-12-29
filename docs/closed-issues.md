@@ -1,8 +1,8 @@
 # z-dialect 已评估、不做（判词 · 重开判据）
 
-> **本文件不是已关闭实现的台账。** 已关闭实现的判词写在承载该规则的文档与源码注释里，行为由
-> `tests/`、`tests-reject/` 与 gate 验证。本文件只保留**已经评估、决定不做**的方向，
-> 只回答一个问题：**这件事为什么不做，什么证据能推翻它？**
+> 本文件只保留**已经评估、决定不做**的方向，只回答一个问题：**这件事为什么不做，什么证据能
+> 推翻它？** 已关闭实现的判词写在承载该规则的文档与源码注释里，行为由 `tests/`、`tests-reject/`
+> 与 gate 验证。
 
 ## 保留规则（必须同时满足）
 
@@ -61,7 +61,7 @@
 
 ### 语义对照自检（用独立解释器跑 plan 对照发射体）
 
-**判词与依据：** 1–2k 行 ＝ 计划语义的第二实现；它能抓的四类（丢标签／形状不符／支配／对齐）已由验证器与 gate 覆盖，没有它独有的错误类被命名。
+**判词与依据：** 独立解释器等于计划语义的第二实现；它能抓的四类（丢标签／形状不符／支配／对齐）已由验证器与 gate 覆盖，没有它独有的错误类被命名。
 
 **重开判据：** 先点出一个编译期与执行测试都抓不到、只有独立解释器能抓的错误类。
 
@@ -69,11 +69,9 @@
 
 **判词与依据：** **不做：剩下的测量值是形状，不是未完成的工作。**
 
-长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状，25 arm）、`PointerFlow.useRole`／`Flow.classify`（tag 角色，8／26 arm）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类，8／7 arm）、`SuspensionGraph.build`（控制流边，12 arm）、`TaskAbi.Head.resolve`（head 字段逐条对表）。
+长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状）、`PointerFlow.useRole`／`Flow.classify`（tag 角色）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类）、`SuspensionGraph.build`（控制流边）、`TaskAbi.Head.resolve`（head 字段逐条对表）；② 发射相位／线性序 —— `expandSpawn`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（拒绝序列，拆开要跳转）。
 
-② 发射相位／线性序 —— `expandSpawn`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录，22 arm）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（30 条拒绝，拆开要跳转）。
-
-deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`SuspensionGraph.build` 的边目录本身 5 层。阈值（code > 80 行、嵌套 ≥ 5 层）与测量值由仪器给出。
+deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`SuspensionGraph.build` 的边目录本身多层嵌套。阈值（code > 80 行、嵌套 ≥ 5 层）与测量值由仪器给出。
 
 各条的回归用例与 gate 随代码保留（`body-containers`、`suspension-graph-arms`、`tag-placement`、`walk`、`run-tests.sh spawn`／`zcall` 与 `zcall-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel`）。
 
@@ -95,28 +93,15 @@ deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派
 
 ### 把 cancel cleanup 前移到 Sema、作为普通控制流/退出
 
-**判词与依据：** **不做（用户裁定 2026-12-05）：这是对“把 cancel cleanup 前移到 Sema、由 Sema 生成普通 `if`／exit”的否决，不是对 lowering 内普通 child body 化的否决。取消退出与放置入口域在旧形状里会变成语义与放置层的约束；删掉 `.cleanup_body` 只会把特化换名。**
+**判词与依据：** **不做（用户裁定，2026-12-05）：把 cancel cleanup 前移到 Sema、由 Sema 合成普通 `if`／exit。** 现行 lowering 把 cleanup 当作普通 child body（body host 由 `z_call` 拥有），机制与取舍见 `docs/discussions/2026-12-13-cleanup-child-body.md`。前移方案有三项代价：
 
-cleanup body-host 方案不是本条的“完全体”，而是另一条形状：它保留
-`Emitter` 的 cancel flag load／`.cold` guard／done exit，保留 `CallSites.cancel_guard_elided`，
-只在 lowering 把 cleanup 作为普通 child body 并增加 `z_call -> cleanup entry` 的 graph edge。
-因此本条针对旧形状的“退出不能是普通 `ret`”和“guard 省略分叉”不适用于它；它也不依赖本条的
-重开判据（spec 改写、无 store 退出原语、guard elision 统一）。该方案已落地，现行机制与取舍见
-`docs/discussions/2026-12-13-cleanup-child-body.md`，不在本文件。
+1. **退出不能是普通 `ret`。** `Emitter.emitRet` 对非 call-site 操作数会 store 结果；spec §5.5 与 `tests/cancel-cleanup-reads-result-location.zig` 锁定取消臂不写结果位置，保留上一次写入（`computed` 的 caller cleanup 读到的仍是调用前的 7）。合成 `ret undefined` 会在 cleanup 之后覆盖它；合成 `ret <call-result>` 只在结果类型恰好等于函数返回类型时成立，`zfor` 的 `next` 站点没有这样的值。保持语义需要无 store 的退出原语（新的前端 tag 或等价物），特化仍然存在。
+2. **cleanup 是图外入口。** 现行 lowering 把 cleanup 当普通 child body：`SuspensionGraph` 有 `z_call -> cleanup entry` 的 cancel edge，`fillCutRows`/`closeResumeReachable` 从挂起点的全部 successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。前移到 Sema 会重新引入专用入口域。
+3. **guard 省略会分叉。** `CallSites.collectCallTails` 的 `cancel_guard_elided` 只对无运行期 cleanup 的纯尾站点生效；cleanup 站点移到 Sema 后，lowering 仍要为含运行期 cleanup 的站点保留 guard，要统一就得把 elision 也搬进 Sema／计划层，动态次数与代码量都变差。
 
-把 cancel cleanup 前移到 Sema、作为 `zcall` 后的普通 `if (task.canceling) { … }`／exit，逐条检查的结果是：
+代价与收益：cleanup 特化面包含注释与证明，前移到 Sema 需要新的控制流合成、无 store 退出原语与 walker 维护；动态执行次数没有收益（guard 仍要 task cast + canceling load + cond_br，cleanup 仍只跑一次）；帧放置改善没有配对测量值支持。Sema 已是相对上游最大的侵入面（见 `fork-divergence.md`），新控制流合成与新 AIR tag 只会扩大它。
 
-1. **退出不能是普通 `ret`。** `Emitter.emitRet` 对非 call-site 操作数会 store 结果；spec §5.5 与 `tests/cancel-cleanup-reads-result-location.zig` 确认取消臂**不写**结果位置，保留上一次写入（`computed` 的 caller cleanup 读到的仍是调用前的 7）。合成 `ret undefined` 会在 cleanup 之后覆盖它；合成 `ret <call-result>` 只在 call-result 类型恰好等于本函数返回类型时成立，`zfor` 的 `next` 站点没有这样的值。要保住语义就得引入无 store 的退出原语（新的前端 tag 或等价物），特化没有消失。
-2. **cleanup 是“图外入口”。** 现行 lowering 已把 cleanup 当普通 child body：`SuspensionGraph` 有真实
-   `z_call -> cleanup entry` 的 cancel edge，`fillCutRows`/`closeResumeReachable` 从挂起点的全部
-   successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。本条只否决
-   “前移到 Sema、由 Sema 合成普通 `if`／exit”的旧形状；现行实现的机制见
-   `docs/discussions/2026-12-13-cleanup-child-body.md`。
-3. **guard 省略会分叉。** `CallSites.collectCallTails` 的 `cancel_guard_elided` 只对无运行期 cleanup 的纯尾站点生效。cleanup 站点移到 Sema 后，lowering 仍要为含运行期 cleanup 的站点保留 guard，于是出现两套 guard 机制；要统一就得把 elision 也搬进 Sema／计划层，动态次数（用户优先级第一）与代码量都变差。
-
-代价与收益：cleanup 特化面（含注释与证明）约 900 行，去掉注释后约 200–260 行（2026-12-05 测量值）；替换成 Sema 合成 `block`／`cond_br`、无 store 退出与全 walker 维护后，净删约 250–400 行，约 lowering pass 的百分之一。动态执行次数没有收益（guard 仍要 task cast + canceling load + cond_br，cleanup 仍只跑一次）；live range／frame 的改善没有配对测量值支持，当前 cleanup reader 的 frame 放置是保守侧。Sema 已是相对上游最大的侵入面（见 `fork-divergence.md`），新控制流合成与新 AIR tag 只会扩大它。
-
-回归用例与 gate：`cancel-cleanup-*` 20 个用例（`cancel-cleanup-reads-result-location`、`cancel-cleanup-two-sites`、`cancel-cleanup-block-param-*`、`zfn-param-cleanup-*` 等）、`zfor-cancel-cleanup`、`zcall-tail-cancel-*`、`cancel-defer-unwind`；带 cleanup 预期的 gate 至少 `param-load`、`block-param-load`、`call-result-load`、`register-value-load`、`zcall-tail-cancel`、`body-container-lockstep`、`release-lowering`、`walk`，另有 5 个 `gates-tests` 用例。这些用例与 gate 可以随改动更新，但更新它们本身就是这次改动的成本，且失败方式是静默误放置，不是编译错。
+回归用例与 gate：`cancel-cleanup-*`（`cancel-cleanup-reads-result-location`、`cancel-cleanup-two-sites`、`cancel-cleanup-block-param-*`、`zfn-param-cleanup-*` 等）、`zfor-cancel-cleanup`、`zcall-tail-cancel-*`、`cancel-defer-unwind`；带 cleanup 预期的 gate 包括 `param-load`、`block-param-load`、`call-result-load`、`register-value-load`、`zcall-tail-cancel`、`body-container-lockstep`、`release-lowering`、`walk` 及相应 `gates-tests` 用例。更新这些用例与 gate 是这次改动的成本，失败方式是静默误放置。
 
 **重开判据（只针对上述 Sema-forward 形状）：** 以下任一条成立才重开；仅“少一个 body kind”
 或行数下降不构成理由：
@@ -128,7 +113,7 @@ cleanup body-host 方案不是本条的“完全体”，而是另一条形状�
 
 ### 把 switch 视图的 `body`/`label` 合成 tagged union
 
-**判词与依据：** **不做：要加固的是上游类型，而误读还没有发生的地方。** `body` 与 `label` 只在
+**判词与依据：** **不做：`body`／`label` 合并视图目前没有跨 kind 误读。** `body` 与 `label` 只在
 `Air.UnwrappedSwitch` 与 `InstView.Switch` 这两张合并视图里并存；payload 本身按 tag 类型安全
 （`SwitchBr.Case.body_len` 对 `ZSwitchBr.Case.label`），fork 的消费者各按 tag 走自己的解码器，没有
 一处同时处理两种 kind。union 能防的只有“取错解码器之后再读对方的字段”，而那一步今天要么不存在，
@@ -165,7 +150,7 @@ cleanup body-host 方案不是本条的“完全体”，而是另一条形状�
 
 ### 在声明处标记 zfn 内联（`inline zfn`、新关键字或内置函数）
 
-**判词与依据：** **不做：内联是站点级属性，不是函数级属性。** 同一个 callee 可以同时被两条路径调用——一条是纯尾 `zcall`（可内联），一条是普通 `zcall`（不可内联，例如站点之后还有同步代码或另一条站点）。在声明处标记会把**所有**调用路径一起强制内联，直接把后一条封死；要保留它就得再给声明加一个反向标记，于是一个函数的行为由“声明标记 × 站点形状”两维决定，而其中一维完全冗余——站点形状已经是确定性的、可量化的判据（详见 `z-spec.md` §5.2 与 `docs/discussions/2026-12-08-zcall-site-inline.md` §10）。
+**判词与依据：** **不做：内联是站点级属性。** 同一个 callee 可以同时被两条路径调用——一条是纯尾 `zcall`（可内联），一条是普通 `zcall`（不可内联，例如站点之后还有同步代码或另一条站点）。在声明处标记会把**所有**调用路径一起强制内联，直接把后一条封死；要保留它就得再给声明加一个反向标记，于是一个函数的行为由“声明标记 × 站点形状”两维决定，而其中一维完全冗余——站点形状已经是确定性的、可量化的判据（详见 `z-spec.md` §5.2 与 `docs/discussions/2026-12-08-zcall-site-inline.md` §10）。
 
 声明处标记还有第二个后果：Zig 的 `inline` 在函数上意味着 `cc = .inline`，即没有 runtime body；而内联必须保留 callee 自己的 body（它仍可被 `@spawn` 与别的站点调用）。把 `inline zfn` 定义成“只表达可内联”就是给同一个关键字两套语义，定义成 `cc = .inline` 就直接拿走 `@spawn` 的能力。
 
@@ -192,7 +177,7 @@ Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直�
 
 ### LLVM 后端 `todo(` 的四族真臂
 
-**判词与依据：** 上游缺口，不是本 pass 引入；当前语料零命中。四族：inline asm 非法约束／重名（命中即拒非法程序）；饱和浮点、向量移位标量 rhs、bitcast 向量↔零长数组（后三者 Sema 先拒，到不了后端）。本仓只做 LLVM 目标，不为上游补后端。
+**判词与依据：** 上游既有缺口；当前语料零命中。四族：inline asm 非法约束／重名（命中即拒非法程序）；饱和浮点、向量移位标量 rhs、bitcast 向量↔零长数组（后三者 Sema 先拒，到不了后端）。本仓只做 LLVM 目标，不为上游补后端。
 
 **重开判据：** 语料首次命中这些臂，或要支持对应的后端特性。复查：`grep -n "\.todo(" src/codegen/llvm.zig`。
 
@@ -200,7 +185,7 @@ Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直�
 
 **判词与依据：** **不做。** resume case 直接落进环体，环 SCC 有 2–N 个入口，header 不支配 latch ⇒ `LoopInfo` 不报 natural loop，LICM／unroll／vectorize 不作用。要让 LoopInfo 看见环只能把派发放进环头（仍留在环内的 resume 后继必须经过它），每轮多付派发指令；语料里这些循环只跑少数几轮，静态条数换不出墙钟，环克隆与旋转也各有代价。
 
-复现：`ZIG_CO_IR=pre ./work/run-tests.sh` ＋ `work/instruments/loop-census.py`；详细测量值在 git 历史。
+复现：`ZIG_CO_IR=pre ./work/run-tests.sh` ＋ `work/instruments/loop-census.py`。
 
 **重开判据：** 真实负载（一次 drive 内多轮、条件挂起）测得可追的墙钟回退，并给出同机配对测量值；或语料出现净收益 >0 且每 drive 多轮的常态形状。**只认墙钟与配对测量值，不认静态条数**。
 
@@ -208,11 +193,11 @@ Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直�
 
 ### 帧内槽位复用（多个槽共享同一段帧字节）
 
-**判词与依据：** **当前不做；这是一条可重新评估的取舍，不是“不可能”。** 现在每个需要槽的值各拿一个独立槽位；完美复用的字节上界是每个 body 的 `frame_bytes - max_slot_bytes` 之和，而多数 body 只有 0–1 个槽，所以上限很大程度上由语料形状（每体槽数与槽宽分布）而非分析精度决定。代价是生命周期重叠与大小／对齐兼容的完整分析，且它只动帧字节、不动指令数与 frame layout 以外的任何东西。
+**判词与依据：** **当前不做；这是一条可重新评估的取舍。** 现在每个需要槽的值各拿一个独立槽位；完美复用的字节上界是每个 body 的 `frame_bytes - max_slot_bytes` 之和，而多数 body 槽位数少，所以上限主要由语料形状（每体槽数与槽宽分布）决定，分析精度影响较小。代价是生命周期重叠与大小／对齐兼容的完整分析，且它只动帧字节、不动指令数与 frame layout 以外的任何东西。
 
-上界测量值由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的 0–1 槽占比就是它的分母）。
+上界由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的槽数占比就是它的分母）。
 
-**重开判据：** 要么语料形状变了（出现大宗“多槽且槽宽差异大”的 body，即新应用面的常态形状，而不是同一批语料的更细测量值），要么手里有真实复用实现的同机配对测量——任何一条都足以重开；重开时按新测量值重写本条，不沿用旧数字。
+**重开判据：** 要么语料形状变了（出现大宗“多槽且槽宽差异大”的 body，即新应用面的常态形状），要么手里有真实复用实现的同机配对测量——任何一条都足以重开；重开时按新测量值重写本条。
 
 ### `alloc` 多 store 的 load 共享
 
@@ -244,11 +229,11 @@ pass 只有发射序与挂起边，证明不出来的回退是恒等变换。
 
 **重开判据：** 出现常态形状：同一容器在不同 segment 各被投递、且每段有多个 reader（给出 `value-container-placement` 与 pre-opt IR 的配对测量值，说明 per-reader 的静态 load 数占比值得这套分析）；或 `EmissionOrder` 已经建了段内到达定值／指令级支配并被第二个消费者需要。仅“还能再省”不构成重开理由。
 
-### 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役
+### 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体移除
 
-**判词与依据：** **不做：非头 reader 需要它。** 去掉 `preheaderFor` 与 `classify` 的调用（749 例）会把一个非头帧槽 load 分组从 `def_reader` 移到 `container`（`def_reader` 302→301、`container` 3→4，总数不变）；anchor 判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在 resume 驱动的路径上被跳过。
+**判词与依据：** **不做：非头 reader 需要它。** 去掉 `preheaderFor` 与 `classify` 的调用会把一个非头帧槽 load 分组从 `def_reader` 移到 `container`；anchor 判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在 resume 驱动的路径上被跳过。
 
-反例是 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall` continuation 经 dispatch 回到 head；基线 `def_reader 1/1`；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询。
+反例是 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall` continuation 经 dispatch 回到 head；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询。
 
 只豁免 `user == container` 的 loop-switch 头（正面用例是 `tests/zfn-param-loop-switch-zcall.zig`，`placement=preheader reason=admissible`）。
 
@@ -275,7 +260,7 @@ cleanup reader 已与普通 reader 同组：没有 entry load 时它们按普通
 
 ### loop-switch 操作数的地址观察改判
 
-**判词与依据：** **不做：操作数不是一次纯读。** `loop_switch_br`／`switch_dispatch` 的操作数要先写进
+**判词与依据：** **不做：操作数带有存储写入与地址观察。** `loop_switch_br`／`switch_dispatch` 的操作数要先写进
 entry-zone slot，再由下一轮 drive 读出 re-dispatch；带非 inline 捕获时 Sema 还会另建一个
 `operand_alloc` 把操作数地址存进去（`zirSwitchBlock`）。要把它的 key 判成 `observe`，先得证明该 slot
 是 drive-local、且 slot 里的地址位不会在后段被读到——这等于给判定再引入一个值的放置前提。带操作数

@@ -50,7 +50,7 @@
 - 值携带标签 `z_label(T)`／`z_br(label, arg)` 的边校验在 `EmittedBody.checkFlatBranchArgs`；LLVM
   后端的 phi 预扫与回填在 `codegen/llvm.zig` 的 `z_label`／`z_br` 路径。新增此类边形状时补前向、
   回边、零宽与 by-ref 用例。
-- cleanup body 是 `z_call` 拥有的 body host，但不是 `body_container`；通用扫描器走
+- cleanup body 属于 `z_call` 的 body host，不在 `body_container` 集合中；通用扫描器走
   `InstView.childBodies`／`TagSets.body_host`，不为 `z_call` 另加独立臂。
 - 验证：容器形状至少一条值断言加一条检查放置／计数的回归用例；纯控制流 tag 补一条能区分“边接上”与“边漏掉”的
   `local-*` 或 `live-across-suspend` 用例。

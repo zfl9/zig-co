@@ -1,6 +1,6 @@
 # 命名规范
 
-本档规定标识符、声明、日志词汇与 z 方言专名的命名规则。术语定义与代码锚点见 `docs/glossary.md`；代码结构规则见 `docs/code-rules.md`。
+本档规定标识符、声明、日志词汇与 z 方言专名的命名规则。术语定义与代码锚点见 `docs/glossary.md`。
 
 ## 1. 总则
 
@@ -26,14 +26,14 @@
 | `alloc` 局部提升进帧 | `promotion` | 与值级 `spill` 区分 |
 | 跨挂起值经帧槽保存 | `spill` | 表示值与帧槽的关系，不属于 `placement` 档位 |
 | 寄存器值放置 | `register-value-placement:`；档位 `direct`／`frame` | 档位名即放置位置 |
-| 帧内局部存储组 | `locals` | 包含 `alloc_stack` 对应的项目，不另设 `spills` 组 |
-| 帧槽来源 | `FrameSlotSource` | `loop_switch` 是 block parameter 的 kind，不是帧槽来源 |
+| 帧内局部存储组 | `locals` | 包含 `alloc_stack` 对应的项目 |
+| 帧槽来源 | `FrameSlotSource` | `loop_switch` 属于 block parameter 的 kind |
 | 函数输入参数 | `input: XxxInput`；字段名描述输入 | 类型与参数均用单数，`input` 不用复数或带前缀别名 |
 | 失败账本引用 | 局部量／参数 `sink`；字段 `failure_sink`；写入者 `FailureSink.fail` | 局部量与字段不同名，避免遮蔽 |
 | 帧内存储槽 | `slot` | 输出参数使用 `out` |
 | 值放置 | `placement`（`direct`／`stack`／`frame`） | `location` 只表示解析后的地址 |
 | 返回位置 | `ValueRequests.RetLocation`／`ret_location`；`ret_frame_slot`、`ret_frame_slot_ptr`、`FrameSlotSource.ret_slot` | 与 `result_ptr` 及 `callResultLocation` 分工清楚 |
-| 容器名称 | `body_container` 与 `cycleContainer`／`cycle_container` 各带限定词 | 跨作用域不使用裸 `container` |
+| 容器名称 | `body_container` 与 `cycleContainer`／`cycle_container` 各带限定词 | 跨作用域使用限定名 |
 | 帧槽读者 | `reader`；日志 `readers` | 表示消费槽值的指令 |
 | 读回指令 | `load`；日志 `loads` | `read` 作为动作，`loads` 与 `uses` 只指 load 指令；不产生 load 的读取不称为 load |
 | 执行段 | `segment` | 不以挂起点计数派生段号 |
@@ -41,15 +41,15 @@
 | lowering 事务根 | `Session` | |
 | 规划层状态 | `Plan` | |
 | 标签与 continuation 表 | `LabelTables` | |
-| 存储查询视图 | `Storage` | 该对象在调用处不写作 `layout` |
+| 存储查询视图 | `Storage` | 负责最终存储与帧形状查询 |
 | 跨阶段调用策略 | `CallSites` | |
 | 值放置请求与判决 | `ValueRequests` | |
 | spawn 追加栈分配 | `SpawnAllocs` | 单独持有，不并入 `ValueRequests`、`Plan` 或 `Storage` |
 | 发射态 | `FlatBody` | |
 | 发射序及坐标表 | `EmissionOrder` | |
 | 子调用一侧 | `child`（子帧与 `frame.child` 槽）、`callee`（被调函数） | 两者不混用；不称子任务 |
-| 调度实体 | `task`（整块分配）；`@Task()` 只指 head 类型 | 不把整块称为 `Task`，不称子任务 |
-| 返回类型与结果位置 | `user_ret`／`result_ty`；`callee_result_ty`；`CallSite.frame_ty`／`SpawnSite.frame_ty` | 不使用单字母 `R` |
+| 调度实体 | `task`（整块分配）；`@Task()` 只指 head 类型 | 整块分配称为 `task` |
+| 返回类型与结果位置 | `user_ret`／`result_ty`；`callee_result_ty`；`CallSite.frame_ty`／`SpawnSite.frame_ty` | 单字母 `R` 只用于 spec 的数据流记号 |
 | 调用侧实参与 callee 侧形参 | 调用侧 `user_args`；callee 侧 `user_param_insts` | `user_args` 只指调用侧实参记录 |
 | 未提交输出体 | `emitted_body` | |
 | 提交后 AIR | `lowered_air` | |
@@ -71,7 +71,7 @@
 | 规则 | 正确形式 |
 |---|---|
 | 后缀反映实际量 | 位置用 `_pos`，序号或偏移用 `_idx`，计数或长度用 `_count`／`_len`，类型用 `_ty`，类型 Ref 用 `_ty_ref` |
-| 用对象与动作直接命名 | 例如 `frame_ptr_inst`；不使用 `casted` 等隐喻或形容词代替对象 |
+| 用对象与动作直接命名 | 例如 `frame_ptr_inst` |
 | 谓词表达真假问题 | 前缀用 `is*`、`has*`、`needs*`，`Is` 只位于词首 |
 
 ## 4. 后缀速查
@@ -96,14 +96,14 @@
 
 `_inst` 与 `_idx` 按语义区分：指令值使用 `_inst`，偏移、序号与池索引使用 `_idx`（上游同构：`block_inst` 对 `field_idx`）。上游已有的 `*_index` 拼法（`func_index`、`interned_index`）保持原样，它们是上游 API 的名称。标签号使用 `_label`；`_id` 只用于真正的主体标识（`body_id`、`tid`）。后缀用于区分相近概念，不作固定格式要求：声明处已写清楚类型、上下文不存在同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 写作 `store_target`）。`_loc` 表示位置记录，单个位置使用 `_pos`。
 
-`_ty` 是字段与局部量的后缀；函数名返回 `Type` 时写全 `Type`（`driveStatusType`、`pcSlotType`），不缩写成 `Ty`：函数名没有声明类型作为补充，缩写只能靠读者解码。
+`_ty` 是字段与局部量的后缀；函数名返回 `Type` 时写全 `Type`（`driveStatusType`、`pcSlotType`），因为函数名没有声明类型作为补充。
 
 ## 5. 动词与失败通道
 
 | 动词 | 语义 | 失败通道 |
 |---|---|---|
 | `alwaysAssert` | always-on 布尔不变量断言 | 经 `abortCompilation` |
-| `require*` | 值位置必有值的解包（目前为 `requirePresent`，查表想必命中的 optional） | 缺失经 `abortCompilation`；它是 `.?` 的唯一替代，本 pass 禁用 `.?` |
+| `require*` | 值位置必有值的解包（`requirePresent`，查表想必命中的 optional） | 缺失经 `abortCompilation` |
 | `assert*` | 高层具名断言，用户形状无法使其为假 | panic，经 `abortCompilation` |
 | `check*` | 判定 | 返回 bool 或原因；检查自身拥有已分类失败时 `return sink.fail(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断或返回错误） | 返回错误或诊断，终止继续执行 |
@@ -114,7 +114,7 @@
 | `settle*` | 在发射表就绪后一次定稿 owner 的放置或策略表（`ValueRequests.settle`、`CallSites.settle`） | 不写用户诊断；判决进入 owner 表；失败只传播分析错误或 OOM |
 | `serve<reader>Reads` | 将每个 reader 接到应读取的值上：插入 load，或对 zero-width 值指向类型唯一值 | 不写诊断；`insertSlotLoads` 是共享插入，不产生 load 的回退也使用该动词 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不修改状态；用户可见诊断与度量报告使用 `report*`。可原样返回它记录的值（如 `AirChecks.logViolation`），让调用点在一行内完成日志与结论，不得用返回值计算新结论 |
-| 失败助手（`Failure.decodeAir` 等） | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。助手清单、分类与 origin 规则见 `docs/failure-handling.md`。`Failure` 命名空间下的声明在期望类型为 `Failure` 的位置使用 decl literal（`sink.fail(.decodeAir(...))`，见 §12）；`spawnRefusal` 将 `Failure` 交给 `sink.fail` 并返回 tag |
+| 失败助手（`Failure.decodeAir` 等） | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。规则见 `docs/failure-handling.md`；`Failure` 命名空间下的声明按 §12 使用 decl literal |
 
 `report*` 与 `log*` 的区分依据是读者：`report*` 产出人或工具作为证据读取的内容（诊断 note、gate 与仪器解析的度量行、统计报告）；`log*` 只写调试 transcript（如 `air-check`），删除它不影响任何消费者。`note*` 改变后续决策：观察进入判定状态，但不产出诊断，也不修改 AIR。
 
@@ -156,7 +156,7 @@
 
 ## 9. 常见误读模式
 
-命名审查中出现过的误读来源如下。新名称提交前逐条核对；没有具体误读时保持原名。
+命名审查中的常见误读来源如下。新名称提交前逐条核对；没有具体误读时保持原名。
 
 | 模式 | 判据与做法 |
 |---|---|
@@ -245,5 +245,5 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 - **是否带标记取决于主语是否为方言概念**：主题是 z 构造的带标记（`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`），与 z 语义无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件中的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），因此 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
 - **tag handler 采用上游 1:1 拼法**：`zir<Tag>`、`air<Tag>`、`write<Tag>`，`Z` 只出现在 tag 名词的位置（`zirZYield`、`airZCondBr`、`writeZSpawn`）。非 tag handler 的 helper 不套用这套拼法，以免读者与工具误以为存在同名 tag。tag 名中的 `ty`（`z_task_ty`）让对应的 handler 保留 `Ty` 拼法（`zirZTaskTy`），不受 §4 函数名写全 `Type` 的规则约束：1:1 拼法优先，保留 handler 名称即保留“有同名 tag”的线索。
 - **源级与 tag 分层**：关键字为 `zfn`、`zcall`、`zfor`；AST/ZIR/AIR tag 使用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。只有 tag 及其数据字段使用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图使用 `zcall_edges`。
-- **tag 声明按作用域分组**：`z_spawn`、`z_resume`、`z_cancel`（`Air.isZAnyBodyTag`，适用于任意 body）与 `z_yield`、`z_call`、`z_field_call`、`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一组，组间顺序不承载语义（`Air.Inst.Tag` 当前声明序为 zfn-only 组在前）；ZIR 辅助类型随后（`z_task_ty`、`z_resume_arg_ty`、`z_ctx_init_args_ty`）；pass 生成的 `z_label`、`z_br`、`z_cond_br`、`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放入所属组内部，不插入其他组中间；按 payload 或打印器分组的 switch 臂保持组内顺序。
+- **tag 声明按作用域分组**：`z_spawn`、`z_resume`、`z_cancel`（`Air.isZAnyBodyTag`，适用于任意 body）与 `z_yield`、`z_call`、`z_field_call`、`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一组，组间顺序不承载语义；ZIR 辅助类型随后（`z_task_ty`、`z_resume_arg_ty`、`z_ctx_init_args_ty`）；pass 生成的 `z_label`、`z_br`、`z_cond_br`、`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放入所属组内部，不插入其他组中间；按 payload 或打印器分组的 switch 臂保持组内顺序。
 - **常量跨文件单源**：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其他文件从 `std.zig.AstGen` 读取，不复制同名字面量；`Type.isZFn`／`FuncType.is_zfn` 是唯一判别位，不另建旁表。

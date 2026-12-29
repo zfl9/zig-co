@@ -73,11 +73,9 @@ bootstrap 链变化时才需要 `--full` 走完整 CMake。构建成功后根目
 
 ### Arch / glibc 特有问题
 
-- Arch（gcc 16 + glibc 2.44）需显式 `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39`：让 zig 使用自带
-  csu（无 `.sframe`），并采用含 `__isoc23_strtol` 的较新 glibc 符号集，避免 C23 符号未定义。
-- 不显式 target 时 native 推断选系统 `crt1.o`，gcc 15+ 的 `.sframe` 会让旧 stub ELF linker 报
-  `unhandled relocation type R_X86_64_PC64`；现行 stage3 的 `.llvm_only` 已排除 `.elf_linker`，
-  构建链在 LLVM 后端下使用 LLD，不走该路径。
+- Arch（gcc 16 + glibc 2.44）需显式 `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39`：zig 使用自带
+  csu（无 `.sframe`），并采用含 `__isoc23_strtol` 的较新 glibc 符号集，避免 C23 符号未定义；
+  构建链在 LLVM 后端下使用 LLD，不经过 stub ELF linker。
 - LLVM major 必须为 20；20.1.8 与官方 20.1.2 同系列 ABI 兼容，无需自编 LLVM。
 - 只有运行时包、缺少 `libclang-20-dev`／`liblld-20-dev` 时，CMake 会报 `CLANG_INCLUDE_DIRS` 或
   `LLD_LIBRARIES` 的 NOTFOUND。
@@ -129,9 +127,7 @@ release：0.15.2+co
 
 - **patch 跟随上游**：不修改上游版本号，使程序检查 `patch == 2`、`zig_version.order(上游) == .eq` 等继续通过。
 - **`+co` 标识 fork**：官方 dev 使用 `-dev.N+hash`（pre-release，排序低于上游，可能被版本检查拒绝）；本仓使用 `+co.<metadata>`（build metadata，与上游排序相等），避免 pre-release 语义差异。
-- **metadata 随产物内容变化**：`+` 后内容参与缓存键，因此必须跟随该二进制自身的内容，而不是仓库历史。zig2 只在 `--full` 时改变，使用 commit hash；stage3 在每次编辑编译器源码后改变，使用源码指纹（`build.zig` 的 `sourceFingerprint`，与陈旧检查共用同一实现）。
-- **缓存隔离**：cache manifest 以版本串为键，`+co` 后缀用于区分上游版本和本仓旧版本，避免复用旧缓存条目。
-- **缓存位置**：全部位于项目内，按失效事件分组（见 `docs/workspace.md` §2）。构建缓存的失效点是 zig2 变化，测试缓存的失效点是 stage3 变化；`run.sh` 的版本戳校验在 stage3 变化时整删自用缓存。两者共用目录会连带删除增量构建缓存。清理一律整删，预算旋钮见 `docs/workspace.md` §6 的九条 `*_CACHE_MB`。
-- **版本戳外置**：`run.sh` 的编译器指纹保存在 `work/log/.test-cache-stamp`，不放在缓存目录内。整删缓存不会删除该戳，避免下次运行触发无谓的双缓存全清。
+- **metadata 随产物内容变化**：`+` 后内容参与缓存键，跟随该二进制自身的内容，使缓存键与该二进制一致。zig2 只在 `--full` 时改变，使用 commit hash；stage3 在每次编辑编译器源码后改变，使用源码指纹（`build.zig` 的 `sourceFingerprint`，与陈旧检查共用同一实现）。
+- **缓存隔离**：cache manifest 以版本串为键，`+co` 后缀区分上游版本与本仓版本，避免复用错误缓存条目。缓存分组与清理规则见 `docs/workspace.md` §2。
 
-**实施位置**：版本串拼装只在 `build.zig` 一处进行。`zig2` 的 hash 由 `CMakeLists.txt` 的 `ZIG_VERSION_*` 块追加，stage3 的指纹由同一文件中的 `sourceFingerprint` 现算，调用方不需要提供。机制与特殊覆盖（`-DZIG_VERSION`、`-Dversion-string`、`-Dversion-metadata`）见 §2。禁止在 `work/build.sh` 中硬编码版本串，也禁止在其他位置重新实现指纹（脚本只查询 `zig build -Dprint-source-stamp`），以免出现第二个构造点。
+**实施位置**：stage3 的版本串与指纹在 `build.zig` 一处拼接与计算；`zig2` 的版本与 commit hash 由 `CMakeLists.txt` 的 `ZIG_VERSION_*` 块在 configure 时确定。`build.zig` 的 `version-string`／`version-metadata` 选项与 `CMakeLists.txt` 的 `ZIG_VERSION` cache 变量提供覆盖入口。`work/build.sh` 不硬编码版本串；其他位置不重新实现指纹（脚本只查询 `zig build -Dprint-source-stamp`），以免出现第二个构造点。

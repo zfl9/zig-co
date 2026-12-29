@@ -21,20 +21,20 @@ lowering 的保守漏省，不改变源码判据。**
 - `-OReleaseFast -fstrip`：inline block 被 flatten，`outer` 的内层站点直接汇入外层 `ret`；guard 消失。
 
 语义上这条 guard 的取消切断是空的：内层站点的 done 路只到 inline merge，随后是外层的纯返回；没有
-caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正确性缺口。**当前没有对应回归用例**，因为改前 IR 是反例。
+caller-authored 指令、结果读或 cleanup。所以这是漏省，不构成正确性缺口。**当前没有对应回归用例**；
+现有 IR 是反例。
 
 **机理：两个 gate 叠在一起。**
 
 1. 内层站点的结果读者是到 inline merge 的 `br`。当前 `collectCallResults` 只把唯一 immediate
    `.ret`/`.ret_safe` 委托给 caller-result 位置，其余站点（包括这个 `br` 读者）进入 caller-side
    槽；`callTailShape` 对未委托站点返回 null，所以 `collectCallTails` 在第一个 gate 就跳过。这里是
-   内联 merge 的块参数 join，不是普通 block/loop 容器的值汇合；把 `br` 块参数尾一律放开会把
-   所有容器尾都变成候选，不能这么做。
+   内联 merge 的块参数 join；只允许 inline merge，把 `br` 块参数尾一律放开会把所有容器尾都变成候选。
 2. 即使把第一个 gate 放开，`callContinuationIsPureReturn` 仍在**站点所属的 body**里扫 continuation：
    它只接受 `ret`/`ret_safe`/`ret_load` 以及不落代码的记录，遇到指向 inline merge 的 `br` 仍然
    返回 false。inline block 被 flatten 时没有这条 `br`，所以第二个 gate 不触发；物化时它一直在。
 
-**候选实现（推荐：受限的 inline-merge continuation，而不是无条件看穿 `br`）：**
+**候选实现（推荐：受限的 inline-merge continuation）：**
 
 1. **BodyTree 暴露 inline merge 关系。** 给 `BodyTree` 加只读访问器，返回一个 body 的 owner
    （inline body 的 owner 是 `dbg_inline_block`/`block` 的 AIR 指令）和父 body；或在现有
@@ -47,7 +47,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
 2. **给 `CallTailShape` 增加一种受限形状**，例如 `inline_merge_then_pure_exit`，携带 inline owner。
    `callTailShape` 只在结果经 inline merge 且父 continuation 通过下面的递归检查时返回它；普通
    容器尾仍然 null。这样既有委托/槽语义不变，只是把“内联 merge 的纯尾”从拒绝面里开一个口。
-3. **把 continuation 检查改成携带“当前值”的递归**，而不是只扫描一个 body：
+3. **把 continuation 检查改成携带“当前值”的跨 body 递归扫描：**
    - 从站点之后扫当前 body；允许不落代码的记录；
    - 若遇到终止成员 `br`，且目标是当前 body 的 inline owner，则在父 body 中从 owner 之后
      继续扫，携带 owner 这个值；
@@ -83,7 +83,7 @@ caller-authored 指令、结果读或 cleanup。所以这是漏省，不是正�
 
 ### loop switch re-dispatch 的直接分发（候选）
 
-**优先级：低（候选；loop-switch head 参数化已落地，基于块参数形状重评/重设计）。** 收益只在 loop switch 的 `continue` 重派发路径；当前非零宽路径以 head 块参数 phi 重新派发，零位/折叠路径保留无参数捷径。
+**优先级：低（候选；基于现行 loop-switch head 块参数形状重评与重设计）。** 收益只在 loop switch 的 `continue` 重派发路径；当前非零宽路径以 head 块参数 phi 重新派发，零位/折叠路径保留无参数捷径。
 
 **现状：** zfn 的 loop switch 头部用带块参数的 head `z_label(T)` 与 `z_switch_br` 做初始分发；
 `continue` 对应的源 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成带下一个操作数的
@@ -129,7 +129,7 @@ load、slot store/load、`resume-value-placement`/`resume-value-load` 与 `frame
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
-**优先级：最低（上游既有 bug，不是本 fork 引入；修法明确，排在所有 open 条目之后）。**
+**优先级：最低（上游既有 bug；修法明确，排在所有 open 条目之后）。**
 
 **当前状态：** 在指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上，
 `tests-bug/bitcast-array-of-auto-struct.zig`、`...-of-optional.zig`、
@@ -148,7 +148,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 `assert(val_ty.hasWellDefinedLayout(zcu))`，把非法输入变成 SIGABRT。
 
 **边界：** 上游 0.15.2 基线有同一断言（`git --git-dir=.git-upstream` 的
-`src/Sema/bitcast.zig:85`），不是本 fork 引入；但本仓 `tests-reject/` 的契约是“优雅拒绝，
+`src/Sema/bitcast.zig:85`），属上游既有行为；本仓 `tests-reject/` 的契约是“优雅拒绝，
 不得崩溃”。本条只管布局漏拒，与 error set／enum 的 note 缺口、float↔int 的数值转换语义是
 三件事，后两者另行决策。
 
@@ -161,7 +161,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 
 ### 普通函数的零位 switch 操作数在后端 jump table 规划处崩溃
 
-**优先级：最低（上游既有 bug，不是本 pass 引入；先按上游形状修，不为它改测试期望，排在所有 open 条目之后）。**
+**优先级：最低（上游既有 bug；先按上游形状修，不为它改测试期望，排在所有 open 条目之后）。**
 
 **当前状态：** `tests-bug/void-switch-ordinary.zig` 记录该形状；在 stage3 构建指纹
 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上 `CRASH rc=134`，栈首是
@@ -176,7 +176,7 @@ table 规划假定操作数有运行位且 case 列表非空：tag 白名单落�
 `?[2]Value`（`docs/port-checklist.md` 第 9 条）。
 
 **边界：** z pass 的零位 loop switch 折叠（`singleValueRef`）本来就覆盖 zfn 体内这类操作数；
-本条是后端／上游形状，不是 pass 引入，不靠改测试期望消掉。`tests/zst-loop-switch-*` 继续作为
+本条属于后端／上游形状；不通过改测试期望消除。`tests/zst-loop-switch-*` 继续作为
 pass 内正例。
 
 **候选修法与验收：** 把上游两处形状拉进来，或在本仓后端做等价折叠；不要把 `unreachable` 改成
@@ -188,7 +188,7 @@ pass 内正例。
 
 **优先级：低（只去重 Debug AIR 派生；不改变帧字节、语义与日志测量值；先确认跨挂起生命周期是否允许复用）。**
 
-**现状（2026-12-28）：** 对 `frame` 放置的 call-result，`BodyPrologue.serveCallResultReads` 从
+**现状：** 对 `frame` 放置的 call-result，`BodyPrologue.serveCallResultReads` 从
 `frame_ptr_inst` 派生 `struct_field_ptr`（field = `callResultFrameSlot`）并作为 prologue 材料记入
 `FlatBody`，供后面的 result load 使用；`Emitter.callResultLocation` 在发射 call-site 时又对同一个
 `frame_ptr_inst` / 同一个 field 派生一次同型 `struct_field_ptr` 作为 callee 的 result 指针实参。两者 SSA
@@ -219,12 +219,12 @@ pass 内正例。
 被测试的源文件只是 `main_mod`。对于把编译根当作单一事实来源的项目，这会同时劫持/替换 root 上的契约：
 
 - z 方言的 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 已按 `main_mod` 查找，不再被 test_runner 替换；
-- `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，而非项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
+- `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，不指向项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
 - `std.start` 调用 test_runner 的 `main()`，项目 `main()` 的应用初始化（分配器、事件循环、module_init 等）不会执行。
 
 这些冲突对简单纯 Zig 库无碍，但在 root 承载 z 契约、且混编 C 对象/第三方库的项目里会破坏 root 单一事实来源。
 
-**提案（2026-12-28）：** 新增编译器 CLI 开关 `--test`（放在 CLI 帮助的 Test Options 组末尾）：
+**提案：** 新增编译器 CLI 开关 `--test`（放在 CLI 帮助的 Test Options 组末尾）：
 
 - 仅用于正常构建/运行模式（`build-exe` / `build-lib` / `build-obj` / `run`）；不改变 `arg_mode`、`root_mod`、`main_mod`；
 - 等价于把本次 `Compilation.Config.is_test` 置为 true（复用现有 `is_test` 语义，不新增独立配置字段）；
@@ -357,7 +357,7 @@ pass 内正例。
 `alloc-promotion reason=address_escape` 与 `frame-bytes locals=4`；`.ret_ptr` 根同样可能因
 `address_escape` 落到 `.frame`（生成 `ret_slot`）。
 
-**建议规则（2026-12-28）：** 在判定为 `escape` 后追加“当前 zfn 是否有挂起点”的条件：
+**建议规则：** 在判定为 `escape` 后追加“当前 zfn 是否有挂起点”的条件：
 `address_escape` 只有在 `suspend_points` 非空时才构成进帧依据；没有挂起点时保持 `.stack` /
 `.direct`，不分配 `alloc`（及 `ret_slot`）的 frame 槽。`alloc-escape` 事件可保留用于解释分析看到了什么，
 但不再触发 `alloc-promotion` / frame request；`RetLocation` 在无挂起点且无真正 crossing 时走 `.direct`。
@@ -383,7 +383,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
   Release 定向重跑并复核受影响的 placement/frame-bytes 测量值；确保有挂起点体的 `address_escape`
   提升行为保持不变。
 
-**补充（2026-12-28）：给挂起图的 crossing 查询加无挂起点通用 fast path（与 `address_escape` 条件互补）。**
+**补充：给挂起图的 crossing 查询加无挂起点通用 fast path（与 `address_escape` 条件互补）。**
 
 - **规则：** zfn 没有挂起点时，定义→读 crossing 查询直接判定“没有跨”，不再走
   `classifyFromStart`/`ensureScratch` 的可达性优先路径（那条路径会把不可达/未知 reader 当作
@@ -416,9 +416,9 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 **优先级：中低（普通函数带 `@spawn`/`@resume`/`@cancel` 时的编译期性能优化；不改语义；按下列顺序推进，先测量后落地；第 4 项默认暂不实施）。**
 
-**定位：这是优化编译器编译普通函数时的性能，不是降低 lowering 安全网的强度；所有 always-on 自检的安全覆盖与失败语义保持不变。**
+**定位：只优化普通函数的编译性能；lowering 安全网的强度与所有 always-on 自检的安全覆盖、失败语义保持不变。**
 
-**背景（2026-12-28）：** 无 frontend z tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含 z 指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数 expansion 出口的自检：无 frontend z tag 的普通体没有 expansion，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的 inserted z tag 与 body 成员偏移。
+**背景：** 无 frontend z tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含 z 指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数 expansion 出口的自检：无 frontend z tag 的普通体没有 expansion，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的 inserted z tag 与 body 成员偏移。
 
 **优化顺序：**
 
@@ -429,7 +429,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 2. **`InstLoc.locateNextExpansion` 的多 site 重复全树扫描。**
    现状：`TaskDrive.expand`/`TaskSpawn.expand` 每轮成功 expansion 后都从 main body 重新 DFS 找下一个 site；k 个 site 会重复遍历 body tree，且每次 expansion 又追加指令，放大后续扫描成本。
-   方案：改为一次遍历/可恢复游标收集或按 body 分批定位，避免每个 site 从根重走；同时保持 AIR append 引起切片搬家后的安全（使用 `BodyRef`/`BodyCursor` 或稳定索引，不能持有跨 append 的裸切片）。expansion 会改写 body/插入成员，原位置会偏移；覆盖范围必须保持 main/block/loop/try/inline/cond arm/switch 各 arm 以及 cancel cleanup，并保持 site 处理顺序、失败集合跳过语义与“拒绝顺序不改变残留 tag 集合”的既有约定。
+   方案：改为一次遍历/可恢复游标收集或按 body 分批定位，避免每个 site 从根重走；同时保持 AIR append 引起切片重分配后的安全（使用 `BodyRef`/`BodyCursor` 或稳定索引，不能持有跨 append 的裸切片）。expansion 会改写 body/插入成员，原位置会偏移；覆盖范围必须保持 main/block/loop/try/inline/cond arm/switch 各 arm 以及 cancel cleanup，并保持 site 处理顺序、失败集合跳过语义与“拒绝顺序不改变残留 tag 集合”的既有约定。
    待验证：同 body 多 site、跨嵌套 body/switch/cond、混合 spawn+drive、一个 site 拒绝后其余继续展开、单测与 IR 回归。
 
 3. **spawn prologue 字段/参数槽自检改单次遍历。**
@@ -441,13 +441,13 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
    现状：`InstLoc.spliceAtLoc`/`writeBodyAt` 与 `TaskSpawn.expandSpawn` 的 `new_body` 每个 site 重建所属 body；cond arm 会重写两臂、switch arm 会重序列化整个 switch payload，同 body 多 site 时重复复制。
    评估：批处理需按 body/owner 收集所有 site 的编辑后统一重建，处理位置偏移与锚点重合、拒绝 site 保留、部分失败/OOM 原子性（普通函数没有 Session snapshot）、跨 append 的 extra/handle 失效、嵌套 body/共享 owner payload 更新；复杂度和正确性风险高。除非后续 profiling 证明 body 重写是普通函数 z expansion 的主要热点且收益足以覆盖风险，否则保持现状，暂不实施。
 
-**正确性约束（实施前必读）：** 不改变无 frontend z 指令普通函数的 fast path 和 zfn 的 Session 路径；保留 `Diagnostics.scanUnlowered` 的独立全表检查（它防的是 `locateNextExpansion` 漏掉 body 类型，而不是 Sema 产出非法 AIR），也保留普通函数退出自检与所有 lowering 输出自检。失败一律走既有 `FailureSink`/诊断路径，内部不可能状态使用 `abortCompilation`/`alwaysAssert`/`requirePresent`，不要在 lowering 引入 `unreachable`/`.?`。重写 body 时不得跨 append 持有借用切片，保持位置/顺序契约（alloc < first_call < z_inst、`task_init_pos` 为同 body user arg 最大位置、拒绝 site 留在原地）；每一步补单测和精确 IR/诊断回归，最后再跑相关测试、结构 gate 与 Release 定向验证。
+**正确性约束（实施前必读）：** 不改变无 frontend z 指令普通函数的 fast path 和 zfn 的 Session 路径；保留 `Diagnostics.scanUnlowered` 的独立全表检查（它覆盖 `locateNextExpansion` 漏掉的 body 类型，与 Sema 输入合法性无关），也保留普通函数退出自检与所有 lowering 输出自检。失败一律走既有 `FailureSink`/诊断路径，内部不可能状态使用 `abortCompilation`/`alwaysAssert`/`requirePresent`，不要在 lowering 引入 `unreachable`/`.?`。重写 body 时不得跨 append 持有借用切片，保持位置/顺序契约（alloc < first_call < z_inst、`task_init_pos` 为同 body user arg 最大位置、拒绝 site 留在原地）；每一步补单测和精确 IR/诊断回归，最后再跑相关测试、结构 gate 与 Release 定向验证。
 
 ### `TaskAbi.Head.resolve` 结果缓存（低优先级，测量后评估）
 
 **优先级：低（仅当测量证明单函数多 z 任务 site 的重复解析开销显著时再做；不改变 `Head.resolve` 的归属）。**
 
-**现状（2026-12-28）：** 每个 drive/spawn site 都重复解析同一个 compilation-wide `@Task()` head。`@Task()` 每编译只有一个类型（主模块 `ZContext`/Result/ResumeArg 决定），解析包含按名扫描 head 字段与 state 变体、若干类型解析/比较以及 `publishedDriveStatusType` 的互斥锁读。按操作量是小型固定开销，单 site 相对 expansion 的 AIR 构造/数组分配很小；只有单函数多 site 重复调用时才值得缓存。
+**现状：** 每个 drive/spawn site 都重复解析同一个 compilation-wide `@Task()` head。`@Task()` 每编译只有一个类型（主模块 `ZContext`/Result/ResumeArg 决定），解析包含按名扫描 head 字段与 state 变体、若干类型解析/比较以及 `publishedDriveStatusType` 的互斥锁读。按操作量是小型固定开销，单 site 相对 expansion 的 AIR 构造/数组分配很小；只有单函数多 site 重复调用时才值得缓存。
 
 **归属：** `Head.resolve` 不提前搬进 Sema：它依赖的 `TaskAbi.Layout`/`StateIndex`/`ZFnAbi` 属于 lowering ABI 契约；即使 Sema 可以更早解析，也不把 lowering ABI 的事实归属上移。`@Task()` 每编译只有一个类型，resolve 结果是 compilation-wide 固定事实，所有 zfn/普通函数 site 共用同一头形状；因此在 lowering 侧首次成功后缓存（Zcu 或 PerThread）更自然，后续 site 直接复用 `Head` 的四个类型字段与已完成校验，首次字段解析/布局核对仍需支付一次。
 
@@ -456,12 +456,11 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 ## 2. 当前测量基线（唯一基准）
 
 指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与 gate 测量值均来自该指纹的最近一次完整基线）。
-当前源码形态（2026-12-28，机制描述对应工作树）：`zcall`/`zfor` 的 cancel cleanup 克隆站点作用域链上 live 的 plain `defer` 与 `errdefer`（错误退出 cleanup 集合，内层先、同层逆声明序）；`errdefer |err|` 在 cleanup 展开绑定合成常量 `error.ZTaskCanceled`（单元素错误集 `error{ZTaskCanceled}`），由 AstGen 的 `.error_value("ZTaskCanceled")` 与 Sema 既有 `zirErrorValue` 展开（只返回 interned error 常量，不生成 AIR 指令），不进入任何 UserRet/返回错误集，也不新增 ZIR/AIR tag；`inline_site_clean = cleanup.len == 0 and !defer_counts.have_err` 与 guard 保留、空体及编译期-only 捕获的省略判据保持不变（`tests/zcall-tail-cleanup-noop.zig` 同时覆盖空 errdefer 与只在 comptime 使用捕获的捕获 errdefer）。扁平 zfn CFG 的块参数由 `z_label(T)` 定义、`z_br(label, arg)` 携带分支实参，`BlockParams` 统一登记源容器 join、runtime-bit loop-switch head 与 stack 参数 merge，放置/load 账目为 `block-param-placement`/`block-param-load`；`Session`/`Plan`/`CallSites`/`ValueRequests`/`SpawnAllocs`/`FrameLayout`/`Storage`/`FlatBody` 组织 lowering 状态与阶段（`Session.expandSpawn`、`Plan.prepareEmission` 收纳块参数物化、`PlacementAudit.report` 在 prologue 之后读取 `FlatBody` 实际发射的 entry-zone alloca 与 AIR 形状），settle 相位由值族 owner 的单一入口自行判决（`ValueRequests.settle`，`CallSites.settle`），`Storage.build` 只做纯帧槽布局并返回借用各 owner 的只读视图（`Storage.isOutsideFrame` 合并 alloc/spawn/direct-resume/stack-call 查询，`FrameSignature` 只问该视图），返回位置由 `ValueRequests.RetLocation` + `ValueRequests.ret_frame_slot`/`FlatBody.ret_frame_slot_ptr` 表达（`ValueRequests.RetLocation.decide`/`Storage.build` 的 ret-slot 步骤）；`CallSites.collectCallResults` 直接填充事务私有 call-result 策略表（失败由 `Session.deinit` 释放），`BodyPrologue.emitEntryStorage` 发射共享 entry-zone 栈材料并存入 `FlatBody`；值语义/零宽判定与 ABI 尺寸/对齐查询统一走 Sema 路径（`hasRuntimeBitsSema`/`abiSizeSema`/`abiAlignmentSema`，eager `hasRuntimeBits`/`abiSize`/`abiAlignment` 由 `unwrap` gate 禁止）；`TagSets` 通过 `emits_nothing`/`no_op_debug_arm` 保证 `dbg_arg_inline` 不发射指令，`check-borrow-lifetimes.py` 以 source-ast 按所属容器/文件根作用域证明 `slice_return` 的 owned 容器 getter（source-ast schema 17 同时为匿名返回容器发布独立字段窗口，容器顺序检查覆盖成员、直接方法与嵌套容器）；`BodyPrologue.emitSpills` 消费 `SpillRecord` 记录的 `DefSource` 而不重读 AIR tag，`Storage.spilledDefinitionAt` 返回最终数据记录 `SpillRecord.Def`（`def`/`source` 字段直读），持有目标 owner 的调用方直接用 owner 接口、否则走 `Storage` 最终存储事实查询；reader 资格统一经 `EmissionOrder.readersOf`（`InstView.isEmittedRead`），call-result/resume-value 同段判据统一为 `SuspensionGraph.zInstResultStaysInSegment`；接口归口与链式访问见 `docs/code-rules.md` §5.2，`AirView` 以私有 `airOf` 和公开薄包装收口 AIR 读取；各 lowering owner 的字段访问经 owner API 收口（`BodyTree`/`BlockParams`/`Plan`/`FlatBody`/`EmissionOrder`/`LoweredTry`/`SuspensionGraph`/`ZFnAbi`/`InstView` 等提供只读切片或语义查询，跨 owner 测试 fixture 同样只走公开 API）；逐函数日志统一带 `func=`；机制与取舍见 `docs/discussions/2026-12-18-block-params.md`、`docs/discussions/2026-12-22-session-state-ownership.md`、`docs/z-spec.md` 与 `docs/maintenance.md`。
 
-- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
-- Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**（含新增 flat-yield 审计单测；tests 计数含新增 `zfn-register-value-load-loop-arms` 等）。
-- 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**（含新增 `main-module-context`）；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**（本轮已重跑，含更新后的 `airdata_form`／`walk`／`walk_record` mutation anchors）。
-- Release 定向：本轮未重跑（最近一次测量值：`-OReleaseFast` 与 `-OReleaseSmall` 各跑 61 个定向用例，关键词 `zst drive-status resume-in-defer spawn-result-error-set-subset zcall-result-type-free zcall-void-result cancel-cleanup-errdefer zcall-tail-cleanup-noop zfn-inline-cancel`；各 61/61 PASS，mode-scope 排除 3 例）；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
-- 在账 bug：`tests-bug/` 保留三份 `bitcast-array-of-*` 与 `void-switch-ordinary`（`run-bug.sh` 本轮已重跑，crash=4/4）。
+- 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（dev diagnostics 开启）。
+- Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
+- 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**。
+- Release 定向：未重跑；已测基线为 `-OReleaseFast` 与 `-OReleaseSmall` 各跑 61 个定向用例（关键词 `zst drive-status resume-in-defer spawn-result-error-set-subset zcall-result-type-free zcall-void-result cancel-cleanup-errdefer zcall-tail-cleanup-noop zfn-inline-cancel`；各 61/61 PASS，mode-scope 排除 3 例）。未重跑：完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py`。
+- 在账 bug：`tests-bug/` 保留三份 `bitcast-array-of-*` 与 `void-switch-ordinary`；`run-bug.sh` crash=4/4。
 
 适用范围：每条测量值在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟测量值跨机不可比。

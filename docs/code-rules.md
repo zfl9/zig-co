@@ -1,6 +1,6 @@
 # 代码结构纪律
 
-本档规定模块边界、文件与接口组织、所有权与生命周期、分类分派及编译器源码不变式。标识符命名规则见 `docs/naming.md`；失败通道、诊断与回滚边界见 `docs/failure-handling.md`；按改动面同步 gate 与测试的清单见 `docs/maintenance.md`。
+本档规定模块边界、文件与接口组织、所有权与生命周期、分类分派及编译器源码不变式。
 
 ## 1. 总则
 
@@ -16,10 +16,10 @@ Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本
 
 ### 2.2 文件与类型组织
 
-- 文件名表达导出面，不使用序号或层名。文件以 struct 或大驼峰 namespace 为主角时，文件名与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与声明直接写在顶层，不套 `pub const Foo = struct { ... };`。示例：`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig`。import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部名称，不写 `pub`：外部 `@import("Foo.zig")` 已经取得同一类型，`pub` 只会多出同名导出。它在 AST 桥中是文件根声明而非容器，`pub-visibility` gate 按根声明 span 单独检查。
+- 文件名表达导出面，不使用序号或层名。文件以 struct 或大驼峰 namespace 为主角时，文件名与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与声明直接写在顶层，不套 `pub const Foo = struct { ... };`。示例：`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig`。import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部名称，不写 `pub`：外部 `@import("Foo.zig")` 已经取得同一类型，`pub` 只会多出同名导出。它在 AST 桥中是文件根声明（不作为容器）；`pub-visibility` gate 按根声明 span 单独检查。
 - 文件根声明按以下顺序排列：最前是 import 块与由 import 派生的 const 别名块；随后是 `const T = @This();` 及其字段块（文件存在自引用时）；最后是其他声明。纯 namespace 文件没有自引用与字段块。字段类型与字段索引常量放在字段块之后，不夹在自引用与字段块之间，也不位于自引用之前。`zig-tidy.py` 为自引用与字段块之间补空行，并在 `--check` 中检查上述顺序（包括夹在自引用与字段块之间的声明；命名容器按全部直接声明——成员、直接方法、嵌套容器——检查）；它只报告错误并退出，不自动重排，位置由人工决定。
 - 同名类型紧跟 import 与别名，位于其他声明之前。文件头的类型块只保留跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，避免被推到文件远处。只被另一个文件调用、又不操作本文件主题类型、也不属于本文件主题命名空间的自由函数属于放错位置：应移到调用方，或成为主题类型的命名构造器、主题命名空间的入口（如 `CallSites.childSlotSummary`、`PlacementAudit.report`）。
-- 不使用 `const Self = @This();`：fork 新增或改写的文件在类型位置直接写 `@This()`。嵌套类型需要外层类型时，将 helper 收回外层容器或使用显式类型名，不靠别名穿透。上游沿用 `Self` 的文件保持原样。
+- fork 新增或改写的文件在类型位置直接写 `@This()`，使用 `Self` 别名的写法只保留于上游文件。嵌套类型需要外层类型时，将 helper 收回外层容器或使用显式类型名。
 - 纯过程集合也使用 PascalCase 命名，文件本身就是该 namespace：`FailureChannel.zig`、`AirView.zig`、`TaskDrive.zig`、`Session.zig` 直接写顶层函数，不套 `pub const TaskDrive = struct { ... };`。`const TaskDrive = @This();` 只用于以 struct 为主角的文件；纯 namespace 不需要自引用。
 - union 与 enum 不能成为 `.zig` 顶层类型：文件顶层天然是匿名 struct。这种文件保留 `pub const Foo = ...;` 包装，或将其收入某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件内，成为 `Owner.Child`；被多个文件独立引用的类型才单独成文件。
 
@@ -29,7 +29,7 @@ Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本
 
 **receiver 方法调用**：函数声明在类型 `T` 的命名空间内，且第一个参数是 `T`、`*T` 或 `*const T`（操作该实例的 receiver）时，调用点写 `value.method(...)` 或 `ptr.method(...)`，不写 `T.method(value, ...)`。Zig 的点号调用只是把首参移到点号左侧，声明仍是普通函数（如 `fn liveAcrossSuspend(graph: *SuspensionGraph, ...)`、`fn build(plan: *Plan, ...)`）；receiver 参数名不要求叫 `self`。
 
-对称关系或比较 helper 保持 namespace 调用：`InstLoc.sameBody(a, b)` 不存在“操作 a”的非对称 receiver 语义，写成 `a.sameBody(b)` 会让第二个参数退居次席。静态入口与输入结构同样使用 `Type.eql(a, b, zcu)`、`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.build(input)`。模块级自由函数（如 `Operands.find(walker, ...)` 的 owner 是 `Operands` 模块而非首参类型）若要改为方法，必须先修改声明归属。上游已有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本规则执行。
+对称关系或比较 helper 保持 namespace 调用：`InstLoc.sameBody(a, b)` 不存在“操作 a”的非对称 receiver 语义，写成 `a.sameBody(b)` 会让第二个参数退居次席。静态入口与输入结构同样使用 `Type.eql(a, b, zcu)`、`PointerFlow.analyze(input)`、`EmittedBody.check(options)`、`Storage.build(input)`。模块级自由函数（如 `Operands.find(walker, ...)` 的 owner 为 `Operands` 模块，首参类型不作为 owner）若要改为方法，必须先修改声明归属。上游已有文件不为该风格批量改写；fork 新增或改写的 lowering 源码按本规则执行。
 
 ## 4. 输入结构体与失败账本参数
 
@@ -58,7 +58,7 @@ owner 指持有可变状态、容器或表、阶段结果或内存所有权并�
 2. **转换链**：同一个表达式或动作连续完成两步以上派生或转换（索引 → 类型 → intern → 引用；解码结果 → 字段 → 类型转换；构造 → 转换 → 消费），而中间值没有独立语义。掌握第一步事实的模块提供返回最终消费值的 helper（如 `TypeFacts.naturalPtrRef`/`ptrTypeRef`/`nullValueRef`、`AirView.typeOfIndex`）；调用点不重复 `.toIntern()`/`.toType()`/`internedToRef(...)`、空值回退或边界包装；上游已有的直接入口（如 `pt.intRef`）优先复用。
 3. **暴露临时视图或句柄**：查询需要从 live 表建立视图、偏移句柄或解码对象时，构造器留在拥有该表的模块内，公开面只提供“构造 + 查询”的一步包装（`AirView` 的 `airOf` 私有，外部只调用 `tagOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower` 等）。外部不先取得视图或句柄再链式调用其方法，也不接收跨增长使用的裸切片或中间对象。返回值承载借用时，由类型或句柄写明生命周期约束。
 
-**判定顺序**以“调用点是否被迫知道只有拥有者才知道的事实”为准，不按点号数量判断：
+**判定顺序**以“调用点是否被迫知道只有拥有者才知道的事实”为准：
 
 1. 中间步骤是否暴露内部表示（容器布局、键类型、空值或越界约定、阶段状态、借用生命周期）或两步以上转换的中间类型。任一为是即属拥有者接口缺口：补接口并删除消费端的穿透写法。
 2. 同一字段路径或转换序列在第二个调用点出现时，必须收进拥有者并由所有调用点共用；不靠复制局部别名扩散。
@@ -78,7 +78,7 @@ owner 指持有可变状态、容器或表、阶段结果或内存所有权并�
 
 **禁止魔术值与补丁式修复**：架构保持正确与优雅，bug 根治，并考虑 port 到新版 zig 的难度。逻辑收敛到 lowering pass 内部，AstGen、ZIR、Sema、AIR、CodeGen 只做最小必要改动。
 
-**禁用 `@constCast` 与契约式回收**：fork 新增或改写的代码禁止 `@constCast`；`@fieldParentPtr` 与 `@ptrCast` 也不得用于丢弃 `const`。`const` 限定是编译器无法在 cast 处验证的承诺，绕过它会把 bug 变成未定义行为。唯一允许的是契约式回收：值确实属于某个可变外层对象，这一成员关系是执行 cast 的 API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现一处，doc comment 写明前提以及什么使该值可变。参考实现 `Task.from_ctx`：入参必须是 live task 的 `ctx` 字段，该 head 由 `@spawn` 分配。其他位置一律使用 `*const` 参数与 `*const` 结果。优先写 `@alignCast(@fieldParentPtr(...))` 而非 `@alignCast(@ptrCast(...))`：字段偏移在 comptime 已知且可能非零，`@ptrCast` 会把指针指向错误字节却仍通过编译。上游既有文件不为本条批量改写。
+**禁用 `@constCast` 与契约式回收**：fork 新增或改写的代码禁止 `@constCast`；`@fieldParentPtr` 与 `@ptrCast` 也不得用于丢弃 `const`。`const` 限定是编译器无法在 cast 处验证的承诺，绕过它会把 bug 变成未定义行为。唯一允许的是契约式回收：值确实属于某个可变外层对象，这一成员关系是执行 cast 的 API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现一处，doc comment 写明前提以及什么使该值可变。参考实现 `Task.from_ctx`：入参必须是 live task 的 `ctx` 字段，该 head 由 `@spawn` 分配。其他位置一律使用 `*const` 参数与 `*const` 结果。字段偏移在 comptime 已知且可能非零，使用 `@alignCast(@fieldParentPtr(...))`；`@alignCast(@ptrCast(...))` 会把指针指向错误字节却仍通过编译。上游既有文件不为本条批量改写。
 
 **禁链式枚举强转**：不直接写 `@enumFromInt(@intFromEnum(x))`。单独的 `@intFromEnum` 或 `@enumFromInt` 只说明读值或构造的一侧；串联两者会把一个 enum 的数值直接当作另一个 enum（或同一 enum 的另一值）的构造参数，类型系统不检查源与目标是否属于同一域。`InternPool.Index`、`InternPool.Nav.Index`、`Air.Inst.Ref`、`Zir.Inst.Index` 等即使都写成 `enum(u32)`，索引的也是不同的表：某个数值可能恰好等于另一表的条目，而 `get`/`put` 不检查来源，结果是静默错误答案或覆盖。同域转换优先使用类型自己的 helper（如 `toOptional()`）；确需同域原始运算（前驱、位运算、payload 解码）时，把它收进具名 helper，helper 注释写明不变量，并在该行写 `// enum-cast: <原因>`；调用点不再写链式强转。gate `enum-casts` 扫描相对 `.git-upstream` 基线新增的 fork 行，未标注即失败；上游已有的强转不受本规则约束。
 
@@ -97,7 +97,7 @@ owner 指持有可变状态、容器或表、阶段结果或内存所有权并�
    - **新增成员有覆盖保证或失败方向安全**：优先把成员关系收敛到具名谓词或静态表（见下方“退化：单点收纳”），并用现有覆盖 gate、计数断言或全集单测保证新成员会触发失败；纯 fail-closed 的剩余规则（如未分类 tag 归 `.escape`）可以保留，但把未知 tag 当作安全或有效默认值的 fail-open `else` 不允许。
 3. **错误 switch**：条件类型是封闭错误集时按第 1 条逐项列出；是开放错误集（`anyerror`、推断错误集、`catch |err| switch`）时可以使用 `else => |err| return err` 一类剩余转发臂，但仍须保证剩余错误只有“原样传播或失败”这一种处理。
 4. **`inline else`**：`inline else => |x|` 是编译器对全部剩余成员的穷尽捕获，不是静默默认臂。处理只由捕获到的成员按同一规则决定时（如 `@sizeOf(@FieldType(...))`）可以使用，不需要逐项列出；需要逐成员不同处理时仍按第 1 条列全。
-5. **禁止的 `else`**：第 1 条闭集上的 `else`；逐成员决策或谓词上的 `else`；把未知或非法成员默认成有效行为的 `else`（fail-open）；未写明剩余集合与理由的 `else`；只能靠“以后新增成员大概也适用”成立的 `else`。`unreachable` 不是合规的 `else` 替代品：`src/z_lowering` 禁用它，其他 fork 代码也不得用它掩盖本应逐项列出的成员。
+5. **禁止的 `else`**：第 1 条闭集上的 `else`；逐成员决策或谓词上的 `else`；把未知或非法成员默认成有效行为的 `else`（fail-open）；未写明剩余集合与理由的 `else`；只能靠“以后新增成员大概也适用”成立的 `else`。`src/z_lowering` 禁用 `unreachable`；其他 fork 代码也不得用它掩盖本应逐项列出的成员。
 
 **退化：单点收纳**：定义域不是 enum（整数、位集合、字符串、外部 tag 表、多维组合），或成员集由外部事实推导（上游枚举、ABI 或 tag 表、探测结果），逐项列举不可维护时，穷尽 `switch` 无法提供完整性检查。此时将成员关系收敛到一个具名谓词或静态表（数组、`std.StaticBitSet`、查找表），所有调用点只通过该来源回答成员关系。调用点可以取反使用同一谓词，但不得为同一分类另维护一份“非 X”列表或第二个反向谓词。
 
@@ -148,7 +148,7 @@ x.right = try gpa.alloc(...);
 
 - 默认状态必须能被 `deinit` 安全处理（空切片、`.empty` 等）；清理注册紧随声明之后，位于任何 `try` 或资源获取之前。
 - 多个独立资源逐项处理：每次 `try` 成功后立即为该资源注册清理，再执行下一次可能失败的获取。
-- 仅持有无所有权值（interned index/ref、纯值、arena 内指针、参数 tuple）的复合表达式可以继续按字面量初始化；判据是所有权，不是形状本身。
+- 仅持有无所有权值（interned index/ref、纯值、arena 内指针、参数 tuple）的复合表达式可以继续按字面量初始化；判据是所有权。
 - 初始化完成后的多步骤构建、所有权转移或容器发布，按 §10 的顺序排布。
 
 ## 10. 失败点前置与发布顺序
@@ -160,7 +160,7 @@ x.right = try gpa.alloc(...);
 **定义**：
 
 - **失败点（failure point）**：当前作用域内可能以错误退出的调用或分支，包括 `try` 传播的错误、`return error`、转为 `sink.fail` 的拒绝路径，以及可能失败的重入或锁操作。
-- **发布（publication）**：使新状态对清理路径、拥有者或外部变得可观察的写入，包括将资源所有权交给容器或另一个 owner（`map.put`、`list.append`、切片登记）、提交字段或替换/销毁旧值、登记全局表、索引或缓存、设置完成标记、写日志或输出。仅由当前事务及其子 owner 持有、失败时由 owner `deinit` 或外层事务回滚完整释放或清空的写入（见“事务私有暂存”）不属于发布。判据是错误退出时清理路径与外部实际看到的状态，不是赋值语句的字面形式。
+- **发布（publication）**：使新状态对清理路径、拥有者或外部变得可观察的写入，包括将资源所有权交给容器或另一个 owner（`map.put`、`list.append`、切片登记）、提交字段或替换/销毁旧值、登记全局表、索引或缓存、设置完成标记、写日志或输出。仅由当前事务及其子 owner 持有、失败时由 owner `deinit` 或外层事务回滚完整释放或清空的写入（见“事务私有暂存”）不属于发布。判据是错误退出时清理路径与外部实际看到的状态。
 - **提交点（commit point）**：当前作用域内最后一个失败点。提交点之后直到正常离开该作用域，不得再出现可失败步骤。
 - **事务私有暂存（transaction-private staging）**：只由当前事务及其子 owner 持有、尚未交给其他 owner 或阶段、也未对外可见的状态。任一条目失败时，已写入的全部条目与半填容器由 owner `deinit` 或外层事务回滚统一释放或清空，无需逐条补偿；条目内部不含另由局部 `errdefer` 或其他 owner 负责的资源。对这类状态的逐项写入不构成发布。
 
@@ -181,7 +181,7 @@ x.right = try gpa.alloc(...);
 - 覆盖或销毁旧值、登记全局或跨函数表、写日志、指标或对外输出等无法由该作用域清理撤销的副作用；
 - 清理本身不能安全释放半填状态（例如容器已接管指针，局部清理仍会释放同一资源）。
 
-两阶段写法是发布阶段的纪律，不是所有循环写入的默认要求：只有状态已经或将要对其他 owner、阶段或外部可见时，才要求把配套发布的全部失败点前置，并按固定顺序用不可失败原语提交。外层事务回滚只在它确实覆盖该 owner 与该表、且失败路径必然执行 `deinit` 或回滚时成立；失败后所有者仍存活并会被复用，或已写入内容会被下一阶段读取时，不适用该边界。
+两阶段写法是发布阶段的纪律；循环写入按本节的事务私有暂存边界处理。只有状态已经或将要对其他 owner、阶段或外部可见时，才要求把配套发布的全部失败点前置，并按固定顺序用不可失败原语提交。外层事务回滚只在它确实覆盖该 owner 与该表、且失败路径必然执行 `deinit` 或回滚时成立；失败后所有者仍存活并会被复用，或已写入内容会被下一阶段读取时，不适用该边界。
 
 **典型陷阱**：
 
@@ -224,7 +224,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 
 **gate**：`work/gates/check-borrow-lifetimes.py`（gate `borrows`）的七条具名规则是强制检查。`slice_return` 要求切片返回函数的每个 return 都经 source-ast 证明为所属容器或文件根类型的 own 容器 `.items` getter；`wrapper_slice` 拒绝把借用包在别名或结构体字段中；其余规则拒绝未证明返回与 append 后的旧视图。修改体遍历后重跑 lowering pass 与 gate。
 
-## 12. 代码是主，外围是派生
+## 12. 外围派生记录与工具边界
 
 日志 schema、gate 与工具脚本、取证与改名脚本、诊断文本、测试注释、现行文档与讨论档都是代码的消费者或派生记录，不构成代码的设计约束。更准确的命名、更统一的表示或更清晰的结构若要求这些外围同步修改，同步修改就是该次改动的完成条件。
 

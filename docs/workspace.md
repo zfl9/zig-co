@@ -27,7 +27,7 @@
 
 **顶层条目与上游对应**：`src/`、`lib/`、`test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`、`bootstrap.c`、`LICENSE`、`.mailmap`、`.gitattributes` 都是上游条目，就地修改。同名冲突的处理规则如下：
 
-1. **让位**：上游条目与本仓同名时，本仓保留原名，上游原件加 `-upstream` 后缀（`.github/` 与 `.github-upstream/`，`README.md` 与 `README-upstream.md`）。后缀统一为 `-upstream`：`_` 已用于 locale 后缀（如 `README_<locale>.md`），`.` 是扩展名分隔符，`origin` 在 git 中指向本仓自身且方向相反。原件内容不得改动，`git diff` 必须为纯重命名（R100）。
+1. **让位**：上游条目与本仓同名时，本仓保留原名，上游原件加 `-upstream` 后缀（`.github/` 与 `.github-upstream/`，`README.md` 与 `README-upstream.md`）。后缀统一为 `-upstream`。原件内容不得改动，`git diff` 必须为纯重命名（R100）。
 2. **例外**：根 `.gitignore` 不能让位，因为 git 只读取它。它是上游 18 条根条目中唯一发生内容追加的：上游原有 22 行逐字保留，其后追加 fork 段。
 3. **派生副本**：上游基线克隆 `.git-upstream/` 是本地派生目录，与 `.git` 同级并加入 gitignore。
 
@@ -59,7 +59,7 @@
 - **预算取该组一次冷构建实测值的 2 倍并向上取整**。默认对没有单一 owner 且工作集小，两个目录共用 1024M 上限，避免排查途中被误清。预算是失控保护，低于工作集会导致每次运行都清理。`tests` 较小，是因为显式 `femit-bin` 让单次编译不经过对象缓存（上游行为），该组只保存依赖的 ZIR。`ZIG_CO_CACHE_KEEP=1` 是单次运行的豁免开关，不用于调参。
 - **清理一律整删，只在开工前执行**：manifest 没有稳定的“对象 → 引用它的 manifest”反向映射，删除单条会留下悬垂引用；在编译期间抽走目录会导致崩溃。
 - **每轮运行只裁剪一次，由所有者执行**：`gates.sh` 调用 `zig_co_trim_all` 裁剪整棵树并设置 `ZIG_CO_CACHE_TRIMMED`，其子进程（包括嵌套的引擎与 gate）看到标记后不再裁剪。否则某个 gate 可能在兄弟 gate 开工后清空共享组，删除其正在写入的目录。
-- **每组缓存一把 `flock`**：`zig_co_cache_lock` 在 `work/tmp/locks/<group>.lock` 取独占锁。`zig_co_use_cache` 在导出路径前锁定 local/global 两组，`zig_co_trim_all` 锁定全部组。顶层入口先取得锁，再清理、裁剪或编译；嵌套进程通过 `ZIG_CO_CACHE_LOCKED_GROUPS` 继承已持有的组，不重复加锁，请求父进程未持有的组会直接报错。冲突时默认打印组名并等待，`ZIG_CO_CACHE_LOCK_WAIT=0` 改为立即失败。锁文件位于 `work/tmp` 而非 `work/cache`，整组 `rm -rf` 不会删除其他进程持有的锁；进程退出或被 kill 时 `flock` 自动释放。`gates.sh` 通过 `zig_co_trim_all` 持有全部组锁，池内子进程共享这些锁，池并发不变。
+- **每组缓存一把 `flock`**：`zig_co_cache_lock` 在 `work/tmp/locks/<group>.lock` 取独占锁。`zig_co_use_cache` 在导出路径前锁定 local/global 两组，`zig_co_trim_all` 锁定全部组。顶层入口先取得锁，再清理、裁剪或编译；嵌套进程通过 `ZIG_CO_CACHE_LOCKED_GROUPS` 继承已持有的组，不重复加锁，请求父进程未持有的组会直接报错。冲突时默认打印组名并等待，`ZIG_CO_CACHE_LOCK_WAIT=0` 改为立即失败。锁文件位于 `work/tmp`，整组 `rm -rf` 不会删除其他进程持有的锁；进程退出或被 kill 时 `flock` 自动释放。`gates.sh` 通过 `zig_co_trim_all` 持有全部组锁，池内子进程共享这些锁，池并发不变。
 - **缓存不承担归档**：需要长期保留的测量值写入 `docs/`，不依赖缓存保存。
 
 ## 3. 日志与临时目录
@@ -83,9 +83,9 @@
 - **一次运行对应一个目录** `work/log/run-<suite>-<stamp>/`：transcript 与逐例证据放在同一目录，裁剪时整体删除，因此 transcript 不会指向已删除的证据文件。每个套件另有符号链接 `work/log/run-<suite>` 指向最新一次运行（`work/log/run-reject` 是 gate 读取的对象）。**符号链接只创建在本次运行的根目录中**：gate 用 `ZIG_CO_RUN_ROOT` 将运行移动到私有根，`run-<suite>` 指针随之落在私有根，共享的 `work/log/run-<suite>` 不变，避免共享名称指向 `work/tmp` 中的临时目录或其他 gate 的运行根。
 - **保留规则**：每个套件保留最新 `ZIG_CO_LOG_KEEP` 个目录（默认 1；交叉编译矩阵固定为 2，便于对照上一次证据），在该套件启动时裁剪。保留按**计数**判定：目录 mtime 会随写入刷新，按年龄裁剪会让连续运行始终被视为最新。当前运行按**路径**排除，时钟跳变不会误删它；只匹配目录，符号链接不会被当作目录删除。
 - **实现唯一**：`work/lib/dir.sh` 的 `zig_co_run_dir` / `zig_co_run_prune`；`run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`work/gates-tests.sh` 都 source 它。**新增入口必须接入**，不得自行 `mkdir`，旁路目录不会被裁剪。
-- **锁统一经 `zig_co_lock`**：pid 文件放在其保护的运行目录旁，而非共享 `work/log`，以免 gate 使用私有 `ZIG_CO_RUN_ROOT` 运行时因同名 pid 文件互相拒绝。`run.sh` 的锁为 `$RUN_ROOT/run-<suite>.pid`（交叉矩阵为 `work/log/run-cross-targets.pid`；后台轮询用 `kill -0 $(cat …)`）；同一套件同时只允许一次矩阵：pid 指向存活进程时以 rc=2 退出，否则接管并覆盖。`gates.sh` 的锁为 `$RUN_ROOT/run-gates.pid`，保护同一 gates 运行系列：保留数为 1，第二个池启动后的裁剪会删除前一个仍在写入的目录，导致其 gate 报 `No such file or directory`，汇总读取空 meta 时因 `ms: unbound variable` 失败。嵌套池（例如 `cache-isolation` 用私有根启动只跑单个 gate 的池）使用各自的锁，不会互相拒绝。
+- **锁统一经 `zig_co_lock`**：pid 文件放在其保护的运行目录旁，使 gate 使用私有 `ZIG_CO_RUN_ROOT` 时不会因共享 `work/log` 下的同名 pid 文件互相拒绝。`run.sh` 的锁为 `$RUN_ROOT/run-<suite>.pid`（交叉矩阵为 `work/log/run-cross-targets.pid`；后台轮询用 `kill -0 $(cat …)`）；同一套件同时只允许一次矩阵：pid 指向存活进程时以 rc=2 退出，否则接管并覆盖。`gates.sh` 的锁为 `$RUN_ROOT/run-gates.pid`，保护同一 gates 运行系列：保留数为 1，第二个池启动后的裁剪会删除前一个仍在写入的目录，导致其 gate 报 `No such file or directory`，汇总读取空 meta 时因 `ms: unbound variable` 失败。嵌套池（例如 `cache-isolation` 用私有根启动只跑单个 gate 的池）使用各自的锁，不会互相拒绝。
   **创建目录与剪枝都在套件锁内**：`run.sh` 先加锁再创建目录；`gates.sh` 先加锁，再调用 `zig_co_trim_all`，最后创建目录。等待缓存组锁可能需要数分钟；先创建目录会让 `run-gates` 指针指向空目录并剪掉上一份完整证据，进程中断时还会留下空运行目录（`work-tree` gate 会报错）。
-  **锁只互斥同系列的第二个入口，不证明目录中没有活跃写入者**：只向 owner 的 pid 发送 `kill <pid>`（而非整个进程组）时，gate 子进程会继续写入下一次将被裁剪的运行目录和自身的 local cache；`SIGKILL` 无法捕获，pid 文件残留，下一次运行会按上述规则接管。停止整个池应发送给进程组（`kill -- -<pgid>`，或 GNU `timeout` 的默认模式——终端发出的信号本来落在前台进程组上）。目录名不带 pid，时间戳已足够区分；不同套件可以并行启动，共享 `global` 的套件在 §2 的缓存组锁上排队。
+  **锁只互斥同系列的第二个入口，不证明目录中没有活跃写入者**：若只向 owner 的 pid 发送 `kill <pid>`，gate 子进程会继续写入下一次将被裁剪的运行目录和自身的 local cache；`SIGKILL` 无法捕获，pid 文件残留，下一次运行会按上述规则接管。停止整个池应发送给进程组（`kill -- -<pgid>`，或 GNU `timeout` 的默认模式——终端发出的信号本来落在前台进程组上）。目录名不带 pid，时间戳已足够区分；不同套件可以并行启动，共享 `global` 的套件在 §2 的缓存组锁上排队。
 - **`work/log/` 顶层允许的条目**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 符号链接、状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（及其 `build-<stamp>.log` 副本）、gate 私有运行根 `gate-<name>/`。
 - **手工实验写入 `work/tmp/scratch/`**（§3.3），不得散落在 `work/log` 顶层；顶层每项都是某次运行的产物。`work-tree` gate（`work/gates/check-work-tree-hygiene.sh`，统一管理 `work/log`、`work/tmp`、`work/cache`）断言上述允许清单、每套件保留数、`run-<suite>` 指向本套件仍存在的运行目录，以及 suite/gate 名称的闭集（名称从脚本自身推导，遗留的旧名目录会被报出）。改名时必须清理旧名运行根：gate 没有指针，直接删除 `work/log/gate-<旧名>/`；套件按前述规则同时处理 `run-<suite>` 指针。`gates.sh` 与 `run.sh` 不会裁剪不属于当前名称的目录，遗留目录会让 `work-tree` 每轮失败。
 - **一次性的大体积输出**（如 `--verbose-llvm-ir`）只能写入会被裁剪的运行目录，不得落顶层：顶层不会自动裁剪，下一次同套件运行前会持续占用空间。
@@ -112,23 +112,23 @@
 ## 4. 取证与调试
 
 - **fn id 每次编译都会漂移**：缓存状态不同导致 InternPool 编号不同，跨构建对照日志会得到错误结论；日志对照必须使用同一次构建的输出。
-- **编译器二进制按内容指纹判断陈旧，不按 mtime**：`build.zig` 的 `sourceFingerprint` 是唯一实现，同时产生 stage3 的版本 metadata 与陈旧判据。`work/build.sh` 构建成功后从二进制自身（`build/stage3/bin/zig version` 中 `+co.` 之后的部分）读取指纹并写入 `build/stage3/.source-stamp`；`work/run.sh` 在运行矩阵前通过 `zig build -Dprint-source-stamp` 重新计算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。`work/lib/source-stamp.sh` 只封装这两条查询，不自行计算。指纹覆盖编译器的全部构建输入：`src/`（包含 CMake 链接的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，不按文件类型过滤；相对路径按字节序排序后连同内容计算 SHA-256，因此重命名会改变指纹、移动 checkout 不会，且不依赖 locale，跨机器可比。行尾 CRLF 是独立因素。**构建输出必须出现 `BUILD OK` 行**；失败构建不会写入新戳，旧戳继续描述磁盘上的旧二进制。
+- **编译器二进制按内容指纹判断陈旧**：`build.zig` 的 `sourceFingerprint` 是唯一实现，同时产生 stage3 的版本 metadata 与陈旧判据。`work/build.sh` 构建成功后从二进制自身（`build/stage3/bin/zig version` 中 `+co.` 之后的部分）读取指纹并写入 `build/stage3/.source-stamp`；`work/run.sh` 在运行矩阵前通过 `zig build -Dprint-source-stamp` 重新计算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。`work/lib/source-stamp.sh` 只封装这两条查询，不自行计算。指纹覆盖编译器的全部构建输入：`src/`（包含 CMake 链接的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`；相对路径按字节序排序后连同内容计算 SHA-256，因此重命名会改变指纹、移动 checkout 不会，且不依赖 locale，跨机器可比。行尾 CRLF 是独立因素。**构建输出必须出现 `BUILD OK` 行**；失败构建不会写入新戳，旧戳继续描述磁盘上的旧二进制。
 - **zig 调试选项**（`zig build-exe --help` 可查）：`--verbose-air`、`--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lowering`）。
 - **判断 LLVM 优化面（属性、循环结构、内联、转发）只使用 `-femit-llvm-ir=<path>`**：它输出优化后的模块。优化后的含义是该次编译所用优化级的流水线之后；矩阵默认编译 Debug，此时它与 `--verbose-llvm-ir` 同形，要测量真正的优化面必须叠加 `ZIG_CO_ZFLAGS='-OReleaseFast'`（手工编译时直接在命令行写 `-OReleaseFast`）。`--verbose-llvm-ir` 输出未优化的 IR（`--help` 原文为 “unoptimized LLVM IR”，实现走 `pre_ir_path`），后端推导的 `memory(argmem: …)`、`nocapture`、逐参 `readonly`／`writeonly` 与内联结果在那里不可见。
 - **隔离 LLVM 实验使用系统 `opt`**（本仓不附带，版本与 stage3 同代，如 `opt-20`）：手工修改 `--verbose-llvm-ir` 的未优化 IR 副本，让实验组与对照组都通过 `opt -passes='default<O3>'`，差异只来自手改部分。`opt` 仅用于隔离实验，不参与编译路径；验证 fork 源码必须执行 `./work/build.sh`。
-- 取证插桩统一使用环境变量开关，仅在变量开启时打印；收口前用 grep 确认残留为 0，并让清理插桩后的代码通过全量矩阵。临时调试打印在问题定位后删除；汇报时给出“症状 → 抓手”，不堆砌原始日志。
+- 取证插桩统一使用环境变量开关，仅在变量开启时打印；收口前用 grep 确认残留为 0，并让清理插桩后的代码通过全量矩阵。临时调试打印在问题定位后删除；汇报时给出症状与定位方法，不堆砌原始日志。
 - 编译期崩溃先在 `tests-probe/` 中补充探针复现，再修根因。
 
 ## 5. 脚本公约
 
-目录与锁的实现集中在 **`work/lib/dir.sh`**（shell）与 **`work/lib/repo.py`**（Python）。**每个目录概念只有一个实现**；入口不得自行 `mkdir`，也不得自行计算 `..` 层数：目录搬家后，手写相对路径会静默指向其他位置。
+目录与锁的实现集中在 **`work/lib/dir.sh`**（shell）与 **`work/lib/repo.py`**（Python）。**每个目录概念只有一个实现**；入口不得自行 `mkdir`，也不得自行计算 `..` 层数：目录位置变化后，手写相对路径会静默指向其他位置。
 
 - 入口脚本首先 `source "$SCRIPT_DIR/lib/dir.sh"`（`work/` 下的根入口使用 `work/lib/dir.sh`，`work/gates/` 下一层的 gate 使用 `../lib/dir.sh`，两者指向同一实现）。该脚本设置 `PROJ_ROOT`（向上查找 `.git`）、`CACHE_ROOT`/`LOG_ROOT`/`TMP_ROOT`，导出 `PYTHONDONTWRITEBYTECODE=1` 并规定缓存预算。这个导出是阻止 Python 在源码旁写 `.pyc` 的唯一机制；遗漏会把 `work/**/__pycache__` 写进源码树，且这些文件被 gitignore、不随源文件删除，因此由 `work-tree` gate 检查。
 - 路径一律基于 `PROJ_ROOT` 拼接，或使用 `repo.anchor()`；不得写 `../..`。
 - 解释器固定为 `#!/bin/bash`（开发环境为 Linux 与 WSL，`/bin/bash` 为 5.x）。`set` 选项按脚本行为选择：读取 `grep`/`diff` 退出码的脚本使用 `set -uo pipefail`，不读取的脚本使用 `set -euo pipefail`。把可能很大的输出管进 `grep -q` 或 `| head` 的脚本不得开启 `pipefail`：上游进程收到 SIGPIPE 会返回 141，导致“匹配成功”被误判为失败（如 `run.sh` 的崩溃判定、`build.sh` 的 `| head`）。缺少 `-u` 会把拼错的变量名当作空字符串继续执行。
 - 目录只通过 `dir.sh` 的工厂函数创建：`zig_co_cache <key>`（建立目录并裁剪缓存组）、`zig_co_run_dir`/`zig_co_run_prune`（运行目录与保留数）、`zig_co_scratch_dir`/`zig_co_workdir`（一次性与稳定工作目录）、`zig_co_tmpdir`（设置 `TMPDIR` 与 2 小时老化）。需要串行访问时使用 `zig_co_lock`，并在自己的 `EXIT` trap 中删除 pid 文件；每个脚本只设置一个 trap，使退出顺序集中可读。
 - **临时编译同时指定 local 与 global**：`zig_co_use_cache <local key> [global key]` 导出 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`。只指定 local 会让 global 回落到 `~/.cache/zig`，脱离 §2 的预算与整组清理。默认 global 是 stage3 使用的那一份；只有另一个编译器代（自举链、AST 索引桥）需要显式指定。两个变量会被每个子命令读取（`build`、`build-exe`、`run`、`test`、`cc`，以及 `zig build` 传给 build runner 的 argv），因此导出一次即可覆盖脚本未显式指定的编译器；命令行 flag 仍然优先，只有单次调用需要同时使用多个缓存时才在命令前覆盖。
-- **时长统一以秒为单位**（`ZIG_CO_RUN_COMPILE_TIMEOUT`、`ZIG_CO_CROSS_RUN_TIMEOUT`）：写 `timeout 60` 而非 `1m`；默认值写在使用处，并与 §6 的表一致。
+- **时长统一以秒为单位**（`ZIG_CO_RUN_COMPILE_TIMEOUT`、`ZIG_CO_CROSS_RUN_TIMEOUT`）：统一写秒数（如 `timeout 60`）；默认值写在使用处，并与 §6 的表一致。
 - **新入口与新扇区要登记**：工具清单写入 `work/README.md`；新 suite 名称与 gate 名称由 `check-work-tree-hygiene.sh` 从脚本自身推导（`zig_co_run_dir <suite>`、`gate <name>` 行），不另维护清单。
 - **Python 工具**：`sys.path` 指向 `work/lib`，通过 `repo.py` 的 `REPO_ROOT`/`anchor()` 定位仓库；默认路径不依赖调用者 cwd。临时文件写入 `zig_co_scratch_dir` 提供的目录，不写到 `work/tmp` 顶层。入口统一为 `sys.exit(main(sys.argv[1:]))`，`main` 标注 `-> int`，保证退出码只从这一处返回；解析器内部遇到文件形状不符合预期时使用 `sys.exit(msg)` 立即失败，不属于返回值。
 - **测试用例的二进制在本次运行目录内执行**：引擎先 `cd "$RUN_DIR"` 再启动用例，用例的相对路径写入落在本次运行的证据目录（例如 `tests/zfn-fs-write.zig` 依赖这一行为），不会写入仓库或 `work/tmp` 顶层。
@@ -181,7 +181,7 @@
 |---|---|---|
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设置 | 薄壳到引擎的契约：语料目录（`tests`、`tests-reject` 等）与模式（`forward`/`reverse`） |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独运行；未设置时不使用批量 plan，按一文件一用例编译运行 |
-| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器输出逐例 plan（unit=case），不做批量分组；逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障使用它。全量基线仍只跑批量一遍，见 `docs/workflow.md` §1 |
+| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器输出逐例 plan（unit=case），不做批量分组；用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障 |
 | `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位数（`-jN` 同样修改它）；每个编译自身会开线程，默认不再占满核心 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可包含多个 case）的实际耗时上限，单位为秒；默认值由 `work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单个 case 的运行上限，单位为秒；协程成本探针使用 300 |

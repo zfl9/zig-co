@@ -1,4 +1,4 @@
-# z-dialect 术语表（Glossary）
+# z-dialect 术语表
 
 > 本表定义 lowering pass 及与其交界的语言、ABI 与运行期术语；每条给出定义和代码或文档锚点。
 
@@ -70,7 +70,7 @@
 | container（容器）两个含义 | **body container** 拥有子 body 与 join；**cycle container** 是 preheader load 的最外层环容器；跨作用域必须用限定名。 | `TagSets.body_container` / `TagSets.block_param_container` / `EmissionOrder.cycleContainer` |
 | load insertion（load 插入） | 决定 load 在哪个 anchor 发出；anchor 物理落点只有 `.entry` 与 `.inst`。 | `SlotLoads.insertSlotLoads` / `SlotLoads.serveReads` |
 | 投递放置（placement） | 值在生产者与消费者之间的存储位置；按 live range 与 segment 边界选择 `direct`／`stack`／`frame`。 | `PlacementAudit.report` / `SuspensionGraph.zInstResultStaysInSegment` |
-| place（地点表达式） | 地址表达式，在其 AIR 指令的发射位置求值；跨挂起时按普通 spill value 保存。 | `SpillAnalysis` / `CallSites.collectCallResults` |
+| place | 地址表达式，在其 AIR 指令的发射位置求值；跨挂起时按普通 spill value 保存。 | `SpillAnalysis` / `CallSites.collectCallResults` |
 | value（值） | 一次求值的结果；写入任务存储后后续 drive 读回同一值，不重新求值或采样线程上下文。 | `appendUserParamStores` / `emitSpawnFrame` / `SpillAnalysis` |
 | call result 放置（三个来源） | caller_result（`direct`，直接写 caller 隐藏结果位置）、stack（共享 entry-zone alloca）、frame（跨挂起帧槽）。 | `CallSites.isCallResultOnStack` / `CallSites.callResultStackSummary` / `BodyPrologue.serveCallResultReads` |
 | 块参数放置（block-param-placement） | 物化块参数标签的放置记账：有运行期位的标签计入分母，`direct` 无槽、`frame` 走 `block_param` 槽。 | `BlockParams` / `PlacementAudit.Placements.PlacementCounts.blockParam` |
@@ -80,7 +80,7 @@
 | site | 识别期静态记录：`CallSite`／`SpawnSite`／`BodyTree.yieldInsts`；运行期挂起位置叫 suspend point。 | `CallSite` 族 |
 | yield/done exit pair | lowered body 的两条 native `ret`：分别位于 done 与 yield 标签之后。 | `EmittedBody.check` |
 | ZContext | 主模块根源文件中的声明钩子：`Result`／`ResumeArg`、运行时字段与可选 `init`／`on_finish`；本体内联进 `Task.ctx`。 | `Sema.getZContract` |
-| 任务头按名寻址 | pass 按字段名解析任务头字段并与 `TaskAbi.Layout.*` 常量比对，不符即响亮拒降。 | `TaskAbi.Head.resolve` |
+| 任务头按名寻址 | pass 按字段名解析任务头字段并与 `TaskAbi.Layout.*` 常量比对，不符即明确拒绝。 | `TaskAbi.Head.resolve` |
 | 任务头（task head） | 一次分配中位于帧之前的任务头（TCB + 内联 `ctx`）。 | `lib/std/co.zig` `Task` |
 | Session | per-zfn lowering 事务根：持有 snapshot、发布标记及 `plan`／`call_sites`／`value_requests`／`spawn_allocs`／`param_fact`／`frame_layout`／`storage`／`flat_body`；驱动 pipeline 与回滚。 | `Session` |
 | Plan | 规划层状态容器：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`。 | `Plan` |
@@ -101,7 +101,7 @@
 | slot | 帧／栈／任务载荷中的存储单元；AIR 操作数字段、实参元素与输出参数不叫 slot。 | `FrameLayout.appendSlot` / `*_slot` |
 | locals（帧内局部组） | 帧内需要跨挂起保持身份的局部存储：promotion 的 alloc、编译器生成局部与被 spill 的寄存器值。 | `appendLocalSlot` / `FrameSlotSource` / `locals` |
 | prologue | 帧头派生：frame_ptr、pc_ptr、base、result 及按 reader 插入的形参字段指针与 load。 | zfn 体装配头 |
-| spill（溢出） | 一个寄存器值因跨挂起而经 `locals` 槽传递；由 `SpillAnalysis.analyze` 判定、槽号由 `Storage.build` 写入 `SpillRecord`。 | `SpillAnalysis.analyze` / `SpillRecord` / `Storage.build` / `register-value-load:` |
+| spill | 一个寄存器值因跨挂起而经 `locals` 槽传递；由 `SpillAnalysis.analyze` 判定、槽号由 `Storage.build` 写入 `SpillRecord`。 | `SpillAnalysis.analyze` / `SpillRecord` / `Storage.build` / `register-value-load:` |
 | `PointerFlow`（指针派生闭包） | 判断指针根能否留在当前 segment 的走查与判决：`State`／`UseRole`／`Flow`／`Placement`／`PromotionReason`／`RootKind`。 | `PointerFlow.State` / `UseRole` / `Flow` / `Storage.allocAnchor` |
 | 一次 use 的判决 | `PointerFlow.useRole` 返回 `?UseRole`；状态相关的 `null` 由 `Flow.classify` 按 tag 决定；call 族的 borrow 属于 spawn 首驱站点。 | `PointerFlow.useRole` / `PointerFlow.Flow.classify` |
 | promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起访问、派生观察或地址逃逸而把存储放进帧；与值级 spill 分工。 | `ValueRequests.classifyAllocs` / `PointerFlow.PromotionReason` / `alloc-promotion:` |
@@ -147,7 +147,7 @@
 | 首个失败 | 多个嵌套步骤拒绝时只保留第一个 `Failure`；unlowered z 指令只在无首因时作为 fallback。 | `FailureSink` / `fail` |
 | Failure / FailureSink.first | 失败分 `shape`（用户能改）与 `internal`（编译器自检）；`FailureSink.first` 是 body 边界唯一的 `?Failure` 槽。 | `Failure` / `FailureSink` / `absorb` |
 | 拒绝通道 | 步骤返回 `error.ZLoweringFail`，原因经 `sink.fail` 记入 `first`；`OutOfMemory`／`AnalysisFail` 原样传播。 | `FailureChannel` / `FailureSink` / `absorb` |
-| assert* / check* / require* | `assert*` 经 `abortCompilation` 报不变量破坏；`check*` 返回判定或经 `sink.fail` 拒绝；`result` 缺失解包用 `requirePresent`。 | `alwaysAssert` / `requirePresent` / `abortCompilation` |
+| assert* / check* / require* | `assert*` 经 `abortCompilation` 报不变量破坏；`check*` 返回判定或经 `sink.fail` 拒绝；`requirePresent` 解包必中的 optional。 | `alwaysAssert` / `requirePresent` / `abortCompilation` |
 | arity | 参数个数；只作代码规则名保留，注释、测试与报错用 `argument count`。 | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore 并丢弃已发布事实，孤儿不外泄。 | `AirSnapshot` / `dropPublication` |
 | live-fetch | append 会重分配 extra，借用切片不跨 append；按需现取或持有 owned copy。 | `tagOf` / `InstView.dataAs` |

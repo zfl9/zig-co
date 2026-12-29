@@ -13,8 +13,8 @@
 | `code-rules.md` | **代码结构纪律**：模块边界、owner API、借用、失败顺序、ZIR 载荷不变式 |
 | `naming.md` | **命名规范**：概念用词、后缀与动词、缩写、审查流程、z 方言专名 |
 | `writing.md` | **文档与注释写作**：现状与理由、日期使用、文档职责与引用、注释规则 |
-| `open-issues.md` | **待办台账**：当前 open 事项与测量基线 |
-| `closed-issues.md` | **已关闭事项**：已评估、不做的事项与重开判据 |
+| `open-issues.md` | **待办事项**：当前 open 事项与测量基线 |
+| `closed-issues.md` | **不做事项**：已评估并否决的方向、判据与重开判据 |
 | `z-spec.md` | **语义 spec**：z 协程语义与原语、`ZContext` 契约声明、帧与 ABI、拒绝清单 |
 | `z-guide.md` | **使用指南**：最小例子、原语用法、常见拒绝与运行时注意 |
 | `build-guide.md` | **构建指南**：环境准备、LLVM／工具链配置、bootstrap 与构建排障 |

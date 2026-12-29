@@ -1,17 +1,15 @@
 # 完整范例：事件循环库 + 应用
 
-> 面向使用者。本文把原语组合成一个**真实程序的完整形状**：一个事件循环库 + 一个业务应用，
-> 覆盖核心 task/call 原语、多任务、多次挂起/恢复、库侧取消、终态校验与释放。
+> 面向使用者。本文把原语组合成一个事件循环库与业务应用的完整范例，覆盖核心 task/call 原语、
+> 多任务、多次挂起/恢复、库侧取消、终态校验与释放。
 >
-> **代码是判据，本文不复制全文。** 两份源文件由 `./work/run-tests.sh event-loop-task-contract` 验证，
-> 且各自带完整注释；本文只讲结构与契约。
+> 完整代码与注释在下列源文件，本文只讲结构与契约；运行 `./work/run-tests.sh event-loop-task-contract`
+> 验证（用例本身在 `on_finish` 断言四个 task 的终态）。
 >
 > | 视角 | 源文件 |
 > |---|---|
 > | 库：`Loop`／`Req`／`Result`／`ResumeArg`／`connect`／`read`／`write`／`sleep` | `tests/lib/event_loop.zig` |
 > | 应用：`ZContext`／业务流／`main`／`on_finish` | `tests/event-loop-task-contract.zig` |
->
-> 运行：`./work/run-tests.sh event-loop-task-contract`（用例本身在 `on_finish` 断言四个 task 的终态）。
 
 ## 1. 全景：三层职责
 
@@ -81,7 +79,7 @@ zfn 返回类型 == ZContext.Result == task.state.done 的 payload
 | `@spawn` / `@cancel` | **应用** | 任务生命周期（取消是业务决定） |
 | `Loop` / `Req` / `Result` / `Result.Status` / `ResumeArg` / `Connection` / `Callback` | **库** | 事件循环、请求、结果、恢复值、连接句柄 |
 | `Loop.submit` | 库内部 | 入队 |
-| `Loop.run` | 库对外、应用调用 | 唯一驱动面，没有公开 tick |
+| `Loop.run` | 库对外、应用调用 | 唯一公开驱动入口 |
 | `connect` / `write` / `read` / `sleep` | **库 pub zfn API** | 业务看到的“同步”API |
 | `@yield` | **库**（`request` 内） | 唯一挂起点 |
 | `@resume` | **库**（`onComplete` 内） | 注入 `.req_done`，驱动任务继续 |
@@ -110,9 +108,9 @@ pub const ResumeArg = union(enum) {
 pub const Callback = *const fn (ud: *anyopaque, result: Result) void;
 ```
 
-- `Result` 是 callback 的参数，**不是** resume 值。
+- `Result` 是 callback 的参数。
 - `ResumeArg` 是 `@yield()` 返回类型，也是 `@resume`/`@cancel` 的注入类型。
-- 失败也走 `Result`（`status = .failed`），不需要旁路 error 通道。
+- 失败也走 `Result`（`status = .failed`）。
 
 ### 4.2 `Req`：一个请求的一生
 
@@ -210,7 +208,7 @@ pub const ZContext = struct {
     pub const Result = u32;                    // 业务结果
     pub const ResumeArg = EventLoop.ResumeArg; // 采纳库的恢复值
 
-    alloc: std.mem.Allocator,                  // 值，不是 driver 栈指针
+    alloc: std.mem.Allocator,                  // 在 task 生命周期内有效的 allocator 值
     expected: ?u32,                            // 值；null 表示此流应被取消
 
     pub fn init(self: *@This(), alloc: std.mem.Allocator, expected: ?u32) void { ... }
@@ -261,7 +259,7 @@ zfn watchdog(loop, target: *@Task()) u32 {    // 1
 }
 ```
 
-业务流里没有 callback、没有 `@yield`、没有 `@resume`；只有 `zcall`。
+业务流只使用 `zcall`。
 
 ### 5.3 `main`：只做两件事
 
@@ -274,7 +272,7 @@ _ = try @spawn(alloc, probe, .{&loop}, .{ alloc, 42 });
 loop.run();
 ```
 
-没有 `free`、没有状态轮询、没有 tick。谁完成谁在 `on_finish` 里校验并释放。
+任务在 `on_finish` 里校验并释放；主流程只启动任务并调用 `loop.run()`。
 
 ## 6. 时序
 
@@ -400,7 +398,7 @@ comptime {
 | `onComplete` → `@resume` | CQE 到达后恢复 coroutine |
 | 单线程 | 每线程一个 loop |
 
-API 面和所有权关系不变，变的只是 Loop 内部如何等待与唤醒。
+API 面与所有权关系保持一致，只有 Loop 内部的等待与唤醒实现随后端变化。
 
 ## 11. 阅读顺序
 
