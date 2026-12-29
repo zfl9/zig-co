@@ -208,7 +208,7 @@ pass 内正例。
   `Emitter.callResultLocation` 注释说明这是有意的重新派生及生命周期原因，不再作为优化候选。
 
 **验收（仅复用方案）：** Debug pre-opt AIR 每个 framed call-result 只保留一份同 field 的
-`struct_field_ptr`；`call-result-load`/`frame-bytes`/frame layout 与 `run-tests`/`run-reject`/`run-unit`/`gates`/`sweep`
+`struct_field_ptr`；`call-result-load`/`frame-bytes`/frame layout 与 `run-tests`/`run-reject`/`run-unit`/`gates`/`gates-tests`
 测量值不变；Release 定向重跑并确认无跨挂起寄存器值/帧字节回退。若确认保留现状，只补注释并关闭本候选。
 
 ### 正常构建的 self-root 测试模式开关（`--test`，提案）
@@ -379,7 +379,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 - `tests/zfn-pruned-frame.zig` 的预期帧布局、注释与相关精确计数断言需按新规则更新（`cell` 留栈，
   `params=0 child=0`，`locals` 不再为 `cell` 留槽）；新增一个无挂起点 `address_escape` 的反例用例，
   确认 `alloc-promotion` 不出现且 `frame-bytes` 对应减少。
-- 验证：`run-tests.sh zfn-pruned`、全量 `run-tests.sh`/`run-reject.sh`/`gates.sh`/`gates/sweep.sh`；
+- 验证：`run-tests.sh zfn-pruned`、全量 `run-tests.sh`/`run-reject.sh`/`gates.sh`/`gates-tests.sh`；
   Release 定向重跑并复核受影响的 placement/frame-bytes 测量值；确保有挂起点体的 `address_escape`
   提升行为保持不变。
 
@@ -460,7 +460,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（安全检查全开、panic 文本、完整调试符号；`build.sh` 另传 `-DZIG_STAGE3_DEV_DIAGNOSTICS=on`（CMakeLists 翻译成 `-Dlog -Ddebug-extensions`，单独设 optimize 不会隐式带上），`src/main.zig` 的 `log_level` 与分配器把 ReleaseSafe 划到开发档）。
 - Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**（含新增 flat-yield 审计单测；tests 计数含新增 `zfn-register-value-load-loop-arms` 等）。
-- 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**（含新增 `main-module-context`）；全量 `./work/gates/sweep.sh` **pass=220 fail=0 skip=0**（本轮已重跑，含更新后的 `airdata_form`／`walk`／`walk_record` mutation anchors）。
+- 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**（含新增 `main-module-context`）；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**（本轮已重跑，含更新后的 `airdata_form`／`walk`／`walk_record` mutation anchors）。
 - Release 定向：本轮未重跑（最近一次测量值：`-OReleaseFast` 与 `-OReleaseSmall` 各跑 61 个定向用例，关键词 `zst drive-status resume-in-defer spawn-result-errset-subset zcall-result-type-free zcall-void-result cancel-cleanup-errdefer zcall-tail-cleanup-noop zfn-inline-cancel`；各 61/61 PASS，mode-scope 排除 3 例）；完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py` 未重跑。
 - 在账 bug：`tests-bug/` 保留三份 `bug-bitcast-array-*-layout-crash` 与 `void-switch-ordinary`（`run-bug.sh` 本轮已重跑，crash=4/4）。
 

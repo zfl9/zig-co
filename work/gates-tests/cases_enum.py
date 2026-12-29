@@ -1,4 +1,4 @@
-"""Teeth for the chained enum cast gate."""
+"""Gate tests for the chained enum cast gate."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def enum_cast_marked(ctx: Fixtures):
 const B = enum(u32) { b };
 
 fn convert(value: A) B {
-    return @enumFromInt(@intFromEnum(value)); // enum-cast: sweep fixture, marker exercises the accepted path
+    return @enumFromInt(@intFromEnum(value)); // enum-cast: gate test fixture, marker exercises the accepted path
 }
 """)
     return ExpectGreen(ctx.gate("check-enum-casts.py", path))

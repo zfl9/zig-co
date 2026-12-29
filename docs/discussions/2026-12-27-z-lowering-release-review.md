@@ -3,9 +3,9 @@
 > 日期 2026-12-27。性质：review 工作记录与待裁定清单。详细问题与修复内容记在本档。
 >
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
-> 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。
-> 复核日期 2026-12-28：§2.1 已裁定取消 `SpillAnalysis` 早退、保留完整 placement 分母，Graph 暂不加无 crossing 快路径；§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.358b7a93...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=217 fail=0 skip=0。
-> 收口验证（2026-12-28，fingerprint `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`）：`./work/build.sh` BUILD OK（`0.15.2+co.78a7f9bd...`）、`run-unit` 163/163（含新增 flat-yield 审计单测）、`run-tests` 888/888、`run-reject` 154/154、`gates` pass=66 red=0 skip=0、`gates/sweep` pass=220 fail=0 skip=0。
+> 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates-tests` pass=214 fail=0 skip=0。
+> 复核日期 2026-12-28：§2.1 已裁定取消 `SpillAnalysis` 早退、保留完整 placement 分母，Graph 暂不加无 crossing 快路径；§1.3 的重复 label abort 死路径已删除；复核后 `./work/build.sh` BUILD OK（`0.15.2+co.358b7a93...`）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates-tests` pass=217 fail=0 skip=0。
+> 收口验证（2026-12-28，fingerprint `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`）：`./work/build.sh` BUILD OK（`0.15.2+co.78a7f9bd...`）、`run-unit` 163/163（含新增 flat-yield 审计单测）、`run-tests` 888/888、`run-reject` 154/154、`gates` pass=66 red=0 skip=0、`gates-tests` pass=220 fail=0 skip=0。
 
 ## 0. 范围与顺序
 
@@ -25,7 +25,7 @@
 ### 1.1 `SlotLoads` 同锚点分组未合并，导致同一指令锚点上发射重复 load（已修，已验证）
 
 - **位置**：`src/z_lowering/SlotLoads.zig` `runGroupPipeline` / `mergeForwardGroups` / `mergeBranchGroups` / `mergeDeliveryGroups`。
-- **状态**：已修（`4138ecfd fix(z_lowering): merge same-anchor slot-load groups`），已通过 `./work/build.sh`（BUILD OK）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` 65/65、`sweep` 214/214；新增 `mergeSameAnchorGroups` + `anchorCoversSameAnchorGroup`，在 branch/delivery 合并后收口同锚点组。另加回归 pin `tests/zfn-register-value-load-loop-arms.zig` 并接入 `register-value-load` gate：pre-opt IR 中 `%21 = load i32, ptr %10` 位于循环 preheader，两臂分别用 `%21` 读值；`register-value-load` 行报 `readers=2 loads=1 anchor_kind=cycle_container`。
+- **状态**：已修（`4138ecfd fix(z_lowering): merge same-anchor slot-load groups`），已通过 `./work/build.sh`（BUILD OK）、`run-unit` 162/162、`run-tests` 883/883、`run-reject` 152/152、`gates` 65/65、`gates-tests` 214/214；新增 `mergeSameAnchorGroups` + `anchorCoversSameAnchorGroup`，在 branch/delivery 合并后收口同锚点组。另加回归 pin `tests/zfn-register-value-load-loop-arms.zig` 并接入 `register-value-load` gate：pre-opt IR 中 `%21 = load i32, ptr %10` 位于循环 preheader，两臂分别用 `%21` 读值；`register-value-load` 行报 `readers=2 loads=1 anchor_kind=cycle_container`。
 - **现象**：多个组在 `preheaderFor` 中被提升到同一个循环容器锚点（例如循环体内 `if/else` 两臂各读一次同一寄存器值：`groupByBody` 形成两个 reader 锚点组，两者都通过 `preheaderFor` 改锚点为同一 `cycle_container`），`mergeForwardGroups` 只允许目标锚点**严格早于**源锚点（`earlier_node >= anchor_node` 跳过），同节点锚点的两个组永不合并，`installGroupedLoads` 会在同一容器前各铺一条 load，`load_count=2`、`readers=2`，而同位置共享一条 load 即可。
 - **同源形态**：`branchMergeAt` / `mergeDeliveryGroups` 新追加的合成锚点组若恰好与已有 reader 锚点组同一锚点，也会产生同锚点重复组。
 - **修复**：完成现有合并后增加同锚点合并：对同一指令锚点的未吸收组，若该锚点覆盖源组每个成员（成员等于锚点自身时不要求 `anchor_node < member_node`：load 本身就在锚点指令前发射），合并到确定的一个目标（按索引 tie-break 保证无环），然后才安装 load。吸收后保持 `load_count` 一致，不改变其他锚点/placement 计数。
@@ -51,16 +51,16 @@
   `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的 `on_refuse` hook；同步
   `failure-handling.md`/`maintenance.md`/`conventions.md`/架构讨论档与 `log-schema`/`walk-lockstep` gate。
 - **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`，类型修正
-  `6d225dd0`），已通过本轮 build/unit/tests/reject/gates/sweep（见头部测量值）。
+  `6d225dd0`），已通过本轮 build/unit/tests/reject/gates-tests（见头部测量值）。
 - **备注**：不建议只删个别分支，否则 `Failure`/origin 封闭集合仍留死名字。
 
 ### 1.3 `EmittedBody.verify` 检查顺序使 `label_id_duplicate` 失败通道不可达（已修，已验证）
 
 - **位置**：`src/z_lowering/EmittedBody.zig` `verify` / `checkFlatBranchArgs` / `buildBlocks`。
-- **状态**：已修（`7635a0a3 fix(z_lowering): report duplicate label ids through the failure channel`），已通过 build/unit/tests/reject/gates/sweep（同上）。
+- **状态**：已修（`7635a0a3 fix(z_lowering): report duplicate label ids through the failure channel`），已通过 build/unit/tests/reject/gates-tests（同上）。
 - **现象**：`verify` 先调用 `checkFlatBranchArgs`，其中遇到重复 `z_label` id 直接 `abortCompilation`；它在 `buildBlocks` 的 `emittedBody(.label_id_duplicate, ...)` 失败通道之前就终止了进程，导致 `Failure.Internal.Check.EmittedBodyViolation.label_id_duplicate` 这个 commit-gate 判词永远不可达（`failure-handling.md` 明确把它列为六项裁决之一）。
 - **修复**：把 `buildBlocks`（以及 `buildDefinitions`）挪到 `checkFlatBranchArgs` 之前，使重复 label id 通过 `failure_sink.fail(.emittedBody(.label_id_duplicate, ...))` 返回并由 `Session` 回滚报告；`checkFlatBranchArgs` 内不可能到达的重复 id `abortCompilation` 已删除；无重复时后续检查照旧。
-- **验证**：build + `run-unit` + `run-tests`/`run-reject`/`gates`/`sweep` 全绿（见头部测量值）；该项只改变错误通道而不改变合法体发射。
+- **验证**：build + `run-unit` + `run-tests`/`run-reject`/`gates`/`gates-tests` 全绿（见头部测量值）；该项只改变错误通道而不改变合法体发射。
 
 ## 2. 待确认/观察项
 
@@ -85,7 +85,7 @@
 
 - **位置**：`BodyTree.scanBodies` 逐 `z_yield` 线性搜索 `yield_sites`。
 - **性质**：可用 `body_of.get(yield_inst)` + 访问计数（或临时位图）降为线性；只在大体量/多 yield 时才有成本，非正确性问题。
-- **处理**：已修（`cd08f76a perf(z_lowering): audit flat yields in linear time`）：新增 `auditFlatYields`，以 `DynamicBitSetUnmanaged` 标记 `yield_sites` 后单遍扫描 tag 表，保留 `complete` guard 与一次 `.yield_table` downgrade；补 inline 单测覆盖完整表与缺失 yield 两项。已通过本轮 build/unit/tests/reject/gates/sweep（见头部测量值）。
+- **处理**：已修（`cd08f76a perf(z_lowering): audit flat yields in linear time`）：新增 `auditFlatYields`，以 `DynamicBitSetUnmanaged` 标记 `yield_sites` 后单遍扫描 tag 表，保留 `complete` guard 与一次 `.yield_table` downgrade；补 inline 单测覆盖完整表与缺失 yield 两项。已通过本轮 build/unit/tests/reject/gates-tests（见头部测量值）。
 
 ## 3. 已核对无问题（摘要）
 

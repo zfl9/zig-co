@@ -252,7 +252,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   `-OReleaseSmall`，比较 pre-opt LLVM IR 与整个二进制，必须逐字节相同。`stack` 参数的首驱值
   记录不新增存储或 load；若某项要求
   为 resume 造 alloca 或迁移 slot，按 §2 的取舍顺序丢弃该记录并计 `debug-drop`。
-- **全套件**：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、`sweep.sh`、
+- **全套件**：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、`gates-tests.sh`、
   `run-shape.sh`；`zig fmt --check`；`work-tree`。放置 gate
   （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
   `block-param-load`、`alloc-load`）测量值不变；若变，先查哪条记录被当成 reader，不改 gate 期望。

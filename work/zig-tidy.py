@@ -13,7 +13,7 @@ reports pending layout rewrites and exits 1; `--literal-check` reports typed lit
 rewritten. The tool is a dry run unless `--apply`; writes are proven idempotent by re-indexing.
 
 Usage:
-    python3 work/tidy-zig-layout.py [--root DIR|FILE] [--apply|--check] [--unused-decls]
+    python3 work/zig-tidy.py [--root DIR|FILE] [--apply|--check] [--unused-decls]
         [--literal-check] [--order MANIFEST|--order-dump PATH] [options]
 """
 
@@ -200,7 +200,7 @@ def source_paths(root: pathlib.Path | None) -> list[pathlib.Path]:
     -- outside every layout, unused-declaration and literal check this tool performs.
 
     An explicit path keeps its own meaning: a file is that file, and a directory keeps its glob,
-    because teeth cases point `--root` at a scratch tree that has no facade.
+    because gate test cases point `--root` at a scratch tree that has no facade.
     """
     if root is None:
         return [path.resolve() for path in pass_paths(FACADE)]
@@ -521,9 +521,9 @@ def order_dump(args: argparse.Namespace) -> int:
     ]
     relative = display_path(path)
     lines = [
-        "# tidy-zig-layout order manifest.",
+        "# zig-tidy order manifest.",
         "# Edit the selectors below into the intended order, then run:",
-        f"#   python3 work/tidy-zig-layout.py --order {display_path(args.order_dump)} --apply",
+        f"#   python3 work/zig-tidy.py --order {display_path(args.order_dump)} --apply",
         f"# tests are kept in their trailing group; imports and the root @This() prefix are fixed.",
         relative,
         "",
@@ -1407,7 +1407,7 @@ def index_staged_files(staged: dict[pathlib.Path, bytes]) -> dict[pathlib.Path, 
     """Index rewritten bytes through a temporary copy, so planning can run a second time."""
     if not staged:
         return {}
-    with tempfile.TemporaryDirectory(prefix="tidy-zig-layout-") as directory:
+    with tempfile.TemporaryDirectory(prefix="zig-tidy-") as directory:
         paths: dict[pathlib.Path, pathlib.Path] = {}
         for index, (original, data) in enumerate(sorted(staged.items())):
             temporary = pathlib.Path(directory) / f"{index:03d}-{original.name}"
@@ -1718,19 +1718,19 @@ def write_file(path: pathlib.Path, data: bytes) -> None:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     if args.check and args.apply:
-        print("tidy-zig-layout: --check and --apply are exclusive", file=sys.stderr)
+        print("zig-tidy: --check and --apply are exclusive", file=sys.stderr)
         return 2
     if args.order is not None and args.order_dump is not None:
-        print("tidy-zig-layout: --order and --order-dump are exclusive", file=sys.stderr)
+        print("zig-tidy: --order and --order-dump are exclusive", file=sys.stderr)
         return 2
     if args.order is not None or args.order_dump is not None:
         if args.check:
-            print("tidy-zig-layout: --check is not an order mode", file=sys.stderr)
+            print("zig-tidy: --check is not an order mode", file=sys.stderr)
             return 2
         try:
             return order_dump(args) if args.order_dump is not None else order_apply(args)
         except SourceAstError as error:
-            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            print(f"zig-tidy: {error}", file=sys.stderr)
             return 2
     if args.unused_decls:
         try:
@@ -1743,15 +1743,15 @@ def main(argv: list[str]) -> int:
                     start = item.declaration.start
                     findings.append((path, raw.count(b"\n", 0, start) + 1, item))
         except SourceAstError as error:
-            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            print(f"zig-tidy: {error}", file=sys.stderr)
             return 2
         for path, line, item in findings:
             spelling = "import" if item.is_import else "declaration"
             print(f"{display_path(path)}:{line}: unused {spelling} {item.name}")
         if findings:
-            print(f"tidy-zig-layout: {len(findings)} unused declaration(s)")
+            print(f"zig-tidy: {len(findings)} unused declaration(s)")
             return 1
-        print("tidy-zig-layout: no unused declarations")
+        print("zig-tidy: no unused declarations")
         return 0
 
     if args.literal_check:
@@ -1765,7 +1765,7 @@ def main(argv: list[str]) -> int:
                 for edit in edits:
                     findings.append((path, edit.line, edit.description))
         except SourceAstError as error:
-            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            print(f"zig-tidy: {error}", file=sys.stderr)
             return 2
         # One finding per rewrite, not per declaration: a declaration whose type moves is two
         # edits, and reporting half of it would describe a source state that never exists.
@@ -1774,11 +1774,11 @@ def main(argv: list[str]) -> int:
             print(f"{display_path(path)}:{line}: {description}")
         if findings:
             print(
-                f"tidy-zig-layout: {len(declarations)} declaration(s) still spell the literal's "
+                f"zig-tidy: {len(declarations)} declaration(s) still spell the literal's "
                 "type; run with --literal-types --apply"
             )
             return 1
-        print("tidy-zig-layout: no typed literals to rewrite")
+        print("zig-tidy: no typed literals to rewrite")
         return 0
 
     if not args.tests_to_end and not args.blank_lines and not args.literal_types:
@@ -1798,7 +1798,7 @@ def main(argv: list[str]) -> int:
             print(f"{display_path(path)}:{finding.line}: {finding.message}")
         if order_findings:
             print(
-                f"tidy-zig-layout: {len(order_findings)} root layout order finding(s); "
+                f"zig-tidy: {len(order_findings)} root layout order finding(s); "
                 "reorder them manually"
             )
             return 1
@@ -1817,7 +1817,7 @@ def main(argv: list[str]) -> int:
             literal_types=args.literal_types,
         )
     except SourceAstError as error:
-        print(f"tidy-zig-layout: {error}", file=sys.stderr)
+        print(f"zig-tidy: {error}", file=sys.stderr)
         return 2
 
     changed = [plan for plan in plans if plan.changed]
@@ -1837,17 +1837,17 @@ def main(argv: list[str]) -> int:
                 print(f"  line {edit.line}: {edit.description}")
 
     if not changed:
-        print("tidy-zig-layout: no changes")
+        print("zig-tidy: no changes")
         return 0
     if args.check:
         print(
-            f"tidy-zig-layout: {len(changed)} file(s), {moved_total} test block(s), "
+            f"zig-tidy: {len(changed)} file(s), {moved_total} test block(s), "
             f"{edit_total} layout edit(s) still pending; run with --apply"
         )
         return 1
     if not args.apply:
         print(
-            f"tidy-zig-layout: {len(changed)} file(s), {moved_total} test block(s), "
+            f"zig-tidy: {len(changed)} file(s), {moved_total} test block(s), "
             f"{edit_total} layout edit(s); dry run, pass --apply to write"
         )
         return 0
@@ -1855,7 +1855,7 @@ def main(argv: list[str]) -> int:
     for plan in changed:
         write_file(plan.path, plan.rewritten)
     print(
-        f"tidy-zig-layout: wrote {len(changed)} file(s), moved {moved_total} test block(s), "
+        f"zig-tidy: wrote {len(changed)} file(s), moved {moved_total} test block(s), "
         f"applied {edit_total} layout edit(s)"
     )
     return 0

@@ -34,7 +34,7 @@ def pass_paths(
 ) -> list[pathlib.Path]:
     """Return the facade first, then the internal files in deterministic order.
 
-    `--file` on a gate names the facade, so a teeth case can point at a copied pass tree.
+    `--file` on a gate names the facade, so a gate test case can point at a copied pass tree.
     `require_internal` is for gates whose question has no answer without internal modules.
     """
     facade = pathlib.Path(facade).resolve()

@@ -285,9 +285,9 @@ gate build-summary "$G/check-build-summary-default.sh"
 gate main-module-context "$G/check-main-module-context.sh"
 gate format "$G/check-format.sh"
 gate ast "$G/check-ast.sh"
-gate unused-decls python3 "$G/../tidy-zig-layout.py" --unused-decls
-gate literal-types python3 "$G/../tidy-zig-layout.py" --literal-check
-gate source-layout python3 "$G/../tidy-zig-layout.py" --check
+gate unused-decls python3 "$G/../zig-tidy.py" --unused-decls
+gate literal-types python3 "$G/../zig-tidy.py" --literal-check
+gate source-layout python3 "$G/../zig-tidy.py" --check
 gate test-registration python3 "$G/check-test-registration.py"
 gate test-scope python3 "$G/check-test-scopes.py"
 gate source-set-rebase python3 "$G/check-source-set-rebase.py"

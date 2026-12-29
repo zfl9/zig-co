@@ -5,7 +5,8 @@ live in `docs/conventions.md`; each tool's docstring owns its exact criterion an
 
 | directory | what it holds |
 |---|---|
-| `gates/` | one file per gate `gates.sh` runs, plus `sweep/` (the harness that proves each gate can go red) and fixtures under `testdata/` |
+| `gates/` | one file per gate `gates.sh` runs, plus its allowlists and the fixtures under `testdata/` |
+| `gates-tests/` | case registry, fixtures and runner for the gate tests run by `gates-tests.sh` |
 | `lib/` | shared helpers sourced or imported by tools, never run directly |
 | `source-ast/` | the Zig source-index bridge, its client, fixtures and test runner |
 | `instruments/` | read-only measurement tools |
@@ -22,6 +23,7 @@ one-off scratch output go under `work/tmp/`.
 |---|---|
 | `build.sh` | build `build/stage3/bin/zig`: auto, `--full` (CMake) or `--incremental`; runs `gates.sh --preflight` before compiling when a suitable stage3 exists |
 | `gates.sh` | run the gates (`--list`, `--only`, `--quick`, `--preflight`, `-jN`); summary verdict is `pass/red/skip` |
+| `gates-tests.sh` | run the gate tests (`--only`, `--list`, `--check-names`); summary verdict is `pass/fail/skip` |
 | `run-tests.sh` | run `tests/` forward matrix; generates batch roots and plan first |
 | `run-reject.sh` | run `tests-reject/` reverse matrix |
 | `run-probe.sh` | run `tests-probe/*.zig` probe matrix |
@@ -34,7 +36,7 @@ one-off scratch output go under `work/tmp/`.
 | `fetch-upstream-baseline.sh` | maintain `.git-upstream` at the pinned upstream tag and print divergence totals |
 | `rename-identifiers.py` | word-boundary identifier rename with per-file round-trip proof and `--verify-sweep` |
 | `extract-declarations.py` | byte-exact declaration moves from a TSV manifest; dry-run by default, `--apply` writes |
-| `tidy-zig-layout.py` | layout normalizer, literal-style rewrite, declaration ordering, and dead-declaration / literal checks |
+| `zig-tidy.py` | layout normalizer, literal-style rewrite, declaration ordering, and dead-declaration / literal checks |
 | `audit-pub-visibility.py` | report and optionally remove surplus `pub` declarations; backs the `pub-visibility` gate |
 | `gen-case-batches.py` | generate batch roots and the case plan for `run-tests.sh`; also supports `--check`, `--plan`, `--no-batch`, `--gc` |
 | `shape-matrix.py` | shape-matrix driver: `gen`, `run`, `report`, `metrics`, `list` |
@@ -66,9 +68,9 @@ acceptance verdict.
 | `build-config` | `check-build-config.sh` | build-system options, stage3 arguments and CMake option pairing stay aligned |
 | `build-summary` | `check-build-summary-default.sh` | `zig build` default summary and help text stay as documented |
 | `main-module-context` | `check-main-module-context.sh` | `ZContext` comes from `main_mod`; reserved import-name behavior matches the contract |
-| `unused-decls` | `tidy-zig-layout.py --unused-decls` | no unreachable file-scope declaration or import |
-| `literal-types` | `tidy-zig-layout.py --literal-check` | no rewritable typed struct or array literal |
-| `source-layout` | `tidy-zig-layout.py --check` | no pending blank-line, test-order or root-order rewrite |
+| `unused-decls` | `zig-tidy.py --unused-decls` | no unreachable file-scope declaration or import |
+| `literal-types` | `zig-tidy.py --literal-check` | no rewritable typed struct or array literal |
+| `source-layout` | `zig-tidy.py --check` | no pending blank-line, test-order or root-order rewrite |
 | `test-registration` | `check-test-registration.py` | every internal lowering module is imported by the facade test block |
 | `test-scope` | `check-test-scopes.py` | every lowering `test` is at file scope |
 | `source-set-rebase` | `check-source-set-rebase.py` | merged pass spans equal per-file spans plus file offsets |
@@ -117,10 +119,11 @@ acceptance verdict.
 | `source-parsing` | `check-source-parsing.py` | tools use the AST bridge for source structure, not hand-written lexing or window bounds |
 | `enum-casts` | `check-enum-casts.py` | fork-added chained enum casts carry a same-line invariant comment |
 
-On-demand tools outside the default gate set: `gates/sweep.sh` (mutation harness proving gates can
-go red), `gates/check-c-opt-flags.sh` (C optimization-level forwarding and cache keys), and
-`gates/guard-coverage-allowlist.txt`, `gates/role-coverage-allowlist.txt`,
-`gates/spec-refs-allowlist.txt`. `gates/testdata/` holds gate fixtures.
+On-demand tools outside the default gate set: `gates-tests.sh` (gate tests proving each gate rejects
+seeded violations and accepts clean boundaries), `gates/check-c-opt-flags.sh` (C optimization-level
+forwarding and cache keys), and `gates/allowlist-guard-coverage.txt`,
+`gates/allowlist-role-coverage.txt`, `gates/allowlist-spec-refs.txt`. `gates/testdata/` holds the
+inputs consumed by the production gates.
 
 ## lib/
 
@@ -171,7 +174,7 @@ Read-only measurement tools; each exits nonzero when it cannot answer or when it
 | `fetch-upstream-baseline.sh` | `.git-upstream` | pinned upstream baseline and diff totals |
 | `rename-identifiers.py` | source files | checked identifier renames and `--verify-sweep` |
 | `extract-declarations.py` | source files | byte-exact declaration moves from a manifest |
-| `tidy-zig-layout.py` | lowering pass sources | layout, literal, order, dead-declaration and literal checks |
+| `zig-tidy.py` | lowering pass sources | layout, literal, order, dead-declaration and literal checks |
 | `audit-pub-visibility.py` | lowering pass sources | report or apply surplus `pub` removals |
 | `gen-case-batches.py` | `tests/.z-batch-*.zig` and plan | batch roots and `case -> unit -> run_arg` plan |
 | `shape-matrix.py` | `tests-shape/` | generate, run, report or measure the shape matrix |

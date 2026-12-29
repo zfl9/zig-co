@@ -2,7 +2,7 @@
 """Ratchet spec section references in test comments.
 
 Test comments state the rule they rely on instead of citing a section number. Existing references
-live in `spec-refs-allowlist.txt` with the relied-on reading; the allowlist only shrinks and an
+live in `allowlist-spec-refs.txt` with the relied-on reading; the allowlist only shrinks and an
 empty scan with no test files fails.
 
 Usage:
@@ -33,7 +33,7 @@ def parse_args(argv):
     parser.add_argument(
         "--allow",
         default=None,
-        help="baseline allowlist file (default: spec-refs-allowlist.txt next to this tool)",
+        help="baseline allowlist file (default: allowlist-spec-refs.txt next to this tool)",
     )
     parser.add_argument("--list", action="store_true", help="print every reference found")
     return parser.parse_args(argv)
@@ -84,7 +84,7 @@ def main(argv: list[str]) -> int:
     # The default lives next to the tool, so a driver can call this from any directory; an explicit
     # --allow is taken relative to the caller, which is how a canary run points it at a scratch list.
     if args.allow is None:
-        allow_path = pathlib.Path(__file__).resolve().parent / "spec-refs-allowlist.txt"
+        allow_path = pathlib.Path(__file__).resolve().parent / "allowlist-spec-refs.txt"
     else:
         allow_path = pathlib.Path(args.allow).expanduser().resolve()
     if not allow_path.is_file():

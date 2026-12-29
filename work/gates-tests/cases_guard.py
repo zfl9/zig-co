@@ -1,4 +1,4 @@
-"""Teeth that check a gate's own derivation, not just its command exit code."""
+"""Gate tests that check a gate's own derivation, not just its command exit code."""
 
 from __future__ import annotations
 
@@ -10,26 +10,26 @@ from runner import ExpectCheck, ExpectOutput, ExpectRed, case
 
 ANCHOR_ASTGEN = 'fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {'
 WRAPPER_ASTGEN = (
-    'fn sweepScopeOrFail(astgen: *AstGen, node: Ast.Node.Index, comptime msg: []const u8) InnerError!*ZFnScope {\n'
+    'fn gateTestScopeOrFail(astgen: *AstGen, node: Ast.Node.Index, comptime msg: []const u8) InnerError!*ZFnScope {\n'
     '    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, msg, .{});\n'
     '    return top;\n'
     '}\n\n'
 )
 ANCHOR_SEMA = 'pub fn errMsg('
 HOP_WRAPPER = (
-    'fn sweepHopOne(sema: *Sema, block: *Block, src: LazySrcLoc, comptime msg: []const u8) CompileError!void {\n'
+    'fn gateTestHopOne(sema: *Sema, block: *Block, src: LazySrcLoc, comptime msg: []const u8) CompileError!void {\n'
     '    return sema.failIfComptime(block, src, msg);\n'
     '}\n\n'
 )
 ERRMSG_GUARD = (
-    'fn sweepErrMsgGuard(sema: *Sema, src: LazySrcLoc) Allocator.Error!*Zcu.ErrorMsg {\n'
-    '    return sema.errMsg(src, "zfn sweep guard", .{});\n'
+    'fn gateTestErrMsgGuard(sema: *Sema, src: LazySrcLoc) Allocator.Error!*Zcu.ErrorMsg {\n'
+    '    return sema.errMsg(src, "zfn gates-tests guard", .{});\n'
     '}\n\n'
 )
 
 
 def _load_gate_module(path: pathlib.Path):
-    spec = importlib.util.spec_from_file_location("sweep_guard_coverage", path)
+    spec = importlib.util.spec_from_file_location("gates_tests_guard_coverage", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -52,7 +52,7 @@ def guard_concat(ctx: Fixtures):
 
 @case
 def guard_pins(ctx: Fixtures):
-    path = ctx.copy(ctx.tools / "guard-coverage-allowlist.txt", "allowlist.txt")
+    path = ctx.copy(ctx.tools / "allowlist-guard-coverage.txt", "allowlist.txt")
     text = path.read_text()
     old = "pin: tests-reject/rej-spawn-not-zfn.zig"
     if old not in text:
@@ -69,7 +69,7 @@ def guard_forwarder(ctx: Fixtures):
 
     def derived() -> bool:
         gate, record, source = _gate(path, ctx.tools)
-        return "sweepScopeOrFail" in gate.forwarding_helpers(str(path), record, source)
+        return "gateTestScopeOrFail" in gate.forwarding_helpers(str(path), record, source)
 
     return ExpectCheck("a message-forwarding wrapper is derived from its shape", derived)
 
@@ -82,7 +82,7 @@ def guard_forwarder_chain(ctx: Fixtures):
     def derived() -> bool:
         gate, record, source = _gate(path, ctx.tools)
         found = gate.forwarding_helpers(str(path), record, source)
-        return {"failIfComptime", "sweepHopOne"} <= set(found)
+        return {"failIfComptime", "gateTestHopOne"} <= set(found)
 
     return ExpectCheck("a wrapper above a discovered hop is derived", derived)
 
@@ -95,14 +95,14 @@ def guard_errmsg(ctx: Fixtures):
     def inventoried() -> bool:
         gate, record, source = _gate(path, ctx.tools)
         inventory, _ = gate.guard_inventory({str(path): record}, {str(path): source})
-        return any(message == "zfn sweep guard" for _, message in inventory)
+        return any(message == "zfn gates-tests guard" for _, message in inventory)
 
     return ExpectCheck("a message built by errMsg enters the inventory", inventoried)
 
 
 @case
 def guard_stale(ctx: Fixtures):
-    path = ctx.copy(ctx.tools / "guard-coverage-allowlist.txt", "allowlist.txt")
+    path = ctx.copy(ctx.tools / "allowlist-guard-coverage.txt", "allowlist.txt")
     ctx.append(path, "a guard message no source produces any more # stale on purpose\n")
     return ExpectRed("allowlist stale: FAIL",
                      ctx.gate("check-guard-coverage.py", "--allowlist", path))

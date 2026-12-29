@@ -1,4 +1,4 @@
-"""Teeth that doctor a transcript or an instrumented run directory."""
+"""Gate tests that doctor a transcript or an instrumented run directory."""
 
 from __future__ import annotations
 

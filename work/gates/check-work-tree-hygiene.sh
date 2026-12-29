@@ -219,7 +219,7 @@ done < <(find "$WORK" -path "$LOG" -prune -o -path "$TMP" -prune -o -path "$CACH
 # unrelated consumers end up on one cache. The clear events are per role (the compiler generation for
 # one, a full rebuild for another), and a shared directory makes a stale entry look like a verdict.
 # Scanned in the scripts only: the three files that *name* the rule rather than follow it (the tree's
-# definition, this check, and the sweep's fixture that dresses up a rogue script) are exempt.
+# definition, this check, and the gates-tests fixture that dresses up a rogue script) are exempt.
 mapfile -t scripts < <(
     find "$WORK" -path "$LOG" -prune -o -path "$TMP" -prune -o -path "$CACHE" -prune -o \
         \( -name '*.sh' -o -name '*.py' \) -print 2>/dev/null
@@ -230,7 +230,7 @@ while IFS= read -r hit; do
         "pair work/cache/{local,global} is for hand-run commands"
 done < <(
     grep -nE "cache/local|zig_co_(use_)?cache[[:space:]]+[\"']?local[\"']?([^A-Za-z0-9_/]|$)" "${scripts[@]}" 2>/dev/null |
-        grep -vE '^[^:]*/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep\.sh:'
+        grep -vE '^[^:]*/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates-tests\.sh:'
 )
 
 if [ "$bad" -ne 0 ]; then

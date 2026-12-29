@@ -438,7 +438,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 口径：六个事件都报 `readers`（这个槽服务的 reader 数）与 `loads`（真正铺下的条数），两者相等是
 per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。gate 本身
-的 red path（删计数行、补一条 load、把 cleanup 行改回 entry 等）由 `work/gates/sweep/case-names.txt`
-与 `work/gates/sweep.sh` 覆盖。
+的 red path（删计数行、补一条 load、把 cleanup 行改回 entry 等）由 `work/gates-tests/case-names.txt`
+与 `work/gates-tests.sh` 覆盖。
 收口时跑全量 `run-tests`、`run-reject`、`run-unit` 与 `gates.sh`；改 `src/` 后先重建，stale guard
 是权威判据。

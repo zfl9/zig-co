@@ -270,7 +270,7 @@ CRASH）。gate：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibil
 回归用例：`tests/import-this-module-root.zig`（同模块不同文件、`@embedFile("this")`）、
 `tests/resume-suspend-identifiers.zig`（裸标识符、字段/函数/枚举、`nosuspend` 与 `@resume`）、
 `work/gates/check-main-module-context.sh`（`zig test` 的 `main_mod` `ZContext`、多模块依赖上下文忽略、
-`this` 模块名允许、`--dep this` 拒绝）以及 `work/gates/check-case-batches.py` / sweep 的
+`this` 模块名允许、`--dep this` 拒绝）以及 `work/gates/check-case-batches.py` / `gates-tests` 的
 `case_batch_reserved_imports`（@import/embedFile this/root 及其 helper 链的 legacy 分类）。
 
 ## 3. 七处需要人脑逐行审的改写点

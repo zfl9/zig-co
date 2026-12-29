@@ -18,7 +18,7 @@ const abortCompilation = FailureChannel.abortCompilation;
 ///
 /// The shape and internal families never share wording: a shape names the construct the user wrote,
 /// while an internal check says the compiler failed and keeps its check name in a note where the
-/// teeth gate still finds it.
+/// gate still finds it.
 pub fn reportFailure(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,

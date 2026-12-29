@@ -170,7 +170,7 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   记录是 ReleaseFast 1,358 / ReleaseSafe 1,282 / Debug 7,297 ps；本次测量值在同一台机器上
   复查，不构成跨机比较，也不以单次 probe 推断全语料收益。
 - **未跑**：全量 ReleaseSafe/ReleaseFast/ReleaseSmall 测试矩阵、`run-bug.sh` 全量、
-  `run-cross-targets.sh`、全量 `shape-matrix.py metrics`/`run-shape.sh`/sweep。
+  `run-cross-targets.sh`、全量 `shape-matrix.py metrics`/`run-shape.sh`/`gates-tests.sh`。
 
 相关锁定用例：`work/gates/check-placement-reach.py` 的精确计数与新增
 `alloca_*` 校验；`check-call-result-load.py` 的十五个 load pin 与 no-reader pin；

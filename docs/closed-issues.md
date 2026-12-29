@@ -116,7 +116,7 @@ cleanup body-host 方案不是本条的“完全体”，而是另一条形状�
 
 代价与收益：cleanup 特化面（含注释与证明）约 900 行，去掉注释后约 200–260 行（2026-12-05 测量值）；替换成 Sema 合成 `block`／`cond_br`、无 store 退出与全 walker 维护后，净删约 250–400 行，约 lowering pass 的百分之一。动态执行次数没有收益（guard 仍要 task cast + canceling load + cond_br，cleanup 仍只跑一次）；live range／frame 的改善没有配对测量值支持，当前 cleanup reader 的 frame 放置是保守侧。Sema 已是相对上游最大的侵入面（见 `fork-divergence.md`），新控制流合成与新 AIR tag 只会扩大它。
 
-回归用例与 gate：`cancel-cleanup-*` 20 个用例（`cancel-cleanup-reads-result-location`、`cancel-cleanup-two-sites`、`cancel-cleanup-block-param-*`、`zfn-param-cleanup-*` 等）、`zfor-cancel-cleanup`、`zcall-tail-cancel-*`、`cancel-defer-unwind`；带 cleanup 预期的 gate 至少 `param-load`、`block-param-load`、`call-result-load`、`register-value-load`、`zcall-tail-cancel`、`body-container-lockstep`、`release-lowering`、`walk`，另有 5 个 sweep case。这些用例与 gate 可以随改动更新，但更新它们本身就是这次改动的成本，且失败方式是静默误放置，不是编译错。
+回归用例与 gate：`cancel-cleanup-*` 20 个用例（`cancel-cleanup-reads-result-location`、`cancel-cleanup-two-sites`、`cancel-cleanup-block-param-*`、`zfn-param-cleanup-*` 等）、`zfor-cancel-cleanup`、`zcall-tail-cancel-*`、`cancel-defer-unwind`；带 cleanup 预期的 gate 至少 `param-load`、`block-param-load`、`call-result-load`、`register-value-load`、`zcall-tail-cancel`、`body-container-lockstep`、`release-lowering`、`walk`，另有 5 个 `gates-tests` 用例。这些用例与 gate 可以随改动更新，但更新它们本身就是这次改动的成本，且失败方式是静默误放置，不是编译错。
 
 **重开判据（只针对上述 Sema-forward 形状）：** 以下任一条成立才重开；仅“少一个 body kind”
 或行数下降不构成理由：

@@ -1,4 +1,4 @@
-"""Case registry and verdict accounting for the gate-teeth sweep."""
+"""Case registry and verdict accounting for the gate tests."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ Expectation = ExpectRed | ExpectGreen | ExpectOutput | ExpectCheck
 
 
 class Skip(Exception):
-    """A case whose prerequisite evidence is absent, not a failed tooth."""
+    """A case whose prerequisite evidence is absent, not a failed case."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -62,11 +62,11 @@ CASES: dict[str, Case] = {}
 
 
 def case(fn=None, *, name: str | None = None):
-    """Register a tooth. The function name is the case name unless a historic name is given."""
+    """Register a gate-test case. The function name is the case name unless one is given."""
     def register(target):
         case_name = name or target.__name__
         if case_name in CASES:
-            raise ValueError(f"duplicate sweep case: {case_name}")
+            raise ValueError(f"duplicate gates-tests case: {case_name}")
         CASES[case_name] = Case(case_name, target)
         return target
 
@@ -98,7 +98,7 @@ def _begin_case(ctx: Fixtures, name: str) -> None:
 
 
 def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
-    """Run selected teeth, archive each verdict, and clean up only a fully green sweep."""
+    """Run selected cases, archive each verdict, and clean up only a fully green run."""
     passed = failed = skipped = 0
     failed_cases: list[str] = []
 
@@ -106,7 +106,7 @@ def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
         nonlocal failed
         failed += 1
         failed_cases.append(name)
-        print(f"SWEEP FAIL {name}: {detail}")
+        print(f"GATES-TESTS FAIL {name}: {detail}")
         if evidence:
             print(evidence, end="")
 
@@ -115,7 +115,7 @@ def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
         try:
             expectation = entry.fn(ctx)
         except Skip as reason:
-            print(f"SWEEP SKIP {entry.name}: {reason}")
+            print(f"GATES-TESTS SKIP {entry.name}: {reason}")
             skipped += 1
             continue
         except Exception as error:
@@ -129,12 +129,12 @@ def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
             try:
                 matched = expectation.check()
                 detail = "" if matched else expectation.label
-            except Exception as error:  # a predicate failure is a tooth failure, not a crash
+            except Exception as error:  # a predicate failure is a case failure, not a crash
                 matched = False
                 detail = f"{type(error).__name__}: {error}"
             log.write_text(detail + ("\n" if detail else ""))
             if matched:
-                print(f"SWEEP PASS {entry.name}: {expectation.label}")
+                print(f"GATES-TESTS PASS {entry.name}: {expectation.label}")
                 passed += 1
             else:
                 mark_failed(entry.name, detail)
@@ -150,7 +150,7 @@ def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
                 mark_failed(entry.name, f"output did not name /{expectation.pattern}/",
                             _evidence(output))
             else:
-                print(f"SWEEP PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
+                print(f"GATES-TESTS PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
                 passed += 1
         elif isinstance(expectation, ExpectRed):
             if rc == 0:
@@ -159,28 +159,28 @@ def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
                 mark_failed(entry.name, f"red but did not name /{expectation.pattern}/",
                             _evidence(output))
             else:
-                print(f"SWEEP PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
+                print(f"GATES-TESTS PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
                 passed += 1
         else:
             if rc == 0:
-                print(f"SWEEP PASS {entry.name}: exited 0 as the boundary requires")
+                print(f"GATES-TESTS PASS {entry.name}: exited 0 as the boundary requires")
                 passed += 1
             else:
                 mark_failed(entry.name, f"exited {rc}, expected green", _evidence(output))
 
     # One run directory holds the transcript and every case's own output, so a red case never
-    # depends on scratch that the next sweep will prune.
+    # depends on scratch that the next run will prune.
     for entry in selected:
         verdict = ctx.scratch / f"{entry.name}.out"
         if verdict.is_file():
             shutil.copy2(verdict, log_dir / f"case-{entry.name}.log")
 
     total = len(selected)
-    print(f"sweep: pass={passed} fail={failed} skip={skipped} (total={total})")
+    print(f"gates-tests: pass={passed} fail={failed} skip={skipped} (total={total})")
     if failed:
-        print("SWEEP FAILED: " + " ".join(failed_cases))
+        print("GATES-TESTS FAILED: " + " ".join(failed_cases))
     if passed + failed + skipped != total:
-        print(f"SWEEP-ACCOUNTING-ERROR: {passed}+{failed}+{skipped} != {total}")
+        print(f"GATES-TESTS-ACCOUNTING-ERROR: {passed}+{failed}+{skipped} != {total}")
         return 1
     if failed == 0:
         # Doctored copies are session scratch, not an archive; their verdicts are in the run log.

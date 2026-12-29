@@ -1,4 +1,4 @@
-"""Teeth for export-surface and import-boundary gates on synthetic source trees."""
+"""Gate tests for export-surface and import-boundary gates on synthetic source trees."""
 
 from __future__ import annotations
 

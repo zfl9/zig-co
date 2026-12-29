@@ -1,4 +1,4 @@
-"""Teeth that doctor a gate's own pin run: transcript lines and lowered IR."""
+"""Gate tests that doctor a gate's own pin run: transcript lines and lowered IR."""
 
 from __future__ import annotations
 
@@ -473,7 +473,7 @@ def block_param_load_anchor(ctx: Fixtures):
         "anchor_kind=branch",
         "anchor_kind=body_first",
     )
-    return ExpectRed("want \('branch',\)", ctx.gate("check-block-param-load.py", root))
+    return ExpectRed(r"want \('branch',\)", ctx.gate("check-block-param-load.py", root))
 
 
 @case
@@ -484,7 +484,7 @@ def block_param_load_branch_refusal(ctx: Fixtures):
         "anchor_kind=body_first",
         "anchor_kind=branch",
     )
-    return ExpectRed("want \('body_first',\)", ctx.gate("check-block-param-load.py", root))
+    return ExpectRed(r"want \('body_first',\)", ctx.gate("check-block-param-load.py", root))
 
 
 @case

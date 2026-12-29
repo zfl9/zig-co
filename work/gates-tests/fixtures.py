@@ -1,4 +1,4 @@
-"""Shared fixture mechanics for the gate-teeth sweep."""
+"""Shared fixture mechanics for the gate tests."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class Fixtures:
 
     def dir(self) -> pathlib.Path:
         if not self._case:
-            raise RuntimeError("no sweep case is active")
+            raise RuntimeError("no gates-tests case is active")
         return self.scratch / self._case
 
     def path(self, relative: str | pathlib.Path) -> pathlib.Path:

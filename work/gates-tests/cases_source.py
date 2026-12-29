@@ -1,4 +1,4 @@
-"""Teeth for gates that take a path into the lowered pass or a scratch corpus."""
+"""Gate tests for gates that take a path into the lowered pass or a scratch corpus."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _copied_replace(ctx: Fixtures, relative: str, old: str, new: str) -> object:
     return path
 
 
-# 1. borrow-lifetimes and optional-unwrap teeth.
+# 1. borrow-lifetimes and optional-unwrap cases.
 
 @case
 def borrow(ctx: Fixtures):
@@ -412,7 +412,7 @@ test "an unwrap inside a test declaration stays green" {
     return ExpectGreen(ctx.gate("check-optional-unwraps.py", "--facade", root / "z_lowering.zig"))
 
 
-# 1d. tidy --unused-decls and --literal-check teeth.
+# 1d. tidy --unused-decls and --literal-check cases.
 
 UNUSED_DECLS = """const std = @import("std");
 const unused_module = @import("std");
@@ -478,7 +478,7 @@ test "the entry point is reachable" {
 
 
 def _tidy(ctx: Fixtures, mode: str, path: object, *extra: str):
-    return ctx.gate("tidy-zig-layout.py", mode, "--root", path, *extra)
+    return ctx.gate("zig-tidy.py", mode, "--root", path, *extra)
 
 
 @case
@@ -705,7 +705,7 @@ def test_registration(ctx: Fixtures):
                      ctx.gate("check-test-registration.py", "--facade", root / "z_lowering.zig"))
 
 
-# 2. air-data lockstep teeth.
+# 2. air-data lockstep cases.
 
 AIR_DATA_REPLACES = {
     "airdata": ("z_lowering/InstSchema.zig",
@@ -802,7 +802,7 @@ def airdata_data_raw(ctx: Fixtures):
                                 ctx.repo / "src/Air.zig"))
 
 
-# 3-7. walk, body containers, tag placement, ZIR and glossary teeth.
+# 3-7. walk, body containers, tag placement, ZIR and glossary cases.
 
 @case
 def walk(ctx: Fixtures):
@@ -913,7 +913,7 @@ def gloss(ctx: Fixtures):
 @case
 def gloss_local(ctx: Fixtures):
     _files(ctx, {
-        "scope.zig": """pub const SweepScope = struct {
+        "scope.zig": """pub const GateTestScope = struct {
     const kept: u8 = 0;
 
     fn read() u8 {
@@ -922,9 +922,9 @@ def gloss_local(ctx: Fixtures):
     }
 };
 """,
-        "glossary.md": "# sweep\n\n| a | `SweepScope.moved` |\n",
+        "glossary.md": "# gates-tests\n\n| a | `GateTestScope.moved` |\n",
     })
-    return ExpectRed("stale anchor: SweepScope.moved",
+    return ExpectRed("stale anchor: GateTestScope.moved",
                      ctx.gate("check-glossary-anchors.py", "--glossary", ctx.path("glossary.md"),
                               "--source", ctx.path("scope.zig")))
 

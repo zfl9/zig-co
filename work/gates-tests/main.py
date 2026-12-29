@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
-"""Run the gate-teeth sweep from the Python implementation.
+"""Run the gate tests from the Python implementation.
 
 The shell wrapper owns the scratch directory, cache trimming, cache exports and run directory;
-this entry only takes those paths, discovers case modules, and hands the selected teeth to the
-runner.
+this implementation only takes those paths, discovers case modules, and hands the selected cases
+to the runner.
 """
 
 from __future__ import annotations
@@ -16,9 +15,9 @@ import sys
 sys.dont_write_bytecode = True
 
 HERE = pathlib.Path(__file__).resolve().parent
-TOOLS = HERE.parent
-TOOL_ROOT = HERE.parents[1]
-for entry in (HERE, TOOL_ROOT / "lib", TOOL_ROOT / "source-ast"):
+WORK_ROOT = HERE.parent
+GATES_DIR = WORK_ROOT / "gates"
+for entry in (HERE, WORK_ROOT / "lib", WORK_ROOT / "source-ast"):
     sys.path.insert(0, str(entry))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
@@ -35,7 +34,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--log-dir", required=True, type=pathlib.Path,
                         help="run directory supplied by the shell wrapper")
     parser.add_argument("--only", default="",
-                        help="comma-separated case names; default runs every registered tooth")
+                        help="comma-separated case names; default runs every registered case")
     parser.add_argument("--list", action="store_true", help="print registered case names and exit")
     parser.add_argument("--check-names", action="store_true",
                         help="assert the registered names match case-names.txt")
@@ -55,12 +54,12 @@ def check_names() -> int:
     expected = NAMES_FILE.read_text().splitlines()
     actual = registered_names()
     if expected == actual:
-        print(f"sweep names OK: {len(actual)} case(s)")
+        print(f"gates-tests names OK: {len(actual)} case(s)")
         return 0
     for name in sorted(set(expected) - set(actual)):
-        print(f"sweep names: missing case {name}", file=sys.stderr)
+        print(f"gates-tests names: missing case {name}", file=sys.stderr)
     for name in sorted(set(actual) - set(expected)):
-        print(f"sweep names: unregistered in snapshot {name}", file=sys.stderr)
+        print(f"gates-tests names: unregistered in snapshot {name}", file=sys.stderr)
     return 1
 
 
@@ -79,11 +78,11 @@ def main(argv: list[str]) -> int:
         wanted = set(args.only.split(","))
         unknown = sorted(wanted - set(CASES))
         if unknown:
-            print(f"sweep: unknown case(s): {', '.join(unknown)}", file=sys.stderr)
+            print(f"gates-tests: unknown case(s): {', '.join(unknown)}", file=sys.stderr)
             return 2
         selected = [entry for entry in selected if entry.name in wanted]
 
-    ctx = Fixtures(args.scratch, REPO_ROOT, TOOLS)
+    ctx = Fixtures(args.scratch, REPO_ROOT, GATES_DIR)
     return run(selected, ctx, args.log_dir)
 
 

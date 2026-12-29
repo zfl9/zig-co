@@ -3,7 +3,7 @@
 
 Guard messages come from calls to AstGen/Sema/pass failure helpers and from forwarding wrappers
 derived from their signature shape. The gate compares the inventory with `tests-reject/`
-annotations, reports uncovered messages, and validates every `guard-coverage-allowlist.txt` entry
+annotations, reports uncovered messages, and validates every `allowlist-guard-coverage.txt` entry
 against its pinned case or source fact. Internal assertions and lowering internal notes are outside
 the inventory; a message names a z surface.
 
@@ -31,7 +31,7 @@ GUARD_SOURCES = (
 )
 CASE_DIR = REPO_ROOT / "tests-reject"
 POSITIVE_DIR = REPO_ROOT / "tests"
-DEFAULT_ALLOWLIST = Path(__file__).resolve().parent / "guard-coverage-allowlist.txt"
+DEFAULT_ALLOWLIST = Path(__file__).resolve().parent / "allowlist-guard-coverage.txt"
 
 # The helpers that carry a guard's message: the `fail*` family fails a node with it, and `errMsg`
 # builds the message a later `failWithOwnedErrorMsg` raises. Most Sema guards that attach notes are

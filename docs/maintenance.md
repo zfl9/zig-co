@@ -71,7 +71,7 @@
 #### 1.2.4 新增或修改 access／observe／carrier_field／derive tag
 
 - 同步：`PointerFlow.useRole` 是分类权威，`Flow.classify` 只补依赖状态的 `null` 判决；两表与
-  `role-coverage-allowlist.txt` 由 `role-coverage` gate 双向对账，allowlist 只缩不增。
+  `allowlist-role-coverage.txt` 由 `role-coverage` gate 双向对账，allowlist 只缩不增。
 - 保持角色边界：指针形式与值形式分开；`observe`（读地址值）、`carrier_field`（读聚合内其他字段）
   与 `silent`（无读取点）不能合并；call 族在表里为 `.escape`，`@spawn` 首驱由
   `EmissionOrder.SpawnFirstCalls` 在站点判为 `.borrow`。

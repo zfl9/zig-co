@@ -2,7 +2,7 @@
 """Require every operand-walk tag to be classified for alloc storage.
 
 A tag missing from `useRole`/`Flow.classify` falls through to `.escape`, costing frame bytes
-silently. The gate reconciles the gap with `role-coverage-allowlist.txt` in both directions,
+silently. The gate reconciles the gap with `allowlist-role-coverage.txt` in both directions,
 checks `useRole`'s null arm against `Flow.classify` arms, and validates the reason vocabulary.
 
 Usage:
@@ -29,7 +29,7 @@ from zig_source_ast_client import (  # noqa: E402
     load_file,
 )
 
-DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "role-coverage-allowlist.txt"
+DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "allowlist-role-coverage.txt"
 
 # The two tables that classify the tags. The container is part of the identity, not decoration: a
 # later bare `classify` helper would otherwise be read as the site-dependent table. `None` means the

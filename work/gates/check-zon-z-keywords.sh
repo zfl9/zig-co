@@ -2,7 +2,7 @@
 # check-zon-z-keywords.sh -- verify ZON rejects z keywords with diagnostics instead of crashing.
 #
 # The fixtures under testdata/ must produce: ordinary exits 0; zcall and zfn exit nonzero with
-# their message and no panic. The fixture directory is an argument so mutation sweeps can point at a
+# their message and no panic. The fixture directory is an argument so gate tests can point at a
 # modified copy. Usage: check-zon-z-keywords.sh [-v] [testdata-dir]
 
 set -u

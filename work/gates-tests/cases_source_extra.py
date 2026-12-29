@@ -1,4 +1,4 @@
-"""Teeth with computed expectations, copied gate sources or richer fixtures."""
+"""Gate tests with computed expectations, copied gate sources or richer fixtures."""
 
 from __future__ import annotations
 
@@ -119,13 +119,13 @@ def _layout_tooth(ctx: Fixtures, gap: bool) -> object:
 def source_layout_tail(ctx: Fixtures):
     root = _layout_tooth(ctx, gap=False)
     return ExpectRed("line [0-9]+: one blank line before the returned container",
-                     ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", root / "z_lowering"))
+                     ctx.gate("zig-tidy.py", "--check", "-v", "--root", root / "z_lowering"))
 
 
 @case
 def source_layout_tail_ok(ctx: Fixtures):
     root = _layout_tooth(ctx, gap=True)
-    return ExpectGreen(ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", root / "z_lowering"))
+    return ExpectGreen(ctx.gate("zig-tidy.py", "--check", "-v", "--root", root / "z_lowering"))
 
 
 NESTED_RETURN = """fn outer() type {
@@ -148,7 +148,7 @@ NESTED_RETURN = """fn outer() type {
 def source_layout_nested_return(ctx: Fixtures):
     path = ctx.write("probe.zig", NESTED_RETURN)
     return ExpectRed("before the returned container in outer",
-                     ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", path))
+                     ctx.gate("zig-tidy.py", "--check", "-v", "--root", path))
 
 
 @case
@@ -157,7 +157,7 @@ def source_layout_nested_return_helper(ctx: Fixtures):
     if not path.exists():
         path.write_text(NESTED_RETURN)
     return ExpectRed("before the returned container in build",
-                     ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", path))
+                     ctx.gate("zig-tidy.py", "--check", "-v", "--root", path))
 
 
 @case
@@ -165,10 +165,10 @@ def source_layout_nested_return_idempotent(ctx: Fixtures):
     if not ctx.path("probe.zig").exists():
         ctx.write("probe.zig", NESTED_RETURN)
     fixed = ctx.copy(ctx.path("probe.zig"), "fixed.zig")
-    rc, output = run_command(ctx.gate("tidy-zig-layout.py", "--blank-lines", "--apply", "--root", fixed), ctx.repo)
+    rc, output = run_command(ctx.gate("zig-tidy.py", "--blank-lines", "--apply", "--root", fixed), ctx.repo)
     if rc != 0:
         raise RuntimeError(f"applying the layout plan failed: {output}")
-    return ExpectGreen(ctx.gate("tidy-zig-layout.py", "--blank-lines", "--check", "-v", "--root", fixed))
+    return ExpectGreen(ctx.gate("zig-tidy.py", "--blank-lines", "--check", "-v", "--root", fixed))
 
 
 @case
@@ -179,7 +179,7 @@ def source_layout_local_container_non_return(ctx: Fixtures):
     return flag;
 }
 """)
-    return ExpectGreen(ctx.gate("tidy-zig-layout.py", "--check", "-v", "--root", path))
+    return ExpectGreen(ctx.gate("zig-tidy.py", "--check", "-v", "--root", path))
 
 
 @case
@@ -308,8 +308,8 @@ def log_schema_promotion(ctx: Fixtures):
     if text.count(old, start, end) != 1:
         raise RuntimeError(f"{path}: the promotion reason anchor moved")
     at = text.rindex(old, start, end)
-    path.write_text(text[:at] + old + "    sweep_extra,\n" + text[at + len(old):])
-    return ExpectRed("promotion reason .sweep_extra. is declared",
+    path.write_text(text[:at] + old + "    gate_test_extra,\n" + text[at + len(old):])
+    return ExpectRed("promotion reason .gate_test_extra. is declared",
                      ctx.gate("check-log-schema.py", "--file", root / "z_lowering.zig"))
 
 
@@ -422,7 +422,7 @@ def role_missing(ctx: Fixtures):
 
 @case
 def role_stale(ctx: Fixtures):
-    path = ctx.copy(ctx.tools / "role-coverage-allowlist.txt", "allowlist.txt")
+    path = ctx.copy(ctx.tools / "allowlist-role-coverage.txt", "allowlist.txt")
     ctx.append(path, "is_null_ptr # value\n")
     return ExpectRed("allowlisted tags with no remaining gap: is_null_ptr",
                      ctx.gate("check-role-coverage.py", "--allowlist", path))
@@ -430,6 +430,6 @@ def role_stale(ctx: Fixtures):
 
 @case
 def role_reason(ctx: Fixtures):
-    path = ctx.copy(ctx.tools / "role-coverage-allowlist.txt", "allowlist.txt")
+    path = ctx.copy(ctx.tools / "allowlist-role-coverage.txt", "allowlist.txt")
     ctx.append(path, "add # shrug\n")
     return ExpectRed("not one of", ctx.gate("check-role-coverage.py", "--allowlist", path))

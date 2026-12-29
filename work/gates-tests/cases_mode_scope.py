@@ -1,4 +1,4 @@
-"""Teeth for the mode-scope directive the plan generator reads."""
+"""Gate tests for the mode-scope directive the plan generator reads."""
 
 from __future__ import annotations
 

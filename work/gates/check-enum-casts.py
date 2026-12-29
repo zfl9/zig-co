@@ -19,7 +19,7 @@ Only fork-added lines are scanned. The upstream baseline owns its own casts, and
 not have is entirely fork-added. The baseline is the same clone `work/fetch-upstream-baseline.sh`
 maintains for the layout gate; a missing baseline is a failure, not a skip.
 
-Explicit path arguments are treated as fork-added in full. They exist for the gate's own teeth and
+Explicit path arguments are treated as fork-added in full. They exist for the gate's own tests and
 for reviewing a file outside the tracked tree; the default with no arguments scans the fork's
 tracked Zig sources.
 """

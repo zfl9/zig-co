@@ -1,4 +1,4 @@
-"""Teeth for the work/log, work/tmp and work/cache layout contract."""
+"""Gate tests for the work/log, work/tmp and work/cache layout contract."""
 
 from __future__ import annotations
 

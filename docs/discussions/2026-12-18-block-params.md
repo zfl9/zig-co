@@ -385,7 +385,7 @@ Emitter：
 - `Emitter.valueContainerPtr` 与 `emitBr` 的容器 store 分支；
 - 旧 value-container gate 与用例由 `work/gates/check-block-param-load.py`、
   `check-placement-reach.py` 的容器段、`check-log-schema.py` 的 block-param 条目、
-  `work/gates/sweep/cases_ir_pins.py` 与 `case-names.txt` 的对应项接管；
+  `work/gates-tests/cases_ir_pins.py` 与 `case-names.txt` 的对应项接管；
 - 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 中的
   value-container 机制/计数说明。
 
@@ -555,9 +555,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 - `src/codegen/llvm.zig`（预扫、`has_value`/phi/marker 顺序）；
 - gate/脚本：`check-air-data-lockstep.py`、`check-walk-lockstep.py`、
   `check-tag-placement.py`、`check-suspension-graph-arms.py`、`check-role-coverage.py`
-  与 `role-coverage-allowlist.txt`、`check-log-schema.py`、`check-placement-reach.py`、
+  与 `allowlist-role-coverage.txt`、`check-log-schema.py`、`check-placement-reach.py`、
   `check-live-across-suspend-reach.py`、`check-register-value-load.py`、
-  `check-block-param-load.py`、`work/gates/sweep/` 用例与 `case-names.txt`、
+  `check-block-param-load.py`、`work/gates-tests/` 用例与 `case-names.txt`、
   `work/gates.sh`；
 - 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
   `docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
@@ -593,7 +593,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   entry-zone alloca / 投递侧多次 store）。LLVM Release 优化器可能把部分小 phi 槽进一步
   消除，但 Debug/ReleaseSmall 的 pre-opt IR 仍应看到显式的 label 定义与 spill store。
 - **风险**：新增 AIR 定义形态会牵动 `TagSets`/`InstSchema`/`Operands`/`EmittedBody`/
-  `PointerFlow`/`PlacementAudit`/日志 gate 与 sweep 用例；join 节点加入 `EmissionOrder` 与
+  `PointerFlow`/`PlacementAudit`/日志 gate 与 `gates-tests` 用例；join 节点加入 `EmissionOrder` 与
   `SuspensionGraph` 后，`assertGraphEdges` 的边压缩与 `OriginMarks` 是最容易漏的耦合点；
   spawn 重建时 label id 同步与 spill 槽号稳定性必须用 `FrameSignature` 与定向用例兜住；
   debug record 重指与 `homeValueRecord` 的 label 识别需专门回归。
