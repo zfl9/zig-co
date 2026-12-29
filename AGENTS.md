@@ -22,12 +22,20 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ---
 
-## 2. Comments & Documentation Standards
+## 2. Comments & Prose
 
 * **Explain Why, Not What:**
   * Do not restate self-explanatory code in comments. Use comments to explain why a solution was
     chosen, document complex algorithms, record non-obvious workarounds, or capture critical
     architectural context.
+* **Write Precise, Active Prose:**
+  * Use active verbs and imperative mood for function and method descriptions. Keep language precise
+    and unambiguous; avoid archaic terms, obscure vocabulary, and over-engineered jargon.
+
+---
+
+## 3. Documentation
+
 * **State the Present, Not the History:**
   * Documents and comments state what is true now and why. Change history belongs to git, not to a
     hand-maintained second ledger. Retention test: if deleting a sentence still leaves a reader able
@@ -58,21 +66,17 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
   * Place a necessary reference once at the end of the paragraph or section it serves (or in an
     index table), and do not repeat it. Index documents (`docs/README.md`, root `README.md`) own
     navigation; other documents do not double as indexes.
-* **Avoid Transient Labels:**
-  * Never use transient phase/version markers or temporal identifiers (`Phase 1`, `P2`, `v2_fix`)
-    in code or comments. Unfinished or deferred work must use a standard tag (`TODO:`, `FIXME:`,
-    `HACK:`, `NOTE:`) with a clear technical description.
-* **Write Precise, Active Prose:**
-  * Use active verbs and imperative mood for function and method descriptions. Keep language precise
-    and unambiguous; avoid archaic terms, obscure vocabulary, and over-engineered jargon.
 
 ---
 
-## 3. Naming Conventions
+## 4. Naming Conventions
 
 * **Use Meaningful Names:** Names must express intent without requiring comments. Avoid cryptic or
   ad hoc abbreviations (`usr_mgr`, `ret_val`, `proc_data`) and redundant verbosity
   (`ConvertUserAuthenticationDataTransferObjectToDatabaseModelEntity`); prefer `user_manager`.
+* **Avoid Transient Labels:** Never use transient phase/version markers or temporal identifiers
+  (`Phase 1`, `P2`, `v2_fix`) in code or comments. Unfinished or deferred work must use a standard
+  tag (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) with a clear technical description.
 * **Reject Opaque Codenames:** Never use bare letter-number tags or incident/bug ordinals in code,
   comments, docs, filenames, commit messages, branch names, or conversation. Name the thing by
   symptom and mechanism; cross-references use section names. Complete naming rules:
@@ -85,7 +89,7 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ---
 
-## 4. Git & Commit Guidelines
+## 5. Git & Commit Guidelines
 
 * **Imperative Commit Messages:** Use `<type>(<scope>): <short imperative description>`, where the
   description completes "If applied, this commit will...".
@@ -101,7 +105,7 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ---
 
-## 5. Agent Workflow Rules
+## 6. Agent Workflow Rules
 
 1. **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not touch
    unrelated code or reformat untouched files. When refactoring, verify boundary conditions,
