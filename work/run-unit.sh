@@ -1,17 +1,12 @@
 #!/bin/bash
-# Run the unit tests that live inside the modified compiler sources (src/**, lib/std/**).
-#
-# Why this exists next to the corpus: tests/ drives whole programs through the built compiler, so it
-# only reaches the lowering decisions that some source shape happens to produce, and a wrong decision
-# can still pass when the runtime result survives by luck (a stack slot that happens to hold the value
-# again after a suspension). A unit test pins the decision itself, including the boundaries no source
-# shape reaches: an empty group, a repeated rank, an instruction that must not count as a writer.
+# Run the compiler's unit tests through `zig build test-unit`.
 #
 # Usage:
-#   ./work/run-unit.sh              # every unit test of the compiler sources
-#   ./work/run-unit.sh z_lowering  # only tests whose qualified name matches the filter
+#   ./work/run-unit.sh              # all unit tests
+#   ./work/run-unit.sh z_lowering   # tests matching a filter
 #
-# Reuses the stage3 compiler that ./work/build.sh produced; it does not build one.
+# Uses the stage3 compiler built by ./work/build.sh and shares the run/log/cache layout.
+
 set -euo pipefail
 
 # shellcheck source=lib/dir.sh

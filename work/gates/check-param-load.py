@@ -1,96 +1,16 @@
 #!/usr/bin/env python3
-"""Check where the lowering places a user parameter's frame load.
+"""Check that frame and stack user parameters load at grouped anchors.
 
-The prologue used to load every stored parameter before dispatch, so a drive that never reads the
-parameter still paid the load. The placement rule now has three outcomes, one per reader context:
-
-  * readers are grouped by the anchor that dominates them without a suspension: one shared field
-    pointer in the prologue and one load at the earliest anchor that reaches its readers (the same
-    body, a dominating block, or an ancestor body); a reader-free drive pays nothing. A group whose
-    anchor lies on a structural CFG cycle is offered to its container's preheader when every drive
-    root that reaches the container stands at or before it and no suspend point stands between the
-    container and the reader. The head reader (`user == container`) is exempt from the root proof:
-    its parameter read is the initial branch operand before the head label, and a dispatch jumps
-    to that label without re-evaluating the initial operand;
-  * a structural-cycle group whose preheader proof fails falls back to one entry load when the
-    source is available at entry, laid down before the entry dispatch: it runs once per drive
-    instead of once per iteration. The refused group records
-    the failed proof as the event's `reason` (`root-not-before` or `anchor-crosses-suspend`). Once
-    that entry load exists it absorbs every group -- the load runs on every drive and the source
-    proved the slot already holds this drive's value -- so a parameter with a refused preheader
-    carries one load however many groups it had;
-  * a cleanup body is an ordinary child body. Its readers take the same grouping rules; a value
-    defined before the owning `z_call` is separated from a cleanup reader by that site's suspend
-    bit, so the load cannot be hoisted across the site. Cleanup readers no longer have their own
-    event rows, anchors or per-body proofs.
-
-The grouping is keyed on the group's anchor, not on its members: a pre-loop reader and a reader
-inside the loop share the pre-loop load, because that load already runs once per drive. Only a
-group that starts inside the cycle has a frequency to trade.
-
-A parameter whose readers all execute before the first suspension is `stack`-passed through the
-callee's per-drive `StackParams` tuple instead of a `frame.params` slot. The gate reads the
-`param-crossing` events to classify each worker parameter as `frame` or `stack`, scans frame field
-loads for the frame set and tuple field loads through the hidden `params` argument for the stack
-set, and maps both to the same logical field order so the placement shapes apply to both. A stack
-parameter additionally must have no `entry` anchor, no field-pointer derivation or load in the
-`Entry` block, and its reader in a conditional arm must load inside that arm.
-
-This gate reads the pre-optimization IR of twenty-eight corpus cases. The four original shapes pin one
-reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
-the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
-pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root
-preheader, a yield-tail loop, a yield-loop condition read, a loop that breaks, a loop with a zcall,
-and the ordinary cleanup
-shapes: `cleanup-loop`/`cleanup-multi-root` reuse an entry load, `cleanup-two-reads` shares a
-`body_first` load, `cleanup-outside`/`inner-loop` keep their per-reader counts, and
-`cleanup-two-params`/`cleanup-conditional` report one ordinary row per parameter. `plain` and
-`entry-reuse` below pin those counts; there is no cleanup row and every anchor is an ordinary one.
-
-The `two-reads-one-block` pin covers the body grouping: two readers of one parameter in one block
-share one load at the earlier of them, and the gate requires that load to have more than one use.
-The `body-before-loop` pin covers the anchor-keyed rule: a pre-loop reader and a loop reader share
-the pre-loop load, so the loop adds no second load. A parameter read in a loop and in a
-yield-separated second segment pins `one load per side`.
-
-The two non-reader anchors are pinned here as well. `zfn-param-branch-merge` reads the parameter
-once inside an `if` arm and once behind the join: the arm body is not single-entry, so its reader
-cannot dominate the join read, and the conditional branch in front of both carries one load. A
-braced `if` body is a `block` container in AIR and a loop body sits under its `loop`, so the branch
-is reached by walking the owner chain through those bodies rather than stopping at the first body
-that is not an arm; `zfn-param-two-loops-skippable` pins that climb: the first of two loops stands
-behind a braced `if` arm, the forward merge refuses (the first preheader does not dominate the
-second loop), and the branch still folds both loop groups into one load. The condition read from
-the branch parameter sits in the same block, which is what makes the pin a shared-anchor case
-rather than a per-reader fallback.
-
-The last two pins carry the preheader proof itself, because a placement rule that answers a shape
-two ways can be right on either side and wrong as a rule. `loop-after-zcall` reads a parameter and a
-call result in one loop behind a call: both halves must name the same container, and the gate
-compares the parameter's `param-load` anchor with the result's `call-result-load` anchor.
-`loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in an arm:
-the continuation reaches the head while standing past it, but the head's read is the initial branch
-operand before the head label, which the dispatch does not re-evaluate, so the head takes the preheader
-(`anchor_kind=cycle_container reason=admissible`). The gate also requires the switch instruction to consume
-the load's result, which is what keeps the head shape distinct from a reader in the arm. The root
-proof still guards every non-head reader; its independent work is pinned by
-`zfn-register-value-load-root-in-loop` in the `register-value-load` gate.
-Every pin also requires each parameter load's result to be read: standing in the expected block is not
-a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
-leaves behind (the prologue's all-uses sweep across a group reader is the case that produced it). The
-cases also prove the parameter slot is read-only: a store through the slot pointer would make later
-loads observe a different value than the load that filled them.
-
-The frame prints its parameter slots after the `i8` program counter and its padding field, so the
-slots of a case with P parameters are fields 2 .. 2+P-1 in declaration order; the case table carries
-P and a load through any other field (a local or block-parameter slot) is not a parameter read. A rename of the
-case or its worker fails the symbol lookup rather than passing silently.
+Reads the pre-optimization IR and `param-load` events of the pin cases. Frame loads must sit at the
+earliest anchor that reaches their readers (same body, dominating block, or ancestor body), at a
+cycle container's preheader when the root proof holds, or at the prologue when it fails; cleanup
+readers use ordinary grouping and the loop-switch head reader is exempt from the root proof. Stack
+parameters load tuple fields through the hidden `params` pointer, with no Entry load, and a reader
+in a conditional arm loads inside that arm. Every load must have a reader, and frame slots are
+located by declaration order after the pc and padding fields.
 
 Usage:
     python3 work/gates/check-param-load.py [run-dir]
-
-The optional run directory is a previous `run_pins` output: the gate then reads it instead of
-compiling the pins, which is how the teeth sweep doctors one event line and re-checks the verdict.
 """
 
 import re

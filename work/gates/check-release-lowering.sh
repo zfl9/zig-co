@@ -1,24 +1,10 @@
 #!/bin/bash
-# release-lowering.sh -- the pass's own self-checks in the AIR shapes the default matrix never builds.
+# check-release-lowering.sh -- run emitted-body checks in release-mode AIR shapes.
 #
-# `run-tests.sh` and every pin compile Debug with debug info on. Two independent knobs change the AIR
-# the lowering pass sees, and neither is covered by any other gate:
-#
-#   * runtime safety off (`-OReleaseFast`) empties an exhaustive switch's else body (`Sema` writes
-#     `else_body = &.{}` when there is no else prong and `wantSafety()` is false);
-#   * a stripped module (`-fstrip`, implied by `-OReleaseSmall`) makes `Sema.zirDbgStmt` emit no
-#     `dbg_stmt` at all, so a run boundary that the emitted-body edge check derives from a line mark
-#     disappears.
-#
-# Both shapes reach `EmittedBody.assertGraphEdges`, whose job is to abort rather than let a wrong
-# frame through, so a lowering change that only looks right in Debug fails the user's release build
-# with a compiler crash. The cases below are the shapes that found one each: the zero-width
-# loop-switch fold (three spellings) and a cleanup body whose first member is the `block` around a
-# labeled switch. Each is compiled in the two mode axes above; running the binary adds nothing,
-# because the subject is the body the pass commits, not the program's result.
-#
-# The compiler must be built from this tree: a stale stage3 would check an old pass and report a
-# verdict about code nobody changed. That is the same refusal `run.sh` makes before a matrix.
+# Compiles pinned shapes with runtime safety off (`-OReleaseFast`) and stripped modules (`-fstrip`,
+# `-OReleaseSmall`) where `EmittedBody.assertGraphEdges` can fail, requiring the compiler source
+# stamp to match the current tree.
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

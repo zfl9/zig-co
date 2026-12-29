@@ -1,49 +1,10 @@
 #!/usr/bin/env python3
-"""Check which zcall done paths keep the cancel guard, and that every kept guard is hinted.
+"""Check cancel-guard retention and branch hints on zcall done paths.
 
-A `zcall` done path checks `task.canceling` before running the caller's continuation. The check is
-redundant when the continuation is a pure return with no live plain defer or errdefer: both the
-cancel arm and the continuation reach the shared done exit, and the drive tail turns `.done` plus
-a set flag into `.canceled`. Every other site keeps the guard, because the tail has an observable
-effect or a live defer/errdefer with runtime instructions to unwind.
-
-This gate reads the pre-optimization IR of six pins:
-  * `tests/zcall-tail-cancel-pure.zig` -- the two admitted pure-return tail shapes are (1) a
-    caller-result delegated site whose continuation is a direct `ret`/`ret_safe` naming the site
-    (scalar or aggregate), and (2) a zero-width site whose continuation reaches a return that
-    stores nothing (a direct `ret`/`ret_safe` or a terminal `ret_load` only when the caller's
-    own ret location is `.none`). `root_pure` is the positive control, because its continuation
-    runs more calls after the first site; `store_tail` and `store_tail_ptr` are store-delivery
-    negative controls: a filled store followed by a load plus `ret` keeps the guard, because the
-    continuation contains caller instructions outside the two admitted shapes;
-  * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` or `errdefer` keeps the guard;
-  * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard;
-  * `tests/zcall-tail-zero-width-field-runtime-result.zig` -- a zero-width site in a
-    runtime-bit composite field initializer ends in a framed `.ret_load` copy, so the guard stays;
-  * `tests/zcall-tail-zero-width-discard.zig` -- a discarded zero-width site followed by the
-    implicit zero-width return elides the guard even though the ret operand is not the site;
-  * `tests/zcall-tail-cleanup-noop.zig` -- a cleanup child whose body has only no-runtime records,
-    an empty errdefer whose analysis leaves no cleanup range, or a capturing errdefer whose body
-    only queries the capture at comptime (the synthetic `.error_value` is an interned constant,
-    not an AIR instruction) elides the guard like a site with no cleanup.
-
-A kept guard branch carries the arm form its site implies, and the gate asserts that form rather
-than "one of the two hints". A site with a live defer (plain or errdefer) gives the cancel arm its
-own cleanup body: the marker stands at that label's entry (`llvm.assume` with the `cold`
-callsite attribute) and the edge carries no weights. A site without one targets the shared
-`done_label`, where the normal exit also enters the block, so only the synthesized `{1, 2000}`
-weights are safe (the cancel prong `.unlikely`, the continuation `.likely`). Pinning the form is
-what keeps either rule from sliding back into the other.
-
-Blind spots, by construction:
-  * it reads six cases, so a site shape only another program reaches is not covered;
-  * it identifies the guard by the task head's `canceling` field (declaration index 5) and the
-    branch that consumes its load; a user `@task().canceling` read in the same function would be
-    indistinguishable, and the pins deliberately contain none;
-  * it checks the weights the backend receives, not where LLVM eventually places the blocks.
-
-Usage:
-    python3 work/gates/check-zcall-tail-cancel.py
+The gate reads the pre-optimization IR of the pin cases. A site keeps the `canceling` load unless
+its done path is a pure return with no live runtime cleanup; kept guards must carry either the
+synthesized weights on a shared done exit or a cold marker on a cleanup label. Cleanup bodies with
+no runtime instructions also elide the guard.
 """
 
 import re

@@ -1,48 +1,12 @@
 #!/usr/bin/env python3
-"""Check that the code anchors in docs/glossary.md still name real symbols.
+"""Check that code anchors in docs/glossary.md name existing declarations.
 
-The glossary promises that every entry points at a function or constant a reader can grep for.
-Refactors rename and delete those symbols, and the table then lies silently: a reader follows an
-anchor, finds nothing, and loses trust in the whole table. This tool extracts every backticked
-token from the glossary, discards the ones that are not code anchors (retired decision and
-slice labels, R_-prefixed resume notation), and checks the rest against the declarations the pass
-sources actually make.
-
-A dotted token is checked as a path, not by its last segment. `PointerFlow.useRole` has to name a
-`useRole` declared inside `PointerFlow`, so moving a declaration into a namespace without updating
-the anchor is reported. The path is resolved against the source index the AST bridge emits: it
-publishes every container with its parent, and every declaration written directly in a container
-body, so a declaration's dotted path is read rather than guessed. A function's local is not one of
-those declarations -- `Outer.loc` for a `const loc` inside a function of `Outer` names nothing --
-which is what keeps a moved declaration from staying alive through an unrelated local of the same
-name. A token whose first segment names no container in the searched sources falls back to the
-word-boundary search, which is what keeps `Air.Inst.Tag`, `std.debug.assert` and the
-`coro.outside.frame` citation working: they name declarations in modules this tool does not index.
-
-The check is deliberately one-directional: it reports anchors that no longer exist, never a source
-symbol that the glossary forgot, because coverage of a prose table is not something a script can
-judge.
-
-Blind spots, by construction:
-  * a token the fallback path checks survives anywhere in the searched files, even when the entry
-    means a different symbol that happens to share the name;
-  * matching is by word boundary, so a deleted symbol whose name survives inside another
-    identifier is not reported;
-  * only the searched files are consulted, so an anchor that moved elsewhere reads as stale;
-  * a cell that lists several tokens inside one pair of backticks is not extracted as anchors;
-  * the section that records retired names is history, not anchors, and is skipped -- an
-    anchor is only checked from the top of the file down to that heading;
-  * the check is a report, not a proof: a name that is mentioned on purpose -- a retired term kept
-    for history, say -- is reported too, so the exit code says whether any anchor went stale, and a
-    reader distinguishes an intended mention from a real one;
-  * a path whose first segment is a local variable rather than a container (the prose writing
-    `task.state.resuming`, say) takes the fallback and is checked by its last segment.
+Extracts backticked code tokens from the glossary and resolves dotted paths against the source
+index, with a word-boundary fallback for declarations outside the indexed files. The check is
+one-directional: unused source symbols are not reported.
 
 Usage:
     check-glossary-anchors.py [--glossary <file>] [--source <file>]... [--allow <name>]...
-
-Defaults are anchored at the repository root (lib/repo.py), not at the caller's working directory:
-work/gates.sh runs from wherever it was invoked, and the same files must be checked either way.
 """
 
 import argparse
@@ -72,8 +36,8 @@ DEFAULT_SOURCES = (
     REPO_ROOT / "lib/std/zig/AstRlAnnotate.zig",
 )
 
-# Tokens that are labels or notation rather than symbols: retired decision or slice ids,
-# and the R_-prefixed resume-label notation the prose uses.
+# Tokens that are labels or notation rather than symbols: short decision or slice ids and the
+# R_-prefixed resume-label notation.
 LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
@@ -116,7 +80,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     sources = list(DEFAULT_SOURCES) + args.source
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")
-    anchor_text, _, _ = text.partition(RECORD_HEADING)
+    anchor_text = text
     lowering = lowering_sources.load()
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
     haystack += "\n" + lowering.source.text

@@ -1,25 +1,8 @@
-"""Facts about a pre-optimization LLVM module, read as line text.
+"""Parse pre-optimization LLVM IR as line text for gate pins.
 
-Three gates read the module the engine leaves behind (`ZIG_CO_IR=pre`) because the lowering passes
-they pin have no runtime observable: a load count, an alloca's readers, a folded switch's shape.
-Each one used to carry its own copy of "which line is a load of which value", and a regex fixed in
-one copy does not fix the others. The rules live here, stated once:
-
-- a definition and the line it defines are matched by `LOAD`, `STORE` and `ALLOCA`;
-- the pointer operand is the one after the comma (`load i32, ptr %p`, `store i32 %v, ptr %p`).
-  A pointee type may itself contain `ptr` (`load ptr, ptr %p`), so the first `ptr` on the line is
-  the type half the time and the operand the other;
-- `function_body` takes a symbol's body out of the module by its `define` line and the first
-  `}` at column zero, and `load_use_count` counts the instructions that name a load's result;
-- `frame_fields` and `field_access` answer where a zfn's frame is and what each field carries: the
-  frame is the base of the `i8` load the entry dispatch switches on, and a field's stores and loads
-  are the accesses through any `getelementptr` of it. The program-counter field is excluded by the
-  caller, because every yield and call rewrites it.
-
-Limits of a line reader, not of the compiler: a trailing `;` comment is not stripped (the engine's
-modules print comments on their own lines), and a `%name` inside a string constant would be counted
-(no such constant carries one today). Anything structural about `*.zig` source goes through
-`source-ast/`; this module is only for the IR the pass emits.
+Provides function bodies, blocks, loads, stores, allocas, pointer operands and use counts, frame
+field discovery through the entry dispatch, and cancel-guard reachable blocks. Shared by the load
+and placement gates so structural parsing stays consistent.
 """
 
 import re

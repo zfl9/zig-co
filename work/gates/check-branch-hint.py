@@ -1,83 +1,10 @@
 #!/usr/bin/env python3
-"""Check that a lowered zfn keeps the branch hints of the source it was lowered from.
+"""Check that lowered zfns preserve source branch hints.
 
-`@branchHint` is not a runtime value: `Air.CondBr` and `Air.SwitchBr` carry the hint per prong, and
-the pass rewrites a `cond_br` into `z_cond_br` compare links and a `switch_br` into a `z_switch_br`
-whose cases name the case-body labels directly. A hint dropped during either rewrite changes
-nothing a test can observe -- the same arms run, the same values come back -- so only the
-pre-optimization IR shows it: with the hint dropped, the ordinary counterpart's branch carries `!prof`
-branch_weights and the lowered one carries none for that edge.
-
-The case (`tests/zfn-branch-hint.zig`) holds one ordinary and one lowered shape for each source form
-the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
-case and a range case), a cold switch case together with a cold range case, an eleven-case `switch`
-whose last case and else prong land in the second packed hint bag, and a loop switch whose head
-re-dispatches through `continue :sw`.
-Both sides are asserted. The ordinary side is the positive control: it proves the frontend still attaches the hint, so
-a parse that silently finds nothing cannot read as success. The lowered side is the subject. The
-loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary counterpart
-(`ordinary_loop_switch`)
-is the runtime value control, because the backend's loop-switch lowering uses a jump table and does
-not carry the case weights.
-
-A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` carrying the
-`cold` callsite attribute (the group text is `{ cold }`), so the gate counts that call too. The
-attribute is block-scoped because the call sits in the destination block, so only a prong whose
-destination block the rewrite creates solely for it can carry the marker: a `z_switch_br` names the
-case or else body label, and the marker is consumed when that label opens its block. The gate also
-asserts that every cold marker's block is a dispatch target -- a switch case/default, or the
-range-test chain's `br i1` destination -- so a marker left on a jump pad would fail even though
-the case still runs. The cold switch pair holds both target families so neither half of that set
-can be dropped silently: the item prong is a switch case, the range prong a destination of the
-range test the switch's else block starts.
-A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
-marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
-child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
-thing for both forms -- one cold marker and no weights -- while a label the emitter refuses to
-mark (the no-cleanup cancel arm's shared `done_label`) keeps the direction as `.unlikely`'s
-weight. An implementation that either drops the hint or copies the marker onto a shared block
-fails here.
-
-Every lowered switch pair also pins its instruction count: one entry dispatch plus one switch per
-source switch. A compare chain, a second dispatch per `continue`, or a lost entry switch changes
-the count even when the weights happen to match.
-
-This gate reads a non-fuzz module. Under `-ffuzz` the same flattened branches also carry the
-source coverage points as PC-table block addresses, and `z_switch_br` carries none just as
-upstream `switch_br` does; `work/gates/check-zfn-coverage.py` pins that side.
-
-A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
-(then = the error path), while the pass's lowered form tests `is_non_err` (then = the
-continuation), so the ordinary counterpart's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
-both. The pairs `ordinary_try`/`hinted_try`, the by-reference payload pair and the cold pair pin
-that inversion; the cold pair adds the label-marker rule (a lowered cold arm marks its child body's
-label). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
-prong the say -- on both the ordinary and the flattened form.
-
-The payload read is the other half of a try. Before the try's branch is the wrong place for it:
-there the read also runs on the error arm, which has no consumer for the value, while the
-continuation -- where every consumer stands -- is dominated just as well by the read at its head.
-The scalar and by-reference payload pairs assert that the read's address and every use of it stand
-on the success arm, never before the branch and never in the error arm. The check anchors on
-structure -- the union comes from the callee's `sret` pointer, the payload is field 0 of it, and
-the success arm follows from the error test's predicate -- so a shape change is reported instead of
-silently passing.
-
-Blind spots, by construction:
-  * it reads one case, so a lowering path only another program reaches is not covered;
-  * the loop switch's own ordinary counterpart is not the IR reference: the backend's loop-switch path uses a
-    jump table and does not carry the case weights, so the gate compares the lowered loop switch to
-    `ordinary_switch`, whose case list and hints it reuses;
-  * it asserts the presence or absence of the cold marker, not how the optimizer later places the
-    block;
-  * a wide switch's second hint bag is covered for items and the else prong, not for ranges (a
-    range case's hint travels on the backend's own range-test branch);
-  * the try placement check keys on the `sret` operand and the field-0 pointer, so a case that
-    returns the union by value, or copies the payload through another address, is reported as a
-    shape change rather than analyzed.
-
-Usage:
-    python3 work/gates/check-branch-hint.py
+Compares ordinary and lowered forms in the pre-optimization IR of `tests/zfn-branch-hint.zig`:
+branch weights, cold callsite markers, switch hint bags, lowered `try` inversion, payload-read
+placement on the success arm, and per-switch instruction counts. Under `-ffuzz` coverage addresses
+are covered by `check-zfn-coverage.py`.
 """
 
 from __future__ import annotations

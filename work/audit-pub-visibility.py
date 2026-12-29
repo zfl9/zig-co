@@ -1,29 +1,12 @@
 #!/usr/bin/env python3
 """Report and remove `pub` on lowering-pass declarations no other file names.
 
-The verdict is `work/lib/pub_visibility.py`'s: a declaration is reported only when no other
-file selects its identifier as a member or callee. A member whose receiver resolves to a different
-declaration is not a use of this one. A function whose first parameter is its own namespace's value
-or pointer keeps the name-only fallback for method call syntax. A **namespace-level `const`/`var`**
-(file root or inside a container -- both are ordinary namespace scopes to Zig) also holds a value:
-when its declared type resolves (the annotation, or the initializer of an inferred declaration),
-`value.method(...)` is classified strictly like `Namespace.method(...)`; when the type cannot be
-resolved, the member is kept by name, because the value may be an instance of the audited container
-or a namespace alias. A static function, a container, or a namespace-level `const`/`var` needs a
-resolved namespace selector otherwise, so an unresolved receiver keeps a method public but not an
-unrelated root `alloc`. A nested `pub` needs both a qualifying use elsewhere and an owner container
-that a public declaration exposes; the member's own header cannot expose its owner, and the
-exposure follows a field's type text through a root alias to the factory that builds the type. Functions,
-containers, and root and nested `const`/`var` declarations are audited; the file-root `@This()`
-alias has its own check.
-`work/gates/check-pub-visibility.py` runs the same analysis without the rewrite; this tool is
-the `--apply` half.
+Uses the verdict from `work/lib/pub_visibility.py`: declarations named only inside their own file
+are candidates, including root aliases. `--apply` removes their `pub` token and re-audits the
+rewritten tree; without it the tool exits 1 when candidates remain.
 
 Usage:
     python3 work/audit-pub-visibility.py [--facade PATH] [--refs DIR] [--apply] [-v]
-
-Exit status is 1 when unneeded `pub` remains without `--apply` (so the tool can be used as a
-check), 0 when the tree is clean or the rewrite succeeded, 2 on a usage or index error.
 """
 
 from __future__ import annotations

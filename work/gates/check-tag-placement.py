@@ -1,34 +1,9 @@
 #!/usr/bin/env python3
 """Require every tag the emitter singles out to be accounted for.
 
-Three questions, all about `emitBody` and the tag tables above it.
-
-First, `TagSets.non_register` lists the tags the flat emitter does not keep in a register. Each of them
-has a place in `emitBody`: an arm of its own, or a name in the fallback arm's refusal list. That is
-not an accident of how the switch happens to be written -- it is the claim the set makes. A tag in
-the set that has no arm falls through to the fallback, which carries an unrecognised instruction
-verbatim to the backend. For a value instruction that is the correct answer; for one the pass has
-already declared it will not keep, it means the pass believes someone else will handle it and nobody
-was told. A fork z instruction (`z_spawn`, `z_task`) reaching the backend unexpanded is
-exactly this shape of silence.
-
-Second, the arms themselves. An arm exists because the tag needs treatment other than the fallback's
-- the tag is a container, or the emitter will not keep it, or something about this instruction is
-decided per instruction rather than per tag. The first two answers come from the tables; the third
-is written here, because a tag that has an arm and belongs to neither table is a decision nobody
-recorded. Registering it costs a line and forces the question to be answered once.
-
-Finally, TagSets names the hard-coded debug arms with mirror tables so its comptime audit
-can fail the build when an arm and its table disagree. A mirror that stops equaling its table
-would drop that failure silently, so every pair is reconciled here too.
-
-A fourth question guards the comptime audit itself. Every `[_]Air.Inst.Tag{...}` set in `TagSets`
-needs a uniqueness pin -- its own `assertUnique`, or an `assertSubset` that names it as the subset,
-which checks the subset for repeats before comparing members. A set whose pin disappears still
-compiles: `contains` erases duplicates, so the set answers the same questions while its membership
-no longer means one thing, and the next subset/disjoint audit reads the corrupted table. The set
-names come from the declarations and the pins from the `comptime` block, so neither side is a list
-kept here.
+Checks `emitBody` arms against `TagSets.non_register`, container tags and explicit per-instruction
+exceptions; verifies the TagSets debug mirrors still match; and requires every `TagSets` tag set to
+carry a uniqueness or subset pin.
 
 Usage:
     python3 work/gates/check-tag-placement.py [--file src/z_lowering.zig]

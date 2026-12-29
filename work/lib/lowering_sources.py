@@ -1,21 +1,7 @@
-"""The lowering pass as one indexed source set.
+"""Represent the lowering pass as one indexed source set.
 
-The root facade and the files under `src/z_lowering/` are one pass. Source-reading gates used to
-index the single monolith; after the split they have to ask about the whole set at once. This module
-is the one place that defines the set and rebases the source index into a single record:
-
-  * byte spans are shifted by each file's start in the concatenation;
-  * ids are shifted per namespace (containers, fields, members, functions, switches, loops,
-    conditionals, root declarations, root fields), so `function`/`container_id`/`parent`
-    references still name the right entity;
-  * `field_start` is shifted because it indexes the concatenated `fields` or
-    `anonymous_fields` array;
-  * an offset can be mapped back to its real file and line, so a gate's finding still names the
-    file that holds it.
-
-The bridge still does the parsing and still owns every span; this module only translates offsets and
-ids. A raw text prefilter is not used here: the set is the facade plus every `.zig` in its directory,
-which is exactly the boundary `import-boundaries` checks.
+Merges the facade and `src/z_lowering/*.zig` into one record, rebasing spans, field offsets and
+per-namespace ids so gates can inspect the pass as a whole and map findings back to files.
 """
 
 from __future__ import annotations
@@ -223,12 +209,8 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
         file_bases = dict(bases)
 
         for name in entity_names:
-            # Rebase the whole item, not a list of known span keys: a fact the bridge adds later
-            # carries its spans under a name this module has never heard of, and a key whitelist
-            # would leave those offsets file-local while reporting them as merged offsets. That is
-            # the failure this replaces -- `first_param_type_span` (schema 10) was added to the
-            # bridge and never to the list, so 458 functions carried unshifted spans that every
-            # consumer still read as absolute.
+            # Rebase every span recursively rather than a whitelist of keys, so a new fact field
+            # cannot remain file-local while being reported as merged.
             items = [shift(item, start) for item in record[name]]
             rebase_identifiers(items, file_bases, name)
             if name == "containers":

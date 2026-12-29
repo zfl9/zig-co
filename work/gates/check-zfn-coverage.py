@@ -1,33 +1,11 @@
 #!/usr/bin/env python3
-"""Check that a lowered zfn keeps the source branch and try coverage points under `-ffuzz`.
+"""Check that a lowered zfn keeps source branch and try coverage points under `-ffuzz`.
 
-The ordinary backend emits a fuzz coverage point (a counter increment plus a PC-table entry) at
-each `cond_br` arm block and at a `try` error body. The lowering pass flattens `cond_br` arms to
-`z_cond_br` targets and decomposes `try` into stand-ins plus `z_cond_br`, so those points have to
-travel through the `ZCondBr` payload to the target `z_label` entries. Only the pre-optimization IR
-shows the counters and the PC table: at run time the values are identical with or without the
-instrumentation. The case `tests/zfn-coverage.zig` holds an ordinary/zfn pair for each shape (`if`,
-`try`, and the error switch of `catch`); this gate compiles it with `-ffuzz` and asserts:
-
-  * every paired function has the expected number of coverage points;
-  * its PC-table entries are the entry function pointer followed by distinct `blockaddress`es
-    into that same function, and every target block exists in its body and carries a counter
-    increment;
-  * the lowered zfn has the same number of points as its ordinary counterpart.
-
-The `-ffuzz` boundary is deliberate: a zfn with a flattened branch gets PC-table block addresses
-just like an ordinary function with a branch, so LLVM refuses to inline it under `-ffuzz`; non-fuzz
-builds emit no counter or block address at all. `work/gates/check-dispatch-shape.py` pins the
-unconditional dispatch shape of the non-fuzz module.
-
-Blind spots, by construction:
-  * it reads one case, so a lowering path only another program reaches is not covered;
-  * it compares point counts and target structure, not the line each PC symbolizes to;
-  * it reads the pre-optimization IR by symbol name, so renaming the case's functions fails the
-    lookups instead of passing silently.
-
-Usage:
-    python3 work/gates/check-zfn-coverage.py
+The lowering flattens `cond_br` arms and `try` error bodies into `z_cond_br` targets; their fuzz
+coverage counters and PC-table entries must reach the target `z_label` blocks. The gate compiles
+`tests/zfn-coverage.zig` with `-ffuzz`, checks ordinary/zfn pairs for equal point counts, verifies
+each PC-table entry is a distinct in-function `blockaddress` to a block with a counter increment,
+and leaves the non-fuzz dispatch shape to `check-dispatch-shape.py`.
 """
 
 from __future__ import annotations

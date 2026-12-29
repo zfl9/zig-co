@@ -1,30 +1,10 @@
 #!/bin/bash
-# Run the Zig source-AST bridge: read spans of the upstream AST for the fork's source-shape gates.
+# Build and run the Zig source-AST bridge (and its tests).
 #
-# The tool reports spans of the fork's own AST, so it runs on the compiler this tree built, exactly
-# like every other tool here: a second compiler on PATH would make the gates read one parser's spans
-# and the pass another's. `ZIG_CO_ZIG` still overrides it, which is how a cross build or a separately
-# installed binary can run the bridge.
-#
-# The bridge needs this fork's parser, not upstream's. It reads `is_zfn` off the function's keyword
-# token, and `zfn` is a token only the fork's tokenizer has: `std.zig.Token.Tag` in a stock 0.15.2
-# has no `keyword_zfn`, so the tool does not compile there at all. That failure is loud but late --
-# it names an enum field, not the binary that was picked -- so the guard checks the marker first.
-#
-# Two halves, because they fail for different reasons:
-#
-#   * the `+co` build metadata, which is what makes a binary this tree's rather than a stock one.
-#     `build.zig` always appends it, so its absence means `ZIG_CO_ZIG` or `./zig` points at an
-#     upstream compiler.
-#   * the base version `0.15.2`, which is the release the baseline fixture's byte spans were recorded
-#     on. `std.zig.Ast` spans move between releases, so a different base makes the fixture
-#     meaningless rather than merely weaker. The fork's exact build string is
-#     `0.15.2+co.<fingerprint>`, and the fingerprint changes every build, so the comparison stops
-#     at the metadata marker rather than pinning it.
-#
-# `run.sh --check-compiler` runs the guard and nothing else, for a caller that needs the answer
-# before it needs an AST (`build.sh`, deciding whether the preflight can run). Every other argument
-# list is forwarded to the bridge's CLI.
+# Requires this fork's compiler: the bridge reads `keyword_zfn`, which stock 0.15.2 lacks. The guard
+# accepts only `0.15.2+co.<fingerprint>` and stops before any cache work. `--check-compiler` runs the
+# guard only; other arguments are forwarded to the bridge CLI.
+
 set -eu
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"

@@ -1,25 +1,13 @@
 #!/bin/bash
-# Fetch the upstream baseline this fork is diffed against, and measure the whole diff.
+# Fetch the pinned upstream baseline and measure the divergence diff.
 #
 # Usage: ./work/fetch-upstream-baseline.sh [--check] [-- <path>...]
 #
-#   --check   verify the existing baseline (or a fresh clone) against the pin, print nothing else
-#   <path>    restrict the reported diff to these paths, as `git diff` takes them
-#
-# Without <path> the default pathspec is upstream's own top-level entries (read from the baseline),
-# and the report prints two totals: everything upstream ships, and the code face without the two
-# `.github`/`README.md` renames and the append-only `.gitignore`. With <path>, one total.
-#
-# The baseline is a bare, depth-1 clone of the release tag, kept at `.git-upstream` beside `.git`
-# and ignored by git: it is re-derivable from the URL and the commit below, so version-controlling
-# the objects would only trade a recipe for 36 MB of packed history that no review reads.
-#
-# Two prerequisites look like corruption when they are missing, and both are silent:
-#
-#  * `core.bare` must be off, or `--work-tree` is ignored and nothing compares against the checkout;
-#  * a bare clone has no index, and `git diff <commit>` reads the index to decide what the work tree
-#    even contains -- with an empty one, every file reports as deleted and the totals look like a
-#    wholesale rewrite (`0 added / 949986 deleted` on this tree). `read-tree HEAD` fixes it.
+# Without paths, diffs upstream's top-level entries and prints both the full total and the code-face
+# total excluding `.gitignore`, `.github/` and `README.md`. With paths, prints one total.
+# The baseline is a bare depth-1 clone at `.git-upstream`; the script fixes `core.bare` and reads
+# the tree index so `git diff --work-tree` compares against the checkout.
+
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/dir.sh

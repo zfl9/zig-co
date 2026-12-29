@@ -1,49 +1,19 @@
 #!/usr/bin/env python3
 """Rename identifiers in a source file from an explicit old->new table.
 
-A bad batch rename is indistinguishable from a working one until much later, so this tool is
-deliberately strict and refuses to write unless every invariant below holds:
-
-  * each old name must be declared in the target file (`fn`/`zfn`/`const`/`var`, optionally `pub`
-    and one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given: a cross-file
-    call site is not a declaration, and neither is a shell or Python binding, which this reader
-    does not parse. --allow-undeclared drops that one check and keeps every other proof;
-  * each old name must occur at least once, and no new name may occur anywhere in the file
-    (no collision with an existing symbol or a half-finished rename);
-  * no new name may be a Zig keyword, and both sides must look like identifiers;
-  * the two name sets must be disjoint, so no replacement feeds another;
-  * every replacement is bounded by non-identifier characters, so neither a longer identifier
-    that merely contains the old name nor a partial prefix is ever touched;
-  * the rewritten text must be byte-identical to the input after mapping the new names back
-    (and the input after mapping the old names forward), which proves that nothing else on any
-    line changed -- a hit inside a string literal or in prose that must stay put is caught;
-  * with --allow-merge, several old spellings of one concept may fold into a name the file
-    already uses. That rewrite is not invertible, so the proof changes shape: every old and new
-    name is collapsed to one sentinel on both sides and the results must be equal, every old
-    name must be gone, and every target must account for exactly its old occurrences plus the
-    ones folded into it. Together they pin every byte and every identifier just as tightly;
-  * an optional line scope (`--scope-lines START:END`) rewrites only that inclusive slice, and
-    the same proof runs inside the slice while the prefix and suffix must remain byte-identical.
-    This names a scope-local binding without renaming every other binding with the same spelling.
-  * the write goes through a same-directory temporary file plus os.replace, so a failure never
-    leaves a partially written file behind.
-
-Two modes answer different halves of one discipline. The first rewrites one file and proves it left
-nothing else on its lines alone; the second proves the old name is gone from the repository, which
-the first cannot see. A rename is only complete once both hold: a reference left behind in tooling or
-a test header is not a stale string, it is an anchor that reads as live and silently stops matching.
-A record whose subject *is* a rename (a naming-review note, or a quoted third-party excerpt under
-research/) is the one legitimate exception, named explicitly with --except rather than assumed.
-`docs/discussions/**` is otherwise swept like every other doc: it is maintained, not frozen.
+Validates declarations, occurrence and collision checks, identifier boundaries, disjoint maps, and a
+byte-exact forward/backward round-trip proof before replacing the file atomically. `--allow-merge`
+supports folding several names into an existing name with a sentinel round-trip proof;
+`--scope-lines` restricts a rewrite to an inclusive line range. `--verify-sweep` checks that an old
+name no longer exists in the repository, with explicit `--except` prefixes for documents whose
+subject is the rename.
 
 Usage:
-    rename-identifiers.py --file src/z_lowering.zig --map oldName=newName [--dry-run]
-    rename-identifiers.py --file src/z_lowering.zig --map slot=first_reason --scope-lines 125:127
-    rename-identifiers.py --file src/z_lowering.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
-    rename-identifiers.py --verify-sweep zIce,zGateFail [--except research/]
-    rename-identifiers.py --verify-sweep oldName [--except docs/discussions/<naming-review>.md]
+    rename-identifiers.py --file F --map old=new[,...] [--dry-run] [--allow-merge]
+        [--scope-lines START:END] [--allow-undeclared]
+    rename-identifiers.py --verify-sweep old[,old...] [--except PREFIX]
 
-Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
+Prints replacement counts or the sweep verdict; exits 1 on a violation.
 """
 
 import argparse

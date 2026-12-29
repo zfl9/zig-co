@@ -1,35 +1,12 @@
 #!/usr/bin/env python3
 """Report AIR views that outlive an append to the AIR arrays.
 
-`airOf` returns an Air struct that holds *pointers* into the per-Sema AIR arrays
-(instructions/extra/datas/limbs). Those arrays grow -- and a grow moves them -- whenever the pass
-appends an instruction or interns extra payload. A view captured before such an append and read
-after it points at freed memory, which is a use-after-free that only shows up when the allocator
-decides to move the arrays (one such read crashed the compiler under -OReleaseFast while the same
-input compiled fine in Debug). `airOf` is private to `AirView`; the public wrappers take a fresh
-view inside the call, so a held view can only appear inside that file.
-
-The checker is deliberately conservative about what counts as a capture but precise about the
-verdict: for every `airOf(...)` bound to a name it takes the last line inside the enclosing
-function that reads through that name, and reports the capture only when an append-shaped call sits
-*before* that read. A view whose last read precedes every append is safe even though the function
-appends afterwards, which is the common shape here (a view used to decode arguments and then
-abandoned while the writer builds the body).
-
-Scopes come from the source index, not from indentation. The pass writes most of its code as methods
-of a namespace struct, and a rule anchored at column 0 sees only the free functions: measured on
-z_lowering.zig, one such rule attributed 18 of the 52 captures to the free function that encloses
-the namespace instead of the method holding the capture, and the enclosing function's span is what
-decides which appends count. A capture reported against the wrong scope is reported against the
-wrong set of appends, in both directions.
-
-Spans are byte offsets and the merged source is decoded text, so the body text is taken with
-`SourceText.slice`; slicing the decoded text with a byte offset starts one character late per
-non-ASCII character before the capture. Every printed line is mapped back through the merged
-source's byte origins, including the read's line, so a finding names the line a reader can open.
+An `AirView` view holds pointers into per-Sema AIR arrays; growing those arrays moves them. The
+gate finds `airOf(...)` captures in a function body and reports captures whose last read follows an
+append-shaped call in the same function. Spans come from the source index and are sliced in bytes;
+only `AirView` may call `airOf`.
 
 Usage: python3 work/gates/check-air-view-liveness.py [path-to-z_lowering.zig]
-Exit status is 0 when nothing is reported, 1 otherwise, 2 on a usage error.
 """
 
 import re

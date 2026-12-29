@@ -1,27 +1,12 @@
 #!/usr/bin/env python3
-"""Move complete declarations between Zig files without retyping them.
+"""Move complete declarations between Zig files using exact byte spans.
 
-A split this large is not a job for a conversation: the tool reads the source index for exact byte
-spans, carries the original bytes across verbatim, and proves before writing that every selected
-span is disjoint and that the kept bytes plus the moved bytes rebuild the original file. A manifest
-line selects either a top-level declaration by name (`decl:Name`) or an exact inclusive line range
-(`lines:START:END`) for shapes the index does not publish, such as `test` blocks.
-
-The manifest is tab-separated:
-
-    source-file<TAB>target-file<TAB>decl:Name[TAB]unwrap:Name[TAB]preamble:PATH[TAB]pub-names:A,B
-    source-file<TAB>target-file<TAB>lines:START:END
-
-Paths are repository-relative. `unwrap:Name` turns a moved `const Name = struct { ... };` into
-`const Name = @This();` so the file itself is the type, as the layout convention requires. The
-self-reference stays private even under `--pub-declarations`: `@import("Name.zig")` already exposes
-the type, and a `pub` alias only adds a duplicate export (`pub-visibility` rejects it).
-`preamble:PATH` prepends an import block when the target file is created; it is refused for an
-existing file. `--apply` writes only after the byte proof passes.
+Reads a TSV manifest selecting top-level declarations by name or inclusive line ranges, carries the
+original bytes verbatim, and proves selected spans are disjoint and the result is byte-exact before
+writing (`--apply`; dry run by default). Supports `unwrap` for `const Name = struct` moves,
+`--pub-declarations`, and a `preamble` import block for new target files.
 
 Usage: python3 work/extract-declarations.py [--manifest PATH] [--pub-declarations] [--apply]
-Exit status is 0 on a successful dry run or apply, 1 on a bad manifest or failed proof, 2 on an
-index error.
 """
 
 from __future__ import annotations

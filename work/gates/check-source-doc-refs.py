@@ -1,29 +1,8 @@
 #!/usr/bin/env python3
-"""Keep source comments from pointing at a doc file instead of stating the rule.
+"""Keep compiler comments from pointing at docs files instead of stating the rule.
 
-The z-dialect sources explain *why* a shape is handled the way it is. A comment that says
-"see docs/<file>.md, section X" looks like documentation and is the opposite: the reader has to leave
-the code to learn the rule, and the pointer rots when the doc is reorganized. D23 swept the tree for
-this shape once, D44 found two sites that grew back (both written by patches meant to fix something
-else, days apart), which is the signature of a rule that only lives in a reviewer's head.
-
-The rule this gate enforces: a comment in the compiler sources states the rule itself -- which
-constraint, which clause, what goes wrong -- and never names a file under this repository's `docs/`.
-
-Scope: every `*.zig` under `src`, plus `lib/std/co.zig` (ours). Files
-upstream shares are in scope too: the gate matches the basenames under `docs/`, which only this repo
-uses, so an upstream comment naming upstream's own documentation (`docs/LangRef.html`,
-`docs/protocol-v2`, ...) stays silent while a z comment pointing at a design doc does not.
-
-Blind spots, by construction:
-  * prose that alludes to a doc without naming a file ("the design notes say ...") passes, as does a
-    bare directory mention (`docs/`) -- neither names the rule to read;
-  * the basename set is read from `docs/` at run time, so a mention of a doc whose file is gone
-    passes: there is nothing left to match it against, and the rename is what the mention should not
-    have needed;
-  * a path assembled at run time by string concatenation is not seen;
-  * only `.zig` files are read: build scripts and `.sh` wrappers may name a doc where it is the
-    subject of the command.
+Scans the fork's compiler Zig sources for Markdown basenames that exist under `docs/`, leaving
+upstream comments about docs files outside this repository's docs directory alone.
 
 Usage:
     check-source-doc-refs.py [--root DIR] [--list]

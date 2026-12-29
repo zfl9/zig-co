@@ -1,65 +1,11 @@
 #!/usr/bin/env python3
-"""List the z-dialect guard messages that no `tests-reject/` case pins.
+"""Check that every user-facing z-dialect guard is pinned by a reject case or allowlisted.
 
-Why: `check-reject-annotations.py` proves that every annotation matches a real error (fidelity),
-but nothing proves the converse. A guard can exist with no case exercising it, which is how the
-defer-depth gate shipped covering only `@yield` while `zcall` -- the other suspending primitive --
-went untested. This gate diffs the guard inventory against the annotations and prints the uncovered
-guards, so coverage holes are found by tooling instead of by memory.
-
-Guard inventory. A guard is a message passed to a helper that carries it to the user: the AstGen
-syntax gates (`failNode`/`failTok`/`failOff` and their `Notes` variants), Sema's `fail()` and
-`errMsg` (the message builder most note-carrying Sema guards use before `failWithOwnedErrorMsg`),
-and the lowering pass's own `errMsg`/`errNote`. The message is read from the AST bridge's call
-facts, so a helper that spans several lines is read whole and a `"` inside the message cannot end
-it early.
-
-Messages reach those helpers through two shapes, and both are inventory:
-
-  * the helper called directly with a literal (`astgen.failNode(node, "zfn cannot be inline", .{})`);
-  * a thin wrapper that forwards a caller's message onward
-    (`zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn")`). The bridge reports the
-    wrapper's call, whose message argument is the guard, not the `failNode` the message reaches, so
-    the inventory has to follow the wrapper too.
-
-The wrappers are derived, not listed. `forwarding_helpers` reads the shape -- a function that passes
-one of its own `[]const u8` parameters into a helper's message slot -- which is exactly what
-forwarding is, and iterates until a pass adds no wrapper, because one hop can lead to another
-(`@resume`/`@cancel` reach `failIfComptime` through `zirZResumeOrCancel`). A hand list was the earlier
-mechanism and it failed silently: a new wrapper nobody listed took its messages out of the inventory,
-and the only symptom was the guard count being smaller. `EXPECTED_FORWARDING_HELPERS` records what
-the derivation finds today, so a wrapper appearing or disappearing is a named failure rather than a
-quieter inventory.
-
-A message is kept when it names a z surface and contains a space, so bare tag spellings like
-`"zcall"` are not mistaken for messages. A z surface is either a primitive (`zfn`, `zcall`, `zfor`,
-`@yield`, `@spawn`, `@resume`, `@cancel`, `@task`, `@Task`), the context type (`ZContext`), or the
-declarations the primitives read (`std.co`): the hook validators report against the field family,
-and the `@Task()`/`DriveStatus` chain reports against the std module, so a vocabulary that only knew
-primitives walked straight past both families.
-
-`alwaysAssert` invariant messages are deliberately out of scope: they are internal backstops, not
-user-facing guards, and no case can reach them by design. The lowering pass's `internal` family stays
-out for the same reason and by a property of its wording: an internal note names the check or the
-read (`could not read this body`, `the emitted body failed \\`{s}\\``), never a construct, so the
-z-surface filter drops it. An internal note that starts naming a construct is a guard that changed
-audience, and this gate reporting it is the right answer.
-
-Coverage. A guard is covered when some `// error:` annotation contains its text -- the same substring
-relation `check-reject-annotations.py` uses, so an annotation may carry extra context. The reverse
-direction counts too when the annotation has substance (20 columns): a case may stop pinning where
-the rendering starts ("... as its second parameter" while the template continues ", found '{f}'"),
-and that annotation prefixes the template's literal head instead of containing it. Requiring both
-directions keeps one short annotation from claiming a family of messages.
-
-Messages that are intentionally unpinned go into `guard-coverage-allowlist.txt`, one message per line
-(trailing ` # reason` comments allowed); that file is the only place a gap may be silenced, so the
-allowlist doubles as the record of which guards are knowingly untested. Each entry carries a
-machine-checked pin -- a `tests-reject/` case or a source fact -- and this gate re-checks them before
-honoring the entry, so an allowlisted gap cannot outlive the evidence that justified it.
-
-Output: one GAP line per uncovered guard plus a single closing summary line, so a caller can tail the
-log and still see the summary above it; --verbose also lists the covered guards.
+Guard messages come from calls to AstGen/Sema/pass failure helpers and from forwarding wrappers
+derived from their signature shape. The gate compares the inventory with `tests-reject/`
+annotations, reports uncovered messages, and validates every `guard-coverage-allowlist.txt` entry
+against its pinned case or source fact. Internal assertions and lowering internal notes are outside
+the inventory; a message names a z surface.
 
 Usage:
     python3 work/gates/check-guard-coverage.py [-v|--verbose] [--allowlist PATH]

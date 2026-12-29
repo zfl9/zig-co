@@ -1,26 +1,12 @@
 #!/bin/bash
-# Manual port check: the C/C++ optimization level a request actually reaches Clang with.
+# check-c-opt-flags.sh -- verify C/C++ optimization levels forwarded to Clang.
 #
 # Usage: ./work/gates/check-c-opt-flags.sh [--zig PATH]
 #
-# A module has four coarse modes and Clang has a dozen levels, so the mapping is a decision rather
-# than a translation, and it has no symptom that any other check would see: a C source compiled at the
-# wrong level still links, still runs, and still passes every z test. What it loses is the difference
-# between O1, O2 and O3, which is exactly what a user asking for `-O2` wants and what the cached
-# object key cannot tell apart either.
-#
-# Two layers are checked, because they decide separately:
-#
-#  1. `zig cc -O<level>` must reach Clang as that same level. The spelling is forwarded as written,
-#     so two cases move Clang's way rather than ours: `-O0` and `-Og` are different levels to the
-#     driver, and `-O4` arrives as itself and is translated by the driver to `-O3`.
-#  2. a module mode must reach it as the level this fork promises: ReleaseFast -O3,
-#     ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0. This is the path `zig build` takes as well -- it
-#     passes `-OReleaseFast` to the child compilation, which arrives here through `addCCArgs`.
-#
-# It runs on demand after an upstream merge rather than in the default gate set. `--zig` exists so
-# the checks can be pointed at a mutated compiler; a check whose failing shape has never been seen is
-# not yet evidence.
+# Checks that `zig cc -O<level>` reaches Clang with the same level (including -O0/-Og and -O4 -> -O3)
+# and module modes map to ReleaseFast -O3, ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0, with
+# distinct cache keys. On-demand port check after an upstream merge.
+
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

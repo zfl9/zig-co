@@ -1,66 +1,11 @@
 #!/usr/bin/env python3
-"""Lockstep check for the AIR payload table in the lowering pass.
+"""Lockstep checks for the AIR payload schema and its readers and writers.
 
-The reference scans in the lowering pass may only read the bytes the active `Air.Inst.Data` member
-occupies: the bytes past it belong to whatever occupied the slot before, and a leftover there
-decodes as a live reference. Which member a tag activates is stated once, by `InstSchema.rows`, and
-the scans take their window from that row's member size (`InstView.dataMemberBytes`). Three
-statements about the same mapping can drift apart, so this gate re-derives all of them from source
-and requires agreement:
-
-  * Air.zig's per-tag documentation (upstream) - "Uses the `X` field.";
-  * the operand walk's form decode (this fork) - the walk reflects a member off the form the
-    schema names, so a form arm reading another member means the pass is looking at the wrong
-    bytes;
-  * the writer site, for the tags Air.zig leaves undocumented.
-
-Disagreement is a red gate, never a quiet default.
-
-Checks are named for what they verify (rule numbers stay out: no new designations).
-
-Eight checks:
-  tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
-      the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
-      sweep over an empty set);
-  schema_agreement: every `Air.Inst.Tag` has exactly one row, its `DataForm` agrees with Air.zig's
-      doc, the operand walk's form decode reads each reflected form's own member, and a row's
-      optional `PayloadForm` names the form its `DataForm` can carry. The row is what consumers
-      decode through, so a drift here is the silent wrong-member read the other checks exist to
-      prevent.
-  payload_readers: a consumer decodes a payload the schema models through `InstView.payloadAs`
-      and takes `air_extra`'s word table only in the layers that own one, so the `Data` member and
-      the extra record always come from the same row. Three files stay on the raw layer (the
-      decode, the raw view below it, and the rewrite walker, which hands each Ref back out) plus
-      the writer and the rollback, and two functions do (the audit, which checks a window before
-      decoding it, and the lowered-body check, which decodes the main-body header the schema does
-      not model). Every other raw read of an `Air` record is red: a record without a payload form
-      is a schema gap to close, not a licence to decode beside it. A take whose only reader is
-      `len` cannot reach a word and is exempt; everything else counts, including an alias, because
-      the take is where the alias is made; a function that stops taking the table must leave the
-      allowlist.
-  data_readers: the instruction table's `Data` column is taken only by the layers that own one:
-      the typed decode, the write pointer, the rewrite walk and the rollback. The column is an
-      untagged union, so an upper-layer take names a member beside the schema's tag row; it goes
-      red and names `InstView.dataAs`. The file allowlist is reconciled both ways.
-  switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`, and a
-      rewrite rebuilds it through the typed payload plus `AirWriter.appendSwitchPayload`; no
-      lowering function decodes `Air.UnwrappedSwitch` itself.
-  writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
-      citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
-      the only statement of the window's width, and a wrong row widens the scans into the slot's
-      leftovers; a citation on a row Air.zig documents is a second ledger nobody reconciles.
-  append_inst_literals: a literal `appendInst(.{ .tag = .x, .data = .{ .y = ... } })` names the
-      member the schema row for `.x` activates. A typed appender is the preferred shape, but the
-      remaining direct literals still state a tag and a member side by side; a wrong pair keeps
-      compiling and reads the neighbouring bytes.
-  writer_ownership: raw write primitives stay inside `AirWriter` and its typed caller
-      `InstWriter`; the one reserved-word backfill in `TaskSpawn.expandSpawn` is a named
-      exception. Upper construction uses the typed writer API, so a new raw write site cannot
-      change a payload without going through a schema-checked entry point.
-  module_dependencies: the four raw/typed modules import only in the documented direction.
-      `AirView` and `InstSchema` are leaves, `InstView` builds on both, `AirWriter` on `AirView`,
-      and `InstWriter` on the typed reader plus the raw writer. Every required edge is reconciled
-      both ways.
+`InstSchema.rows` is the single tag-to-member table. The gate re-derives it from Air.zig docs, the
+operand walk and writer citations, and verifies that payload reads go through `InstView.payloadAs`
+(or documented raw/typed ownership layers), `air_extra` and data-column access stay in their owner
+layers, switch cases use the typed payload, and raw/typed modules keep their dependency order.
+Pinned source counts make an empty or broken parse fail instead of passing a clean sweep.
 """
 
 import re

@@ -1,51 +1,11 @@
 #!/usr/bin/env python3
-"""Check that a lowered zfn states the true alignment and extent of its hidden parameters.
+"""Check hidden-parameter alignment and extent attributes on lowered zfns.
 
-A lowered zfn takes the hidden quadruple `(task, frame, result, params)`. The first three are
-erased to `*anyopaque`/`?*anyopaque` so that one prototype serves every zfn and the task head can
-name its own entry; the fourth is `?*const anyopaque` for the tuple. The erasure
-costs the alignment: `addByValParamAttrs` can only claim `align 1` for `anyopaque`. That claim is
-true, so nothing breaks, but it is weaker than what the pass proved, and the transforms that must
-*derive* an alignment without a typed access of their own (widened vector accesses, memcpy-style
-moves, object-size queries) lose the fact. The backend therefore restates each region's own
-alignment and extent from the types the pass registered (the head, the frame, and the user result),
-and for `params` restates the `StackParams` tuple's alignment and `dereferenceable_or_null` extent
-when the callee's tuple is non-empty (`hasStackParams`). A zero-field tuple has size 0 and align 1,
-so it states the erased `align 1` and no extent.
-
-This gate reads the pre-optimization IR of two cases:
-
-* `zcall-chain-result`, whose zfns have no stack parameters. Every lowered zfn (a function whose
-  parameter list is the hidden quadruple, plus the optional trace pointer) is checked:
-  * every hidden parameter carries an `align`;
-  * the head's alignment is greater than the erased `1` (the fact is restated, not copied from
-    `*anyopaque`), its extent exists, is a multiple of the alignment, and the `(align, extent)` pair
-    is identically the same across the case's zfns -- one head type governs one compilation, so a
-    per-zfn value would mean the number came from the caller;
-  * the frame's extent exists and is a multiple of its alignment (a one-byte frame legitimately keeps
-    `align 1`, so the extent is the frame's signal);
-  * the result parameter carries an extent unless the zfn returns no runtime bits, where the extent
-    must be absent (the caller passes a null pointer there);
-  * `params` is always typed null for a callee with no stack parameter, so it keeps the erased
-    `align 1` and carries neither `dereferenceable` nor `dereferenceable_or_null` nor `nonnull`.
-* `zstack-param-values`, which has both stack-param and non-stack-param callees. A callee with a
-  non-empty `StackParams` tuple gets the tuple's real `align` and
-  `dereferenceable_or_null(tuple_size)` on `params` (never `nonnull` or an absolute
-  `dereferenceable`); a callee with the zero-field `.empty_tuple_type` keeps `align 1` and no
-  extent. The strictest stack tuple in the case asks for align 16 while another asks for align 8,
-  so a hard-coded single tuple alignment cannot pass. Every lowered zfn in the case must be listed
-  as a stack-param or no-stack-param callee; an unexpected symbol fails the gate.
-
-Blind spots, by construction:
-  * it watches two cases, so a hidden-parameter shape only another program reaches is not covered;
-  * it reads the pre-optimization IR by symbol prefix, so renaming a case fails the lookups instead
-    of passing silently; the void-returning control is named here for the same reason;
-  * it checks the attributes, not the addresses: whether the frame really is that aligned is the
-    layout invariant's business (`docs/z-spec.md`), which `checkSlotAlign` and the frame-alignment
-    cases pin on the AIR side.
-
-Usage:
-    python3 work/gates/check-zfn-abi-attrs.py
+The erased hidden pointers regain their proved attributes from the registered types: the head,
+frame and result region, and the `StackParams` tuple for `params`. The gate reads the
+pre-optimization IR of the no-stack and stack-param cases and checks align/extent attributes: a
+void result has no extent, a zero-field tuple keeps `align 1` with no extent, stack tuples carry
+their own align and `dereferenceable_or_null`, and one compilation has one head alignment.
 """
 
 import re

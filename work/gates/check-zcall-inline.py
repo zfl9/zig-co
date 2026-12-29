@@ -1,34 +1,8 @@
 #!/usr/bin/env python3
-"""Check that a `zcall` inline candidate inlines its callee, and that denied shapes keep the call.
+"""Check inline-candidate zcall sites inline their callee and denied shapes keep the call.
 
-Inlining is a source-level rewrite: the site's `z_call` and its child frame never reach AIR, so
-the pre-optimization IR of the wrapper has no call to the callee and the callee's suspensions are
-the wrapper's. Whether the predicate fired is invisible at run time -- both paths produce the same
-value -- so the call edges in the IR are the only evidence. The pins under `tests/zfn-inline*`
-carry one function per shape:
-
-  * inlined: a leaf callee, a chain (`top -> mid -> leaf`), a `defer` in an already-exited block,
-    a `const` alias with nothing between the site and the return, the three UserRet forms (error
-    union, large aggregate, void), a generic callee, a method callee, a leaf whose cancellation is
-    observed, and a compositor callee with two sites (the wrapper keeps the compositor's two calls
-    to its own leaf, because those sites are not inline candidates under the current shape);
-  * denied: an identity `@as` around the site (the predicate is source-syntactic), a
-    post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose
-    tail still runs caller code (the operand ref matches but the emitted interval does not; the
-    store may stand in the function body or in an `if` arm), a `noinline` callee, a live plain
-    `defer`, a live `errdefer` at the site, a return type that differs from the callee's UserRet
-    (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set owners (callee and
-    caller). Each still calls its callee.
-
-Blind spots, by construction:
-  * it reads a fixed symbol list, so renaming a pin's functions fails the lookup instead of passing;
-  * it proves the direct call is gone, not that inlining kept every instruction: a wrapper that
-    inlined a callee and then dropped one of its suspension points would still pass the call check,
-    which is why the value and cancellation assertions live in the pins themselves;
-  * the IR is the pre-optimization module, so LLVM's own inlining cannot hide a missing call.
-
-Usage:
-    python3 work/gates/check-zcall-inline.py
+Reads pre-optimization IR call edges of the inline pin cases and compares them with the expected
+per-function callee counts. Value and cancellation assertions stay in the pin cases.
 """
 
 import re

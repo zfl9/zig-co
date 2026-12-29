@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Emit one perf cost probe: the shape named by the first argument, sized by the rest.
 
-One invocation prints one whole probe, so a corpus row is one shell redirect into tests-probe/;
-the shape is a tag rather than a separate tool because the two share the runtime prologue below
-and differ only in what they emit.
+One invocation prints one whole probe, so a corpus row is one shell redirect into tests-probe/.
 
 Usage: gen-perf-probe.py deep LEVELS {buried,top,ordinary} [--width W]
            > tests-probe/perf-deep-LEVELS-variant.zig

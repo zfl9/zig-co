@@ -1,18 +1,11 @@
 #!/bin/bash
-# run-coroutine-cost.sh -- single entry for tests-probe/coroutine-cost.
-#
-# The suite measures the z task's memory footprint and its per-resume cost. It lives outside
-# the run-probe matrix for three reasons: the readings depend on the optimization level (the
-# matrix compiles Debug only), several rows need -lc for the c_allocator baseline, and each
-# probe takes its workload from arguments. The numbers and their reading live in
-# docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md.
+# run-coroutine-cost.sh -- memory and per-resume probe for tests-probe/coroutine-cost/.
 #
 # Usage: ./work/run-coroutine-cost.sh [--slow] [keyword...]
-#   --slow   also run the DebugAllocator/Debug rows (they cost seconds)
-#   keyword  run only probes whose file name contains one of the keywords
+#   --slow   also run the DebugAllocator/Debug rows
+#   keyword  run only probes whose file name contains a keyword
 #
-# Output goes under work/tmp/coroutine-cost/; the repository is not written to. The corpus
-# level table additionally needs a logged run, printed at the end of a full pass.
+# Prints one table to stdout and builds throwaway binaries under work/tmp/coroutine-cost/.
 
 set -u
 
@@ -42,7 +35,7 @@ for arg in "$@"; do
     case "$arg" in
         --slow) SLOW=1 ;;
         -h|--help)
-            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+            awk 'NR > 1 { if ($0 == "set -u") exit; sub(/^# ?/, ""); print }' "$0"
             exit 0
             ;;
         *) FILTER+=("$arg") ;;

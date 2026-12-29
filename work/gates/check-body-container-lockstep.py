@@ -1,46 +1,9 @@
 #!/usr/bin/env python3
-"""Keep the body-container enumerations and the InstLoc locators in step.
+"""Keep body-container sets and InstLoc walkers in step.
 
-`InstView.childBodies` says which instructions carry a body, `emitBody` says which ones it lays a body
-down for, `EmissionOrder.recordBody` says which ones the emission order descends into, and
-`TagSets.body_host` is the list of body-hosting tags (the containers plus the join-less `z_call`
-cleanup host). They are the same set seen from four ends, and the failures are not symmetric. Adding
-a host to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
-`recordBody` alone gives the graph emission nodes and positions for a body the emitter never emits.
-Adding one to `childBodies` alone makes the emitter treat a host as a leaf, which drops the body's
-instructions and fails the emitted-body walk loudly. Adding one to `TagSets.body_host` alone is the
-quietest: the fallback arm is what refuses a container the switch above did not name, so a host
-missing from the list gets passed through to the backend as if it were a leaf instruction.
-
-So the rule is one set in four places: `TagSets.body_host`, `childBodies`' arms plus the two switch
-tags its callers expand specially, the tags whose `emitBody` arm expands a body, and the tags whose
-`recordBody` arm recurses into a child. An `emitBody` arm counts as body-expanding when it calls
-`emitChild`, `emitBody` or `emitSwitch`, or hands the work to a helper that does. A `recordBody` arm
-counts when it calls `recordBody` itself. Both rules separate a body host from `repeat`, whose arm
-names a loop body but appends a branch, and from `z_yield`, which records a suspend point without
-owning a body. `z_call` is a host and a suspend point: its arm records the point and then descends
-into the cleanup child.
-
-Every one of those four is read from the source index: the arms are the switch cases the parser
-saw, not lines beginning with a dot, and `TagSets.body_container` is the array literal inside the member
-declaration the index publishes. Counting braces per line cannot answer either question -- the
-pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a multi-line literal
-whose elements a line scan cannot separate from the dotted paths around it.
-
-The two InstLoc walkers are a fifth consumer, not a fifth source of the set. They descend
-`Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new host there the way it
-catches a missing arm in an exhaustive switch. They must reach all of `TagSets.body_host`: the
-containers through `singleBodyWindow` (including the try family's error bodies) and the `cond_br` /
-switch tags through their own arms; a cleanup body is hosted by the `z_call` site through
-`singleBodyWindow` like any other single-body host. The walkers' conditions and the
-`singleBodyWindow` switch are read through expression facts, not line scans.
-
-The walks that ask `TagSets.isSwitchTag` instead of naming both tags are held to the same standard.
-The gate requires a branch whose *condition* is the predicate call -- the condition span comes from
-the index's conditional fact -- and whose body expands the arms (the switch payload decode, or a
-call to a helper that decodes it). A mention in a comment, a call whose result is discarded, or a
-comment standing in for the call while only one tag is handled are all refused, which a text search
-for the call name would have accepted.
+Checks that `TagSets.body_host`, `InstView.childBodies`, `emitBody` arms and `EmissionOrder.recordBody`
+agree on body-hosting tags, and that the InstLoc walkers and switch-tag conditionals cover the
+same sets from the source index.
 
 Usage:
     python3 work/gates/check-body-container-lockstep.py [--file src/z_lowering.zig]

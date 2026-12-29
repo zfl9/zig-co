@@ -1,43 +1,10 @@
 #!/usr/bin/env python3
 """Group the forward corpus into one compilation unit per compatible ZContext.
 
-The matrix used to pay one compiler start per case. stage3 is a Debug build whose fixed start cost
-is several seconds, while the marginal cost of one more zfn is a few tens of milliseconds, so the
-compiler invocations are the expensive part. This tool keeps every case file untouched and writes a
-hidden batch root that imports the cases sharing one `ZContext` contract:
-
-    tests/.z-batch-<hash>.zig
-
-The root declares the context once, imports the cases as modules, and dispatches on argv[1] so the
-engine can still run one case per process. Cases whose context cannot be shared safely stay
-standalone; the plan marks them `legacy` and the engine compiles them exactly as before.
-
-The plan is a tab-separated file consumed by work/run.sh:
-
-    # case<TAB>unit_path<TAB>unit<TAB>run_arg
-    # mode-scope: -OReleaseFast excludes 1 case(s): resume-after-done-panics
-    basic-yield<TAB>tests/basic-yield.zig<TAB>basic-yield<TAB>-
-    nested-2level<TAB>tests/.z-batch-<hash>.zig<TAB>batch-<hash><TAB>nested-2level
-
-`run_arg` is `-` for a legacy unit (run the binary with no arguments). A batch unit receives the
-case name, which is what its generated `main` dispatches on.
-
-A case that declares `// mode-scope: safety-only` is left out of the plan entirely when the matrix
-compiles with runtime safety off: it cannot hold there, so compiling it would spend a unit slot on
-an expected red. The header line above states what was left out, and the engine prints it next to
-the summary so a smaller total is never silent. `--no-batch` emits one legacy unit per case so the
-per-case log instruments keep their shape while the same classification and scope rules apply.
-
-The classifier is deliberately conservative. It batches a case only when its `ZContext` body
-consists solely of `Result` and `ResumeArg` declarations whose types are canonical/interned, when
-the case does not otherwise mention `ZContext`, and when no root-level hook (`panic`, cImport,
-std_options) changes the meaning of being an imported module. Everything else is legacy. A case
-that is not understood therefore loses speed, never semantics.
-
-Compatible cases are grouped by the exact `ZContext` contract and by nothing else: a unit may
-carry any number of cases sharing that contract. Corpus size is not a reason to split a unit; the
-engine's compile budget is per unit (`work/run.sh`), and a case that must be isolated is run with
-`ZIG_CO_NO_BATCH=1`.
+Keeps case files untouched and writes hidden batch roots (`tests/.z-batch-<hash>.zig`) that declare
+the shared ZContext, import the cases and dispatch on argv. Cases that do not prove compatible stay
+legacy units. `--no-batch` emits one legacy unit per case. Safety-only cases are excluded when the
+optimize mode disables runtime safety, and the plan header records the exclusions.
 """
 
 from __future__ import annotations

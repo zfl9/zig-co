@@ -1,41 +1,14 @@
 #!/usr/bin/env python3
-"""Check that a single-store local's same-segment loads share one load.
+"""Check forwarding of a single-store local's same-segment loads.
 
-A local's user loads are not a single-write slot: the pass's load grouping engine cannot place
-them, and a later load used to stand at every read. The narrow forwarding rule accepts one direct
-store, at least two direct loads, and one segment that reaches the surviving load; every store in
-the interval must have a destination other than the local, and a call or an unmodeled memory write
-keeps the per-load shape. The store may stand in an ancestor body the body tree proves dominates
-the first load, which is what covers a single-entry child block. The surviving load is the first
-load after the store, and every later load is redirected to it.
-
-A loop body is not single-entry, so the store cannot dominate a load inside it that way. That shape
-moves the surviving load to the loop's preheader instead: one load per loop entry rather than one
-per read per iteration. The move needs the store to dominate the container, every drive root that
-reaches it to stand at or before it, and one segment to hold the container and every load. A store
-inside the loop body fails the position proof and keeps the load in the body; a call between the
-loads fails the interval proof and keeps both loads.
-
-The observable is the pre-optimization IR. `alloc-two-reads-same-segment` has one store and two
-loads in one segment; it must carry one load whose result serves both readers. The store-between
-pin writes the local a second time, and the call-between pin puts an ordinary call between the
-loads; both must keep two loads. `alloc-two-reads-child-block` puts the reads in a single-entry
-child body, `alloc-two-reads-store-before-loop` puts them in a loop with the store before it, and
-`alloc-two-reads-store-in-loop` puts the store inside the loop body. `zcall-alloc-load-arg` passes
-the second load as a zcall argument, so the call-site setup must be filled from the surviving load.
-The runtime assertions pass on either load count, which is why the IR is read at all.
-
-A body the emitter lays down twice owes the answer twice: `cancel-cleanup-alloc-two-reads` declares
-a local inside a `defer`, which the normal return path and the cancel clone each lower, so the
-module carries two copies of it. The row names how many copies it expects, and every copy has to
-carry the same load count and the same event; a rule that fires in one copy and refuses in the
-other is exactly the asymmetry this check exists to catch.
-
+A local with one direct store and multiple direct loads keeps one surviving load when no call,
+unmodeled write, or second store intervenes. A store dominating the first load from an ancestor
+body shares that load; a loop whose store dominates the container moves the load to its preheader.
+The gate reads the pre-optimization IR and `alloc-placement` lines of the pins; each lowered copy
+of the local must follow the same rule.
 
 Usage:
     python3 work/gates/check-alloc-load.py [run-dir]
-
-The optional run directory is a previous `run_pins` output; without it the gate compiles the pins.
 """
 
 import re

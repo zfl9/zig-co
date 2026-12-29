@@ -1,77 +1,17 @@
 #!/usr/bin/env python3
-"""Check where the lowering places a resume value's load.
+"""Check where a yield resume value loads its payload or frame slot.
 
-A `@yield` resume value has two gears, and both read back through `resume-value-load`:
+Direct resume values load the `.resuming` payload; framed values are saved at the yield continuation
+and loaded from a frame slot. Both use grouped anchors (same body, dominating block, ancestor body,
+or a cycle preheader); mutually exclusive `if` arms keep one load each, and a direct ret-location
+zfn snapshots the payload at the continuation. Unshared frame loads name `continuation`.
 
-  * direct: the value stays in the driver-written `.resuming` payload. No frame slot, no save; each
-    reader loads the payload.
-  * frame: the value crosses a suspension, so the yield's continuation saves it into a frame slot and
-    the readers load the slot.
-
-The load used to sit at every reader, so one definition cost one load per reader. It is now grouped
-like any other placement: one load at the earliest anchor that reaches its readers (the same body, a
-dominating block, or an ancestor body), one per cycle container's preheader when the body repeats
-inside one drive, and one per reader when no shared anchor orders them (the two arms of an `if` run
-on separate paths, so each arm keeps its own load). For a framed value an unshared load names
-`continuation` rather than `def_reader`: the slot's only write is the yield's continuation. For a
-direct value the per-reader shape is not an error -- it is the shape the grouping refuses to share.
-
-This gate reads the pre-optimization IR of nine corpus cases plus two no-reader controls
-plus the `resume-value-load` lines of their compile logs. The six direct cases:
-
-  * two readers in one segment: one payload load for both, at the earlier reader;
-  * two readers in the two arms of an `if`: one load per arm, each in the arm's block. A shared
-    anchor would have to stand at or before the branch, which is the trade `closed-issues.md`
-    records as not taken;
-  * a reader inside a `switch` case and a reader behind the switch: the case body is not
-    single-entry and a switch arm is not a conditional body, so no branch anchor names them; the
-    instruction the yield resumes at covers both, and the case reader reaches the join read, so
-    one load rides there (`anchor_kind=delivery`);
-  * one reader inside an `if` arm: the reader is the anchor, so the load lives in the arm. An entry
-    anchor would run it on the path that does not read the value;
-  * one reader inside a loop body: the load is hoisted to the loop's preheader, one per loop entry
-    instead of once per iteration;
-  * a composite direct ret-location zfn: the resume value is snapshotted at the yield's
-    continuation before result field writes can clobber the shared `.resuming` payload.
-
-The two no-reader controls are `zfn-resume-value-no-reader` (runtime-bit `_ = @yield()`, counted
-`direct` by `resume-value-placement` with no frame slot or bytes) and `zfn-resume-value-void`
-(`ResumeArg = void`, kept in `resume_value_zero_width` and absent from `resume-value-placement`). Neither
-prints a `resume-value-load` line, and both bodies must carry no task-field pointer (the state
-access) and no `.resuming` payload pointer at all.
-
-The three framed cases repeat the shared shapes on a slot: the same-body group, the
-two-readers-across-a-yield shape, and the loop preheader. The anchor must stay behind the
-definition's store; the log's `anchor` and `def` are instruction indices, and the position guard is
-exactly `anchor` behind `def`. In the across-a-yield case the first read shares the save's payload
-load (it runs in the save's segment), while the second read is past the next suspension and keeps
-the slot load; its line is `readers=2 loads=1`.
-
-Direct gear: the payload pointer is found structurally -- a `getelementptr` into the task's
-`.resuming` union, whose own base is a `getelementptr` into the task parameter. The count of loads
-through it must equal the `loads` the count line reports, every one of those loads must be read by
-another instruction (a load nobody reads is what a reader re-pointed by another rewrite leaves
-behind), and each reader must be laid down after the load -- the load has to run first, which is the
-whole claim of the shared anchor.
-
-Frame gear: the frame slot is the frame's field that is stored once and loaded at least once, with
-the program counter excluded by identity. The multiset of those fields' load counts must equal the
-`loads` the lines report, every load must be read, and the first slot's block is checked against the
-pinned placement (a reader position, or a loop preheader).
-
-Blind spots, by construction:
-  * the direct payload test keys on the union type name the task layout gives it, so a case whose
-    task is spelled differently keeps no pointer and the gate reports the shape change;
-  * the direct order check compares line indexes, which is emission order for one straight-line
-    region: a load placed in an earlier block after the readers' block would pass, so the gate pins
-    the count and the reachability the lowering has to prove, not dominance itself;
-  * only the pins are read, so another corpus case may spend more loads without failing here.
+The gate reads the pin IR and `resume-value-load` lines, finds the payload pointer or slot field
+structurally, requires every load to have a reader, and checks two no-reader controls emit no
+payload pointer or load line.
 
 Usage:
     python3 work/gates/check-resume-value-load.py [run-dir]
-
-With no argument the pins are run through the corpus engine; `run-dir` reads an existing run (the
-teeth sweep doctors one to show the gate goes red).
 """
 
 import re

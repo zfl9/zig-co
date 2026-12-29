@@ -1,40 +1,12 @@
 #!/usr/bin/env python3
-"""Check that every call-result, block-parameter and resume-value placement is reachable.
+"""Check that call-result, block-parameter, ret-location and resume-value placements are reachable.
 
-Call-result placement has three sources: `direct` here means caller-result delegation (the callee
-writes the caller's hidden result location; no slot, load or store is allocated for the result),
-`stack` is a typed pointer into the single shared entry-zone alloca for `.stack` sites, and `frame`
-is a locals slot for a read crossing a suspension. Every runtime-bit non-delegated site is counted,
-including a site with no laid-down reader (it still owns a stack/frame result pointer). The callee's
-own `ret_ptr` ret location is counted by `ret-location-placement`: `direct` redirects every
-use to the hidden result location, `frame` reserves one `ret_frame_slot` locals slot and copies it
-at terminal `ret_load`.
-
-A block parameter - a materialized container join, a synthetic loop-switch head, or a
-stack-parameter merge - takes `direct` (no slot) or `frame` (a spill slot) with no stack
-placement; a yield resume value takes `direct` (the driver-written payload) or `frame` (the
-resume save slot). The per-site
-`*_bytes` fields sum delivered result types; `call-result-placement` additionally reports `alloca`,
-`alloca_bytes` and `alloca_align` for the one shared `.stack` alloca so union reuse is
-distinguishable from the per-site byte sum.
-
-The exact pins cover the cases whose placement counts changed with the caller-result convergence
-and ret-location split: conditional return, store-target shapes, loop-switch dispatch operands,
-thread-local destinations, early-writing callees with their own frame result slots, a two-site
-shared stack alloca, and a no-reader site whose slot is still allocated for its aligned result
-pointer. A second pin group covers the callee-side ret-location decision: framed early writes
-(plain, tagged union, field pointer, cancel before copy) and direct terminal-only returns.
-
-Blind spots, by construction:
-  * the gate proves a placement is reachable, not that it is chosen whenever it applies;
-  * counts are trusted to describe the lowering decisions, except the shared stack alloca size and
-    alignment, which are cross-checked against the callees' result-pointer attributes and the
-    caller's emitted alloca in the pre-optimization IR;
-  * exact pins cover a small set of representative shapes; corpus-wide counts are not checked
-    here.
-
-Usage:
-    python3 work/gates/check-placement-reach.py
+Call-result placement has three sources: `.caller_result` delegation (no slot/load/store), `.stack`
+(shared entry-zone alloca), and `.frame` (locals slot for a crossing read); the callee's own ret
+location uses `ret-location-placement`. Block parameters are `direct` or `frame`, resume values
+`direct` or `frame`. The gate checks placement counts and byte fields per pin case, the shared stack
+alloca size/alignment against caller IR and callee attributes, and boundary checks for ret-location
+decisions. It proves a placement is reachable, not that every applicable site uses it.
 """
 
 import re

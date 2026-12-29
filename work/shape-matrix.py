@@ -1,29 +1,10 @@
 #!/usr/bin/env python3
-"""Generate a shape matrix of zfn specimens and classify what the matrix found.
+"""Generate the shape matrix of zfn specimens and classify what it found.
 
-The pass decides how a value crosses a call site by recognising the *source* shape Sema left
-behind, so its blind spots are combinations rather than single constructs. Hand-written specimens
-cannot cover that space: the corpus grew one shape family at a time, which is why the bug
-inbox keeps arriving in families. This tool builds the space instead: a *scenario* is a
-call-site position template, a *profile* is the call result type, and a *case* is their
-intersection.
-
-Every generated case is a legal program, so the specification's acceptance line ("a legal
-program is never rejected") gives every case the same
-expectation: compile, run, and reach the asserted value. A rejected or miscompiled case is
-therefore a finding, not a broken test -- and the report separates those findings from the
-cells whose NYI status the ledger already books, so a new gap is never hidden behind a known
-one.
-
-The corpus lands in tests-shape/ (gitignored and reproducible from this file), so generated
-cases never accumulate as un-triaged stock in tests-probe/. Running reuses the one matrix
-engine through the two ENV vars it documents for exactly this purpose:
-`ZIG_CO_SUITE_DIR=tests-shape ZIG_CO_SUITE_MODE=forward ./work/run.sh` -- a second runner is a
-second place to keep in sync, which the suite forbids; an engine invocation is not.
-
-`report` is where the suite has teeth: every case is a legal program, so every case must PASS,
-and a section of the grid that stops passing is a regression in the promise this fork exists to
-keep. Entry point: ./work/run-shape.sh (gen, run, report in one command).
+A case is the intersection of a call-site scenario and a result-type profile. Every generated case
+is a legal program, so every case must compile, run and assert its value; a failure is a finding.
+The corpus lands in gitignored `tests-shape/` and runs through `work/run.sh`. `report` turns a
+failing cell into a non-zero verdict; `metrics` and `list` are hand-run helpers.
 
 Usage:
     python3 work/shape-matrix.py gen [--out tests-shape]

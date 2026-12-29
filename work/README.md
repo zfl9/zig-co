@@ -1,220 +1,180 @@
 # work
 
-Entries and tools for the compiler work, all at one level: `build.sh`, `gates.sh` and the `run-*.sh`
-scripts are entry points; `gates/`, `lib/`, `source-ast/` and `instruments/` are the directories they
-call. Grouped below by what a reader needs to know before running something:
+Inventory of the `work/` tree. Cross-cutting layout, cache, logging, script and naming contracts
+live in `docs/conventions.md`; each tool's docstring owns its exact criterion and options.
 
-| directory | what it is |
+| directory | what it holds |
 |---|---|
-| `gates/` | one file per gate `work/gates.sh` runs, plus the harness that proves each gate's red path |
-| `lib/` | shared code, sourced or imported by the other tools (never run directly) |
-| `source-ast/` | the Zig source-index bridge: four Zig sources, its client, its fixtures, its runner |
-| `instruments/` | read-only instruments: they measure and report, they never judge the tree |
-| *(root)* | one file each: the shape suite's driver, and the tools a person runs by hand |
-
-Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.2
-names the one right tool per need. A tool locates the repository through `lib/repo.py` (which walks
-up to `.git`) rather than by counting `..` levels, so moving a file does not silently repoint it.
+| `gates/` | one file per gate `gates.sh` runs, plus `sweep/` (the harness that proves each gate can go red) and fixtures under `testdata/` |
+| `lib/` | shared helpers sourced or imported by tools, never run directly |
+| `source-ast/` | the Zig source-index bridge, its client, fixtures and test runner |
+| `instruments/` | read-only measurement tools |
+| `work/` root | entry points and hand-run tools |
 
 ## Entries
 
-`build.sh` builds stage3, `gates.sh` runs the structural gates, and `run.sh` is the matrix engine
-rather than a suite entry. `build.sh` calls `gates.sh --preflight` before compiling and skips it
-when the tree has no stage3 yet or the installed one is an older fork build (see
-`docs/conventions.md` §2); a full `gates.sh` run is still what accepts the tree afterwards.
-The `run-<suite>.sh` scripts name the suite they run: `run-tests.sh`,
-`run-reject.sh`, `run-probe.sh`, `run-bug.sh`, `run-shape.sh` and `run-unit.sh` cover the standard
-loop. The two below drive corpora that need something the ordinary loop does not; their name is the
-corpus they drive, so `run-coroutine-cost.sh` has no `-probes` suffix.
+`build.sh` builds stage3, `gates.sh` runs structural gates, and `run.sh` is the shared matrix
+engine. The `run-<suite>.sh` scripts name their suite and take `[-jN] [keyword...]`. A matrix run
+keeps its transcript and per-case evidence under `work/log/run-<suite>-<stamp>/`; instruments and
+one-off scratch output go under `work/tmp/`.
 
-Each keeps its corpus under `tests-probe/` (`cross-targets/`, `coroutine-cost/`), beside the probes
-it is made of, whose README explains why they are subdirectories: the probe matrix only runs
-`tests-probe/*.zig`. What each leaves behind differs: a matrix run keeps a transcript under
-`work/log/run-<corpus>-<stamp>/` like every other suite, while the cost run's product is a table of
-numbers on stdout, recorded in `docs/discussions/`, so it keeps only throwaway binaries and compile
-logs under `work/tmp/<corpus>-<stamp>/` and takes no run directory.
-
-| entry | how to run | produces |
-|---|---|---|
-| `run-cross-targets.sh` | `[--quick] [--suite S] [--filter K]`; needs `qemu-*-static`, Node, `flock`, GNU `find`/`timeout`, `file` | the cross-compile capability matrix over `tests-probe/cross-targets/`: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj`; 132 cases (`--quick` 43), logs under `work/log/run-cross-targets-*` |
-| `run-coroutine-cost.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost-<stamp>/` | the per-task memory and per-resume numbers for `tests-probe/coroutine-cost/`, with their method and caveats |
-
-## gates/
-
-`work/gates.sh` runs these (a small pool: a quarter of the cores, 2 to 4, each with output in its own log) and reports
-one `pass/red/skip` summary with a per-gate line. `--list` prints the names, `--only name[,name...]`
-runs a subset, `--quick` runs the cheap source-shape profile, and `--preflight` runs the build-time
-feedback profile (`--list --quick` / `--list --preflight` print their members). The default stays
-full: neither profile is a closing verdict. Preflight holds only gates that a source change can redden
-before a build and whose fix is meaningful only after rebuilding; corpus coverage, instrument
-calibration and workspace gates stay in the full set. `build.sh` calls this profile before compiling.
-A gate takes a path argument or none and prints its own verdict, so running one directly is the
-tightest iteration loop.
-
-| gate | tool | what it catches |
-|---|---|---|
-| `format` | `check-format.sh` | the fork's own formatter accepts every Zig source the build, source bridge and fork corpora compile; a stock formatter would strip the quotes from `@"zcall"` and leave source this fork cannot parse. `tests-reject/` is out of scope because some cases are intentionally unparsable |
-| `ast` | `check-ast.sh` | every compiler source, the build script and the source bridge parse; syntax is all ast-check proves, but naming a broken branch before a build costs seconds instead of minutes |
-| `annot` | `check-reject-annotations.py` | every `// error:` and `// note:` annotation of a `tests-reject/` case matches a distinct line of its own kind that the case actually gets; a log whose case file is gone (stale transcript) is a failure, not a silent zero-case sweep |
-| `dup` | `check-duplicate-diagnostics.py` | no reject log in either corpus prints the same error line twice (one mistake, one diagnostic) |
-| `z-unlowered` | `check-z-unlowered.sh` | the pass never hands an unlowered z instruction to the backend |
-| `guard` | `check-guard-coverage.py` | every guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason (and a pin this gate re-checks); the inventory covers the AstGen and Sema z gates — including the messages Sema builds through `errMsg` before failing with them — plus the lowering pass's own user-facing messages, while its `internal` notes stay out because they name a check rather than a construct. The messages come from the AST bridge's call facts, so a helper spanning several lines is read whole and a `++`-joined message is compared as the text the compiler renders; an allowlist entry no guard produces is itself a failure, and the message-forwarding wrappers are derived from their signature shape rather than listed — transitively, since a wrapper may hand the message to another wrapper — so a new one is reported instead of quietly dropping its guards |
-| `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
-| `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |
-| `work-tree` | `check-work-tree-hygiene.sh` | the three workspace trees hold only what their contracts allow: `work/log` (run directories within their keep count, allowed shapes, closed sets of suite and gate names, every `run-<suite>` pointer naming a live run of its own suite), `work/tmp` (one directory per run plus `transient/`, `scratch/` and the cache-lock `locks/`, total and hand-run caps), `work/cache` (the budget-table groups, each within its budget, and no script may reach for the hand-run default pair `{local,global}` instead of naming its role), and `work` (source, so the one thing it may not hold is bytecode: a `__pycache__`/`.pyc` means an entry point ran Python without `lib/dir.sh`) |
-| `case-batches` | `check-case-batches.py` | the tests batch plan covers every case exactly once, no generated root is tracked, and the classifier still accounts for batch + legacy = total |
-| `cache-isolation` | `check-cache-isolation.sh` | a compile never reaches the host cache: the exported global is honoured, a real compile lands in the exported local, and a gate started without cache variables writes nothing into `HOME`/`XDG_CACHE_HOME` |
-| `cache-lock` | `check-cache-lock.sh` | the per-group `flock` refuses a second top-level owner by name, releases on exit, and lets a nested owner reuse only its parent's groups |
-| `ir-verifier` | `check-ir-verifier.py` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites |
-| `build-config` | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, carries the two dev options (`-Dlog`, `-Ddebug-extensions`) that otherwise follow `optimize == .Debug` only, and does not select an optimize mode whose panics are undefined behavior; `CMakeLists.txt` still declares both the setting and the override's option pairing |
-| `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
-| `main-module-context` | `check-main-module-context.sh` | the main-module contract and reserved import name hold across compilation roots: `zig test` takes `ZContext` from `main_mod` rather than test_runner, a multi-module build ignores a dependency's `ZContext` while each module resolves `@import("this")` to itself, a module named `this` is allowed, and only the `--dep` alias `this` is rejected with the reserved import name diagnostic |
-| `unused-decls` | `tidy-zig-layout.py --unused-decls` | a file-scope `const`/`var`/`fn` or import no reachable code references is dead: Zig has no package privacy, so a private declaration is reachable only from its own file and one rule covers a helper, a table, and a namespace import; a declaration named only from another dead declaration is reported too. `extern` is judged like any other name -- it only says the symbol is defined elsewhere and grants no visibility. `export` is exempt for a different reason than visibility: its consumer is the linker, so "no name in this file spells it" is not evidence of being unused. The `pub-visibility` gate asks the other question and does not exempt `export`, so a `pub export fn` nothing elsewhere names is reported there as a surplus `pub`; comments and strings do not count as references |
-| `literal-types` | `tidy-zig-layout.py --literal-check` | a declaration whose struct or array literal spells its type twice (`var storage = Storage{};` for a declaration that could write `var storage: Storage = .{};`) is red: the two spellings differ in what a field initializer may read of the destination and in how many stores a packed struct's fields cost, so the anonymous form is a language decision rather than a style preference. The check reports only the rewrites `--literal-types --apply` would perform, never the ones it declines for a stated reason (an inferred array length, a type declared in place, a type that disagrees with the annotation, a comment between the type and the brace) |
-| `source-layout` | `tidy-zig-layout.py --check` | the layout normalizer's pending rewrites are a gate, not a dry-run note: `--check` plans the same blank-line, test-order and literal rewrites without writing and exits 1 when any remain, so drift cannot land while nobody remembers to run the tool. It also fails when a file root is out of order: the import and import-alias block must come first, then a `@This()` self-reference and its field block when present, then other declarations; fields must follow the self-reference immediately. These orderings are reported, never auto-reordered |
-| `test-registration` | `check-test-registration.py` | every internal lowering module is imported by the facade's top-level `test` block: that import is what creates the module's root type and registers its tests, so a new module without a registration line would drop its tests from `test-unit` while every case stays green; the internal file set is derived from the directory and the imports are read from the source index's call facts |
-| `test-scope` | `check-test-scopes.py` | every lowering `test` is written at file scope: the source index publishes each test's owner (`null` for file root) and the gate cross-checks that view against the root declaration list, so a test nested in a container cannot silently leave `test-unit` while its module stays imported |
-| `source-set-rebase` | `check-source-set-rebase.py` | every span in the merged pass record equals its per-file span plus that file's offset. The merge has to know which fields hold spans, and a key whitelist silently leaves a newer fact file-local -- `first_param_type_span` arrived with schema 10 and 458 functions carried unshifted offsets that readers treated as merged ones. The gate derives the span fields from the bridge's own output, so a fact added later is covered without editing a list |
-| `borrows` | `check-borrow-lifetimes.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views, map iterators, and owned slab slices/range inputs read after growth) |
-| `view-liveness` | `check-air-view-liveness.py` | no `airOf` view is read after an append -- the shape that crashed only under `-OReleaseFast`, because a freed buffer still held the right bytes in Debug; `airOf` is private to `AirView` |
-| `unwrap` | `check-optional-unwraps.py` | the lowering pass never spells `.?`, `unreachable`, or an eager `abiSize`/`abiAlignment`/`hasRuntimeBits` query in code: the first two mean "this cannot happen" and are gone in a Release-built compiler, while the eager type queries assert layout/type resolution and hit `unreachable` for a lazy aggregate; use `abiSizeSema(pt)`/`abiAlignmentSema(pt)`/`hasRuntimeBitsSema(pt)` instead. Comments and string literals are blanked first, `test` declarations are exempt through the source index's spans, and the scan proves the exemption still has tests to skip and bytes to scan |
-| `zir-lockstep` | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) |
-| `glossary` | `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists |
-| `spec-refs` | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks |
-| `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
-| `import-boundaries` | `check-import-boundaries.py` | a fork-owned `foo.zig + foo/` pair keeps its facade boundary: other files under `src/` and `lib/` import only the facade, every internal file is reachable from it, and the rule is derived from the upstream baseline plus the source index's `@import` facts rather than a file-name list |
-| `pub-visibility` | `check-pub-visibility.py` | every `pub` in the lowering pass is named by a file other than its own: the verdict reads member and callee names from the source index's expression facts, drops call facts produced by declaration headers, and resolves a member fact's receiver before accepting it as evidence, so a member of another declaration is not evidence for the declaration being audited. Resolution is required at every depth: a static function, a container, and a `const`/`var` member are spelled `Namespace.name` by Zig's grammar, so `instance.staticFn()` and `instance.entries` do not compile and an unresolved receiver of those is missing evidence, not a use, unless it is one of the conservative shapes below; a bare `alloc` elsewhere cannot keep an unrelated `alloc` public. The resolver follows an alias to what it binds, including the namespace a builder's `return struct` introduces, so `pub const Exposed = Builder(void)` makes `Exposed.visit()` a use of that literal's `visit`. Three shapes stay conservative. Two are function-local bindings the index cannot type: a **method** called through an instance (`writer.appendInst(...)`; `anytype` counts), and a member **read** off a local type alias or `comptime` type parameter (`Alias.entries` -- Zig refuses that spelling on a value, so the receiver is a namespace). The third is a **member fact through a namespace-level `const`/`var`** whose declared type the index cannot resolve (a call initializer, a relative alias, a type outside the indexed set): the value may be an instance of the audited container or a namespace alias, so the fact is kept by name. When the declared type resolves -- the annotation, or the initializer of an inferred declaration, read in the file that declares the value, so a same-named declaration in the referencing file cannot stand in for it -- a call is classified strictly like a `Namespace.member` receiver, so a value of another container does not keep this declaration public; a member read off such a value is a field access, not a declaration use. A nested `pub` also needs an owner container that a public signature, field, or root alias exposes; a member's own header cannot expose its owner, and a generic function returning a type exposes its body through a public alias. A red row is a real surplus; functions, containers, and root and nested `const`/`var` declarations are read from declaration spans (the index publishes a member's kind and owner), the file-root `pub const Foo = @This();` alias is checked separately, and a container that is also a root `const` produces one row |
-| `alloc-placement-reach` | `check-alloc-placement-reach.py` | an `.alloc`'s storage placement is the observable: the derived-address, block-result, drive-argument, atomic-operand and switch-key pins keep their exact stack/frame counts, the reason lines separate a crossing the loop carries back around the read from an ordinary one, and the `alloc-escape` attribution names the tag that framed each escaped local. The gate name states its observable property, not a module: there is no `AllocStorage` module (its pointer-flow role lives in `PointerFlow` and `Storage`) |
-| `alloc-load` | `check-alloc-load.py` | a local with one direct store and two or more direct loads carries one surviving load: the store may dominate the first load from an ancestor body (a single-entry child block), and loads inside one no-suspend loop move the surviving load to the container's preheader. A second store, an ordinary call between the loads, or a store inside the loop body keeps the conservative shape; the `alloc-placement` line pins each case's stack count. The pre-optimization IR is the only evidence, since both load counts produce the same result |
-| `placement-reach` | `check-placement-reach.py` | every placement keeps all of its gears reachable (call results, callee ret slots, block parameters including loop-switch heads, resume values and spilled values), with exact per-case counts, the loop-switch head phi checked in pre-optimization IR, and the shared stack alloca size/alignment checked against the pre-optimization IR; stack-parameter merges are pinned through the same `block-param-placement` count by `param-stack` |
-| `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
-| `release-lowering` | `check-release-lowering.sh` | the pass's emitted-body self-check (`EmittedBody.assertGraphEdges`) holds in the AIR shapes the default matrix never builds: a stripped module (`-fstrip`, which removes every `dbg_stmt`) and safety off (`-OReleaseFast`, which empties an exhaustive switch's else body). Pinned shapes cover the zero-width loop-switch fold, a cleanup body whose first member is the `block` around a labeled switch, and a valued loop-switch block join whose safety-off empty else arm closes with `unreach`; compile-only, because the subject is the body the pass commits |
-| `mode-scope` | `check-mode-scope.py` | a case's `// mode-scope: safety-only` directive is honest: the plan generator leaves the case out of a safety-off matrix, so the gate compiles and runs it with `-OReleaseFast` and requires RUNFAIL (compiled, then failed at run time -- a release compile error is a compiler defect, not a scope). A marker whose case starts holding there is stale and red; a directive outside `tests/` is red because no other suite reads it. The Debug verdict is the default matrix's, which still runs every marked case |
-| `zcall-frame-transfer` | `check-zcall-frame-transfer.py` | a direct zcall calls with the hidden quadruple: the caller stores the `frame` parameters into the child frame and never loads them back, and the callee reads them from its own frame |
-| `zcall-pc-store` | `check-zcall-pc-store.py` | a zcall site records the caller's resume ordinal only in the block its yielded edge targets, not before the yielded/done comparison |
-| `zcall-tail-cancel` | `check-zcall-tail-cancel.py` | the pure-return zcall tail shapes (caller-result delegated direct `ret`/`ret_safe`; zero-width return that stores nothing, including a non-site zero-width ret operand and terminal `ret_load` only when the caller ret location is `.none`; and no-runtime cleanup bodies) omit the `task.canceling` load; effectful, result-reading, runtime-cleanup and framed `.ret_load` sites keep it, with the synthesized `{1, 2000}` branch weights or cold cleanup marker |
-| `zfn-abi-attrs` | `check-zfn-abi-attrs.py` | a lowered zfn's first three hidden parameters state the true alignment and extent of the regions they address (head, frame, result), not the erased `align 1`, and the head's pair is one value across the case; in `zcall-chain-result` the fourth `params` pointer has no stack tuple, keeps `align 1`, and states no extent; in `zstack-param-values` a callee with a non-empty `StackParams` tuple states the tuple's `align` and `dereferenceable_or_null(tuple_size)` (never `nonnull` or an absolute `dereferenceable`), a callee with the zero-field tuple keeps `align 1` and no extent, the const `params` parameter keeps `readonly`, and every lowered zfn in the case must be listed as a stack-param or no-stack-param callee |
-| `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold directions in the pre-optimization IR: the flattened `cold` prong carries the edge weight the block marker would have (no bundle on a shared label), the lowered `try` matches its ordinary counterpart's edge with the condition inverted, and the payload read stands on the success arm |
-| `zfn-coverage` | `check-zfn-coverage.py` | a lowered zfn keeps its source fuzz coverage points in the pre-optimization IR under `-ffuzz`: each `cond_br` arm and `try` error body gets the ordinary function's counter and PC-table entry at the target `z_label` block, so an ordinary/zfn pair has the same number of points and each non-entry PC is a distinct `blockaddress` of a block carrying a counter increment; without `-ffuzz` no counter or block address is emitted |
-| `zfn-debug-info` | `check-zfn-debug-info.py` | a lowered zfn's `frame` parameters are formal parameter records homed in the prologue, `stack` parameters are first-drive value records anchored in the body (no `Entry`/resume location), frame-slot `var`/`const` and hidden `z_task`/`z_frame`/`z_result` are named across Debug/ReleaseSafe/ReleaseFast; a source `z_task` collision suffixes the whole hidden group; a no-reader parameter is absent; the ordinary function keeps its parameter |
-| `zfn-debug-info-strip` | `check-zfn-debug-info-strip.py` | the two modes that strip records (`-fstrip`, `-OReleaseSmall`) carry no `llvm.dbg` intrinsic or record in the pinned zfn body; the module may still hold debug info for an ordinary function |
-| `param-crossing` | `check-param-crossing.py` | every multi-valued user parameter's `param-crossing` event agrees with its suspension crossing (`none` means `stack`, `crossed` means `frame`); both classes occur in the pins, and a single-valued parameter produces no event because it has no `.arg` |
-| `param-stack` | `check-param-stack.py` | the stack-passed tuple is one shared entry-zone storage sized and aligned by independent site maxima, setup and resume edges pass the tuple pointer or null as the merge `z_label(?*const anyopaque)` branch argument and the resulting `phi ptr` is the single call's fourth argument, each non-empty merge is counted in `block-param-placement` `direct` with no `block-param-load` (empty-tuple sites materialize none), empty tuples pass typed null and allocate nothing, a zfn host's per-site spawn tuple is its own stack alloca written field by field and passed as the fourth first-drive argument, and optimized IR keeps no params pointer slot, one call site and one inline callee body |
-| `param-load` | `check-param-load.py` | a user parameter is materialized where its readers run, for both `frame` slots and `stack` tuple fields: the gate classifies each parameter through `param-crossing`, scans frame field loads or tuple field loads through the hidden `params` argument, and maps both to the same logical field order. Frame parameters keep the entry fallback, cleanup grouping and preheader/branch rules; stack parameters use no `entry` anchor, derive no field pointer or load in `Entry`, and place an arm-only reader inside that arm. One load per body at its earliest reader, a structural-cycle group's container preheader, or the prologue when either proof fails (the transcript names which one); after the preheader step a group whose final anchor covers it joins that anchor's group, so two sequential unconditional loops share one load; a reader inside a conditional arm and a reader it can reach share one load in front of that branch; never inside a loop and never stored through; every parameter load must also be read, whatever its shape. Twenty-eight pins; two compare the parameter's container with the call result's anchor on one loop and require `root-not-before`; the branch pin requires `branch` in front of a conditional terminator; the cleanup pins require the ordinary counts grouping produces |
-| `block-param-load` | `check-block-param-load.py` | materialized block parameters: `block-param-placement` pins direct/frame counts and bytes, `block-param-load` pins readers/loads/anchor kinds, and the pre-optimization IR pins each direct join as an LLVM phi with no frame spill versus each framed join as a phi stored to its `FrameSlotSource.block_param` slot and read back through the grouped loads |
-| `register-value-load` | `check-register-value-load.py` | a register value that crosses a suspension parks itself in a frame slot at its definition and is read back by grouped loads: one per body at its earliest reader, one per cycle container whose preheader proves it runs before every reader, one per reader otherwise, and one in front of a conditional branch when some path reads the value through two of the groups that branch splits apart; cleanup readers take the ordinary grouping (the cancel edge is a far-side successor of the owning `z_call`, so no load is hoisted across the site). The pre-optimization IR and the nine pins' `register-value-load` count lines, with their `(uses, loads, anchor_kind)`, are the only evidence, because the shapes (a load moved past a reader, a load hoisted over a resumed drive, a cleanup load left at the reader) are invisible to the program's result |
-| `resume-value-load` | `check-resume-value-load.py` | a `@yield` resume value reads the driver's `.resuming` payload (direct gear, `resume_value_direct`) or the frame slot the continuation saved (frame gear) through grouped loads with the same rule as a slot's, plus one load at the yield's resume point when a `switch` case reader and the reader behind the switch are only jointly covered by it (`anchor_kind=delivery`), and one continuation snapshot at the yield's resume point for a direct ret-location zfn; the pre-optimization IR and the nine reader pins' `resume-value-load` count lines are the only evidence, the payload gear finds its pointer structurally through the task's `.resuming` union field, and the frame gear finds the slot as the frame field stored once and loaded. Two no-reader pins add: zero `resume-value-load` lines, no task-field or payload pointer in the IR, `frame-bytes locals=0`, and no `resume-value-placement` line for the `ResumeArg = void` control (the runtime-bit one stays `direct`) |
-| `call-result-load` | `check-call-result-load.py` | a call result's read-back loads are grouped like a spilled value's in the `.stack` and `.frame` gears (one per body, one per cycle preheader, one per reader otherwise, a group the final anchor covers folding into it, one in front of a conditional branch when its arm holds a loop and the path through it reads both loop groups, one at the delivery's resume point when no branch covers the groups (a block `break` that bypasses its reader), and one per cancel cleanup at its entry when the delivering call dominates the cleanup's site); a `.direct` delegated result lays down no caller-side load. The pre-optimization IR and the fifteen pins' `call-result-load` count lines are the only evidence, the result pointer is matched by the storage it names rather than by its LLVM IR SSA name, and the no-reader pin locates the callee's result pointer from its signature |
-| `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the crossings no emission-order reading can see stay reachable (spill sets, z instruction slots, block-parameter slots, allocs) |
-| `air-data` | `check-air-data-lockstep.py` | `InstSchema.rows` stays in lockstep with upstream's own statements about each tag's active `Data` member: Air.zig's docs, the operand walk's form arm (each reflected form reads its own member), and the writer citation that adjudicates an undocumented tag whose member is narrower than the payload -- the reference scans take their byte window from that member; and a consumer decodes a modeled payload through `InstView.payloadAs`, while `air_extra`'s word table is taken only in the layers that own one (the views, the writer, the rollback and `AirChecks.checkLoweredAir`'s `main_block` header, reconciled both ways), so an alias cannot launder a raw read and a direct `len` read, which reaches no word, is exempt; and a `Data` member read above the raw layer goes through `InstView.dataAs`, never a take of `air_instructions`' data column (the column's takes are reconciled both ways against the four layers that own one: the typed decode, the write pointer, the rewrite walk and the rollback), while a switch case table decodes through `InstView.payloadAs(.pl_op_switch)`, with `unwrapSwitch` kept only in the encoder (a function allowlist, reconciled both ways); raw write primitives stay in `AirWriter`/`InstWriter` except the pinned reserved-word backfill, and the four modules import only in the documented direction |
-| `walk` | `check-walk-lockstep.py` | the `InstSchema` form tables, which the operand walk decodes through, agree with upstream: each tag's `DataForm` is the member liveness reads (a form whose liveness is silent must be one whose writer leaves the slot `.none`, read out of `Sema.zig`), each payload form's arm names the record Air.zig declares for it, the trailing conventions keep their count words, and the body-owning tag set is the same in the emitter, the body tree and the liveness records; no tag is left unmodeled |
-| `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case; the two InstLoc locator walks reach the same set minus the try bodies plus the `z_call` cleanup host; a walk that asks `TagSets.isSwitchTag` must have a branch whose condition is that call and whose body expands the arms, so a mention standing in for the call is red |
-| `suspension-graph-arms` | `check-suspension-graph-arms.py` | every control-flow tag carries an edge arm, derived from upstream rather than listed here: `Air/Liveness.zig`'s `analyzeInst` arms name the containers, branches and terminators, an `analyzeInst*` helper the gate does not know is red, every tag must appear in exactly one arm, the derived body-container set must equal `TagSets.body_container`, and the graph's arms must be exactly `(body container - lowered try) + branch + terminator + {z_yield, z_call}` |
-| `role-coverage` | `check-role-coverage.py` | every upstream tag (the walk decodes all of them through the schema forms) is either classified by `useRole`/`Flow.classify` or listed in `role-coverage-allowlist.txt` with a reason from the file's vocabulary, and an allowlisted tag whose gap closed is red -- the gap otherwise falls through to `.escape` and only moves frame bytes, which no case can see; the `null` arm of `useRole` and the arms of `Flow.classify` must also name the same tags in both directions |
-| `tag-placement` | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself; the named debug-arm mirrors in TagSets must still equal the sets their arms classify, so a comptime pin cannot be dropped silently; every tag set in TagSets is pinned unique (its own `assertUnique`, or an `assertSubset` naming it as the subset), so a set cannot lose the audit that its membership means one thing |
-| `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the explicit-terminator contract needs: the twelve that consult `isFlatMainBody(body)` are still twelve, the three that skip it are still the three that say why, and the retired follower lookup stays absent |
-| `failure-origins` | `check-failure-origins.py` | every `failure:` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, the sink's `first` slot has exactly one sticky writer (`FailureSink.fail`) and one asserting consumer (`absorb`), and the retired `.failure` value returns do not come back |
-| `log-schema` | `check-log-schema.py` | every `log.*` line in `z_lowering.zig` starts with a known kebab-case event, every field key is snake_case and declared, failure and air-check records use the same event grammar, and no `getenv`/`ZIG_CO_*` switch grows back; the format strings come from the call fact's `arg_literals`, so a call's extent is its own span and the four helpers' `fmt` is read at argument 1 |
-| `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read, the byte unit every span is expressed in, the two facts that cannot be inferred from a name (`is_zfn`, and the `!` of an inferred error set), and the synthetic container fact for a factory's returned literal; its runner refuses a compiler that is not this fork's (`0.15.2+co.`) by name, because the tool reads the `keyword_zfn` token tag a stock tokenizer does not have |
-| `source-parsing` | `check-source-parsing.py` | no tool asks a Zig source-shape question by counting braces, anchoring a `fn` regex at column 0, ending a body at the next same-indent line, matching a `zfn` as text, or bounding a call by a fixed line window -- `docs/conventions.md` section 2.2 names `work/source-ast/` for structure; the bridge itself and `lib/strip_comments.py` are the two tools whose subject is text |
-| `enum-casts` | `check-enum-casts.py` | every fork-added chained enum cast (`@enumFromInt(@intFromEnum(...))`) names, on the same line, the invariant that makes the two sides the same domain (`// enum-cast: <why>`); otherwise the chain can read or overwrite another enum's entry. The scan is diffed against the upstream baseline, so upstream's own casts are not the fork's debt; a missing baseline is red, not a skip |
-
-The following tools are kept as on-demand checks and are not in the default gate set:
-
-| tool | what it checks |
+| entry | role |
 |---|---|
-| `sweep.sh` | source-reading gates still go red on doctored inputs, with their own wording; the case registry and runner live in `gates/sweep/`; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker. Its transcript is `work/log/run-sweep-<stamp>/sweep.log`, each case's raw output is beside it as `case-<name>.log`, and the tail prints `SWEEP FAILED: <names>` plus `sweep log: <path>` so a red case never needs a rerun to find |
-| `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0`, and distinct spellings keep distinct object cache keys; run it after an upstream merge |
+| `build.sh` | build `build/stage3/bin/zig`: auto, `--full` (CMake) or `--incremental`; runs `gates.sh --preflight` before compiling when a suitable stage3 exists |
+| `gates.sh` | run the gates (`--list`, `--only`, `--quick`, `--preflight`, `-jN`); summary verdict is `pass/red/skip` |
+| `run-tests.sh` | run `tests/` forward matrix; generates batch roots and plan first |
+| `run-reject.sh` | run `tests-reject/` reverse matrix |
+| `run-probe.sh` | run `tests-probe/*.zig` probe matrix |
+| `run-bug.sh` | run `tests-bug/` expected-crash matrix |
+| `run-shape.sh` | generate and run the shape matrix through `shape-matrix.py` |
+| `run-unit.sh` | run `zig build test-unit` through the shared run directory, lock, cache and prune layout |
+| `run-cross-targets.sh` | cross-compile capability matrix over `tests-probe/cross-targets/`; options in the script header; needs qemu, Node, `flock`, `file` |
+| `run-coroutine-cost.sh` | per-task memory and per-resume probe over `tests-probe/coroutine-cost/`; prints the table to stdout and keeps throwaway binaries under `work/tmp/` |
+| `probe-zfn-debug.sh` | gdb end-to-end probe for the zfn debug corpus; skips when gdb is absent |
+| `fetch-upstream-baseline.sh` | maintain `.git-upstream` at the pinned upstream tag and print divergence totals |
+| `rename-identifiers.py` | word-boundary identifier rename with per-file round-trip proof and `--verify-sweep` |
+| `extract-declarations.py` | byte-exact declaration moves from a TSV manifest; dry-run by default, `--apply` writes |
+| `tidy-zig-layout.py` | layout normalizer, literal-style rewrite, declaration ordering, and dead-declaration / literal checks |
+| `audit-pub-visibility.py` | report and optionally remove surplus `pub` declarations; backs the `pub-visibility` gate |
+| `gen-case-batches.py` | generate batch roots and the case plan for `run-tests.sh`; also supports `--check`, `--plan`, `--no-batch`, `--gc` |
+| `shape-matrix.py` | shape-matrix driver: `gen`, `run`, `report`, `metrics`, `list` |
+| `gen-perf-probe.py` | generate depth or suspend-point perf probes under `tests-probe/` |
 
-`probe-zfn-debug.sh` is the end-to-end gdb probe for the zfn debug corpus: it builds
-`tests/zfn-debug-vars.zig`, breaks before and after the yield, and checks the source names/values;
-it skips cleanly when gdb is absent.
+## Gates
 
-Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures, the
-`build-summary` fixture and the `main-module-context` fixtures, located relative to the gate
-that reads them).
+Each gate prints its own verdict and reason. `gates.sh` runs them in parallel, logs each gate under
+`work/log/run-gates-<stamp>/`, and reports one summary. The three transcript readers (`annot`,
+`dup`, `z-unlowered`) need `work/log/run-reject`; without it they are skipped and the runner exits
+2. The `--quick` and `--preflight` profiles are feedback subsets; the default full run is the
+acceptance verdict.
+
+| gate | tool | checks |
+|---|---|---|
+| `format` | `check-format.sh` | fork formatter accepts compiler sources, build script and source bridge |
+| `ast` | `check-ast.sh` | compiler sources and build script parse |
+| `annot` | `check-reject-annotations.py` | every `// error:` and `// note:` matches the case's actual diagnostic; stale transcript cases fail |
+| `dup` | `check-duplicate-diagnostics.py` | no reject log repeats the same error line |
+| `z-unlowered` | `check-z-unlowered.sh` | no unlowered z instruction reaches the backend |
+| `guard` | `check-guard-coverage.py` | every user-facing guard is pinned by a reject case or an allowlist entry with a checked pin |
+| `zon` | `check-zon-z-keywords.sh` | ZON rejects z keywords with diagnostics, no panic |
+| `layout` | `check-repo-layout.py` | upstream entries match their baseline copies; no retired `work/zig-src/` is tracked |
+| `work-tree` | `check-work-tree-hygiene.sh` | `work/log`, `work/tmp`, `work/cache` and source hygiene match their contracts and budgets |
+| `case-batches` | `check-case-batches.py` | batch plan covers every case once; no generated root is tracked |
+| `cache-isolation` | `check-cache-isolation.sh` | compiles use project caches and never write the host cache |
+| `cache-lock` | `check-cache-lock.sh` | per-group flock refuses, releases, and lets nested owners reuse parent groups only |
+| `ir-verifier` | `check-ir-verifier.py` | LLVM assertions stay on and both `VerifierPass` sites remain active |
+| `build-config` | `check-build-config.sh` | build-system options, stage3 arguments and CMake option pairing stay aligned |
+| `build-summary` | `check-build-summary-default.sh` | `zig build` default summary and help text stay as documented |
+| `main-module-context` | `check-main-module-context.sh` | `ZContext` comes from `main_mod`; reserved import-name behavior matches the contract |
+| `unused-decls` | `tidy-zig-layout.py --unused-decls` | no unreachable file-scope declaration or import |
+| `literal-types` | `tidy-zig-layout.py --literal-check` | no rewritable typed struct or array literal |
+| `source-layout` | `tidy-zig-layout.py --check` | no pending blank-line, test-order or root-order rewrite |
+| `test-registration` | `check-test-registration.py` | every internal lowering module is imported by the facade test block |
+| `test-scope` | `check-test-scopes.py` | every lowering `test` is at file scope |
+| `source-set-rebase` | `check-source-set-rebase.py` | merged pass spans equal per-file spans plus file offsets |
+| `borrows` | `check-borrow-lifetimes.py` | value borrows do not outlive their storage |
+| `view-liveness` | `check-air-view-liveness.py` | no `airOf` view is read after an append |
+| `unwrap` | `check-optional-unwraps.py` | no `.?`, `unreachable` or eager type query in the lowering pass |
+| `zir-lockstep` | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep |
+| `glossary` | `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` resolves |
+| `spec-refs` | `check-spec-refs.py` | tests state their constraint instead of citing spec numbers; allowlist only shrinks |
+| `source-doc-refs` | `check-source-doc-refs.py` | compiler comments state rules instead of naming docs files |
+| `import-boundaries` | `check-import-boundaries.py` | facade/internal import graph matches the boundary rule |
+| `pub-visibility` | `check-pub-visibility.py` | every `pub` in the lowering pass is named from another file |
+| `alloc-placement-reach` | `check-alloc-placement-reach.py` | alloc placement counts, reason lines and escape attribution match the pins |
+| `alloc-load` | `check-alloc-load.py` | single-store alloc load forwarding and preheader placement match the pins |
+| `placement-reach` | `check-placement-reach.py` | every placement gear is reachable and its counts match the pins |
+| `dispatch-shape` | `check-dispatch-shape.py` | lowered zfn dispatch is a dense switch, not a computed address |
+| `release-lowering` | `check-release-lowering.sh` | emitted-body checks hold under `-fstrip` and `-OReleaseFast` |
+| `mode-scope` | `check-mode-scope.py` | `safety-only` markers remain true under `-OReleaseFast` |
+| `zcall-frame-transfer` | `check-zcall-frame-transfer.py` | zcall hidden parameters transfer through frames as expected |
+| `zcall-pc-store` | `check-zcall-pc-store.py` | caller pc is stored only on the yielded edge |
+| `zcall-tail-cancel` | `check-zcall-tail-cancel.py` | pure-tail cancel-guard elision, weights and cold markers match the pins |
+| `zcall-inline` | `check-zcall-inline.py` | eligible sites inline and denied sites keep their call edges |
+| `param-crossing` | `check-param-crossing.py` | `param-crossing` events match stack/frame classification |
+| `param-stack` | `check-param-stack.py` | `StackParams` tuple storage, merge and spawn tuple shapes match |
+| `param-load` | `check-param-load.py` | frame and stack parameter loads sit at grouped anchors |
+| `block-param-load` | `check-block-param-load.py` | block-parameter placement/load counts and phi/slot IR shapes match |
+| `register-value-load` | `check-register-value-load.py` | spilled register values park at def and load at grouped anchors |
+| `resume-value-load` | `check-resume-value-load.py` | direct and framed resume-value loads match grouped anchors |
+| `call-result-load` | `check-call-result-load.py` | stack/frame call-result loads match grouped anchors; delegated calls lay no load |
+| `zfn-abi-attrs` | `check-zfn-abi-attrs.py` | hidden parameter align/extent attributes match the regions they address |
+| `branch-hints` | `check-branch-hint.py` | lowered branch hints keep weights and cold markers |
+| `zfn-coverage` | `check-zfn-coverage.py` | lowered fuzz coverage points keep counters and PC entries |
+| `zfn-debug-info` | `check-zfn-debug-info.py` | zfn parameter and local debug records stay named and homed |
+| `zfn-debug-info-strip` | `check-zfn-debug-info-strip.py` | stripped modes emit no zfn debug records |
+| `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | loop-carried crossings remain visible in spill, slot, parameter and alloc events |
+| `air-data` | `check-air-data-lockstep.py` | AIR payload schema, docs, walker, readers and writers agree |
+| `walk` | `check-walk-lockstep.py` | operand-walk forms match upstream liveness and payload declarations |
+| `body-containers` | `check-body-container-lockstep.py` | emitter, order check and body locators agree on container sets |
+| `suspension-graph-arms` | `check-suspension-graph-arms.py` | suspension graph covers control-flow tags with exact arm sets |
+| `role-coverage` | `check-role-coverage.py` | every tag is classified or allowlisted with a reason; closed gaps leave the allowlist |
+| `tag-placement` | `check-tag-placement.py` | emitter arms, tag tables and debug-arm mirrors agree |
+| `terminator-arms` | `check-terminator-arms.py` | explicit-terminator arms keep their split |
+| `failure-origins` | `check-failure-origins.py` | `failure:` logs come only from helpers with one sticky writer and consumer |
+| `log-schema` | `check-log-schema.py` | log event and field grammar stays closed and documented |
+| `source-ast` | `check-source-ast-bridge.sh` | source bridge tests and baseline pass under the fork-version guard |
+| `source-parsing` | `check-source-parsing.py` | tools use the AST bridge for source structure, not hand-written lexing or window bounds |
+| `enum-casts` | `check-enum-casts.py` | fork-added chained enum casts carry a same-line invariant comment |
+
+On-demand tools outside the default gate set: `gates/sweep.sh` (mutation harness proving gates can
+go red), `gates/check-c-opt-flags.sh` (C optimization-level forwarding and cache keys), and
+`gates/guard-coverage-allowlist.txt`, `gates/role-coverage-allowlist.txt`,
+`gates/spec-refs-allowlist.txt`. `gates/testdata/` holds gate fixtures.
 
 ## lib/
 
-| file | used by |
+| file | role |
 |---|---|
-| `source-stamp.sh` | `work/build.sh` and the run engine: queries the source fingerprint that refuses a stale compiler (thin wrapper over `build.zig`'s `-Dprint-source-stamp`) |
-| `optimize-mode.sh` | `work/run.sh`: the optimize mode named by `ZIG_CO_ZFLAGS`, parsed the way the compiler parses `-O`, and the per-unit compile budget that mode earns (sourced) |
-| `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
-| `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
-| `pins.py` | `gates/check-{alloc-load,alloc-placement-reach,branch-hint,call-result-load,dispatch-shape,live-across-suspend-reach,mode-scope,param-crossing,param-load,param-stack,placement-reach,register-value-load,resume-value-load,block-param-load,zcall-frame-transfer,zcall-pc-store,zcall-tail-cancel,zfn-abi-attrs,zfn-coverage,zfn-debug-info,zfn-debug-info-strip}.py`: run the corpus pins in a private log root and prove the run happened; the count gates also sum the counts they print |
-| `ir_facts.py` | `gates/check-{alloc-load,call-result-load,param-load,register-value-load,resume-value-load,block-param-load}.py`: the pre-optimization LLVM module read as line text -- which line is a load, a store or an alloca (the pointer operand is the one after the comma), a symbol's body, how many instructions name a load's result, the frame's layout (`frame_fields` finds the frame through the entry dispatch, `field_access` counts each field's stores and loads), and the cancel cleanup's shape (`cancel_guard_targets` finds the blocks the cancel arm enters, `reachable_blocks` the subtree under one). One copy, because a regex fixed in one gate does not fix the others |
-| `strip_comments.py` | `instruments/spawn-result.py`: blank out the comments and string literals of Zig source while keeping every byte offset, so a line number found in the blanked text is the line in the file. The one question it answers is "what does this text say once prose is removed"; anything structural comes from `source-ast/` |
-| `mode_scope.py` | `gen-case-batches.py` and the `mode-scope` gate: read a case's whole-line `// mode-scope: <scope>` directive (`all` when absent), refusing a near-miss comment instead of reading it as "no scope", and map an optimize mode to whether its runtime safety is on. One parser, so the generator's exclusion and the gate's direction check cannot disagree about what a case declared |
+| `dir.sh` | root discovery, run/cache/log directories, locks, pruning and `TMPDIR`; sourced by entries |
+| `repo.py` | repository root discovery and path anchors for Python tools |
+| `source-stamp.sh` | query the source fingerprint used for stale-compiler checks |
+| `optimize-mode.sh` | parse the optimize mode and per-unit compile budget from `ZIG_CO_ZFLAGS` |
+| `pins.py` | run a gate's corpus pins in a private log root and verify the run happened |
+| `ir_facts.py` | parse pre-optimization LLVM IR for pointer, frame, load, store and reachability facts |
+| `strip_comments.py` | blank Zig comments and string literals while preserving byte offsets |
+| `mode_scope.py` | parse `// mode-scope:` directives and map optimize modes to runtime-safety state |
+| `lowering_sources.py` | merged source set and span rebasing for the lowering pass |
+| `pub_visibility.py` | analyze the lowering pass's external declarations and `pub` surface |
 
-This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
-which is why a module belongs here as soon as it is imported rather than run -- even with a single
-caller today (`strip_comments.py`). Moving a helper next to its only caller would invert that: the next
-caller, plausibly a gate asking the same source-level question, would have to import out of another
-tool's directory.
-
-Shell files here are kebab-case because they are sourced by path; the Python modules are
-snake_case because they are imported by name, and a hyphen is not a legal identifier. That is why
-`source-stamp.sh` and `strip_comments.py` are spelled differently on purpose.
+Shell helpers are kebab-case because entries source them by path; Python modules are snake_case
+because they are imported by name.
 
 ## source-ast/
 
-The bridge that lets a Python gate ask questions about Zig source without re-implementing a parser:
-the compiler this tree built turns source into an index of spans and facts, and the client hands it
-back as records.
-
-| file | role |
-|---|---|
-| `zig_source_ast_cli.zig` | entry point: emits the span index and the fact records as one JSON document per invocation; a test refreshes the baseline under `ZIG_SOURCE_AST_ACCEPT_BASELINE=1`. The document states `span_unit: "byte"` once, because every `start`/`end` in it is a byte offset |
-| `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index (functions with `is_zfn`, `body_span`, `return_type_span` and their first parameter's type span or `anytype` flag, switches and their cases, loops with their repeating `body_span` and their `else` span, conditionals with their `then` body and their `else` span, return statements with the returned expression's span (`expr_span`, empty for a bare `return`) and their owning function, containers with their field window, returned anonymous containers in a separate array with a synthetic name, an owning function and their own field window over a separate `anonymous_fields` array (so named children keep their paths), member declarations with their type, top-level declarations with `kind`/`type_span`/`is_import` (the type span is the annotation, or the initializer of an inferred declaration), test declarations with their owner container (`null` at file scope), and the root container's fields, expression facts), the facts derived from it, and the shared plumbing. A branch is published as a span rather than as a depth, so nesting stays a containment question the consumer answers -- including the clauses that are easy to miss: a loop's `else` runs after the last iteration and an `else if` link lives inside the previous link's `else`, so each is one level. Conditionals are listed in source order even though the parser allocates an `else if` link before the statement that holds it. A call fact carries `arg_literals`: one `{span, complete}` per argument, giving the string literals that argument is built from and whether they are the whole argument or only its head before a `++` |
-| `zig_source_ast_client.py` | what the gates import: `load_file`/`load_files`, `SourceText` (span slicing in the byte unit, plus `index`/`whole`/`line_of`), `find_container`, `fields_for_container` (named and anonymous containers), `members_for_container`, `container_path`, `declarations`, and `anonymous_containers`/`containers_for_span_ownership` for span-based ownership |
-| `air_facts.py`, `expression_facts.py` | the fact layer the lockstep and shape gates read (Air payload windows and extra-struct fields; expression shapes) |
-| `run.sh` | builds and runs the bridge, and its tests; refuses any compiler whose parse release the baseline does not name |
-| `testdata/` | the baseline input (it carries an em dash before every declaration, so a consumer slicing a decoded string by a byte offset reads text one character right and the fixture catches it, and a `zfn` with a `!T` return type, plus a factory returning an anonymous struct), the expected JSON, and a second input |
+The bridge turns Zig source into an index of spans and facts, exposed to Python as JSON records.
+`zig_source_ast_cli.zig` is the entry point; `zig_source_ast_index.zig`,
+`zig_source_ast_facts.zig` and `zig_source_ast.zig` build the index and facts;
+`zig_source_ast_client.py` is the Python loader (`load_file`, `load_files`, `SourceText`,
+`find_container`, `fields_for_container`, `members_for_container`, `declarations`);
+`air_facts.py` and `expression_facts.py` expose AIR payload and expression shapes;
+`run.sh` builds and tests the bridge; `testdata/` holds the baseline fixtures.
 
 ## instruments/
 
-Read-only instruments: each answers one question about the tree or about a finished run, and says
-so in its exit code when it cannot answer, or when the two numbers it was asked to reconcile
-disagree. None of them writes; anything that writes is a hand-run tool at the work root (see
-Hand-run tools).
+Read-only measurement tools; each exits nonzero when it cannot answer or when its inputs disagree.
 
-| tool | how to run | produces |
+| tool | role |
+|---|---|
+| `frame-bytes.py` | frame group totals, promotion reasons, on-demand ratios and slot-reuse ceiling from a per-case lowering log |
+| `loop-census.py` | per-zfn same-drive cycle and LoopInfo classification (`straight`, `natural`, `lost`) with loop-invariant work and `--lost-from` comparison |
+| `slot-load-census.py` | resolve pre-opt IR loads to frame slots or allocas and report uses, stores and dead loads |
+| `source-metrics.py` | function size, comment/code split, switch-arm lines, nesting and repeated-call findings from AST spans |
+| `corpus-footprint.py` | task head and allocator size-class contribution to frame counts |
+| `spawn-result.py` | compare spawn target return types with the unit's `ZContext.Result` |
+| `zir-union-layout.zig` | print the hidden ZIR safety-tag offset and width |
+
+## hand-run tools
+
+| tool | writes | result |
 |---|---|---|
-| `frame-bytes.py` | `<run-dir>` from a per-case run made with `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`locals-placement: func=… total=… frame=…`, `register-value-placement: func=… total=… frame=…`) and the slot-reuse ceiling (`frame_bytes - max_slot_bytes`; exits when the slot bytes disagree with the frame table) |
-| `loop-census.py` | `[-jN] [--lost-from PRE_RUN_DIR] [RUN_DIR]` from a run made with `ZIG_CO_IR=pre` (or `opt`; add `ZIG_CO_ZFLAGS='-OReleaseFast'` for an optimization-level reading); add `ZIG_CO_NO_BATCH=1` for per-case modules, otherwise the case column is the batch unit | per lowered zfn, whether its CFG has a same-drive cycle at all (`print<cycles>`) and whether LoopInfo recognizes it (`print<loops>`), bucketed `straight` / `natural` / `lost`, each lost row carrying the cycle's size and loop-invariant instruction count; `--lost-from` follows a previous run's lost zfns into a later module pair and buckets them `lost` / `natural` / `gone` / `missing`; exits when the controls find no zfn or no cycle |
-| `slot-load-census.py` | `[RUN_DIR] [--case SUBSTR] [--top N] [--all]` from a run made with `ZIG_CO_IR=pre`; use `ZIG_CO_NO_BATCH=1` for per-case modules | per lowered zfn, resolves every load's pointer to `frame[N]` or an `alloca` (casts and GEPs followed; everything else is `other`) and reports the load instructions, the non-debug uses of their results, the stores through the same storage, and dead loads; this is the census for block parameters and allocs, whose read-back/user loads the placement events do not count. Writes nothing; exits when it finds no module or no lowered zfn |
-| `source-metrics.py` | `[FILE...] [--top N] [--max-code-lines N] [--max-nesting N] [--min-repeats N]` (default: the lowering pass source set) | per file, the own-line distribution over its functions (a nested function is counted once, so a generic type factory is not billed for the methods it holds), the longest bodies with their code-versus-comment split, the lines their `switch` arms spend on labels, their control nesting, and one row per finding: `long-body` (with the repeated callee that explains its length, when one clears `--min-repeats`) and `deep-nesting`. Extents, arms and nesting come from the AST bridge, so a body's size and depth are never guessed from indentation |
-| `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` from a per-case `ZIG_CO_NO_BATCH=1` run (defaults to the newest run under this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
-| `spawn-result.py` | `DIR [DIR...]` | the spawn target's return type against the unit's `ZContext.Result` across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
+| `fetch-upstream-baseline.sh` | `.git-upstream` | pinned upstream baseline and diff totals |
+| `rename-identifiers.py` | source files | checked identifier renames and `--verify-sweep` |
+| `extract-declarations.py` | source files | byte-exact declaration moves from a manifest |
+| `tidy-zig-layout.py` | lowering pass sources | layout, literal, order, dead-declaration and literal checks |
+| `audit-pub-visibility.py` | lowering pass sources | report or apply surplus `pub` removals |
+| `gen-case-batches.py` | `tests/.z-batch-*.zig` and plan | batch roots and `case -> unit -> run_arg` plan |
+| `shape-matrix.py` | `tests-shape/` | generate, run, report or measure the shape matrix |
+| `gen-perf-probe.py` | `tests-probe/` | depth or suspend-point perf probes |
 
-## Hand-run tools
-
-One file each at the work root. `shape-matrix.py` is the shape suite's driver (`work/run-shape.sh` calls its `gen` and
-`report` modes around the engine; `metrics` and `list` are run by hand), `gen-case-batches.py` is the
-tests wrapper's plan/root generator, and the rest are run by hand only. What they write is what tells them apart, and it is also what a reader needs to know before
-running one: nothing here only reads.
-
-| tool | writes | how to run | result |
-|---|---|---|---|
-| `fetch-upstream-baseline.sh` | `.git-upstream`, outside the tree | `[--check] [-- <path>...]` | the baseline every divergence number is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
-| `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
-| `extract-declarations.py` | source files | `--manifest TSV [--apply]` | byte-exact declaration moves from a tab-separated manifest; top-level names come from the source index, tests from inclusive line spans, with an overlap and byte round-trip proof before any write (dry run by default) |
-| `tidy-zig-layout.py` | the lowering pass source files | `[--root DIR] [--apply] [--check] [--tests-to-end] [--blank-lines] [--literal-types] [--unused-decls] [--literal-check] [--order MANIFEST] [--order-dump PATH] [-v]` | normalizes blank lines between top-level declarations, container functions (including methods written directly in a factory's returned anonymous struct), function-local containers (the introducing line comes from the indexed return statement of the function that declares the child, so a nested helper's own `return` is never mistaken for it), and a `@This()` self-reference and its field block, moves top-level `test` blocks to the end of the file, and rewrites a struct or array literal to the anonymous spelling (`var storage: Storage = .{};` rather than `var storage = Storage{};`), moving the type onto the declaration or dropping the copy the annotation already spells; it declines an inferred array length, a type declared in place, a type that disagrees with the annotation, and a type carrying a comment, and says why for each. It reports root layout order violations without reordering them: the import and import-alias block must come first, then a `@This()` self-reference and its field block when present, then other declarations, with no declaration between the alias and its fields; files without the self-reference have no self-reference/field segment. A named container with a self-reference is checked the same way over all its direct declarations -- members, direct methods and nested containers -- so a function or nested container between the alias and its first field is reported too. `--unused-decls` reports file-scope declarations no reachable code references, `--literal-check` is the same detection for the literal rule (exit 1), and `--check` reports every pending layout rewrite and layout-shape violation and exits 1 without writing (the `source-layout` gate); `--order MANIFEST` moves the named top-level declarations into the manifest order (imports and the root `@This()` prefix stay fixed, tests stay trailing, every declaration must appear once), and `--order-dump PATH` writes the current order as that manifest for editing. The import block is dense: file-scope `@import` declarations (the index's `is_import` fact) and the names aliased from them, so a blank line inside it is reported, while an `@import` inside a container, function or `test` body leaves that declaration ordinary; a leading `//!` module doc is separated from the first entity by one blank line while a declaration's own `///` block keeps its attached position, attached comments travel with their declaration, and a dry run re-indexes the rewritten bytes to prove the second pass is empty before writing |
-| `audit-pub-visibility.py` | the lowering pass source files | `[--facade PATH] [--refs DIR] [-v] [--apply]` | the `--apply` half of the `pub-visibility` gate: prints the declarations (functions, containers, root and nested consts/vars) and file-root `@This()` aliases the analysis finds surplus, and with `--apply` removes their `pub` token and re-audits the rewritten tree. A member fact counts only when its receiver resolves to the declaration, or when the receiver is a function-local binding the index cannot type (a method called through an instance, or a member read off a local type alias), or when it is a namespace-level `const`/`var` whose declared type the facts cannot resolve; a value whose declared type resolves is classified strictly, so its method call names the container's member and a receiver resolving to another declaration is not evidence. A nested declaration also needs an exposed owner container, and its own header does not expose it, so a `pub` inside a private helper container can be removed even when its bare name is common. A container that is also a root `const` is deduplicated so `--apply` removes one `pub` token |
-| `gen-perf-probe.py` | `tests-probe/` | `deep LEVELS {buried,top,ordinary} [--width W]` / `suspend-point SUSPEND_POINTS` | the perf cost shapes, one probe per invocation: depth and wide-and-deep (`tests-probe/perf-deep-100-*`), suspend-point-dense (`tests-probe/perf-suspend-point-dense-100.zig`) |
-| `shape-matrix.py` | `tests-shape/` | `gen` / `run` / `report` / `metrics` / `list` | the shape matrix: 12 call-site shapes × 13 result types of legal programs, all of which must pass (`docs/conventions.md` §2) |
-| `gen-case-batches.py` | `tests/.z-batch-*.zig` and the run plan | `--check`, `--plan PATH`, `--optimize-mode MODE`, `--no-batch`, `--gc`; `run-tests.sh` calls it before the engine | groups cases sharing one `ZContext` contract into hidden batch roots, writes the `case -> unit -> run_arg` plan, and leaves everything it cannot prove compatible as a standalone case; the grouping key is the contract alone, so a unit may carry any number of cases. A case declaring `// mode-scope: safety-only` is left out of the plan when the mode has runtime safety off (the plan header names it, so a smaller total is never silent); `--no-batch` emits one legacy unit per case for the per-case log instruments; `--gc` also removes a temporary root left by an interrupted write |
-
-The generator produced corpora that are now checked in. It is kept because each generated file
-names the tool and the arguments that produced it: the shape is re-derived from the command instead
-of taken on faith, which is what makes a checked-in corpus reviewable at all.
-
-## Retired
-
-Removed once the work they did was finished and the tree carried the result: the comment-translation
-round, the mixed-zfn split, the dispatch measurement (superseded by the `dispatch-shape` gate), and
-the maintenance sweeps nothing cited. The probe behind that reading went the same way once its reading
-became a fixed row in the performance baseline. The deleted files' names stay in git; this list
-records which questions are no longer answered by a tool, not how each one was spelled.
+Options and exit status are in each tool's `--help` or docstring.

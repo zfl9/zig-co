@@ -1,30 +1,10 @@
 #!/usr/bin/env python3
 """Check the cases that declare a mode scope.
 
-`// mode-scope: safety-only` removes a case from a release matrix, because the runtime check it
-pins is compiled out there. The plan generator honors the directive; this gate keeps it honest.
-A skipped case is invisible by construction, so two failures would turn the directive into a
-silent skip list:
-
-  * a marker that no longer describes the case -- the compiler changed, the case now holds with
-    safety off, and the exclusion hides a working case from every release run;
-  * a marker somewhere nothing honors it, which reads as "this case is scoped" while every suite
-    still compiles it.
-
-Every marked case is therefore compiled and run with `-OReleaseFast`, which must report RUNFAIL --
-it has to compile and fail at run time, not merely fail to build, since a release build of a valid
-Debug case that stops compiling is a compiler defect this gate must not absorb into a green
-verdict. Directives outside `tests/` are red because no other suite reads them.
-
-The Debug half is the corpus's, not this gate's: the directive excludes a case from release
-matrices only, so the default `run-tests` matrix compiles and runs every marked case and reports
-its verdict there. Compiling it here as well bought a second answer to a question already answered,
-at the price of a second suite per marked case.
-
-The engine is invoked through a one-row plan (`pins.run_pins(..., exact=True)`), so each case is
-selected exactly rather than through the keyword filter, markers are inert for the run, and each
-case is compiled on its own; `lib/pins.py` owns the private run root and the shared-cache
-environment.
+`// mode-scope: safety-only` removes a case from safety-off release matrices. This gate compiles
+and runs every marked case with `-OReleaseFast` and requires RUNFAIL, so a stale marker or a marker
+outside `tests/` cannot silently become a skip list. The Debug verdict belongs to the default
+matrix, which runs every marked case.
 """
 
 from __future__ import annotations

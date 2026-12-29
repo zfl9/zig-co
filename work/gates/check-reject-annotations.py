@@ -1,56 +1,13 @@
 #!/usr/bin/env python3
 """Verify that every `// error:` and `// note:` annotation of a reject case is produced.
 
-Usage: ./work/gates.sh invokes this with the reject transcript; manual use is
+Reads per-case logs from the reject transcript (default `work/log/run-reject`), requires each
+annotation to match a distinct diagnostic line of its kind, reports uncovered error lines as counts,
+and fails on stale/missing annotations or missing case files. It iterates only cases present in the
+log directory, so a keyword-filtered run checks its subset.
+
+Usage:
   ./work/gates/check-reject-annotations.py [-v|--verbose] [reject-dir]
-  The directory defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
-  newest run), falling back to the newest run-reject-* directory. Passing one explicitly keeps
-  single-transcript callers (including the gate-teeth sweep) working. Iteration is driven by the
-  per-case logs actually present, so a keyword-filtered matrix run checks exactly the subset it
-  ran. -v also lists the error lines no annotation covers.
-
-Corpus: tests-reject/ holds every expected rejection, from z-dialect guards to the ordinary-for
-iterator protocol; work/log/run-reject is its transcript. All cases pin their diagnostics in the
-same annotation grammar, so one sweep checks the whole corpus.
-
-Annotation grammar: any number of column-0 lines `// error: <text>` (required) and
-`// note: <text>` (optional), in any order -- the matrix prints the first error, files usually
-document the first one, and a case with several meaningful messages documents all of them. Each
-annotation must be matched by a *distinct* line of its own kind in that case's compile log: one
-log line can never satisfy two annotations (duplicate-match guard against a single broad message
-covering accidental duplicates). Notes are annotated where the note is the point: the wording the
-diagnostic adds is as much a contract as the message, and nothing else would notice it going away.
-
-Error lines that no annotation covers are reported as a count (and listed with -v) but are
-not failures: several cases legitimately produce cascades after the first failure (a
-diagnostic that follows from the first error). Those must not be pinned as if they were
-guard messages. A cascade that is itself a bug indicator is guarded separately instead:
-the backend z instruction backstop has its own gate (check-z-unlowered.sh).
-
-Verdicts per case:
-  OK        every annotation matched a distinct line of its kind (listed only with -v)
-  MISMATCH  some annotation had no unused line to match (stale wording, or a subject the
-            compiler no longer rejects); printed, exit status 1
-  NOANN     the case carries no `// error:` annotation at all; printed, exit status 1
-  NOFILE    a log exists but its case file is gone; printed, exit status 1 -- a transcript from
-            before a rename, or a case removed without rerunning the matrix. Informational-only
-            would let a stale transcript read as a clean sweep over zero cases, and the gate-teeth
-            sweep would then be armed with a log whose case no longer exists.
-
-Output: one line per failure plus a single closing line (matched/total per kind), so a caller
-can tail the log and still see the matrix summary above it (the matrix prints its own summary
-before this check runs). -v adds the header, the per-case OK lines and the uncovered error lines.
-
-Why this is Python: the work is a set of comparisons and a per-case ledger -- which log line has
-already been claimed, how many annotations of each kind matched, which log lines nothing claimed.
-That is data, and shell is a poor place to hold it: the shell version carried parallel `M_*`
-globals out of one function, an associative `used` array reset by index, and eleven counters
-threaded through a loop. The matching rule below is deliberately the same one, down to a claimed
-line never being offered twice.
-
-Why: the reject cases are the guards' specification, and their rot class (wording drift,
-argument counts changing, subjects another check now preempts) is invisible to the matrix,
-which only reports the first error line.
 """
 
 from __future__ import annotations

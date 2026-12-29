@@ -1,36 +1,10 @@
 #!/usr/bin/env python3
-"""Keep the no-return arms of `genBody` in step with the flat-body terminator contract.
+"""Check that `genBody` keeps the flat-body terminator contract.
 
-The pass lays its flat main body down as a linear list of terminated blocks, so a terminator in
-that body is followed by the next block's `z_label`. An arm that emits a terminator and returns
-straight away leaves every block behind it unemitted. That is a truncated body, not a rejection:
-the function still compiles and the follower label blocks are simply never filled, which is why the
-rule needs a gate instead of a review habit.
-
-Twelve arms ask `isFlatMainBody(body)` and return only when it says no. Only six of the consulting
-tags can stand in the flat main body -- `z_br`, `z_cond_br`, `z_switch_br`, `ret`, `trap` and
-`unreach` -- and those are the six whose answer decides between continuing and stopping. The other
-six (`cond_br`, `switch_br`, `loop_switch_br`, `loop`, `ret_safe`, `ret_load`) are source control
-or exits a lowered body does not carry; their checks are inert, because the predicate asks for the
-pass's flat main body inside a zfn. The predicate itself includes the `is_zfn` guard: an ordinary
-function's main body is not the flat layout, and a legalizer-created nested body is not the main
-body. Three arms do not consult at all, each with its
-reason written beside it: `br` and `repeat` carry no same-body followers in the shapes the pass
-produces, and `switch_dispatch` is rewritten away in every body that could still carry one. The
-old follower lookup and its panic are retired: `EmittedBody.assertFlatBlockShape` owns the
-terminator-followed-by-label shape once, and `airZLabel` asserts the backend's half. The split is
-still a rule the compiler does not enforce -- a new no-return arm compiles fine with the wrong half
-of it, and the wrong half is the quiet one.
-
-So the gate counts both halves and refuses a count it was not written for. Adding an arm means
-deciding which half it belongs to and updating the numbers here, which is the moment to read the
-three reasons above rather than infer them.
-
-The arm window comes from the source index, not from indentation. `genBody` is a method, and the
-next method's `fn` starts at the same indent as the arms inside its body, so an indentation rule
-ends the window wherever the next `fn` happens to sit -- measured on this tree it ran ten lines past
-the function's real end. That window still happened to hold no `return;`, so the count stayed right
-and nothing said the boundary was wrong.
+In the flat main body each terminator is followed by the next block's `z_label`; an arm that
+returns after emitting a terminator without asking `isFlatMainBody` leaves following blocks
+unemitted. The gate counts the consulting arms and intentional skips, and reads the function span
+from the source index rather than indentation.
 
 Usage:
     python3 work/gates/check-terminator-arms.py [--file src/codegen/llvm.zig]

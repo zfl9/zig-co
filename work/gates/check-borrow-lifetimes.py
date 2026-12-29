@@ -1,72 +1,20 @@
 #!/usr/bin/env python3
 """Borrow-lifetime audit for src/z_lowering.zig.
 
-Seven rules police this file. Two more were retired with the handle refactor, not renamed: no
-primitive returns a bare body slice any more, and a `BodyRef` is `(end, len)` offsets that survive
-an append, so binding one is not a hazard. The slice paths that survive are the ones below.
+Indexed-source rules over the pass:
+  bound_get: no `.get()` result is bound to a name.
+  cursorless_loop: impure `for (body)` loops over AIR bodies use a BodyCursor.
+  use_after_growth: no slice, view, iterator or switch view is used after a growth of its table;
+      AssumeCapacity appends do not count as growth.
+  map_mutation: map iterators and `getPtr` results are not used after map mutation.
+  slab_mutation: owned list slices and list range inputs are not used after growth.
+  slice_return / wrapper_slice: returned pass slices must be owned container getters; return a
+      BodyRef/Window handle rather than a borrowed slice or wrapper.
 
-  bound_get. No `.get()` result is ever bound to a name (every consumption calls get itself).
-  cursorless_loop. Every `for (body)` loop over an AIR-sourced body must go through a
-      BodyCursor when the enclosing function is impure. A body-named variable
-      re-bound from an owned buffer (`x = local.items`) no longer borrows AIR,
-      so later loops over it are not flagged.
-  use_after_growth. In any function that (transitively) grows the AIR tables, no named
-      slice/view bind may have a use textually after a growth that touches its
-      own table. The binds are whole-table slices, sub-slices taken from them,
-      Air views (a view snapshots both arrays), and switch views/case iterators
-      (their Air holds the extra snapshot). `*AssumeCapacity` appends and
-      `addExtraAssumeCapacity` cannot move the store -- the reservation covered
-      them -- so they do not count as growth. Read live per use
-      (AirView wrappers/InstView.dataAs) instead.
-  map_mutation. A hash-map iterator or `getPtr` result is not used after the same map is mutated
-      (`put`/`getOrPut`/`remove`/... can rehash and move its metadata). A loop condition runs
-      again after the body, so the body sits inside the iterator's live window even though its
-      text follows the condition.
-  slab_mutation. A named owned `ArrayListUnmanaged` slice, or a `for (list.items)` range input, is
-      not used after the same list grows. The range form reports `slab_range_mutation` and is why
-      the index publishes loop spans: the input is evaluated once and stays live through the body,
-      and the body's end is not the whole node's end (an `else` runs after the last iteration).
-  slice_return. A function returning `[]const Air.Inst.Index`/`[]const Air.Inst.Ref` (or an
-      optional of one) must prove every return is an owned pass container getter: the index's
-      return facts and field facts must show `self.<owned-list-field>.items` from an
-      `ArrayList`/`ArrayListUnmanaged` field of the function's own container (or its file-root
-      type), or `local.items` where that local's nearest preceding declaration in the same
-      function is a top-level `const local = self.<owned-map-list-field>.get(...)`/`getPtr(...)`
-      on a map field of the same container whose value type is an owned list, with no block close,
-      reassignment, map-field mutation, or nested-control binding between it and the return. A
-      body/extra/AIR borrow or any unproven return expression is rejected; return a
-      `BodyRef`/`Window` handle instead so callers cannot bind a slice across a growth point.
-      The reviewed handle reads (BodyRef.get/Window.get) are allowlisted. Anonymous returned
-      containers publish their own field window, so a method inside one is judged against that
-      container's fields rather than the file root's same-named variables.
-  wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
-      Air.Inst.Index`/`[]const Air.Inst.Ref` alias, or a struct/union with such a field):
-      the caller binding `t.field` across its own appends is the same hazard.
-
-Purity model: scopes are the index's function list, each with the byte span of its body, so a
-nested `fn` method is a scope and a `{` inside a format string is not. A scope is IMPURE when the
-lines its body occupies contain a direct growth pattern (AirWriter appends, a growing addExtra,
-ensureUnusedCapacity, writeBodyAt, spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink,
-direct table appends) or call an IMPURE scope (fixpoint over the call graph, with the callees taken
-from the index's call facts rather than from a regex over the text). OperandWalker.visit/extra come
-out PURE automatically (in-place writes only, callees pure) - no allowlist. Same-name binds in one
-scope attach uses to the nearest preceding bind (lexical shadowing).
-Cross-file calls are assumed pure: every AIR append reachable from this pass
-goes through a direct pattern textually in this file (the pass owns its
-tables); the reviewed query-only externals are resolveValue/typeOfIndex/
-zigTypeTag/abiSize family (InternPool growth never moves AIR slices).
-
-Anchor check: every rule here is a textual pattern, so the words they key on are counted before the
-scan and a zero count fails the audit. Without that, a rename that misses this file turns a rule into
-a no-op that still reports a clean sweep - which is how two rules retired unnoticed.
-
-use_after_growth is deliberately branch-insensitive (bind < growth < use textually = flag):
-safety must not depend on which branch ran. A returning branch that appends
-mid-walk is legal but one edit away from a live dangling read, so the rule
-flags the textual order and keeps the walk provably pure regardless of
-control flow.
-
-Exit nonzero with CHECK! lines when a rule is violated.
+A scope is impure when its indexed body contains a growth pattern or calls an impure scope, found by
+call-graph fixpoint from the source index. Rules are textual, so anchor word counts must be nonzero
+or the audit fails instead of passing an empty scan. Branch-insensitive order checks are intentional.
+Exits nonzero with `CHECK!` lines on violations.
 """
 import re
 import sys
@@ -389,10 +337,8 @@ def main() -> int:
     def sname(k):
         return scopes[k][0] if k != -1 else "<top>"
 
-    # Anchor existence: every rule is a textual pattern, so a rename that misses this file turns a
-    # rule into a no-op without changing a single finding count -- which is how `bodyOf` retired two
-    # rules unnoticed. These words are what the rules and the purity model are built on, so a zero
-    # count means the scan no longer measures the lowering it claims to audit.
+    # Anchor existence: rules are textual patterns, so these words are counted before the scan; a
+    # zero count means the audit stopped measuring the lowering it claims to check.
     text = "\n".join(raw)
     anchors = (
         ("borrowBody(", 1),

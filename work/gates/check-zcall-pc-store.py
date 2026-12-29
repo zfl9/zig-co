@@ -1,27 +1,9 @@
 #!/usr/bin/env python3
-"""Check that a zcall site records the caller's resume ordinal only on its yielded edge.
+"""Check that caller pc is stored only on the yielded edge of a zcall site.
 
-`emitChildCall` compares the callee's `DriveStatus` with `.yielded` and branches. The caller's `pc`
-store is live only when that comparison is true: a callee that finished in this drive leaves the
-caller's `pc` unread, because the next drive either resumes at a later suspension point (which
-writes its own ordinal) or returns through the shared done exit. The store therefore belongs in the
-block the yielded edge targets, not before the comparison. Only the pre-optimization IR shows the
-difference; the frame is caller-owned memory, so LLVM cannot sink or remove the done-path store.
-
-The case (`tests/zcall-pc-store.zig`) has a pure-return tail site whose guard is elided and a
-non-tail site whose guard is kept. Both must place the caller `pc` store in the yielded-edge block,
-which pins the edge placement independently of the guard decision. The callee's own `pc = 0` setup
-store and a `@yield`'s store are different writes and stay where they are.
-
-Blind spots, by construction:
-  * it reads one case, so a site shape only another program reaches is not covered;
-  * it reads the pre-optimization IR by symbol name, so renaming the case or its functions fails
-    the lookups instead of passing silently;
-  * it follows the caller frame's field-0 GEP directly; a store that laundered the pointer through
-    memory or a `select` would pass. The lowering builds neither.
-
-Usage:
-    python3 work/gates/check-zcall-pc-store.py
+Reads the pre-optimization IR of `tests/zcall-pc-store.zig` and verifies both guard-elided and
+guarded sites write caller pc only in the block targeted by the yielded branch; callee setup and
+`@yield` stores are separate.
 """
 
 import re

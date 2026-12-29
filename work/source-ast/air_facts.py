@@ -1,11 +1,7 @@
-"""Read upstream's own statements about Air tags and extra structs from AST facts.
+"""Read Air tag documentation and extra-struct fields from AST facts.
 
-`Air.zig` states, per tag, which `Air.Inst.Data` member the tag activates ("Uses the `X`
-field.") and, per extra struct, which fields are references. Both are upstream facts, so one
-reader serves every gate; what a gate then requires of them stays the gate's own policy.
-Reading them from the AST index replaces the line windows and hand-written brace parsers
-those readers used to need, where a longer comment or a quoted tag silently changed the
-answer.
+Extracts each tag's documented `Air.Inst.Data` member and the fields of extra structs declared in
+Air.zig, leaving each gate's policy to the gate.
 """
 
 from __future__ import annotations

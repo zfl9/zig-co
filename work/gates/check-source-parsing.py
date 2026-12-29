@@ -1,38 +1,9 @@
 #!/usr/bin/env python3
-"""Keep the source-shape questions answered by the AST bridge, not by hand-written lexing.
+"""Check that tools answer Zig source-shape questions through the AST bridge.
 
-`docs/conventions.md` section 2.2 names one tool per need, and the one for "what shape is this Zig source"
-is `work/source-ast/`. A tool that instead counts braces, guesses a function's extent from
-indentation, or decides what a `zfn` is from its name re-implements a parser, and it does so with a
-parser that is wrong in ways that stay quiet:
-
-  * a brace counter reads `{` inside a string literal or a doc comment, and the resulting window
-    still looks plausible, so the verdict is wrong rather than absent;
-  * a column-0 `fn` regex never sees the 198 indented methods in `z_lowering.zig`, so a scope
-    attribution silently lands on the enclosing free function;
-  * `fn f() !u32` and `fn f() error{A}!u32` are different AST shapes, and a line scan cannot tell
-    that the first one's `!` is part of the return type.
-
-None of that fails a build, which is why the rule needs a gate: a re-implementation is always
-green on the tree it was written against, and reads exactly like a correct check.
-
-The patterns below are the shapes that re-implement structure. They are matched across the work
-source tree (cache, log and tmp are data, not source), and each one carries the alternative that
-answers the same question:
-
-  * brace counting per line (`count("{")` on the same line as `count("}")`, or a depth accumulator
-    fed by both);
-  * a function-scope rule anchored at column 0 (`^\\s*(?:pub\\s+)?fn`) used as a scope finder;
-  * a scope rule that ends a body at the next line of the same indent;
-  * a `zfn` declaration matched as text;
-  * a call's extent taken from a fixed line window (`range(start, start + N)`) instead of the
-    call's own span, which reads a neighbouring call as part of this one.
-
-Two things are deliberately out of scope. Reading a file's lines to find prose (a doc reference, a
-spec number) asks for text, not structure, and a tool that answers a question about `*.ll`, `*.log`
-or `*.tsv` is not parsing Zig at all. And `lib/strip_comments.py` exists to answer "what does this
-text say once prose is removed", so it is allowed to walk characters -- it is the one place the
-tree says so, and its docstring says why.
+Scans work/ for brace counters, indent-based scope guesses, text-matched `zfn` declarations, and
+fixed-window call bounds. `work/source-ast/`, `lib/strip_comments.py` and this checker are the
+explicit exceptions. Reading lines for prose or non-Zig data is out of scope.
 
 Usage:
     python3 work/gates/check-source-parsing.py [--root DIR] [--list]

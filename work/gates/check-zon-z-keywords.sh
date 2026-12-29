@@ -1,30 +1,10 @@
 #!/bin/bash
-# check-zon-z-keywords.sh -- the z keywords are refused by the ZON reader, not crashed on.
+# check-zon-z-keywords.sh -- verify ZON rejects z keywords with diagnostics instead of crashing.
 #
-# `zcall` and `zfn` are Zig keywords, so the tokenizer hands them to the ZON parser like any
-# other. `parseZon` does not enforce its own subset ("TODO: set a flag in Parse struct" upstream),
-# which means the nodes reach `ZonGen` and only that file decides what a .zon reader does with
-# them. It used to decide `unreachable` for `zcall`: `zig fmt --ast-check` on a hand-written .zon
-# carrying one panicked the compiler (exit 134). A keyword that turns a malformed data file into a
-# crash is the one outcome a compiler must not have, and `fn_proto`'s "types are not available in
-# ZON" arm is the shape to follow -- `zfn` already lands there, since the parser routes the
-# keyword through `fn_proto`.
-#
-# Nothing else notices: the reject suite compiles .zig files, so no case can carry a .zon, and the
-# ZIR/AIR gates never read one. Without this gate the fix is one `unreachable` away from being
-# undone with every other check still green.
-#
-# Shape: fixtures under work/gates/testdata/. The ordinary one is the positive control -- it must
-# pass with exit 0, so a reader that refuses everything cannot make the two negative checks vacuous.
-# Each negative fixture must exit non-zero, print its own message, and print no panic.
-#
-# The fixture directory is an argument, because the teeth sweep doctors a fixture and must not edit
-# this tree's own copy while a sibling gate may be reading it.
-#
-# Usage: ./work/gates.sh invokes this; manual use:
-#   ./work/gates/check-zon-z-keywords.sh [-v] [testdata-dir]
-# `grep -q` is the status this gate reads from a printf pipeline, so pipefail must stay off:
-# an early match can close the pipe before the producer finishes and turn a green match into 141.
+# The fixtures under testdata/ must produce: ordinary exits 0; zcall and zfn exit nonzero with
+# their message and no panic. The fixture directory is an argument so mutation sweeps can point at a
+# modified copy. Usage: check-zon-z-keywords.sh [-v] [testdata-dir]
+
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

@@ -1,64 +1,10 @@
 #!/usr/bin/env python3
-"""Pin the on-demand `.alloc` storage placement reached by the derived-address and drive-argument
-shapes.
+"""Pin alloc placement counts, reason lines and escape attribution.
 
-The gate name describes the observable property, not a module: there is no `AllocStorage`
-module (its pointer-flow role lives in `PointerFlow` and `Storage`).
-
-The `alloc` promotion rule is an optimization: an `.alloc` left in the frame still runs, so the value
-assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a
-safe derivation. These pins make the placement counts the observable. The same-segment case must keep
-every local on the stack, the cross-segment and ordinary-call cases must move theirs into the frame,
-and the two spawn pins must distinguish a drive argument in the spawn's own segment from one whose
-pointer value crossed a suspension first.
-
-The reason lines separate the shapes the counts cannot: `alloc-derived-address-loop-carried` is
-reached by a suspension the loop carries back around the read, which the lowering names in a
-`live-across-suspend: func=... kind=alloc` line, while `alloc-derived-address-cross-segment` is reached by a
-suspension written between the two and reports no such line. Both end in the same primary promotion
-reason (`reason=crosses_suspend`), while `also_reason=` records the secondary reasons separately,
-so the event is what tells a loop-carried crossing from an ordinary one.
-
-The counts are summed per case, not per zfn: a case may contain several independent shapes, and the
-pin is that each side of the rule is reached somewhere in the case.
-
-`alloc-br-block-result` covers the one value the escape table used to close: a pointer delivered through
-a block's result. The branch hands the value to the block and the block's result is what the later
-consumer names, so the address stays inside the closure -- the placement question is only whether a
-suspension stands between the storage and a read, which is why the case has one zfn of each kind plus
-the shape whose read the loop carries back around a suspension.
-
-`alloc-init-*` pins the logical establishment anchor of a local whose earliest non-silent use is
-its initializing store. A `var x = zcall f(); return x;` or `var x = @yield(); return x;` keeps the
-storage on the stack and the yield case keeps its resume value direct (resume values have no stack
-gear); a merged if-expression with one static store is supported; a second zcall between the store
-and the read, a branch with one store per path, and an address escape all stay in the frame. The
-positive cases also assert no `debug-drop` record, which pins the debug-record home to the same
-anchor, and the branch pin reaches `crosses_suspend` for the fail-closed multiple-path shape.
-
-`alloc-observe-cross-suspend` covers the read roles that are neither accesses nor escapes. An
-observation reads the address value (a compare, a `@prefetch`, and the same compare under
-`@setFloatMode(.optimized)`, which is a separate AIR tag); a carrier-field read reads a sibling
-field of the aggregate that carries the address (a slice's length, a union's tag). Neither touches
-the storage the address names, so neither is an access -- but both read a value the declaring
-segment produced, so a read that reaches a later segment needs a frame home exactly like an access
-does. The last zfn in the case runs the same reads before the yield, which keeps both of its locals
-(the array and the slice materialization) on the stack; without that side, a rule that framed every
-such read would still read green here.
-
-`alloc-derived-address-cross-segment` also holds the two cell shapes: an address stored into a source
-`var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
-into an alloc cell, `load` back out of it) rather than a bare derived pointer, which is why the case
-counts both the cell and its pointee.
-
-`alloc-atomic-*` and `alloc-switch-intptr-*` cover the roles that split on the operand rather than
-on the tag: an atomic pointer operand is a synchronous access (stack in the declaring segment,
-frame when it crosses), an address in an atomic value position is a publication (the local is
-framed even when every use is in the declaring segment, and the run must print `alloc-escape`
-naming the tag), and a switch key derived from the address is an observation (stack when the key is
-read in the declaring segment, frame when its read crosses a suspension). Each side is a pin: a
-tag-level escape reads the same-segment cases as frame, and a tag-level access reads the
-cross-segment cases as stack.
+Checks the pre-optimization IR and placement events of the pin cases: exact stack/frame counts per
+case, loop-carried versus ordinary crossings through `live-across-suspend` and `alloc-promotion`
+reason lines, and `alloc-escape` attribution by AIR tag. Value assertions cannot observe placement;
+the counts are the evidence.
 """
 
 import re

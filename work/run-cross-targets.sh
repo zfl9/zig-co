@@ -1,17 +1,8 @@
 #!/bin/bash
 # run-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
-# Builds and runs the small probes in tests-probe/cross-targets/ against every target the
-# fork claims to support. Linux (10 architectures x gnu/musl) executables are run under
-# qemu-static; WASI modules are run with Node's node:wasi; macOS and Windows are build-only
-# because this host has neither runtime.
-#
-# The matrix is deliberately assertion-carrying: the probes return non-zero when the expected
-# values do not match. A build that links but computes the wrong result is a failure here.
-#
-# BPF is exercised with build-obj only. build-exe for BPF is a known upstream LLD limitation
-# (no eBPF linker), not a fork capability, so it is documented but not counted as a case.
-# BPF always uses ReleaseFast/ReleaseSmall, independent of --modes.
+# Builds and runs tests-probe/cross-targets/ probes for Linux (qemu), WASI (Node), Windows/macOS
+# (build-only) and BPF (`build-obj` only). Each probe asserts its own expected result.
 #
 # Usage:
 #   ./work/run-cross-targets.sh [options]
@@ -19,33 +10,23 @@
 # Options:
 #   --zig PATH              compiler under test (default: repo ./zig, or $ZIG_CO_ZIG)
 #   --modes LIST            comma-separated Debug,ReleaseSafe,ReleaseFast,ReleaseSmall
-#   --quick                 ReleaseSafe only (a fast gate after a small change; BPF still uses
-#                           its supported ReleaseFast/ReleaseSmall)
+#   --quick                 ReleaseSafe only (BPF still uses ReleaseFast/ReleaseSmall)
 #   --suite LIST            comma-separated linux,wasm,windows,macos,bpf (default: all)
 #   --filter SUBSTR         run only case ids containing SUBSTR
 #   -j N, -jN               parallel build/run slots (default: 4)
-#   --keep-binaries         keep successful binaries in this run's work/tmp/cross-targets-<stamp>/
+#   --keep-binaries         keep successful binaries in this run's scratch directory
 #   --allow-stale           do not require stage3 to match the current source fingerprint
 #   --allow-missing-runner  turn a missing qemu/node into SKIP instead of FAIL
-#   --strict                treat SKIP as failure (for a fully populated machine)
-#   --list                  print the selected cases and exit
+#   --strict                treat SKIP as failure
+#   --list                  print selected cases and exit
 #   -h, --help              show this help
 #
 # Environment:
-#   ZIG_CO_ZIG              default compiler path (same meaning as --zig)
-#   ZIG_CO_ALLOW_STALE=1    same as --allow-stale
-#   ZIG_CO_CROSS_COMPILE_TIMEOUT  compile timeout, seconds (default: 120)
-#   ZIG_CO_CROSS_RUN_TIMEOUT      run timeout, seconds (default: 15)
-#   ZIG_CO_LOG_KEEP         number of run-cross-targets-* directories to keep (default: 2)
-#   ZIG_CO_CROSS_ARTIFACT_KEEP  number of per-run scratch directories kept (default: 2)
+#   ZIG_CO_ZIG, ZIG_CO_ALLOW_STALE, ZIG_CO_CROSS_COMPILE_TIMEOUT (120),
+#   ZIG_CO_CROSS_RUN_TIMEOUT (15), ZIG_CO_LOG_KEEP (2), ZIG_CO_CROSS_ARTIFACT_KEEP (2).
 #
 # Exit codes: 0 all green; 1 any FAIL/CRASH/TIMEOUT (or SKIP with --strict);
-#             2 usage/environment/stale compiler/insufficient disk.
-#
-# Every selected case must be green. The macos_x86_64 Debug/ReleaseSafe ordinary/zprobe and
-# GOT-load cases pin the MachO x86_64 TLV/GOT relaxation paths; a failure there is a real
-# regression, not a known one. See
-# docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md.
+#             2 usage, environment, stale compiler or insufficient disk.
 
 set -u
 

@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
-"""Keep a failure's origin log and its recorded cause in one helper.
+"""Check that failure logs and recorded `Failure` values come from one helper.
 
-`Failure` is what a diagnostic can say about a refusal, and `log.debug("failure: ...")` is
-the breadcrumb a reader of the debug transcript follows. If a site writes one without the other,
-the log names an origin the diagnostic never learns, and the user's face of that drift is an
-emitted-body check with no named origin.
-
-The rule this gate enforces is structural:
-
-  * every `failure:` line is written by a known failure helper;
-  * every such helper returns a classified `Failure` (shape or internal);
-  * spawn refusal logs come from the spawn refusal helper, and that helper records a spawn
-    failure through the sink (its `limit` argument is the class switch, so it returns the tag);
-  * the pass has one first-failure ledger and one writer: `FailureSink.fail` fills `first` only
-    while it is empty, which is what makes the earliest refusal win however many steps run after
-    it. `FailureSink.absorb` is the one consumer, and it asserts the reason exists;
-  * a refusal is never carried as a value: `.failure` returns and `FailureOr(T)` are retired, so a
-    true absence stays `?T` and `errdefer` keeps working on every refusal path.
-
-Nothing else catches a helper that logs and forgets to record, or a sink writer that overwrites an
-earlier failure: both compile, and the drift only shows up when a program is refused.
+Every `failure:` log must come from a known failure helper that returns a classified `Failure`;
+spawn refusals use the spawn helper and sink path. `FailureSink.fail` is the sole sticky writer of
+`first`, `absorb` is the sole consumer, and refusal values must not be returned as values
+(`.failure`/`FailureOr` are rejected source shapes).
 
 Usage:
     python3 work/gates/check-failure-origins.py [--file src/z_lowering.zig]
@@ -79,8 +64,8 @@ SINK_WRITER_OWNER = ("FailureChannel.zig", "fail")
 SINK_CONSUMER_OWNER = ("FailureChannel.zig", "absorb")
 SINK_CONSUMER_ASSERT = "alwaysAssert(self.first != null"
 SINK_CONSUMER_TRANSPORT = "error.OutOfMemory"
-# Retired channels. A refusal returned as a value is what disabled `errdefer`, so it is not a style
-# preference: nothing may reintroduce the union that carried it.
+# Rejected refusal channels: returning a refusal as a value bypasses `errdefer`, so these shapes
+# must not reappear.
 RETIRED_VALUE_RETURN = ".{ .failure ="
 RETIRED_UNION = "FailureOr"
 

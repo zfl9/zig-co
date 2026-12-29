@@ -1,85 +1,17 @@
 #!/usr/bin/env python3
 """Check where the lowering places a register value's frame-slot load.
 
-A register value that a suspension separates from one of its reads parks itself in a frame slot at
-its definition and is read back through that slot. The load used to sit at every reader, so one
-definition cost one load per reader. The placement rule now groups readers by where they run:
+A register value separated from a read by a suspension is stored in a frame slot at its definition
+and loaded back through grouped readers: the earliest anchor that reaches the group, a cycle
+container's preheader when the body repeats within one drive, or one load per reader. Readers in a
+cancel cleanup use ordinary grouping. An anchor must follow the definition's store, and no
+suspension may separate it from any reader it serves.
 
-  * readers ordered by body-tree dominance share the earliest reader that reaches them: a body's
-    members execute in emission order, a single-entry `block`/`inline` body's reader carries into its
-    parent when no branch to the block precedes it, and an ancestor-body reader stands before every
-    child body on the reader's path. The anchor runs before every member it serves and the count per
-    iteration is unchanged;
-  * a group whose readers all repeat inside one drive and share an enclosing cycle container moves
-    the load to the container's preheader, which runs once per entry instead of once per iteration;
-  * a reader inside a cancel cleanup takes the same ordinary grouping: the cancel arm is a far-side
-    successor of the owning `z_call` in the suspension graph, so a definition before the site cannot
-    be hoisted into the cleanup, and two mutually exclusive cleanup arms keep one load each;
-  * a reader inside an `if` arm and a reader it can reach (the join, or whatever follows the arm)
-    share one load in front of that branch when some path reads the slot through both groups; two
-    arms that each read once and reach nothing else keep one load each, because every path through
-    the branch already paid one load and merging them would only lengthen the live range;
-  * groups whose final anchors are the same instruction (two arm groups promoted to one loop
-    container, or a synthetic branch/delivery anchor matching an existing reader anchor) merge
-    into one load there when the shared anchor covers every member;
-  * anything those steps cannot prove keeps one load per reader.
-
-An anchor is only admissible when no suspend point stands between it and every reader it serves: a
-drive that resumes at a continuation skips the load, and a reader on that path would then name a load
-that never ran. The anchor also has to stay behind the definition's store, so a container that holds
-the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
-position guard is exactly `anchor` behind `def`.
-
-This gate reads the pre-optimization IR of ten corpus cases plus the `register-value-load` count
-lines of their compile logs:
-
-  * two readers of one value in one segment: one same-body load for both;
-  * two readers with a `@yield`, and two with a `zcall`, between them: two loads must stay, because
-    the resumed drive enters between them;
-  * two readers in the two arms of an `if`: two loads must stay, because neither rule covers readers
-    of different bodies with no shared container;
-  * two readers in a loop body: one preheader load for the drive, not one load per iteration;
-  * two readers in the two arms of an `if` inside a loop: both arm groups are promoted to the
-    loop container preheader and share one load there, so the same-anchor merge is pinned;
-  * a value defined inside the loop body and read there: the load must stay behind its own store,
-    i.e. at a reader inside the loop, not at the loop's preheader, where the second iteration would
-    read the first one's bytes;
-  * a value read in a loop-switch case whose other case holds a `zcall`: the call's continuation
-    reaches the switch head through the dispatch, so the root proof keeps the load at the reader even
-    though the anchor query passes. The case pins the root proof's independent work;
-  * a value read in both arms of an `if` inside a cancel cleanup: the arms are mutually exclusive, so
-    the ordinary branch merge keeps one load per arm, and the ordinary return path also keeps one
-    per arm (`(4,4)`). There is no cleanup-specific proof to pin; the shape pins that the cancel
-    edge reaches the cleanup without a hoist across the site;
-  * a value read once inside an `if` arm and once after the join: one load in front of the branch,
-    read from both sides of it. The branch is the latest anchor the arm body does not rule out, and
-    the case pins the load's block to the one the branch's own terminator ends.
-
-The IR count is the number of loads through the frame field the definition owns. The field is found
-structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
-value with a slot gives its slot; the program counter is excluded by identity, because a body with
-one suspension stores it once too -- and the multiset of those fields' load counts must equal the
-`register-value-load` lines' `loads`. Every one of those loads must be read by something: standing
-in the right block is not a placement, and a load nobody reads is what a reader re-pointed by
-another rewrite leaves behind.
-
-The shape the container rule rejects on its own -- a definition inside a container body with a reader
-outside it -- is not constructible for a register value: AIR operands can only name instructions laid
-down before them, a body's instructions are contiguous, and a value's scope does not leave its body.
-That guard therefore has no corpus case of its own; the loop-body-definition case pins the same side
-of it (the definition inside the loop keeps its load inside the loop).
-
-The cleanup case's own refusal is unconstructible for the same kind of reason: a `defer` can only name
-instructions in scope that are lexically before it, so a definition inside an arm the site may skip
-has to escape through a `block` result, whose own instruction dominates the site; and a definition
-after the site cannot be named by a defer registered before it. The gate therefore pins the ordinary
-result (`(4,4)`, `def_reader`) rather than a cleanup-specific refusal.
+The gate reads the pre-optimization IR and `register-value-load` count lines of the pins, finds slot
+fields structurally, compares load counts, and requires every load result to be read.
 
 Usage:
     python3 work/gates/check-register-value-load.py [run-dir]
-
-With no argument the pins are run through the corpus engine; `run-dir` reads an existing run (the
-teeth sweep doctors one to show the gate goes red).
 """
 
 import re

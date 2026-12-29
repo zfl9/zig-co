@@ -1,37 +1,14 @@
 #!/usr/bin/env python3
 """Count loads and readers through a lowered zfn's frame fields and stack allocas.
 
-The lowering's placement events count the loads it inserts for parameters, spilled register
-values, resume values and call results. They do not count two other storage families:
-
-  * a block parameter's read-back loads, which the pass places through grouped slot loads;
-  * an alloc's user loads, which the pass leaves in the body and (for a promoted local) only
-    re-points at the frame field.
-
-That gap makes "the load count went down" and "the load was never placed" read the same from the
-event totals. This instrument reads the pre-optimization LLVM IR instead: for every lowered zfn it
-resolves each load's pointer to the storage it names (`frame[N]`, an `alloca`, or `other`), counts
-the load instructions, the non-debug uses of their results, and the stores through the same storage.
-The result is the census those two families can be compared against, independent of which event a
-later change decides to grow.
-
-Storage resolution follows only exact local shapes: an alloca, a frame-field GEP, and the casts and
-element GEPs over them. A pointer loaded from memory, a phi/select, a call result, and any other
-unknown root are reported as `other`; guessing a root there would turn an alias question into a
-number. Debug intrinsics are not readers, so a load used only by one is reported as `dead`.
-
-The module is read as line text, and two limits follow from that: a trailing `;` comment is not
-stripped (the engine's modules print comments on their own lines), and a `%name` that appears inside
-a string constant would be counted as a use (no such constant carries one today). Anything that
-needs a structural answer goes through `source-ast/`; the census only counts instructions.
+Reads pre-optimization LLVM IR from a `ZIG_CO_IR=pre` run and resolves each load pointer to
+`frame[N]`, an alloca, or `other` (casts and element GEPs followed) for block-parameter and alloc
+read-back loads that placement events do not count. Reports load instructions, non-debug uses,
+stores and dead loads.
 
 Usage:
     ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ./work/run-tests.sh [keyword...]
     python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]
-
-RUN_DIR is a `work/log/run-*` directory from a run made with `ZIG_CO_IR=pre`. Per-case modules name
-the case (`t_<case>.pre.ll`); a batched module names the unit, and the case column is that unit.
-The tool writes nothing and exits nonzero when it cannot find a module or a lowered zfn.
 """
 
 import argparse

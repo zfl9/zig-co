@@ -1,33 +1,13 @@
 #!/usr/bin/env python3
-"""Keep the z_lowering debug transcript on one vocabulary.
+"""Keep the lowering debug transcript on one event and field vocabulary.
 
-The pass writes one class of lines that tools parse (failure origins, count events, the
-operand walk's diagnostic checks) and one class that only a reader follows. Both are useless if the
-event header or the field spelling changes per author, so this gate pins the lexical contract:
-
-  * every `log.debug` line starts with a known kebab-case event and a colon; any other log level
-    is rejected;
-  * the failure and air-check events put one kebab subject (or `{s}` placeholder) after the colon;
-  * every field key is lower snake_case and comes from the declared vocabulary;
-  * the promotion vocabulary is closed: `PointerFlow.PromotionReason` members, the `.note` producers and
-    `PROMOTION_REASONS` are one set;
-  * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
-
-The gate reads the format-string literals through the AST bridge, including the `fmt` argument of the
-failure and air-check helpers (`decodeAirFmt`, `decodeDrive`, `emittedBody`,
-`logViolation`). A key that appears only in a helper's own body is checked there
-(`operandWalk` writes `tag=`). Both directions are checked: a declared event or key must still
-be printed, and `docs/failure-handling.md` must name exactly the events in `EVENTS`.
-
-The call's own `span` is what bounds the read, not a window of following lines. Reading a window
-counted a neighbouring call's format string as this one's: `emittedBody(.exit_pair,
-"native_ret={d}", ...)` ends in `});` rather than `);`, so the old window ran on through the two
-calls below it and reported 62 helper fields where there are 53. The extra keys were duplicates, so
-the vocabulary check could not see the difference -- but a key that only ever appears in the call
-*after* a helper would have been accepted here without ever being printed by that helper.
+Checks every `log.debug` format string through AST call facts: known event names, subject form,
+snake_case fields from the declared sets, consistent promotion reasons, no `getenv`/`ZIG_CO_*`
+switches, and exact agreement with `docs/failure-handling.md`'s log table.
 
 Usage:
-    python3 work/gates/check-log-schema.py [--file src/z_lowering.zig] [--doc docs/failure-handling.md]
+    python3 work/gates/check-log-schema.py [--file src/z_lowering.zig]
+        [--doc docs/failure-handling.md]
 """
 
 import argparse

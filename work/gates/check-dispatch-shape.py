@@ -1,43 +1,10 @@
 #!/usr/bin/env python3
-"""Check that a lowered zfn resumes through a switch over dense indexes, not through a computed address.
+"""Check that lowered zfns dispatch through a dense switch without block addresses.
 
-The dispatch used to compute a resume address at run time: a label address plus a pc holding a byte
-offset, fed to an indirect branch whose label list enumerated every continuation. It worked, and it
-carried no jump table of its own, but it put two constructs into every lowered zfn -- an indirect branch, and
-a block address inside each pc store. LLVM's inliner refuses a callee containing either: asked for its
-missed inlining remarks it answers "uninlinable pattern (indirect branch)" and "blockaddress used
-outside of callbr", both as hard never-inline decisions rather than cost. So a zcall tower could never
-collapse, while the same lowered zfn inlined into the same parent in the same module as soon as both
-constructs were rewritten away, measured with -pass-remarks on real pass IR.
-
-None of that is visible to the other checks. The program still runs, the frames still report the same
-bytes, and every delivery placement still reports its call result, because the shape only shows up in
-the IR.
-So this gate compiles one zcall chain with the IR kept and fails when a lowered zfn body contains an
-indirect branch or a block address, or when a lowered zfn resumes without a switch at all: a lowered zfn whose
-body has a single continuation still needs one, since otherwise nothing reads the pc and the value a
-resume stored would be dead.
-
-Blind spots, by construction:
-  * it watches one case, so a lowered zfn shape only a different program reaches is not covered;
-  * lowered zfns are told apart from the case's ordinary functions by having a dispatch switch, so a lowered zfn
-    that lost its switch entirely would be read as ordinary; the count of dispatching zfns is what
-    turns that into a failure, at the price of a case that reaches fewer zfns needing the gate
-    updated;
-  * it reads the pre-optimization IR, which is what the pass emits. Whether the optimizer later turned
-    a switch into compares or into a jump table in rodata is deliberately not asserted, because both
-    leave the lowered zfn inlinable, and only the constructs that block inlining are the subject here;
-  * it counts per body, so the two positive controls (zfns found, a switch present) are what keep a
-    silently empty or skipped IR from reading as success.
-
-The no-blockaddress rule belongs to the non-fuzz module this gate reads. Under `-ffuzz` a
-source `cond_br` arm or `try` error body carries a coverage point whose PC is a
-`blockaddress(@zfn, %ZLabel)`, so LLVM refuses to inline that zfn exactly as it does an
-ordinary covered function; the dispatch shape itself still has no block address or indirect
-branch. `work/gates/check-zfn-coverage.py` pins the coverage side.
-
-Usage:
-    python3 work/gates/check-dispatch-shape.py
+An indirect branch or block address in a lowered zfn body prevents LLVM from inlining it. The gate
+reads the pre-optimization IR of one zcall chain and requires no `indirectbr` or `blockaddress` in
+a non-fuzz lowered zfn, and a switch dispatch even when the body has only one continuation.
+Coverage-point addresses under `-ffuzz` belong to `check-zfn-coverage.py`.
 """
 
 import re

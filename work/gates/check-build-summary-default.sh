@@ -1,20 +1,11 @@
 #!/bin/bash
-# Gate: `zig build` prints its full summary by default, and stays quiet when asked to.
+# check-build-summary-default.sh -- verify `zig build` default summary and help text.
 #
 # Usage: ./work/gates/check-build-summary-default.sh [--zig PATH]
 #
-# The default lives in one word of the build runner, and when it regresses nothing else notices: a
-# plain `zig build` that succeeded silently *is* the upstream behaviour, so the whole matrix and
-# every other gate stay green while this fork's stated default is gone. The checks below read what
-# the user sees rather than what the source says:
-#
-#  1. a successful `zig build` prints `Build Summary` even though every step succeeded;
-#  2. `--summary failures` and `--summary none` are still silent on that same build;
-#  3. `zig build --help` no longer calls `failures` the default.
-#
-# `--zig` exists so the checks can be pointed at a mutated runner: the driver reads the runner from
-# the installed lib tree at build time, so editing that copy and re-running this gate is the cheap
-# way to watch it fail -- a gate whose failing shape has never been seen is not yet a gate.
+# Checks that a plain successful build prints Build Summary, --summary failures/none stay silent,
+# and --help does not call failures the default. --zig allows mutated runner copies.
+
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

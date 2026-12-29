@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
 """Report @spawn targets whose return type cannot match a unit's ZContext.Result.
 
-The spawn contract requires the spawn target's user return type to equal the unit's
-`ZContext.Result` exactly (Sema compares interned types, so no coercion is admitted), and the
-default when a file declares none is `void`. A case that spawns a target with a different return
-type can never compile, which has already happened twice: once when a revert rewrote a worker's
-signature to a narrower error set, once when a migration gave a case one file-level
-`ZContext.Result` while it drives several instantiations.
-
-The comparison here is textual, so two things are left unjudged or intentionally noisy: an aliased
-Result can produce a false positive, and a return type that is only concrete at the spawn site
-(comptime type parameter, `anytype`) is reported as unjudged rather than guessed. The tool is a
-candidate finder, not a decision -- confirm a hit by compiling the case.
-
-Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
-`rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.
+Textual candidate finder over forward corpora only: compares spawn target return types with the
+unit's Result declaration, reports unresolved or aliased types instead of guessing, and leaves
+confirmation to compiling the case. tests-reject/ pins the mismatch guard on purpose.
 
 Usage: work/instruments/spawn-result.py DIR [DIR...]
 """

@@ -1,35 +1,11 @@
 #!/usr/bin/env python3
-"""Check the stack-passed parameter path in the pre-optimization and optimized IR.
+"""Check the stack-passed parameter path in pre-optimization and optimized IR.
 
-The stack-passed tuple is a per-drive stack object reached through the hidden fourth `params`
-argument. Nothing in a program's result distinguishes a shared storage alloca from a per-site one,
-a single merged call from separate setup/resume calls, or a block-parameter phi from a memory slot;
-the module text is the evidence.
-
-Pre-optimization pins (`zstack-param-values`, `zstack-param-only-empty`, `zstack-param-opt`,
-`zstack-param-spawn-zfn`):
-  * `caller` has two non-empty sites whose tuples differ in size and alignment: the shared storage
-    alloca is the maximum size (24) with the independent maximum alignment (16); no `alloca ptr`
-    for a params pointer slot exists;
-  * each non-empty site's merge `z_label(?*const anyopaque)` lowers to a `phi ptr` choosing the
-    tuple pointer on setup and `null` on resume, and the single call takes that phi directly; the
-    empty-tuple site passes the typed `null` directly and touches neither the merge nor storage;
-  * the two non-empty merge labels are materialized block parameters: `block-param-placement`
-    counts both in `direct` with `frame=0` and no `block-param-load`, while empty-only sites have
-    no merge entry and no placement line;
-  * a function whose only sites are empty tuples has no `alloca ptr` and no byte-array storage
-    alloca beyond the call-result `.stack` slots its own result sites own;
-  * a zfn host spawning a stack-parameter callee inside a loop owns one per-site tuple alloca,
-    writes its fields, and passes it as the fourth argument of the first drive.
-
-Optimized pins (`zstack-param-opt` under `-OReleaseFast` and `-OReleaseSmall`):
-  * no params pointer slot alloca exists, and the non-inlined callee still receives the `phi ptr`
-    merge value directly with one call site;
-  * the inlineable callee's body is present once (one `shl i32`), never duplicated into two inline
-    copies by two call sites.
-
-Usage:
-    python3 work/gates/check-param-stack.py
+Pre-optimization pins verify shared entry-zone tuple storage sized and aligned by independent site
+maxima, a merge phi pointer passed as the single call's fourth argument, typed null for empty
+tuples, block-param placement/load accounting, and a per-site tuple alloca for a spawn host inside a
+loop. Optimized pins (`-OReleaseFast`/`-OReleaseSmall`) verify no params pointer slot remains, the
+non-inlined callee receives the merge phi directly, and an inlineable callee is not duplicated.
 """
 
 import re

@@ -1,61 +1,14 @@
 #!/usr/bin/env python3
-"""Report each function's size, and name the shapes a large body's size comes from.
+"""Report function size, layout shape and repetition findings from the AST index.
 
-A length alone is the cheapest reading and the easiest to misread: a 350-line body can be a tag
-catalog the compiler's own union forces, or five copies of one pass written out five times. The two
-read identically in `wc -l` and call for opposite responses, so this tool answers with the number and
-with the shape behind it -- how many of the body's lines carry no code, how many are `switch` labels,
-whether it repeats one callee, how deep its loops nest -- and leaves the verdict to the reader. An
-instrument reports; it never fails because a body is long.
-
-Every part of that shape is exact rather than estimated. Function extents, switch arms and loop
-nesting come from the AST bridge in `work/source-ast/`, the one sanctioned answer to a
-structural question about Zig source (`docs/conventions.md` section 2.2): a length guessed from
-indentation or from a brace count reads `{` inside a string literal and reports a plausible wrong
-window. The comment/blank split comes from `lib/strip_comments.py`, whose subject is text, and whose
-byte-length preservation is what lets a line number be taken once and reused.
-
-What each column means, and what it deliberately cannot see:
-
-  * `own` is a function's body lines with the functions written inside it subtracted. Without that
-    subtraction a generic type factory -- `OperandWalker` here, whose body is a struct full of
-    methods -- is billed for all of them at once and tops every list for being a container. A line
-    shared by a nested declaration and its parent's code counts once, in the parent.
-  * `code` is the own lines holding code; the rest are comment-only or blank, and are printed
-    separately because prose is not the cost this tool measures. A body that is long because it
-    explains itself reads very differently from one that is long because it accumulates.
-  * `labels` is the run from each `switch` arm's first label to its `=>`, read off the case's span
-    and its target span, so comments written between labels count as what they are -- part of the
-    run that says which tags this body handles. A long body whose lines are mostly labels is a
-    catalog of the tags the code covers, not tangled logic, and the column exists so the difference
-    is visible instead of having to be guessed from the length.
-  * `nest` is control nesting: how many enclosing branch bodies a construct sits in. Every `if`,
-    `while`, `for` and `switch` is one level, and an `else if` chain costs a level per link, because
-    the chained `if` is a statement inside the outer one's `else`. The branches come from the index's
-    own spans, so a level is a statement a reader sees, never an indentation step: a call's argument
-    list or a struct literal that happens to line up two levels deep is not counted, and a one-line
-    `if (a) if (b) run();` is. The one boundary left is scope rather than shape: a `comptime` block
-    at container scope belongs to no function, so it has no row to be measured in.
-  * the repeat count in a long body's evidence counts call facts by the callee's own token, so
-    `a.get(...)` and `b.get(...)` count together: the number answers "how often does this body do
-    the same thing", not "to which receiver". A grouping paren or an `if` condition is a `call` fact
-    to the bridge's token walk with no callee span; those are skipped, because they cannot repeat a
-    name and would otherwise inflate every count in the file. It annotates a long body instead of
-    raising a finding of its own: `toRef` thirteen times is an idiom and `alwaysAssert` thirteen
-    times is thirteen invariants, and only a body worth reading twice makes the difference matter.
-
-The exit code is reserved for "cannot answer": the bridge refused, or the index contradicted itself
-in a way this tool checks (a body outside its function, a nested body outside its parent, a parent
-chain that does not terminate, negative own lines). Finding a long body is a reading, not a failure.
+Reports per-function own-line/code/comment counts, switch-label lines, control nesting and repeated
+callees; findings are `long-body` and `deep-nesting`. Structural spans come from `work/source-ast/`
+and comment/blank splitting from `work/lib/strip_comments.py`. Exit status is nonzero only when the
+tool cannot produce a trustworthy reading, not when a body is long.
 
 Usage:
     python3 work/instruments/source-metrics.py [FILE...] [--top N] [--max-code-lines N]
         [--max-nesting N] [--min-repeats N]
-
-FILE defaults to the lowering pass source set (`src/z_lowering.zig` plus `src/z_lowering/*.zig`).
-Several files are measured in one
-invocation, which is also one bridge run. `--top 0` prints the distributions and the findings with
-no function table.
 """
 
 from __future__ import annotations

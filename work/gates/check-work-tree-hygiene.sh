@@ -1,64 +1,12 @@
 #!/bin/bash
-# check-work-tree-hygiene.sh -- work/log, work/tmp and work/cache hold only what the layout contract
-# allows, under the budgets it sets (docs/conventions.md sections 1, 4.1 and 4.2).
+# check-work-tree-hygiene.sh -- enforce the work/log, work/tmp, work/cache and source hygiene
+# contracts (docs/conventions.md sections 1, 4.1 and 4.2).
 #
-# All three trees are caches of a kind: a run directory, a scratch directory and a compiler cache are
-# each disposable, and each grows without bound exactly when nothing owns it. The three failure shapes
-# differ, so the checks do, but they are one gate because a single run has to answer "is the workspace
-# in shape" -- three separate gates would report three halves of the same answer and still miss the
-# case where a tool writes its cache into the temp tree.
-#
-# work/log -- what may sit at the top level, and nothing else:
-#   run-<suite>-<stamp>/   one run's products    run-<suite>   symlink to the newest of that suite
-#   build-<stamp>.log      build.sh's log        build.log     symlink to the newest of those
-#   gate-<name>/           a gate's private run root, pruned inside by the engine
-#                          .gitkeep, *-stamp, *.pid  (live state)
-# Retention is checked against the numbers the prunes use: ZIG_CO_LOG_KEEP (default 1) per suite, 2
-# for run-cross-targets (expensive to repeat), 1 build log. A suite that ran with a raised keep is a contract
-# violation, not a preference: the log tree is a cache, not an archive. Suite and gate names are
-# closed sets, derived from the scripts that write them: a rename that leaves its old directories
-# behind is caught here, and so is a gate that was deleted without its private root.
-#
-# work/tmp -- tools write one directory per run, and nothing else:
-#   transient/             TMPDIR, aged out after two hours by zig_co_tmpdir
-#   scratch/               hand-run leftovers, capped separately because nothing prunes it
-#   locks/                 flock files for the per-group cache lock, never trimmed
-#   <tool>-<stamp>/        a tool's own run directory, pruned to ZIG_CO_SCRATCH_KEEP by its owner
-#   <tool>                 symlink to that tool's newest run
-# Loose files are the shape this tree rotted into once (970 entries, 2.3G, none of them owned by
-# anything), so they are refused rather than tolerated.
-#
-# work -- source and source-only directories, not a data tree: the one shape it may not hold is
-# an artifact. A `__pycache__` directory or a `.pyc` means some entry point ran Python without
-# lib/dir.sh, whose export is the only thing that keeps the interpreter from caching next to the
-# sources. The files are gitignored, so nothing else would notice them, let them outlive their source
-# (one here named a script retired weeks earlier), or catch the next leak -- which is what a gate is for.
-#
-# The executable bit says how a file is used, and it is the only statement about a file that nothing
-# reads until it is wrong: `chmod`-style drift arrives from tools that rewrite files, not from people,
-# and its symptom is `Permission denied` on a path the suffix said was runnable. So the rule is one
-# line -- a shebang means a file is run (mode 755), no shebang means it is imported (mode 644) -- and
-# it is checked here rather than trusted.
-#
-# The tree above work/ is not judged: `.zig-cache` there may be an editor-driven compile (ZLS runs
-# with the default local cache and its cwd at the tree root), which no entry point here starts, and
-# the compiler's global cache has no default beside the sources at all (unset
-# ZIG_GLOBAL_CACHE_DIR means the host's app-data directory). build.sh warns when a filled
-# `.zig-cache` appears; a gate has no verdict to add (docs/conventions.md section 1).
-#
-# work/cache -- one directory per consumer group, inside its budget:
-#   local global build tests unit gates cross probes source-ast
-# `local` and `global` are the default pair, the one part of the tree that is not a role: hand-run
-# commands keep their local entries in `local` and share `global`. Scripts name a role instead, which
-# is why this gate also refuses a script that reaches for the pair -- two consumers on one cache turn
-# a stale entry into a false verdict.
-# The budget comes from lib/dir.sh, the same table the trimmers read, so a gate can never disagree
-# with the rule it is checking. A group over budget is reported but not repaired: the run that owns it
-# trims it before its next compile, and a gate that deleted a cache another process was reading would
-# be the bug this whole tree exists to avoid.
-#
-# Usage: check-work-tree-hygiene.sh [work-dir]     (default: the repository's work/; the argument is
-# for the negative controls, which inject a violation in a scratch tree instead of the real one)
+# Checks allowed top-level shapes and retention on work/log, allowed directories and caps on
+# work/tmp, configured groups and budgets on work/cache, absence of __pycache__/.pyc under work/,
+# and executable mode 755/644 by shebang. Suite and gate names come from the scripts; budgets from
+# lib/dir.sh.
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

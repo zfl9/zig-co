@@ -1,44 +1,14 @@
 #!/usr/bin/env python3
-"""Gate: the lowering pass never spells `.?` or `unreachable` in code.
+"""Check that the lowering pass does not spell `.?`, `unreachable`, or eager type queries.
 
-Both are the same thing: `x.?` is `x orelse unreachable`, and a Release-built compiler stops
-checking either. The pass bans `unreachable` because the guard it stands for is optimized away and
-the surrounding code then runs on whatever memory held -- a silent miscompile instead of an ICE.
-`unreachable` is one spelling of that shape; `.?` is the one that grew back after the ban was
-written, because it reads like a lookup rather than a promise. The sanctioned spellings are
-`FailureChannel.requirePresent(optional, why, args)` for a value-position lookup and
-`abortCompilation`/`alwaysAssert` for the rest; all three are always-on in every build mode.
-
-The same rule covers eager type queries: `Type.abiSize(zcu)`/`Type.abiAlignment(zcu)` and
-`Type.hasRuntimeBits(zcu)` assert the type layout is already resolved and hit an eager `unreachable`
-when a lazy aggregate reaches the pass; every pass consumer uses `abiSizeSema(pt)`/
-`abiAlignmentSema(pt)`/`hasRuntimeBitsSema(pt)` so the Sema path resolves the type and propagates an
-analysis failure instead.
-
-Scope: the facade plus every internal module (`lowering_sources.pass_paths`), so a table lookup
-added anywhere in the pass is covered. Comments and string literals are blanked first: prose that
-names `unreachable` is documentation, and a format string containing `.?` is not code.
-
-Test declarations are exempt. A `test` block runs under Debug/ReleaseSafe, where `.?` panics with a
-trace, and the unit tests' own style uses it to unwrap values the test just stored; the rule is about
-paths a ReleaseFast compiler ships. The exemption is derived from the source index's
-`test_declarations` spans, not from indentation or a brace counter, and the scan proves it still
-found both kinds of region: every file's test spans must cover some bytes and leave some bytes
-outside, so an index that stopped publishing tests (which would flag them, loudly) or started
-covering the whole file (which would silence the gate) cannot pass unnoticed.
-
-Blind spots, by construction:
-  * a `comptime` block's `.?` is safe today and still refused: the pass states one rule, and a
-    compile-time unwrap spells `requirePresent` too (a miss there fails the build, which is the
-    same outcome as the compile error it would have been);
-  * a macro-like helper in another file that unwraps an optional for the pass is outside the set;
-    the ban is on this pass's own text, not on `std`'s;
-  * offset handling is byte-exact (`SourceText.line_of`); a scan in decoded characters would drift
-    after the first non-ASCII comment, which three files in the set already carry.
+`.?` is `x orelse unreachable`, and both disappear under optimized compiler builds. Use
+`requirePresent` for optional lookups and `abortCompilation`/`alwaysAssert` elsewhere; use the
+Sema-backed `abiSizeSema`/`abiAlignmentSema`/`hasRuntimeBitsSema` queries for types. Comments and
+string literals are blanked; `test` declarations are exempt via indexed spans, and the gate checks
+that both test and non-test regions were found.
 
 Usage:
     check-optional-unwraps.py [--facade PATH] [--list]
-Exit status: 0 when the pass spells neither, 1 on a hit, 2 on an index error.
 """
 
 import argparse

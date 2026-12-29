@@ -1,13 +1,11 @@
 #!/bin/bash
-# probe-zfn-debug.sh -- end-to-end gdb check for the zfn debug corpus.
+# probe-zfn-debug.sh -- optional gdb check for the zfn debug corpus.
 #
-# This is an on-demand probe, not a default gate: gdb output is version-dependent, so the
-# authoritative check is the IR gate (`work/gates/check-zfn-debug-info.py`). The probe builds
-# `tests/zfn-debug-vars.zig` with the stage3 compiler and asks gdb for the source names and values
-# before the yield, after the resume, and in the ordinary-function control.
+# Builds tests/zfn-debug-vars.zig and inspects source names and values before the yield, after
+# resume, and in the ordinary-function control. The IR gate is authoritative; skips if gdb is absent.
 #
 # Usage: ./work/probe-zfn-debug.sh
-# Exit: 0 pass (or SKIP when gdb is absent), 1 failure.
+# Exit: 0 pass or SKIP, 1 failure.
 
 set -u
 

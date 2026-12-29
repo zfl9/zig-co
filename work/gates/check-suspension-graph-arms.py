@@ -1,51 +1,12 @@
 #!/usr/bin/env python3
-"""Require every control-flow tag to be classified by the suspension graph's edge rules.
+"""Require the suspension graph's edge arms to cover every control-flow tag.
 
-`SuspensionGraph.build` is the single place an edge rule is written: the body tree says where a
-container's child starts, `repeat` says where the back edge goes, `switch_dispatch` where the head
-is, and a suspend point where its continuation is. Every other tag falls through to the next node.
-That default is right for an arithmetic instruction and wrong for anything control flow -- a
-container that falls through drops its whole body from the graph, a suspend point that falls through
-loses the cut the criterion is about, and a terminator that falls through keeps a dead instruction
-reachable. None of the three fails to compile: the value is placed on the stack, or the read is
-classified as crossing a suspension it does not cross, and the resume reads storage that suspension
-destroyed. A missing edge is quiet in the same way, which is why the constructor's own comment points
-here instead of asking a reviewer to remember.
-
-The control-flow sets are derived from upstream, never written here. `Air/Liveness.zig`'s
-`analyzeInst` has to answer every tag, and its arms already state the three answers this gate needs:
-
-  * `analyzeInstBlock`, `analyzeInstLoop`, `analyzeInstCondBr`, `analyzeInstSwitchBr` -- the tag owns
-    a child body and a join position, so it is a container;
-  * `analyzeInstBr`, `analyzeInstRepeat`, `analyzeInstSwitchDispatch` -- the tag names a non-child
-    target (a join, a loop head, a switch head);
-  * `analyzeFuncEnd` -- control does not continue in this function.
-
-A helper this gate does not know is red instead of ignored: a new control-flow family has to be
-classified into one of the three here before upstream can use it, which is the moment the question
-"which edge rule does it need" gets asked. The per-arm value helpers (`analyzeOperands`) say the arm
-carries no control flow, and an arm whose body is exactly `unreachable` must name a tag the pass
-never hands to Liveness -- the fork's own `z_*` tags and the two `inferred_alloc` placeholders.
-
-Three equivalences then close the loop:
-
-  * the derived container set must equal `TagSets.body_container`, the table the emitter also walks, so a
-    tag added to one side only fails;
-  * the graph's outer `switch (tag)` must carry exactly
-    `(container - lowered try) + branch + terminator + {z_yield, z_call}` arms;
-  * every `Air.Inst.Tag` must appear in exactly one `analyzeInst` arm, and `TagSets.count` must equal
-    the number of tags upstream declares, so a stale count or a half-read table cannot go green.
-
-The four lowered-try containers are excluded from the graph's arm set on purpose: a lowered try is
-laid down as a flag/payload stand-in pair, and the constructor gives the pair its edges from
-`lowered_try_of` before the tag switch. The exclusion is checked the other way (each must still be a
-`TagSets.body_container` member and a Liveness container), so a tag dropped from the table without being
-dropped here fails.
+Control-flow sets are derived from upstream `Air/Liveness.zig` arms; the gate checks them against
+`TagSets.body_container`, the graph arm set, lowered-try exclusions and tag counts.
 
 Usage:
     python3 work/gates/check-suspension-graph-arms.py [--file src/z_lowering.zig]
-                                                           [--liveness src/Air/Liveness.zig]
-                                                           [--air src/Air.zig]
+        [--liveness src/Air/Liveness.zig] [--air src/Air.zig]
 """
 
 import argparse

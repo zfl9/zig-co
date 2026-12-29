@@ -1,31 +1,12 @@
 #!/usr/bin/env python3
-"""Ratchet the spec section references the test corpus carries.
+"""Ratchet spec section references in test comments.
 
-`docs/z-spec.md` numbers its subsections per part, so a bare "spec 1.1" does not tell a reader
-which rule it means: inside section 1 alone that number has named the classification constraint, the
-"must contain a z element" rule and the mix ban, in comments that sit a few lines apart. A pointer
-also rots -- a renumbering leaves every one of them naming a different clause.
-
-The rule this gate enforces: a test comment states the rule it relies on instead of pointing at a
-section number. Sites written before the rule are grandfathered in `spec-refs-allowlist.txt`, one
-`<path>:<section>` entry with the reading it relies on, and the list only shrinks: an entry whose
-reference is gone fails the gate until the line is deleted, which is what makes this a ratchet
-rather than a snapshot of a count. A root with no `*.zig` under the scanned test trees is a failure
-rather than a clean scan: a canary passes an explicit `--root`, and a wrong one used to report the
-empty corpus as the target state.
-
-Blind spots, by construction:
-  * only `*.zig` under the test trees is scanned -- prose in `tests-*/README.md` and the design docs
-    discusses the spec on purpose, and history there names the section it was written against;
-  * the pattern needs the word "spec"/"Spec" before the number, so a bare "§5.2" would pass; no such
-    spelling exists today, and a check for it would be a new rule rather than this one;
-  * a slash-joined pair ("spec 5.5.1/5.5.5") registers the first number only;
-  * a section is compared as spelled, so "5.5" and "5.5.4" are different entries: the allowlist pins
-    the granularity the site actually cites;
-  * a reference inside a string literal or a doc comment counts the same as one in a line comment.
+Test comments state the rule they rely on instead of citing a section number. Existing references
+live in `spec-refs-allowlist.txt` with the relied-on reading; the allowlist only shrinks and an
+empty scan with no test files fails.
 
 Usage:
-    check-spec-refs.py [--root DIR] [--allow work/gates/spec-refs-allowlist.txt] [--list]
+    check-spec-refs.py [--root DIR] [--allow PATH] [--list]
 """
 
 import argparse

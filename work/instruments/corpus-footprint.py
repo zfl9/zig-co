@@ -1,27 +1,12 @@
 #!/usr/bin/env python3
-"""Estimate the per-task memory footprint of the z coroutine corpus.
+"""Estimate per-task memory footprint from frame bytes plus task head and allocator class.
 
-The frame counts (`work/instruments/frame-bytes.py`) measure the trailing frame only. A live
-task also pays the `@Task()` head and the allocator's size-class rounding, and for the dominant
-`Result=u32` shape the head is two thirds of the requested bytes. This tool adds both:
-
-  * the head size is derived from each test's `ZContext.Result` (mapped to the measured
-    16/24/32/40/48-byte u16-head tiers of this compiler build; `ResumeArg` and ctx fields are
-    ignored, so a non-empty resume payload can be one tier larger than the mapping says);
-  * the allocation class uses the power-of-two rule of `smp_allocator`/`DebugAllocator` and the
-    glibc chunk rule, so the two allocator families can be compared.
-
-The head sizes are the current `alloc_align: u16` layout; there is no projection row. Ctx fields
-are ignored, and so is `ResumeArg`; the mean is an estimate for the corpus, not a per-task oracle.
+Reads a per-case lowering-log run and each test's `ZContext.Result` to map the task-head size,
+then applies allocator size classes. ResumeArg and ctx fields are ignored, so the mean is a corpus
+estimate; the head lookup requires per-case logs (`ZIG_CO_NO_BATCH=1`).
 
 Usage:
     work/instruments/corpus-footprint.py [RUN_DIR] [--root DIR]
-
-RUN_DIR is a `work/log/run-tests-*` directory from a per-case run made with
-`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory
-under `--root`. The head lookup names one test file per log, so a batch unit's log cannot answer it.
-A mean frame is not a per-task cost: this estimate covers the task head, the frame, and the
-allocator size class.
 """
 
 import argparse

@@ -1,72 +1,22 @@
 #!/usr/bin/env python3
-"""Count the lowered zfns whose loops the loop passes cannot see.
+"""Count lowered zfns whose loops LLVM's loop analysis cannot recognize.
 
-A resume edge enters the loop body, so the loop header stops dominating its latch and LoopInfo
-drops the cycle. Everything that needs a natural loop -- LICM, unroll, vectorize, loop idiom --
-then skips it. The shape is a property of the module the lowering emits, and it is invisible to
-every test: the program runs and returns the right values either way.
-
-This tool answers "how many" over a whole corpus run: for each case's module it asks LLVM's own
-analyses two questions per function, `print<cycles>` (does the CFG have an intra-run cycle at all)
-and `print<loops>` (does LoopInfo recognize it), and sorts the lowered zfns into
-
-  straight   no cycle: a loop that yields every iteration completes no iteration set inside one
-             drive, so there is no intra-run loop to lose
-  natural    cycle and natural loop: the loop passes see it
-  lost       cycle but no natural loop: the shape this counts
-
-Lowered zfns are recognized by the shape the pass emits, not by name: a dispatch `switch` over a
-dense case list whose default block is `unreachable`, plus the ABI triple (3-4 erased `ptr`
-parameters). Ordinary functions have neither. On a module the optimizer has already rewritten the
-dispatch is gone (small switches fold into compares), so there the ABI triple alone identifies the
-candidates, which over-counts an ordinary function that happens to take three pointer parameters. The
-name comes from the module, so imported modules' zfns are counted too.
-
-Every `lost` row also carries the cycle's size and how much of it is loop-invariant pure work:
-instructions whose every LLVM IR SSA operand is defined outside the cycle (parameters count as outside).
-That number is what LICM could hoist, and it is a lower bound -- an operand produced in another
-block of the same cycle is not counted, although LICM hoists such a chain together.
+For each module, asks LLVM `print<cycles>` and `print<loops>` per lowered zfn and classifies it:
+  straight   no intra-drive cycle
+  natural    cycle recognized as a natural loop
+  lost       cycle not recognized (a resume edge enters the loop body)
+Each lost row includes cycle size and loop-invariant instruction count, a LICM hoist upper bound.
+`--lost-from` compares pre- and post-optimization runs for the same zfns. Lowered zfns are
+recognized by the dispatch switch shape on pre-optimization modules and by the erased-pointer ABI
+on optimized modules.
 
 Usage:
-    # per-case modules: the case column below is the case name
     ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ./work/run-tests.sh
-    python3 work/instruments/loop-census.py [-jN] [RUN_DIR]
-
-    # batched modules: one module per unit, so the case column is the unit id
-    ZIG_CO_IR=pre ./work/run-tests.sh
-    python3 work/instruments/loop-census.py [-jN] [RUN_DIR]
-
-    # where did those lost zfns end up once the optimizer ran?
-    ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <keyword...>
+    python3 work/instruments/loop-census.py [-jN] [--lost-from PRE_RUN_DIR] [RUN_DIR]
     python3 work/instruments/loop-census.py --lost-from PRE_RUN_DIR OPT_RUN_DIR
 
-`RUN_DIR` is a `work/log/run-tests-*` directory (default: the newest). It must come from a run made
-with `ZIG_CO_IR=pre` (or `opt`); a case that failed to compile leaves no module, and is reported
-as missing rather than counted as clean. The pre-optimization census feeds the loop-shape entry in
-`docs/closed-issues.md`; its verdict rests on the `--lost-from` reading, not on the raw count.
-
-The cases run through a process pool (`-jN`, default 16, never more than the cores): each module
-costs one `opt` invocation plus a ~14 MB scan in this script, and both halves are CPU work that a
-single process serializes -- the scan is also GIL-bound, so threads would only parallelize the
-subprocesses. Each worker returns a small per-case record; the output stays in case order.
-
-Blind spots, by construction:
-  * the unit is the lowered function, not the loop: a zfn with one natural loop and one lost cycle
-    reports as `lost`, which answers "does this zfn lose loop optimization" and not "how many loops
-    are lost";
-  * `print<loops>` runs on the module as printed; a later pipeline may fold or duplicate blocks, so
-    this counts the shape that *reaches* the loop passes, not what survives them. A pre-optimization
-    `lost` is not a loss yet: a loop that suspends every iteration has no intra-run loop, and the
-    call's return edge only closes one before inlining. `--lost-from` is the reading that says
-    whether the cycle is still there afterwards;
-  * `ZIG_CO_IR=opt` keeps the module after the pipeline of the level the matrix compiles, and the
-    matrix compiles Debug: there the "optimized" module is the same shape as `pre`. An
-    optimization-level reading has to name the level (`ZIG_CO_ZFLAGS='-OReleaseFast'`), otherwise
-    the answer is about the Debug pipeline, not about what ships;
-  * the dispatch-switch signal is the pre-optimization shape; on the optimized module the ABI
-    triple alone identifies candidates (above);
-  * `opt` is the system LLVM, not the one inside the compiler, so a loop
-    analysis difference between the two would show up here and not in a build.
+RUN_DIR defaults to the newest run under work/log. A failed compile leaves no module and is reported
+as missing. Writes nothing.
 """
 
 import os

@@ -1,91 +1,12 @@
-"""The lowering pass's export surface, read from the source index.
-
-`pub` on a declaration is the whole export surface of its file module: Zig has no package-level
-privacy, so the only thing that keeps an internal helper internal is that no other file names it.
-The split into `src/z_lowering/` gave every moved declaration `pub`, including helpers only their
-own file calls, so the surface stopped saying which declarations are the module's contract.
+"""Analyze the lowering pass's external declaration surface.
 
 A declaration is externally named when its identifier appears as a member or callee name in another
-file. Both sets come from the source index's expression facts, so a comment or a string that
-happens to spell the name does not count, and a call fact produced by a function declaration header
-is dropped before counting (otherwise every `fn init(` would read as a use of every other file's
-`init`). Import bindings are ordinary member facts (`@import("./x.zig").Name`), so a declaration
-another file imports is named without resolving the alias.
-
-The member fact carries the receiver span, not only its name. A declaration is externally named
-only when a member fact's receiver resolves to that declaration (or the mention cannot be resolved
-at all); a receiver that resolves to another declaration is that declaration's use, not this one's.
-This matters because a qualified spelling such as `PointerFlow.Placement` is a member fact named
-`Placement` and would otherwise keep every `Placement` in the pass public. The index publishes each
-function's first parameter type. A function whose first parameter is its own namespace's value or
-pointer is a method: Zig's method call syntax lets an importer write `writer.appendInst(...)` for
-AirWriter's file-root function, and the local's type is outside these facts, so an unresolved
-receiver keeps it public. Every other declaration is selected through its namespace and needs a
-resolved receiver: static functions (including ones with no parameter), containers, and
-`const`/`var` declarations. `allocator.alloc` therefore does not keep an unrelated static `alloc`
-public, and a bare `entries` does not keep another container's `entries` public. `anytype` is
-treated as a method because method call syntax can still rewrite `module.call(...)` to
-`call(module, ...)`.
-
-Nested declarations have no module path of their own. A `pub` inside a private container is still
-reachable when that container escapes through a public signature, field, or root declaration, so
-the audit first derives the containers that leave the file and reads a nested member's evidence only
-when its owner chain is in that set. A member's own header cannot expose its owner: the method is
-callable only after an importer can already name the container. A generic function returning a type
-exposes its whole body through a public alias even though the anonymous container has no name in
-the index. A member of a container no public declaration exposes is reported however often its bare
-name appears elsewhere.
-
-Two receiver shapes may keep unresolved member evidence. The first is a method: its first parameter
-is its own namespace's value or pointer, so `instance.method(...)` names it without naming the
-container, and the index cannot infer the receiver's type. The second is a `const`/`var` declared at
-namespace level -- at the file root or directly in a container, which is the same thing to Zig, since
-a file root is an ordinary struct. Such a declaration holds a value with static storage, and
-`value.method(...)` calls through it. The declaration's type span (the annotation, or the
-initializer when the declaration infers one) may name the container whose member the call selects:
-when it resolves, the member is classified strictly, exactly like a `Namespace.member` receiver.
-When it does not resolve (a call initializer, a relative alias, a type outside the indexed set), the
-fact is kept by name, because the value may be an instance of the audited container or a namespace
-alias. A static function, a container, and a namespace-level `const`/`var` still have to be selected
-through their namespace otherwise; a bare name in another file is not enough.
-
-A nested declaration is held to the same rule as a file-root one. Zig's grammar already says how each
-kind is reached: a static function, a container, and a `const`/`var` member are spelled
-`Namespace.name` at any depth, so their receiver is a type the resolver knows -- including the
-namespace a builder's `return struct` introduces (`pub const Exposed = Builder(void)` makes
-`Exposed.visit()` name that literal's `visit`). Exactly four shapes stay conservative:
-
-  * a **method** reached through an instance (`instance.method(...)` becomes
-    `method(instance, ...)`, so only the callee's name is left to go on);
-  * a **member read** (`Alias.entries` where `Alias` is a local type alias or a `comptime` type
-    parameter -- Zig refuses the same spelling on a value, so a local receiver of a read is a
-    namespace and may name the declaration);
-  * any **member fact through a namespace-level `const`/`var`** whose declared type the facts
-    cannot resolve (`const value = load();` then `value.method()`, or a field chain off such a
-    value). The value may be an instance of the audited container or a namespace alias, so the
-    name is kept; a resolvable type is classified strictly instead;
-  * a **decl literal call** (`.name(args...)`), whose expected type selects the namespace and is
-    not inferred here: its empty-receiver call fact keeps a same-named static function on an
-    exposed container; non-call `.name` literals stay ignored because enum literals and struct
-    designators resolve no declaration.
-
-The owner-exposure check still bounds what a nested `pub` can expose: the container must leave the
-file through a public signature, field, or root alias.
-
-The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. The audit never trades a false removal for a smaller surface, so a red row is a real surplus,
-not a judgement call.
-
-The file-root alias needs its own check. The index records it as a root declaration, not as a
-container, and it records the declaration span but not the initializer, so the alias is found by
-reading the span the index publishes: `const Foo = @This()` is the file's own type, which an
-importer already gets from `@import("Foo.zig")`. Publishing it would add a second, identical name
-to the export surface, and it is the one `pub` the expression facts cannot see.
-
-A file-root `pub const` or `pub var` is a declaration like the functions and containers above, and
-the split moved data tables there too (`TagSets`, `FrameLayout`'s constants). It is audited by the
-same rule: the span starts at `pub` when the declaration is public, so the visibility is the span's
-first token. The `@This()` alias is skipped here because it has its own check and its own message.
+file, resolved against the source index so comments, strings, declaration headers and unrelated
+same-named members do not count. Methods called through an untyped local receiver, member reads off
+a local type alias or comptime type parameter, namespace-level const/var members whose type cannot
+be resolved, and decl-literal calls stay conservative by keeping the name. Nested declarations also
+require an owner container exposed by a public signature, field or root alias. The file-root
+`pub const T = @This();` alias has its own check because the expression facts do not see it.
 """
 
 from __future__ import annotations

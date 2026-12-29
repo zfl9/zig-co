@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Aggregate the frame-byte decomposition the lowering prints, so frame work argues from data.
+"""Aggregate frame-byte, placement and crossing events from a lowering-log run.
 
-Frame minimization needs to know which group of the frame spends the bytes: the parameters are
-written by the caller into the callee frame (and read back by the callee), so they are not
-removable without an ABI change, while the locals and the child region come from decisions the
-lowering makes. The lowering prints one line per frame
-(`frame-bytes: func=... pc=... params=... ... total=...`), so this tool turns a run's per-case
-compile logs into group totals, per-group shares and the worst frames.
+Reads per-case compile logs (default: newest `run-tests-*`) and reports frame group totals, padding
+attribution, promotion reasons, placement summaries, slot-reuse ceiling and worst frames.
 
 Usage:
     ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh

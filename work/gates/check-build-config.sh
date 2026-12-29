@@ -1,45 +1,13 @@
 #!/bin/bash
-# Gate: the fork's build-system stance, checked where a regression is still cheap to see.
+# check-build-config.sh -- verify the fork's build-system stance.
 #
 # Usage: ./work/gates/check-build-config.sh [--build-dir PATH]
 #
-# The build-system delta is where three decisions live, and none of them has a user-visible
-# symptom when it regresses: a stage3 built with every backend compiles and passes the whole
-# suite exactly like the slimmed one, and the mismatched option pair (`-Ddev=llvm_only` with
-# `-Denable-llvm=false`) only shows up in a hand invocation, as a compiler whose translate-c
-# fails at runtime. So each fact is checked where it can still fail:
-#
-#  1. the mismatched pair is rejected -- provable by running it: the tree's own build script
-#     evaluates its options before doing anything, so `zig build --help` with the pair exits 1
-#     and names both flags;
-#  2. the configured tree builds stage3 with the slimmed environment -- `build/stage3.args` is
-#     cmake's projection of the options, and both build paths now configure before reading it, so
-#     a red here means the source (CMakeLists.txt or the cmake argv in work/build.sh) produces
-#     these arguments, not that a stale configure survived;
-#  3. the default itself lives in `build.zig` and `CMakeLists.txt` only carries an explicit
-#     override -- otherwise the two would declare the same fact twice, and a configure from an
-#     older cache could produce the right args while the tree looks correct;
-#  4. the configured stage3 carries the two dev options, `-Dlog` and `-Ddebug-extensions`. Both
-#     default to `optimize == .Debug` in `build.zig`, so any other optimize mode loses them
-#     silently: `--debug-log` would parse and print nothing, and the crash report and segfault
-#     handler would be gone, which is exactly the diagnostics this tree's build mode exists for.
-#     They are requested by name (`-DZIG_STAGE3_DEV_DIAGNOSTICS=on`, which `work/build.sh` passes)
-#     rather than implied by the optimize override, so a release build through the same path stays
-#     a release build;
-#  5. the configured stage3 does not select an unsafe optimize mode. ReleaseFast and ReleaseSmall
-#     turn the compiler's own `unreachable` into undefined behavior (a panic becomes a silent
-#     SIGSEGV) and strip the symbols a backtrace needs. Debug and ReleaseSafe are the two that
-#     keep the diagnostics, and ReleaseSafe is the documented default;
-#  6. the source fingerprint has one implementation, in `build.zig`, and no producer of this tree
-#     passes one: a script-computed fingerprint would be a second definition, and the value it
-#     freezes at configure time disagrees with the tree as soon as a source file changes;
-#  7. a request for a compiled-out backend is refused as an error. `-ofmt=c` is a documented CLI
-#     request, and the compiled-out backend is a property of the configured environment: without
-#     the refusal it reaches that backend's `dev.check` and aborts the process, which is
-#     indistinguishable from a compiler bug on the user's side.
-#
-# `--build-dir` exists so the checks can be pointed at mutated copies: a check whose failing
-# shape has never been seen is a check nobody can trust.
+# Verifies that the mismatched -Ddev=llvm_only/-Denable-llvm=false pair is rejected, build/stage3.args
+# carries the slimmed environment and dev diagnostics, the configured optimize mode keeps safety
+# checks, the source fingerprint has one producer in build.zig, and compiled-out backend requests
+# are refused with an error. --build-dir points the checks at mutated copies.
+
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

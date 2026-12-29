@@ -1,88 +1,20 @@
 #!/usr/bin/env python3
-"""Normalize Zig layout: blank lines, top-level tests, and a literal's type.
+"""Normalize Zig layout, declaration order, literal style and dead declarations.
 
-The source index supplies every declaration's span, so the tool never guesses a scope from
-indentation or counts braces. It makes three independent layout decisions:
+Uses indexed declaration spans: separates a leading `//!` module doc, keeps the import/alias block
+dense, puts one blank line between top-level declarations, separates a `@This()` self-reference from
+its field block, moves top-level tests to the end, and rewrites struct/array literals to anonymous
+`.{...}` form where the declaration already states the type and the rewrite is equivalent. It
+refuses rewrites across free-standing comments or ambiguous types.
 
-  * a leading `//!` module doc is separated from the first entity (declaration or root field) by
-    one blank line; a `///` block directly above that entity is its own documentation and keeps its
-    place, while any other comment in the gap is an error rather than prose this tool may move or
-    absorb;
-  * the import block is dense: `@import` declarations and every name aliased from them, directly or
-    through zero or more `.` accesses, sit on adjacent lines, with one blank line separating the
-    block from the first declaration. The seeds are the index's `is_import` fact, not a text scan:
-    an import inside a function body or a `test` block is a local binding, not a block member;
-
-  * every pair of top-level declarations has exactly one blank line between them, including the
-    declaration's directly attached `///` or `//` comment block;
-  * a declaration after the file root's field block is separated from that block;
-  * a container's self-reference (`const T = @This();`) is separated from its field block by one
-    blank line, so the alias reads as the container's header; the file root also follows the order
-    import/alias block, then `@This()` and its field block when present, then other declarations,
-    and declarations between the alias and the field block are reported for manual reordering;
-  * inside a container, functions get the same one-line separation from their preceding field,
-    member or function, while field groups stay dense; a returned anonymous struct counts as a
-    container for the methods written directly in it;
-  * a function-local container sequence (the named types inside a returned anonymous struct) gets
-    the same one-line separation, and a local `const`/`var` directly before the `return struct`
-    that holds it gets one blank line;
-  * top-level `test` blocks move to the end of the file as one trailing group, in source order,
-    with their attached comments;
-  * a struct or array literal carries no type of its own: `var storage: Storage = .{};` rather
-    than `var storage = Storage{};`. The type moves into the declaration's annotation, and a
-    literal that already has an annotation drops its redundant copy.
-
-`--order MANIFEST` is a separate mode: it moves the named top-level declarations into the
-manifest's order using the index's exact spans, leaving imports, the root `@This()` reference and
-its fields as a fixed prefix and tests as a fixed suffix. It does not sort by kind or name; the
-manifest is the only statement of the intended order. Every declaration between the prefix and the
-tests must appear exactly once, so adding a declaration makes the next run fail until the manifest
-is updated. `--order-dump PATH` writes that manifest in the file's current order; edit the lines,
-then run `--order`. A missing or extra selector is an error, never a silent placement.
-
-Only whitespace-only gaps (optionally ending in the field comma or container semicolon that ends
-the preceding declaration) are rewritten. A gap holding a free-standing comment is left alone and
-reported, because deleting prose is not a layout decision.
-
-The literal rule is not cosmetic. `T{...}` builds a complete value and stores it, while `.{...}`
-initializes the declaration's storage field by field, so the two spellings differ in what a field
-initializer may read of the destination and in how many stores a packed struct's fields cost. The
-anonymous form is the one the language documents for a value whose type the declaration states.
-The rule declines the rewrites that would not be the same program: an inferred array length, a
-type declared in place, a type that disagrees with the annotation, and a type carrying a comment.
-
-The tool is a dry run unless `--apply` is passed. Before writing it re-indexes the rewritten bytes
-and proves that a second planning pass finds nothing to do, so a write that would not be idempotent
-fails instead of landing. `--check` is the gate form of that dry run: it reports every pending
-rewrite and exits 1 without writing, so drift cannot land while nobody remembers to re-run the
-tool. `--apply` and `--check` are exclusive.
-
-`--unused-decls` switches the tool to detection: it reports every file-scope `const`, `var`, `fn`
-or import that no reachable code references, and exits 1 when it finds one. Zig has no package
-privacy, so a private declaration is reachable only from its own file and one rule covers an unused
-helper and an unused import alike. A declaration named only from another dead declaration is dead
-too, so the check iterates to a fixed point instead of counting occurrences naively. Detection does
-not rewrite; `--apply` is ignored in this mode.
+`--order MANIFEST` moves named top-level declarations into manifest order; `--order-dump PATH`
+writes the current order. `--unused-decls` reports unreachable file-scope declarations; `--check`
+reports pending layout rewrites and exits 1; `--literal-check` reports typed literals that would be
+rewritten. The tool is a dry run unless `--apply`; writes are proven idempotent by re-indexing.
 
 Usage:
-    python3 work/tidy-zig-layout.py [--root DIR] [--apply] [--check] [--tests-to-end]
-        [--blank-lines] [--literal-types] [--verbose] [--unused-decls] [--literal-check]
-    python3 work/tidy-zig-layout.py --root FILE --order-dump PATH
-    python3 work/tidy-zig-layout.py --order MANIFEST [--apply]
-
-`--literal-check` switches the literal rule to detection, the way `--unused-decls` does for
-declarations: it reports the declarations still spelled with a typed literal and exits 1. It reports
-only the rewrites the apply mode would perform, never the ones it declines for a stated reason.
-`work/gates.sh` runs it as the `literal-types` gate, so the spelling stays enforced instead of
-resting on whoever remembers to run the rewriter; `source-layout` runs `--check` the same way for
-the blank-line and test-order rules. It also enforces the root layout order: the import/alias
-block first, then a `@This()` self-reference and its field block when present, then the remaining
-declarations; files without the self-reference have no self-reference/field segment. Order
-violations (including a declaration between the alias and its fields) are reported, never
-reordered: moving a declaration is a manual ordering decision.
-
-Exit status is 0 on a successful dry run, apply or check, 1 when a detection mode finds something,
-2 on an index or layout error.
+    python3 work/tidy-zig-layout.py [--root DIR|FILE] [--apply|--check] [--unused-decls]
+        [--literal-check] [--order MANIFEST|--order-dump PATH] [options]
 """
 
 from __future__ import annotations

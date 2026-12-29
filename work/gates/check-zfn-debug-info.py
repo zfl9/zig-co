@@ -1,30 +1,10 @@
 #!/usr/bin/env python3
-"""Check the lowered zfn's user parameters, locals and hidden locals in the pre-optimization IR.
+"""Check lowered zfn user parameters, locals and hidden locals in the pre-optimization IR.
 
-The hidden ABI triple (z_task/z_frame/z_result) is plumbing: it must stay a named local, never a
-formal parameter. User parameters are frame slots, not machine arguments, so the lowering adds a
-`dbg_param_ptr` record for each one that has an emitted reader; `airArg` cannot build it because
-the machine prototype has no such argument. A parameter with no reader (`_ = param;`) gets no
-record at all, because this pass may not add an address instruction just to name it.
-
-The gate reads the pre-optimization module the backend is given, because none of this is observable
-in a program's behaviour. It pins:
-
-  * the user parameters `a`/`b` and the ordinary control's `seed`/`v` are formal parameters;
-  * `var`/`const` names are non-formal locals and use `dbg.declare` when their home is storage;
-  * `z_task`/`z_frame`/`z_result` are named locals, not formal parameters;
-  * when a source record named `z_task`/`z_frame`/`z_result` is emitted, the whole hidden triplet
-    receives the same `_` suffix, never a half-suffixed group;
-  * a no-reader parameter (`basic-params-yield.counter`'s `limit`) is absent;
-  * Debug/ReleaseSafe/ReleaseFast all carry the records (the only switch is `mod.strip`).
-
-The two modes that strip the records are the sibling gate
-`check-zfn-debug-info-strip.py`: they answer the opposite question about the same four cases, and
-splitting them lets the pool run both halves at once instead of one slot holding five suites.
-This gate's own cost is three mode passes, one per mode that keeps a record.
-
-Usage:
-    python3 work/gates/check-zfn-debug-info.py
+User parameters are frame slots with `dbg_param_ptr` records when read; unread parameters get no
+record. `z_task`/`z_frame`/`z_result` are named locals (not formal parameters), and any source name
+collision suffixes the whole hidden triplet. The gate checks records in Debug, ReleaseSafe and
+ReleaseFast; `check-zfn-debug-info-strip.py` covers the stripping modes.
 """
 
 import re

@@ -1,64 +1,10 @@
 #!/usr/bin/env python3
-"""Lockstep check for the operand walk in z_lowering.zig against upstream liveness.
+"""Lockstep checks between the operand walk and upstream AIR definitions.
 
-The walk may only read the references the writer put where it looks. Which member
-holds a tag's references, and which extra words are references, is upstream's own
-statement: Air/Liveness.zig reads them to compute liveness, and Air.zig declares
-the extra structs. This gate re-derives both sides from source - our
-`visitDataHalf`/`visitExtraHalf` form arms on one side, analyzeInst() and the
-struct declarations on the other - and requires them to agree. Every read goes
-through the source index's expression facts (member reads, extra-table reads, calls, struct literals) scoped
-to a switch arm's own span, so a comment that looks like code is prose and a row
-that is not shaped like a row is not read as one. A tag the walk covers wrongly is the try_ptr
-class of miss (silent in release builds); a tag neither side covers must be
-listed explicitly, so a new upstream tag, or a tag drifting out of coverage,
-fails loudly instead of joining the uncovered set quietly.
-
-Checks are named for what they verify (rule numbers stay out: no new designations).
-
-Six checks:
-  member_agreement: for every tag, the `DataForm` the schema assigns is the `Data` member
-      liveness reads, and the walk reflects exactly the forms whose members are operand
-      slots. The walk keys on the form, so the form is the only statement of which member a
-      tag activates; a form the walk skips against an operand liveness reads is the try_ptr
-      class of miss (silent in release builds). A tag whose liveness arm reads no member is
-      allowed only when its writer leaves the operand slot `.none`, which the gate reads out of
-      `Sema.zig`: the walk then over-reads a vacant slot, and an over-read only keeps a value
-      live longer.
-  extra_agreement: every arm of the walk's payload-form switch matches the extra struct Air.zig
-      declares: a fixed form pins its Ref offsets on both sides, and an arm that walks one
-      through visitFixedRefs is read as that record's leading Ref fields, so naming a different
-      record is a mismatch. A record whose Ref fields are not all leading (Air.UnionInit
-      interleaves a scalar) cannot be handed to that helper, so its arm must spell the offsets
-      and name no record. A form without a row, or a row without an arm, fails.
-  schema_payload_agreement: every fixed extra record, trailing Ref/mask window, simple
-      body-index window and composite switch payload has a schema payload row naming the same
-      form for that tag's Data member; a record or window with no schema row is a missing
-      consumer view, and a row left on `.data` is a missing window rather than a neutral
-      default. The expected form comes from the walk's form arms and the gate's trailing/body/
-      switch rows; body rows are checked against `childBodies`' arms and composite forms against
-      the `InstView.payload` decoder. Fixed-record forms are also checked against the record
-      liveness names for the same tag, the reader that would decode the wrong words.
-  trailing_agreement: the trailing conventions (call args, spawn init arguments,
-      aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
-      each side reads: the walk's form arm, every upstream reader of the same record, the count
-      word and length call each side takes its length from, and the relation between them (the
-      word a table starts past, the order two windows appear in, the operands both sides must
-      name). A row without a pin, or a pin without a row, is a convention nobody checked.
-  body_tag_agreement: the tags that own a *container* child body have to be the same
-      set on three sides: the extra records Air.zig declares a body length for (upstream
-      derived, read through the liveness arms and the helpers they call), the emitter's
-      container tag list, and `TagSets.body_container`. The producer walk's host set is
-      `TagSets.body_host`, which is the container set plus the join-less `z_call` cleanup
-      host; `walkBody` registers exactly that set, and the difference from the container set
-      is pinned to `z_call`. The cancel cleanup itself is pinned separately: the tree tables
-      a `.cleanup_body` from the site's payload in `walkBody`, and `emitZCall` splices it
-      after the cancel guard.
-  skip_zero_ref: a skipped form walks nothing and upstream must read nothing for the tags
-      carrying it. A skipped form is one whose arm calls no walker method and returns the
-      constant result that says so. No tag is refused: every `Air.Inst.Tag` has a schema form,
-      so the walk has no tag directory, and the `visit` entry is pinned to decode through both
-      form tables instead.
+Compares `visitDataHalf`/`visitExtraHalf` form arms with upstream liveness, Air.zig payload structs
+and schema rows: member agreement, extra-form records, schema payload windows, trailing operand
+conventions, container body tags, and skipped forms. Checks derive from the indexed source and fail
+loudly on missing rows or unrecognized walk helpers.
 """
 
 import sys

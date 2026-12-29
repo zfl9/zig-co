@@ -1,49 +1,13 @@
 #!/usr/bin/env python3
-"""Require every tag the operand walker handles to be classified for alloc storage.
+"""Require every operand-walk tag to be classified for alloc storage.
 
-`OperandWalker.visit` is the pass's own operand walk. It decodes every `Air.Inst.Tag` through the
-`InstSchema` form tables, so its coverage is the upstream tag set; the `walk` gate keeps those
-forms in step with upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same
-change. Two tables then answer what the walk means for an address tracked from an `.alloc`:
-`PointerFlow.useRole` answers the role when the tag alone decides it, and `Flow.classify` answers
-the site-dependent half (a `load`, a `store`, a call). A tag in neither table falls through
-`useRole`'s `else => .escape`.
-
-That fallthrough is the fail-closed direction on purpose -- the alloc's storage is promoted into the
-frame even though nothing escaped it -- so a miss costs frame bytes and never a wrong load. It is
-also silent: no test changes verdict, and the only reading that moves is a placement count nobody
-diffs per tag.
-A new pointer-shaped instruction therefore keeps the tracked alloc's storage on the stack by default
-and nothing says the decision was never made.
-
-So the gate reconciles the gap against a reviewed allowlist and refuses both directions:
-
-  * a tag no form arm classifies while neither table names it is red, unless it is listed with a
-    reason -- the moment to decide whether the tag can carry an address derived from an alloc at
-    all;
-  * an allowlisted tag that the gap no longer contains is red, because the baseline only shrinks: a
-    tag taught a role leaves a line that reads as a live decision.
-
-The reason codes are the only vocabulary the file accepts, so an entry cannot become a shrug:
-
-  value    the tag's references are values (an address is a pointer, and this tag does not take one);
-  no-ref   the payload holds a type, a body index, a nav index or nothing -- no value reference;
-  flow     a container, branch or terminator: its references are bodies, labels and conditions;
-  fork-tag a z-dialect tag the pass expands or lays down itself;
-  escape   an address can appear here, and the fail-closed `.escape` is the intended verdict.
-
-An `escape` entry may also be taught to `useRole`'s escape arm instead; the line then has to leave
-this file in the same change, which is the ratchet doing its job.
-
-The union above is not enough for the two halves of the tag decision. A tag can stay in
-`useRole`'s `null` arm while its detail arm in `Flow.classify` is deleted; the tag is still in the
-classified union, so the gate stays green until a corpus reaches the missing arm and hits the ICE.
-The gate therefore also compares the `null` arm's tag set with `Flow.classify`'s arms directly and
-refuses either direction of drift.
+A tag missing from `useRole`/`Flow.classify` falls through to `.escape`, costing frame bytes
+silently. The gate reconciles the gap with `role-coverage-allowlist.txt` in both directions,
+checks `useRole`'s null arm against `Flow.classify` arms, and validates the reason vocabulary.
 
 Usage:
     python3 work/gates/check-role-coverage.py [--file src/z_lowering.zig] [--air src/Air.zig]
-                                                   [--allowlist PATH]
+        [--allowlist PATH]
 """
 
 import argparse

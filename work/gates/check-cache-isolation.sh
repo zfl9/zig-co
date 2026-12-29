@@ -1,30 +1,10 @@
 #!/bin/bash
-# check-cache-isolation.sh -- the compiler's caches stay inside the project, and the environment that
-# puts them there still reaches every command that compiles.
+# check-cache-isolation.sh -- verify compiler caches stay inside the project and the cache
+# environment reaches every compiler invocation.
 #
-# Two failures this catches, neither visible in a green run:
-#
-#   * a script -- or a tool a script starts behind its back -- that compiles without a cache
-#     environment writes ~/.cache/zig. Deleting that directory is not a fix: the next run recreates
-#     it, which is exactly how it reached 11G here (a `zig build --help` without cache arguments
-#     compiled the build runner into it, once per gate pass);
-#   * ZIG_LOCAL_CACHE_DIR and ZIG_GLOBAL_CACHE_DIR are internal knobs: they live in std.zig's
-#     EnvVar list and do not appear in --help. If upstream renames or drops one, every cache this
-#     tree owns silently moves to the host default and nothing else notices -- the builds still
-#     work, they just stop being the directories the layout contract names.
-#
-# Three checks, each with HOME and XDG_CACHE_HOME pointed into a scratch directory, so a leak lands
-# somewhere it can be seen instead of on the machine:
-#
-#  1. `zig env` reports the global cache this gate exported (the knob is honoured at all);
-#  2. a compile writes into the exported local cache (the knob reaches the compiler itself, not just
-#     the introspection) and touches neither HOME nor XDG_CACHE_HOME;
-#  3. a gate that compiles without declaring a cache of its own -- check-build-config.sh runs
-#     `zig build --help` in the tree root -- still writes nothing into HOME when the runner starts
-#     it. That is the inheritance floor in gates.sh, and it is the half that catches a new gate
-#     written by someone who did not know it needs a cache.
-#
-# Usage: check-cache-isolation.sh      (no arguments; the scratch directory is its own)
+# Rejects host cache writes and checks ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR reach `zig env` and
+# a compile, including a gate started without declaring its own cache. Uses isolated HOME/XDG dirs.
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

@@ -1,15 +1,8 @@
-# optimize-mode.sh -- shared helper: the optimize mode a matrix compiles with, and the per-unit
-# compile budget that mode earns. Sourced by run.sh (the budget and the provenance line).
+# optimize-mode.sh -- shared helper for the matrix optimize mode and compile budget.
 #
-# Why parse the flags instead of asking the compiler: the engine fixes a timeout before any unit
-# is compiled, and the answer has to describe the binary the same flags produce. The scan
-# therefore mirrors the compiler's own argv handling (src/main.zig): `-O` consumes the next word,
-# `-O<mode>` carries the mode in the same word, `-ObjC` is a Darwin linker flag rather than a
-# mode, and the last assignment wins. A flag order the compiler resolves one way cannot be
-# budgeted the other way.
+# Parses ZIG_CO_ZFLAGS the way src/main.zig does (`-O mode`, `-O<mode>`, skipping `-ObjC`, last
+# assignment wins) so the plan generator and the run engine agree with the compiler.
 
-# Print the optimize mode named by the argv words in "$@" (the words of ZIG_CO_ZFLAGS). Prints
-# Debug when no -O flag is present, which is the compiler's default.
 zig_co_optimize_mode() {
     local mode="Debug" arg
     while [ "$#" -gt 0 ]; do

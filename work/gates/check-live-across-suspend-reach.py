@@ -1,45 +1,10 @@
 #!/usr/bin/env python3
-"""Check that the crossings no linear reading can see stay reachable, for register-value slots, z
-instruction slots, block-parameter slots and allocs.
+"""Check that loop-carried crossings stay reachable across placement rules.
 
-Every placement rule asks the emitted control-flow graph whether a suspend point stands between a
-definition and a read. Most crossings sit between the two in emission order, and a linear reading of
-the emission order finds those. One shape it cannot: the read is written down *before* the suspension,
-and the loop is what carries it around to execute again on the far side. That shape is what costs the
-frame, and each site names it in a `live-across-suspend: func=... kind=...` line when it decides on one: a
-register value that needs a slot, a z instruction result that cannot stay in its segment, a
-container slot that has to leave the stack, and an alloc that is promoted (the promotion reason
-`crosses_suspend` names the criterion itself).
-
-All four are silent when they stop firing. Losing one is not a compile error, the frame merely
-grows, and the corpus stays green -- which is exactly how the hole these rules close survived a full
-waterline before it was found. Only a run shows whether a rule was reached, so this gate runs the
-pins with the pass log on and fails when any kind or the promotion reason reports nothing.
-
-The pins are four cases chosen for the kinds they reach, and the counts are summed across them: a
-refactor may move a hit from one case to another as long as every kind is still reached somewhere.
-`tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single pin,
-since the z instruction slot only exists for a value a loop carries),
-`tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` and
-`tests/zfn-block-param-loop-carried.zig` reach the block-parameter slot, and
-`tests/loop-switch-head-placement.zig` reaches the register-value slot: a value read on the
-re-dispatch path after a case body suspended.
-
-`live-across-suspend` is the count event; `crosses_suspend` is the promotion reason that names the
-criterion whichever shape reached it. The two share no spelling, so `grep live-across-suspend` and
-`grep crosses_suspend` answer different questions.
-
-Blind spots, by construction:
-  * reachability is not correctness: a rule that fires on every value would pass, and so would one
-    that fires with the wrong answer, so this gate complements the pins that check behaviour, it
-    does not replace them;
-  * the count lines are trusted, so a rule whose counting is wrong in both directions reads as
-    present;
-  * the sum hides which case a kind was reached from, so a rule that fires only for one case's
-    shape still passes as long as that case is a pin.
-
-Usage:
-    python3 work/gates/check-live-across-suspend-reach.py
+Runs the pin cases with lowering logs enabled and requires `live-across-suspend` hits for all four
+count kinds (z instruction slot, block parameter, register value, alloc) plus the `crosses_suspend`
+promotion reason. Counts are summed across the pins; placement correctness is covered by the
+structural gates and value pins.
 """
 
 import re

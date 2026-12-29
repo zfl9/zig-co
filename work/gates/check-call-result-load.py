@@ -1,100 +1,16 @@
 #!/usr/bin/env python3
-"""Check where the lowering places the load that reads a call result back.
+"""Check where call results are stored and read back.
 
-A call result has no register: the callee writes it through the result pointer the call hands it, and
-every reader reads that storage back. The read used to sit at every reader, so one result cost one
-load per reader. The storage is filled before the caller resumes -- at the callee's `ret`, which runs
-inside the drive that returns the value -- so a load may stand anywhere behind the continuation that
-serves every reader, and the `call-result-load` line reports which shape a definition took.
-
-The `.stack` and `.frame` gears place their loads the same way, by grouping the readers: one load
-at an anchor that reaches every reader in the group, one per cycle container's preheader when the
-body repeats inside one drive, and one per reader when no shared anchor reaches them. A body's
-members run in order, so its earliest reader is an anchor; a reader in an ancestor body stands before
-the branch into a child body, so it covers the child; and a `block`/`inline` body's reader can also
-anchor its parent body's reader when no branch to the block precedes it. A cancel cleanup is a
-domain of its own: its readers share one load at the cleanup's entry when the delivering call
-dominates the `z_call` site the body was cloned for, because the cancel arm enters the body at most
-once per task. Fifteen pins state those shapes:
-
-  * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
-    the entry-zone alloca is the storage and one load at the earlier reader serves both;
-  * `zfn-call-result-load-if-arms`: two readers in the two arms of an `if`. The arms are separate
-    bodies, so each keeps its own load; a shared anchor would have to stand at or before the branch,
-    which is the trade `closed-issues.md` records as not taken;
-  * `zfn-call-result-load-frame`: a second `zcall` separates the result from its readers, so the slot
-    is a `call_result` frame field and the reads are grouped like a spilled register value's;
-  * `zfn-call-result-load-one-reader`: one reader, inside an `if` arm. Nothing can be shared, so the
-    reader itself is the anchor and the load lives in the arm. The case pins "the load sits in a
-    block behind a conditional branch, with nothing left in front of the reader";
-  * `zfn-call-result-load-loop`: one reader inside a loop body, so the load is hoisted to the loop's
-    preheader. The case pins that the load's block is a preheader -- its terminator branches to a
-    head some later block branches back to -- and that the reader is inside the loop;
-  * `zfn-call-result-load-loop-resume`: a loop whose body holds a `zcall`, so a drive can resume
-    inside the loop. The preheader is refused (a drive root stands inside the container) and the
-    loads stay inside the loop: the case pins that each load is enclosed by the loop that holds its
-    readers, not hoisted in front of it;
-  * `zfn-call-result-load-dispatch`: the result is the loop-switch dispatch operand and is read
-    twice in the case body before the dispatch. The loop back edge passes the call's suspend point,
-    so the general grouping gives each reader its own load at its own site (`readers=3 loads=3`,
-    `def_reader`). The dispatch load feeds the head block parameter's `phi` incoming on the back
-    edge; the head has no dedicated slot, and the phi consumes the value at the predecessor
-    branch rather than at its textual position;
-  * `zfn-call-result-load-labeled-block`: a reader inside a labeled block stands before the only
-    `break`, and a second reader follows the block. The block reader's load dominates the parent
-    read, so the two share it across the body boundary;
-  * `zfn-call-result-load-labeled-block-break`: the same block with its only `break` before the
-    block reader. The break reaches the parent read without running the block reader, so the block
-    reader cannot anchor the parent read; the answer is the call's resume point, which both reads
-    reach, and the case pins that the block boundary is not shared blindly -- the load stands
-    outside the block instead of moving to the reader inside it;
-  * `zfn-call-result-load-parent-arm`: a reader before an `if` and a reader in its arm. The parent
-    reader's load dominates the arm, so the arm joins it instead of opening a body of its own;
-  * `zfn-call-result-load-parent-loop`: a reader before a loop and a reader in the loop body. The
-    parent load runs before the loop and serves every iteration; the group holds a non-repeating
-    member, so it cannot move to the preheader;
-  * `cancel-cleanup-call-result-arm-reads`: both arms of an `if` inside a cancel cleanup. The arms
-    cannot share a body-local anchor, so the case pins one load at the cleanup's entry (the cancel
-    guard's target block) read by both arms, and that the ordinary return path keeps one load per
-    arm;
-  * `cancel-cleanup-call-result-inner-loop`: a reader inside a loop the cleanup runs. The load stands
-    at the cleanup's entry, not in the loop body, so the slot is read once per task instead of once
-    per iteration; the case pins the load's block and that the loop body only reads it;
-  * `zfn-call-result-load-two-loops-skippable`: the two loops of the pin above, with the first one
-    behind a braced `if` arm. Its preheader does not dominate the second loop's, so the forward
-    merge cannot fold them; the conditional branch above the arm dominates both loops and the taken
-    path reads both groups, so one load in front of the branch serves them. The arm body is a
-    `block` container in AIR and the loop body sits under its `loop`, so the branch is found by
-    walking the owner chain through those bodies -- stopping at the first non-arm body would report
-    the delivery's resume point instead. The case pins that the load is not a preheader and that
-    the readers sit in the two loops.
-
-The storage is found structurally: the child call's pointer arguments are scanned for the one the
-caller loads through, and that argument's storage is the result pointer the callee writes -- its
-loads must equal the count line. Storage is compared by what a pointer names, not by its LLVM IR SSA name: a
-frame field's pointer is re-derived per drive, so the callee is handed a fresh `getelementptr` while
-the reads use the one the prologue issued, and both name the same field. The count of those loads has
-to match `loads`, every one of them has to be read by another instruction (a load nobody reads is
-what a reader re-pointed by another rewrite leaves behind), and each consumer has to be laid down
-after the load.
-
-  * `zcall-result-no-reader`: a discarded runtime-bit result has no reader and no load line, but the
-    worker still allocates the shared `.stack` slot at the result type's maximum alignment (8 bytes,
-    align 8) and hands the callee a pointer to it; the callee writes the result through that pointer.
-
-Blind spots, by construction:
-  * the argument list is read as the callee's own call line spells it, so a pin whose call passes its
-    result through a thunk or whose result pointer is spelled differently reports the shape change;
-  * the order check compares line indexes, which is emission order for one straight-line region: a
-    load placed in an earlier block after the readers' block would pass, so the gate pins the count
-    and the reachability the lowering has to prove, not dominance itself;
-  * only the pins are read, so another corpus case may spend more loads without failing here.
+The callee writes through the result pointer supplied at the call and the caller reads that storage
+through grouped loads. Stack and frame placements share one rule (earliest reaching anchor, cycle
+preheader, or per-reader load); a `.direct` delegated result emits no caller-side load. The gate
+reads pre-optimization IR and `call-result-load` count lines of the pins, finds result storage
+structurally from the callee call's pointer arguments, and requires every pinned load to be read.
+It inspects only the pins and compares line order within one straight-line region, not full
+dominance.
 
 Usage:
     python3 work/gates/check-call-result-load.py [run-dir]
-
-With no argument the pins are run through the corpus engine; `run-dir` reads an existing run (the
-teeth sweep doctors one to show the gate goes red).
 """
 
 import re
