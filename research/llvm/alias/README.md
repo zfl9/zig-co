@@ -51,7 +51,7 @@ pointer is assumed not to touch `%p`.
 
 ## The zfn frame shape
 
-`src/z_lowering/Storage.zig`（`promoteAllocs`） places address-taken locals in the frame (`address_escape`), and
+`src/z_lowering/Storage.zig` (`promoteAllocs`) places address-taken locals in the frame (`address_escape`), and
 `docs/discussions/2026-10-26-self-referential-locals-across-suspend.md` §3.3 rewrites `&node` uses
 to frame slot addresses. So the frame is where pointer values that point into the frame itself are
 stored and reloaded. The pre-optimization IR of `probe/self_link.zig`, trimmed to the lowered zfn (`%1` is the frame
