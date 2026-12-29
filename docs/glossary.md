@@ -1,7 +1,6 @@
 # z-dialect 术语表（Glossary）
 
 > 本表定义 lowering pass 及与其交界的语言、ABI 与运行期术语；每条给出定义和代码或文档锚点。
-> 命名约束（禁用词、命名审查、专名）见 `docs/conventions.md` §8；语义以 `docs/z-spec.md` 为准。
 
 ## 分层词（语言 / 模型 / 原语 / ABI / 用户态）
 
