@@ -12,9 +12,9 @@ command and assertion.
 
 | exhibit | symptom |
 |---|---|
-| `bug-bitcast-array-auto-struct-layout-crash.zig` | `@bitCast` of `[1]Auto` (auto-layout struct element) aborts in `src/Sema/bitcast.zig` at the layout assertion |
-| `bug-bitcast-array-error-set-layout-crash.zig` | the same abort for `[1]anyerror` |
-| `bug-bitcast-array-optional-layout-crash.zig` | the same abort for `[1]?u8` |
+| `bitcast-array-auto-struct-layout.zig` | `@bitCast` of `[1]Auto` (auto-layout struct element) aborts in `src/Sema/bitcast.zig` at the layout assertion |
+| `bitcast-array-error-set-layout.zig` | the same abort for `[1]anyerror` |
+| `bitcast-array-optional-layout.zig` | the same abort for `[1]?u8` |
 | `void-switch-ordinary.zig` | a zero-bit switch operand in an ordinary function aborts in `airSwitchBr` |
 
 Fix each exhibit into a graceful reject or a passing test, then remove it from this directory.
