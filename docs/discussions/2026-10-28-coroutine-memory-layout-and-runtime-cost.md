@@ -176,7 +176,7 @@ python3 work/instruments/corpus-footprint.py
 * 按需提升（本语料）：locals 候选 964、进帧 556（**57.7%**）、留栈/直投 408（42.3%）；spills 候选
   8,647、进帧 211（**2.4%**）、留寄存器 8,436（97.6%）。槽位复用上界 946 B（1.80 B per body），
   81.6% 的 body 只有 0–1 个 local 槽 ⇒ 共享无意义。
-* 最大帧：`frame-align-child-mixed`（child 主导）、`manyarg-64-cross`、`bigstruct-param-cross`
+* 最大帧：`frame-align-child-mixed`（child 主导）、`many-argument-64-cross`、`big-struct-param-cross`
   （`params` 主导，ABI 传参不可动）。
 
 ### 3.3 一次分配、对齐与释放

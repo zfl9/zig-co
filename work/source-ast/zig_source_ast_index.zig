@@ -1041,7 +1041,7 @@ fn appendContainer(
 /// The parser eats a bare `!` before it parses the type expression and keeps only the payload in
 /// `return_type` (`Parse.zig`'s `_ = p.eatToken(.bang)`), so the node's own span states `u32` for
 /// `fn f() !u32`. Comparing that against a declaration's `anyerror!u32` reports every inferred
-/// error set as a mismatch, which is the shape `tests/zfn-inferred-ret.zig` pins. The bang is the
+/// error set as a mismatch, which is the shape `tests/zfn-inferred-return.zig` pins. The bang is the
 /// token immediately before the type when the type is not itself an error union
 /// (`error{A}!u32`, whose node already starts at `error`), so the span starts one token earlier
 /// only in that case.

@@ -5,7 +5,7 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // Generic []const T return through @spawn with a matching Result.
-// Sibling of zfn-generic-opt-return-cross (?T half).
+// Sibling of zfn-generic-optional-return-cross (?T half).
 zfn sliceRet(comptime T: type, s: []const T) []const T {
     @yield();
     return s;

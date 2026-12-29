@@ -21,8 +21,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 7) {
-        std.debug.print("FAIL p02-packed-union-cross: got {d} want 7\n", .{got});
+        std.debug.print("FAIL packed-union-cross: got {d} want 7\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p02-packed-union-cross: {d}\n", .{got});
+    std.debug.print("ok packed-union-cross: {d}\n", .{got});
 }

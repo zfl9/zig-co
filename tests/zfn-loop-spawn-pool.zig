@@ -20,7 +20,7 @@ zfn leaf(v: u32) error{OutOfMemory}!u32 {
 }
 
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 zfn mid(alloc: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     @yield();
     var sum: u32 = 0;

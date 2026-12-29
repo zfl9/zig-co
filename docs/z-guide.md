@@ -153,7 +153,7 @@ zfn session(ctx: *Ctx) u32 {
   调用会断言失败。
 - **分配器选择**：`@spawn` 只有一次分配（头+帧），实际占用取决于 allocator 的 size-class。单线程
   事件循环适合 libc 或池；多线程可用 `smp_allocator` 或每线程池。不要用 Debug 配置的 GPA 做基准：
-  其开销是分配器成本。引用计数与 `on_finish` 释放范式见 `tests/task-ctx-refcount.zig`。
+  其开销是分配器成本。引用计数与 `on_finish` 释放范式见 `tests/task-ctx-reference-count.zig`。
 - **句柄存放**：任务句柄可放入数组并动态下标访问。
 - **从 `ctx` 回推任务**：`const t = @Task().from_ctx(&some_ctx)`；前提是该 `ctx` 确是活任务的字段，
   否则是 UB。需要可读依赖：不要用 `@ptrCast` 手算 `ctx` 偏移来绕过 `from_ctx`。

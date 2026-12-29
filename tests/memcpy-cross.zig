@@ -22,8 +22,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 41) {
-        std.debug.print("FAIL p08-memcpy-cross: got {d} want 41\n", .{got});
+        std.debug.print("FAIL memcpy-cross: got {d} want 41\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p08-memcpy-cross: {d}\n", .{got});
+    std.debug.print("ok memcpy-cross: {d}\n", .{got});
 }

@@ -1,7 +1,7 @@
 // error: @spawn target must return Result 'error{A}!u32', found 'error{A,B}!u32'
 // The inferred set {A, B} is not a subset of the declared Result set {A}: coercion
 // agreement fails, consistent with upstream. Narrowing the body to `return error.A`
-// resolves the set to {A} and is accepted (see tests/spawn-result-errset-subset.zig).
+// resolves the set to {A} and is accepted (see tests/spawn-result-error-set-subset.zig).
 const std = @import("std");
 pub const ZContext = struct {
     pub const Result = error{A}!u32;

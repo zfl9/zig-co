@@ -244,7 +244,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
     `docs/discussions/2026-12-08-zcall-site-inline.md` §3/§4.2/§5/§7/§9、
     `docs/discussions/2026-11-16-iterator-protocol.md` 已更新为“取消 cleanup 含 plain defer 与
     errdefer、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
-    errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer{,-erru}.zig` 与
+    errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer.zig`、
+    `tests/cancel-cleanup-errdefer-error-union.zig` 与
     `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。`tests/zcall-tail-cleanup-noop.zig`
     同时锁定无捕获空 errdefer 与只在 comptime 使用捕获的 `errdefer |err|` 都省略 guard。
 
@@ -261,8 +262,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 - **捕获观察**：cleanup 展开里 `err == error.ZTaskCanceled` 为 true、`err == error.Foo` 为
   false；普通错误退出展开里相反；`@errorName(err)`、`@TypeOf(err) == error{ZTaskCanceled}`；
   `switch (err)` 带 `error.ZTaskCanceled` 的合法形状、以及带集合外 case 的编译拒绝/需改写；
-  `@errorCast` 到窄集合被拒。锁定用例：`tests/cancel-cleanup-errdefer{-erru}.zig` 与
-  `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
+  `@errorCast` 到窄集合被拒。锁定用例：`tests/cancel-cleanup-errdefer.zig`、
+  `tests/cancel-cleanup-errdefer-error-union.zig` 与 `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。
 - **非 error union 返回的 zfn**：有 live `errdefer` 的 compositor 返回 `u32` 等，取消时 errdefer
   运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。锁定用例在 `cancel-cleanup-errdefer.zig`。
 - **`zfor` 条件站点**：循环头 live errdefer 在条件站点取消时运行；循环体内的 errdefer 归体内

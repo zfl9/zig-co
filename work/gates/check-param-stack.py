@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-param-stack"
-PRE_CASES = ("zstack-param-values", "zstack-param-only-empty", "zstack-param-opt", "zstack-param-spawn-zfn")
-OPT_CASE = "zstack-param-opt"
+PRE_CASES = ("stack-param-values", "stack-param-only-empty", "stack-param-optimized", "stack-param-spawn-zfn")
+OPT_CASE = "stack-param-optimized"
 VALUE = r"%[-A-Za-z$._0-9]+"
 ALLOCA_PTR = re.compile(r"^\s*(" + VALUE + r")\s*=\s*alloca ptr\b", re.M)
 ALLOCA_BYTES = re.compile(r"^\s*" + VALUE + r"\s*=\s*alloca \[\d+ x i8\]", re.M)
@@ -122,7 +122,7 @@ def worker_call_result_allocas(log: str) -> int:
     callers = [func for func, z_calls in z_call_counts.items() if z_calls > 0]
     if len(callers) != 1:
         sys.exit(
-            "zstack-param-only-empty: expected exactly one call-site-bearing zfn (worker), "
+            "stack-param-only-empty: expected exactly one call-site-bearing zfn (worker), "
             f"found {len(callers)}"
         )
     caller = callers[0]
@@ -148,58 +148,58 @@ def check_merge_placement(text: str, case: str, want: tuple[int, int, int, int, 
 
 def pre_checks(pins) -> list[str]:
     faults: list[str] = []
-    values_ir = (pins.run_dir / "t_zstack-param-values.pre.ll").read_text(errors="replace")
-    caller = function_body(values_ir, "zstack-param-values.caller")
+    values_ir = (pins.run_dir / "t_stack-param-values.pre.ll").read_text(errors="replace")
+    caller = function_body(values_ir, "stack-param-values.caller")
     if re.search(r"alloca \[24 x i8\], align 16", caller) is None:
-        faults.append("zstack-param-values.caller: shared storage is not the max-size/max-align [24 x i8] align 16")
-    faults += check_non_empty_sites(caller, "zstack-param-values", ("big_leaf", "vec_leaf"), ("empty_leaf",))
+        faults.append("stack-param-values.caller: shared storage is not the max-size/max-align [24 x i8] align 16")
+    faults += check_non_empty_sites(caller, "stack-param-values", ("big_leaf", "vec_leaf"), ("empty_leaf",))
     faults += check_merge_placement(
-        pins.text("zstack-param-values"),
-        "zstack-param-values",
+        pins.text("stack-param-values"),
+        "stack-param-values",
         (2, 2, 0, 16, 0),
     )
 
-    empty_ir = (pins.run_dir / "t_zstack-param-only-empty.pre.ll").read_text(errors="replace")
-    worker = function_body(empty_ir, "zstack-param-only-empty.worker")
-    empty_log = pins.text("zstack-param-only-empty")
+    empty_ir = (pins.run_dir / "t_stack-param-only-empty.pre.ll").read_text(errors="replace")
+    worker = function_body(empty_ir, "stack-param-only-empty.worker")
+    empty_log = pins.text("stack-param-only-empty")
     call_result_allocas = worker_call_result_allocas(empty_log)
     if ALLOCA_PTR.search(worker) is not None or len(ALLOCA_BYTES.findall(worker)) != call_result_allocas:
         faults.append(
-            "zstack-param-only-empty.worker: empty-tuple sites still allocate params storage or a pointer slot "
+            "stack-param-only-empty.worker: empty-tuple sites still allocate params storage or a pointer slot "
             f"(params byte allocas={len(ALLOCA_BYTES.findall(worker))}, call-result allocas={call_result_allocas})"
         )
     for callee in ("one", "two"):
-        calls = call_arguments(worker, f"zstack-param-only-empty.{callee}")
+        calls = call_arguments(worker, f"stack-param-only-empty.{callee}")
         if len(calls) != 1 or calls[0][-1] != "null":
-            faults.append(f"zstack-param-only-empty.worker: {callee} does not pass a null params argument")
+            faults.append(f"stack-param-only-empty.worker: {callee} does not pass a null params argument")
     if PLACEMENT.search(empty_log) is not None:
-        faults.append("zstack-param-only-empty: empty-tuple sites still materialized a merge block parameter")
+        faults.append("stack-param-only-empty: empty-tuple sites still materialized a merge block parameter")
 
-    opt_ir = (pins.run_dir / "t_zstack-param-opt.pre.ll").read_text(errors="replace")
-    opt_worker = function_body(opt_ir, "zstack-param-opt.worker")
+    opt_ir = (pins.run_dir / "t_stack-param-optimized.pre.ll").read_text(errors="replace")
+    opt_worker = function_body(opt_ir, "stack-param-optimized.worker")
     if ALLOCA_BYTES.search(opt_worker) is None:
-        faults.append("zstack-param-opt.worker: missing the shared StackParams storage alloca")
-    faults += check_non_empty_sites(opt_worker, "zstack-param-opt", ("keep_leaf", "inline_leaf"), ())
+        faults.append("stack-param-optimized.worker: missing the shared StackParams storage alloca")
+    faults += check_non_empty_sites(opt_worker, "stack-param-optimized", ("keep_leaf", "inline_leaf"), ())
     faults += check_merge_placement(
-        pins.text("zstack-param-opt"),
-        "zstack-param-opt",
+        pins.text("stack-param-optimized"),
+        "stack-param-optimized",
         (2, 2, 0, 16, 0),
     )
 
-    spawn_ir = (pins.run_dir / "t_zstack-param-spawn-zfn.pre.ll").read_text(errors="replace")
-    spawn_parent = function_body(spawn_ir, "zstack-param-spawn-zfn.parent")
-    spawn_calls = call_arguments(spawn_parent, "zstack-param-spawn-zfn.child")
+    spawn_ir = (pins.run_dir / "t_stack-param-spawn-zfn.pre.ll").read_text(errors="replace")
+    spawn_parent = function_body(spawn_ir, "stack-param-spawn-zfn.parent")
+    spawn_calls = call_arguments(spawn_parent, "stack-param-spawn-zfn.child")
     if len(spawn_calls) != 1:
         faults.append(
-            f"zstack-param-spawn-zfn.parent: {len(spawn_calls)} calls to child, expected one first drive"
+            f"stack-param-spawn-zfn.parent: {len(spawn_calls)} calls to child, expected one first drive"
         )
     elif spawn_calls[0][-1] == "null":
-        faults.append("zstack-param-spawn-zfn.parent: first drive passes null instead of the StackParams tuple")
+        faults.append("stack-param-spawn-zfn.parent: first drive passes null instead of the StackParams tuple")
     else:
         tuple_arg = spawn_calls[0][-1]
         if re.search(r"^\s*" + re.escape(tuple_arg) + r"\s*=\s*alloca\b", spawn_parent, re.M) is None:
             faults.append(
-                f"zstack-param-spawn-zfn.parent: child fourth argument {tuple_arg} is not a per-site stack alloca"
+                f"stack-param-spawn-zfn.parent: child fourth argument {tuple_arg} is not a per-site stack alloca"
             )
         else:
             field_ptrs = set(
@@ -216,7 +216,7 @@ def pre_checks(pins) -> list[str]:
             )
             if len(field_ptrs & stored_ptrs) < 2:
                 faults.append(
-                    "zstack-param-spawn-zfn.parent: the per-site tuple alloca is not written field by field"
+                    "stack-param-spawn-zfn.parent: the per-site tuple alloca is not written field by field"
                 )
     return faults
 

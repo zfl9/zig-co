@@ -3,7 +3,7 @@
 // rather than against the call site. Expect: 2 for `.b`.
 //
 // A pass refusal named `body-walk-switch-operand` covers the case where the operand still names
-// the call site, and `tests/zcall-result-cond.zig` covers the same placement for a branch. No
+// the call site, and `tests/zcall-result-condition.zig` covers the same placement for a branch. No
 // program reaches the refusal: the operand this test pins is what the walk is handed.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

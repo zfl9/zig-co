@@ -35,7 +35,7 @@ CASES = (
     ("alloc-two-reads-loop-call", 2, 1, "call", (3, 3, 0), 1),
     # The second read is a zcall argument: forwarding rewrites the live inner call argument, and the
     # site's setup reads it from that live call before the child frame is filled.
-    ("zcall-alloc-load-arg", 1, 1, "shared", (1, 1, 0), 1),
+    ("zcall-alloc-load-argument", 1, 1, "shared", (1, 1, 0), 1),
     # The defer body is lowered twice (the normal path and the cancel clone), so the local
     # under test exists twice; both copies take the same rule and each lays one load.
     ("cancel-cleanup-alloc-two-reads", 1, 1, "shared", (3, 2, 1), 2),

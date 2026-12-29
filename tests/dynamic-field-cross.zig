@@ -21,8 +21,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
-        std.debug.print("FAIL p07-dynamic-field-cross: got {d} want 6\n", .{got});
+        std.debug.print("FAIL dynamic-field-cross: got {d} want 6\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p07-dynamic-field-cross: {d}\n", .{got});
+    std.debug.print("ok dynamic-field-cross: {d}\n", .{got});
 }

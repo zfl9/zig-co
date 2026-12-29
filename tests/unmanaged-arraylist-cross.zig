@@ -9,7 +9,7 @@ pub const ZContext = struct {
 // ArrayListUnmanaged (the 0.15 recommended form) append across a suspend.
 // Expect: 42 (6*7).
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);

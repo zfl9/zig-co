@@ -40,7 +40,7 @@ CASES = (
     ("zfn-param-sparse-read", "entry-anchor", 1),
     ("zfn-param-loop-switch", "switch-preheader", 1),
     ("zfn-param-switch-dispatch-after-yield", "entry-anchor", 1),
-    ("zfn-param-both-mut", "both", 1),
+    ("zfn-param-both-mutable", "both", 1),
     ("zfn-param-natural-loop", "preheader", 2),
     ("zfn-param-yield-before-loop", "preheader-continuation", 2),
     ("zfn-param-yield-tail", "entry-anchor", 1),

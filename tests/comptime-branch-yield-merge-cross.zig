@@ -4,11 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// A1: @yield inside a comptime branch, merged afterwards and used (P1; branch-promote does not
-// cover comptime conditions)
-// if (comptime cond) { @yield(); } else { @yield(); } then a merged cross-segment value is used;
-// verifies dispatch and reload for comptime-condition branches (both branches are suspend points,
-// so the merged result needs a frame slot).
+// @yield inside a comptime branch, merged afterwards and used: branch promotion does not
+// cover comptime conditions. Both branches are suspend points, so the merged result needs a
+// frame slot; this verifies dispatch and reload for comptime-condition branches.
 zfn worker(comptime cond: bool, x: u32) u32 {
     var v: u32 = x;
     if (comptime cond) {

@@ -31,7 +31,7 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/tmp/scratch/gate-zfn-debug-info-strip"
 CASES = (
     "basic-params-yield",
-    "catch-min",
+    "catch-minimal",
     "zfn-debug-shadow",
     "zfn-debug-vars",
 )
@@ -40,7 +40,7 @@ CASES = (
 # record, not presence of one.
 SYMBOL = {
     "basic-params-yield": "basic-params-yield.counter",
-    "catch-min": "catch-min.leaf",
+    "catch-minimal": "catch-minimal.leaf",
     "zfn-debug-shadow": "zfn-debug-shadow.shadowed",
     "zfn-debug-vars": "zfn-debug-vars.worker",
 }

@@ -10,7 +10,7 @@ reachable in the corpus.
 Three pins cover the three passing outcomes:
   * `zfn-debug-vars` reads `a`/`b` before the yield and `c` after it: two `crossing=none passing=stack`
     lines and one `crossed/frame` line;
-  * `zfn-param-both-mut` reads its parameter on both sides of the yield: one `crossed/frame` line;
+  * `zfn-param-both-mutable` reads its parameter on both sides of the yield: one `crossed/frame` line;
   * `zfn-param-empty-first-spawn` declares a single-valued `Empty` parameter beside a runtime `u32`:
     only the `u32` gets a line, because `none` parameters have no `.arg` and no decision event.
 
@@ -34,7 +34,7 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/log/gate-param-crossing"
 EXPECTED_EVENTS = {
     "zfn-debug-vars": 3,
-    "zfn-param-both-mut": 1,
+    "zfn-param-both-mutable": 1,
     "zfn-param-empty-first-spawn": 1,
 }
 EVENT = re.compile(

@@ -11,7 +11,7 @@ const Heap = @import("lib/Heap.zig");
 // The compositor-callee half lives in tests/cancel-try-chain.zig (a chain with probes at both levels), and
 // tests/cancel-no-tail-effects.zig pins the same chain without probes.
 // Observable state, not `.done`: reading an inactive union field after a cancel would read 0xAA
-// (tests/zfn-erru-cancel.zig documents the same trap).
+// (tests/zfn-error-union-cancel.zig documents the same trap).
 pub const ZContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = void;

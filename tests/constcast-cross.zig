@@ -21,8 +21,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
-        std.debug.print("FAIL p11-constcast-cross: got {d} want 6\n", .{got});
+        std.debug.print("FAIL constcast-cross: got {d} want 6\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p11-constcast-cross: {d}\n", .{got});
+    std.debug.print("ok constcast-cross: {d}\n", .{got});
 }

@@ -8,7 +8,7 @@ const Heap = @import("lib/Heap.zig");
 // kind: a leaf that returns an error and a compositor that is force-unwound (its own result never written)
 // reach the caller exactly alike.
 // The state is the observable contract, not .done: the root's result type is an error union and after a
-// cancel its .done payload is unreachable (0xAA in Debug, see tests/zfn-erru-cancel.zig).
+// cancel its .done payload is unreachable (0xAA in Debug, see tests/zfn-error-union-cancel.zig).
 pub const ZContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = void;

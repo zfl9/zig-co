@@ -557,7 +557,7 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 ### 10.6 旧锁定用例的调整
 
 `zcall-param-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel-pure`、`zcall-result-placement`、
-`zcall-threadlocal-frozen-arg`、`zcall-operand-read-direct` 原来直接写 `return zcall ...`，正是本特性
+`zcall-threadlocal-frozen-argument`、`zcall-operand-read-direct` 原来直接写 `return zcall ...`，正是本特性
 要内联的形状。内联后这些 gate 看不到原来的 call/guard/参数传递，因此锁定用例改成 identity
 `@as(T, zcall ...)`：Sema 仍把它折成直接 return，AIR 形状不变，但源码判据不满足，站点留在普通路径。
 这是**测试形状**的调整，不是产品行为的变化；gate 要测的 lowering 形状没有变。
@@ -586,7 +586,7 @@ body 内部，不再拥有那条 store。defined 值没有可观察差异；`und
 store 所在 return 的调试属性。
 
 这是 §5 等价性表述需要补的一句：可观察行为相同的前提是 **defined 值**；`undefined` 的 fill 归属
-随 store 的 return 走。非内联对照 `tests/zfn-ret-safe-fill.zig` 由 leaf 的 `ret` 填 `0xaa`。caller-result
+随 store 的 return 走。非内联对照 `tests/zfn-return-safe-fill.zig` 由 leaf 的 `ret` 填 `0xaa`。caller-result
 槽化后源目的地不再由 callee 直写，内联前后 `undefined` 的填充差异不再能通过被覆盖的预填目的地做运行期
 观察（结果先写 caller 槽再复制，两者都是 UB 值）；该形状不再有单独的运行期用例。
 

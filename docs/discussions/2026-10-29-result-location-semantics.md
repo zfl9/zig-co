@@ -692,8 +692,8 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 
 - `ZContext.init`：用 `self.* = .{...}` 时，`self` 是 `*@This()`，`assign` 把 `.ptr` 给 RHS，
   匿名 init 逐字段直写，零中间值。用 `self.* = T{...}` 则按 typed init 造值再 store，多一个完整
-  聚合值的写入。正例见 `tests/spawn-ctx-init-runtime-args.zig`，同族还有
-  `tests/spawn-ctx-init-selfref.zig`、`tests/spawn-ctx-init-noargs.zig`。
+  聚合值的写入。正例见 `tests/spawn-ctx-init-runtime-arguments.zig`，同族还有
+  `tests/spawn-ctx-init-self-reference.zig`、`tests/spawn-ctx-init-no-arguments.zig`。
 - 无 `init` 路径：`zirZSpawn` 直接调 `sema.structInitEmpty`，`finishStructInit` 的全 comptime
   分支给出常量，pass 的 `emitSpawnCtx` 把它一次 store 进头的 ctx 字段（零尺寸 ctx 跳过 store）。不要为了
   让字段逐个初始化而把这个常量拆成对头字段的逐字段 store：头的 layout 只有 pass 掌握，让 Sema 生成该

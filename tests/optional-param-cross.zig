@@ -1,5 +1,5 @@
 // Optional value parameter plus an orelse unwrap binding across a suspend.
-// Mechanism: same as errunion-param -- the orelse block result enters a snapshot slot (a value snapshot).
+// Mechanism: same as error-union-param-cross -- the orelse block result enters a snapshot slot (a value snapshot).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

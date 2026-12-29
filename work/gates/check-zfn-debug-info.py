@@ -20,7 +20,7 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/tmp/scratch/gate-zfn-debug-info"
 CASES = (
     "basic-params-yield",
-    "catch-min",
+    "catch-minimal",
     "zfn-debug-shadow",
     "zfn-debug-vars",
 )
@@ -209,9 +209,9 @@ def check_positive(ir: str, case: str, mode: str) -> None:
             sys.exit(f"{case} ({mode}): the ordinary control lost its formal parameter")
         return
 
-    if case == "catch-min":
-        leaf = function_body(ir, "catch-min.leaf")
-        control = function_body(ir, "catch-min.fallible")
+    if case == "catch-minimal":
+        leaf = function_body(ir, "catch-minimal.leaf")
+        control = function_body(ir, "catch-minimal.fallible")
         leaf_vars = body_variables(ir, leaf)
         control_vars = body_variables(ir, control)
         if leaf_vars.get("v") != ("v", None):

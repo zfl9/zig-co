@@ -402,7 +402,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
   `undefined` 且结果有运行期比特时，后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与
   普通函数 `airRet(..., safety=true)` 对结果槽的处理一致。`.ret` 仍是普通 `store`；共享退出尾的
   两条 `.ret` 只携带 `DriveStatus`，看不到返回值，不是这条判决的落点。回归用例：
-  `tests/zfn-ret-safe-fill.zig`（`mode-scope: safety-only`）。
+  `tests/zfn-return-safe-fill.zig`（`mode-scope: safety-only`）。
   **内联后的站点没有自己的 `ret` 投递**：内联后执行 store 的是 caller 的 `ret`，所以 safety
   判决取 caller 的 `block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖内联后的 body 内部。
   defined 值没有可观察差异；`undefined` 的 fill 归属在内联后无法通过被覆盖的预填目的地观察
@@ -419,7 +419,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   guard 合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）；
-  行为面由 `tests/resume-after-done-panics.zig` 与 `tests/resume-after-done-setrt.zig` 验证：
+  行为面由 `tests/resume-after-done-panics.zig` 与 `tests/resume-after-done-set-runtime-safety.zig` 验证：
   前者验证按 optimize mode 决定 panic 还是 UB，后者验证在 `@setRuntimeSafety(false)` 下仍会 panic。后端无 `panic_fn` 时退 `.trap`
   （与 `Sema.safetyPanic` 同路：必 abort，不是 UB）
 
@@ -549,7 +549,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
     而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
     **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`；
-    `tests/task-ctx-refcount.zig` 覆盖持有式与 launch 式）。
+    `tests/task-ctx-reference-count.zig` 覆盖持有式与 launch 式）。
     **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）
@@ -848,14 +848,14 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 7. **地址稳定性**（§10）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
    行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
-   `tests/frame-addr-taken-cross-suspend.zig` 覆盖四种跨挂起形状。
+   `tests/frame-address-taken-cross-suspend.zig` 覆盖四种跨挂起形状。
 8. **drive 实参的存活边界**（用户裁定，2026-11-04）：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
    指针只在**那一次 drive** 内有效 —— drive 的同步执行不会穿过 caller 指令流上的挂起点（segment 边界），
    所以“当前 segment 有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 segment** 里再访问该地址
    = use-after-free（UB，与原生逃逸同类）：编译器不诊断，也不为它延长存储寿命。两条边界：
    ① 放置与契约对齐 —— drive 实参按本次 drive 的 segment/可达性判据决定是否留栈；跨 segment 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的 continuation 推进，
-   所以给 zcall 子帧的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
+   所以给 zcall 子帧的地址必须进帧，也确实进帧（`tests/address-local.zig`）。
 9. **执行上下文与线程迁移**（用户裁定，2026-11-15；2026-12-18 修订）：一次 drive 是**同步**的——
    它在驱动方的线程上、用驱动方的原生栈，把 task 从当前挂起点推进到下一个挂起点或终态。运行期不创建
    线程、不取锁，也不提供任何顺序保证；**并发 drive 同一个 task 是 UB**。同一个 task 的不同 drive
@@ -879,8 +879,8 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    由用户代码负责；运行期不提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive
    使用保存的指针再访问该实例都是 UB，与原生跨线程使用已释放地址同类。
    现有跨线程用例（`tests/zcall-store-delivery-threadlocal-{target,cross-thread,field}.zig`、
-   `tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-arg.zig`、
-   `tests/spawn-threadlocal-frozen-arg.zig`）按此口径覆盖保存值语义；挂起后实时访问 TLS 的场景另行覆盖。
+   `tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-argument.zig`、
+   `tests/spawn-threadlocal-frozen-argument.zig`）按此口径覆盖保存值语义；挂起后实时访问 TLS 的场景另行覆盖。
 
 ## 7. 语义层与 lowering pass 分工
 

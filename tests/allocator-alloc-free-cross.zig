@@ -7,7 +7,7 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // The error set is spelled out so the spawn signatures name one root result type; an inferred set
-// works in a zfn too (`tests/zfn-inferred-errset-fs-write.zig`).
+// works in a zfn too (`tests/zfn-inferred-error-set-fs-write.zig`).
 zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);

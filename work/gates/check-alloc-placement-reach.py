@@ -19,13 +19,13 @@ from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, locat
 
 CASES = (
     "alloc-loop-exit-not-carried",
-    "alloc-br-block-result",
+    "alloc-branch-block-result",
     "alloc-observe-cross-suspend",
     "alloc-derived-address-same-segment",
     "alloc-derived-address-cross-segment",
     "alloc-derived-address-loop-carried",
-    "alloc-drive-arg-same-segment",
-    "alloc-drive-arg-cross-segment",
+    "alloc-drive-argument-same-segment",
+    "alloc-drive-argument-cross-segment",
     "alloc-call-return-address",
     "alloc-init-zcall-stack",
     "alloc-init-yield-stack",
@@ -36,8 +36,8 @@ CASES = (
     "alloc-atomic-same-segment",
     "alloc-atomic-cross-segment",
     "alloc-atomic-value-escape",
-    "alloc-switch-intptr-same-segment",
-    "alloc-switch-intptr-cross-segment",
+    "alloc-switch-int-from-ptr-same-segment",
+    "alloc-switch-int-from-ptr-cross-segment",
 )
 RUN_ROOT = "work/log/gate-alloc-placement-reach"
 ALLOC_LINE = re.compile(r"alloc-placement: func=\d+ total=(\d+) stack=(\d+) frame=(\d+)")
@@ -67,8 +67,8 @@ EXACT = {
     # `.alloc`, so each pin has one more total/stack slot than the storage shape alone. The frame
     # count is unchanged: the same-segment pointee stays on the stack, and the cross-segment one
     # still moves to the frame.
-    "alloc-drive-arg-same-segment": {"total": 2, "stack": 2, "frame": 0},
-    "alloc-drive-arg-cross-segment": {"total": 2, "stack": 1, "frame": 1},
+    "alloc-drive-argument-same-segment": {"total": 2, "stack": 2, "frame": 0},
+    "alloc-drive-argument-cross-segment": {"total": 2, "stack": 1, "frame": 1},
     "alloc-call-return-address": {"total": 1, "stack": 0, "frame": 1},
     # The initializing store establishes the local's live range when no earlier non-silent use
     # exists and the store dominates the rest. Both init shapes keep the storage on the stack.
@@ -87,7 +87,7 @@ EXACT = {
     # yield, and the two the loop-carried shape promotes (its accumulator is read after the yield and
     # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
     # here, and losing the back-edge clause reads 2/4.
-    "alloc-br-block-result": {"total": 4, "stack": 1, "frame": 3},
+    "alloc-branch-block-result": {"total": 4, "stack": 1, "frame": 3},
     # Six non-access zfns plus the same-segment control, eight locals. The strict compare, the
     # optimized-mode compare, the prefetch, the slice length and the union tag run after the yield,
     # so five locals are promoted by `crosses_suspend`; the control zfn runs the same reads before
@@ -115,9 +115,9 @@ EXACT = {
     "alloc-atomic-value-escape": {"total": 2, "stack": 1, "frame": 1},
     # A switch key derived from the address is an observation: the bits are read, no storage behind
     # them is touched, so the local stays on the stack.
-    "alloc-switch-intptr-same-segment": {"total": 1, "stack": 1, "frame": 0},
+    "alloc-switch-int-from-ptr-same-segment": {"total": 1, "stack": 1, "frame": 0},
     # The key is read after a suspension, so the observation crosses and the local is framed.
-    "alloc-switch-intptr-cross-segment": {"total": 1, "stack": 0, "frame": 1},
+    "alloc-switch-int-from-ptr-cross-segment": {"total": 1, "stack": 0, "frame": 1},
 }
 
 
@@ -166,23 +166,23 @@ def main() -> int:
         or "tag=atomic_store_seq_cst state=address" not in atomic_value
     ):
         faults.append("alloc-atomic-value-escape: no alloc-escape attribution for the value position")
-    switch_same = pins.text("alloc-switch-intptr-same-segment")
+    switch_same = pins.text("alloc-switch-int-from-ptr-same-segment")
     if "alloc-promotion:" in switch_same:
-        faults.append("alloc-switch-intptr-same-segment: the switch key is still read as an escape")
-    switch_cross = pins.text("alloc-switch-intptr-cross-segment")
+        faults.append("alloc-switch-int-from-ptr-same-segment: the switch key is still read as an escape")
+    switch_cross = pins.text("alloc-switch-int-from-ptr-cross-segment")
     if promotion_count(switch_cross, "crosses_suspend") == 0:
-        faults.append("alloc-switch-intptr-cross-segment: crosses_suspend reason not reached")
+        faults.append("alloc-switch-int-from-ptr-cross-segment: crosses_suspend reason not reached")
     if "address_escape" in switch_cross:
-        faults.append("alloc-switch-intptr-cross-segment: the switch key is read as an escape")
-    if promotion_count(pins.text("alloc-drive-arg-cross-segment"), "crosses_suspend") == 0:
-        faults.append("alloc-drive-arg-cross-segment: crosses_suspend reason not reached")
-    br_text = pins.text("alloc-br-block-result")
+        faults.append("alloc-switch-int-from-ptr-cross-segment: the switch key is read as an escape")
+    if promotion_count(pins.text("alloc-drive-argument-cross-segment"), "crosses_suspend") == 0:
+        faults.append("alloc-drive-argument-cross-segment: crosses_suspend reason not reached")
+    br_text = pins.text("alloc-branch-block-result")
     if promotion_count(br_text, "crosses_suspend") == 0:
-        faults.append("alloc-br-block-result: crosses_suspend reason not reached")
+        faults.append("alloc-branch-block-result: crosses_suspend reason not reached")
     if LIVE_ACROSS_ALLOC.search(br_text) is None:
-        faults.append("alloc-br-block-result: no crossing the loop carries back")
+        faults.append("alloc-branch-block-result: no crossing the loop carries back")
     if "address_escape" in br_text:
-        faults.append("alloc-br-block-result: a block result is still read as an escape")
+        faults.append("alloc-branch-block-result: a block result is still read as an escape")
     obs_text = pins.text("alloc-observe-cross-suspend")
     if promotion_count(obs_text, "crosses_suspend") != 5:
         faults.append("alloc-observe-cross-suspend: a crossing read is not reported as crosses_suspend")

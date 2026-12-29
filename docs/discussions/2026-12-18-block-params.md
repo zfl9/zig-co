@@ -526,7 +526,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   - 两臂 `if`/switch break、循环外 break、嵌套 block、`dbg_inline_block`、零宽块参数；
   - by-ref 聚合块参数：LLVM 为指针 `phi`，incoming 全部同指针类型；
   - 多个 `zcall` 结果汇入同一块参数、指针经块参数值跨挂起（延伸
-    `tests/alloc-br-block-result.zig` 与 `tests/block-multi-zcall-result.zig`）；
+    `tests/alloc-branch-block-result.zig` 与 `tests/block-multi-zcall-result.zig`）；
   - cleanup reader 经块参数跨挂起（延伸 `cancel-cleanup-block-param-*`）；
   - 零宽/void 块参数保留原类型 `T`（零宽 `z_br` 带唯一值实参、void 带 `.void_value`），
     LLVM 不建 phi/槽；零宽读者若存在由 one-possible-value 路径解析；并补
@@ -864,7 +864,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    `plan.label_tables.join_label_of` 中 noreturn 容器的 label id 不再出现在 flat body；请过目是否接受（当前
    测试与 `checkFlatBranchArgs` 均只要求物化 label 有入边）。
 3. **`assertAppendedStackUse` 的 `z_br` 例外**：pass 追加的 `z_br` 可携带栈局部地址作为 branch
-   argument（`alloc-br-block-result` 等）；源 `.br` 已在 `PointerFlow` 的 derive 闭包中分类，而
+   argument（`alloc-branch-block-result` 等）；源 `.br` 已在 `PointerFlow` 的 derive 闭包中分类，而
    `z_br` 只是同一控制边的最终拼写，不读内存。这是对“所有 appended 指令只允许 store 地址值”判据的
    一个新例外；若希望更严格，可在图中给追加 `z_br` 也建节点/校验，但会增加 OriginMarks 与批处理
    成本。请确认接受。
@@ -890,7 +890,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 指纹 `682292d9f8112baf31368e27ad4c39892062ccd7a2d692ef7659b38b80a4c154`：Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT**、
 `run-unit.sh` **158/158 PASS**、`gates.sh` **pass=65 red=0 skip=0**。Release 定向
-（`-OReleaseFast`/`-OReleaseSmall`）：块参数/指针流定向 14 例（`block-param-placement`、`zfn-block-param-*`、`cancel-cleanup-block-param-*`、`alloc-br-block-result`、`zfor-pointer-operand-cross-suspend`）**各 14/14 PASS**。
+（`-OReleaseFast`/`-OReleaseSmall`）：块参数/指针流定向 14 例（`block-param-placement`、`zfn-block-param-*`、`cancel-cleanup-block-param-*`、`alloc-branch-block-result`、`zfor-pointer-operand-cross-suspend`）**各 14/14 PASS**。
 
 ## 14. 独立消费者一落地：stack params merge_label 改为块参数（2026-12-19）
 
@@ -930,14 +930,14 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 3. **resume 路径仍写 typed null**：`z_br(merge, null_opt_const_anyopaque_ref)` 仍向 merge 传 null，
    使 `phi ptr` 在 resume drive 取 null；与设计“resume 第四实参恒为 null”一致。调用点仍只发一条
    `.call`，没有拆回两份 call。
-4. **优化面 `phi ptr` 保留**：`zstack-param-opt` 的 `keep_leaf` 在 `-OReleaseFast`/`-OReleaseSmall`
+4. **优化面 `phi ptr` 保留**：`stack-param-optimized` 的 `keep_leaf` 在 `-OReleaseFast`/`-OReleaseSmall`
    下仍保留 `phi ptr [ tuple, entry/resume ]`，`inline_leaf` 只内联一份；不再有指针槽可被 mem2reg
    折叠，因此 gate 改为直接锁定 phi 与无 `alloca ptr`。
 
 ### 14.3 验证测量值（2026-12-19）
 
 指纹 `1138d696f41af86678ba52610fcddc55016463e5de3c8b31fb8e3f33e9733d78`：`./work/build.sh` BUILD OK；
-`./work/run-tests.sh zstack-param` **4/4 PASS**；`./work/gates.sh` **pass=65 red=0 skip=0**（全量 gate，
+`./work/run-tests.sh stack-param` **4/4 PASS**；`./work/gates.sh` **pass=65 red=0 skip=0**（全量 gate，
 含更新后的 `param-stack`）。本轮未重跑全量 `run-tests`/`run-reject`/`run-unit` 与 Release 定向；
 最终含 loop-switch 消费者的收口测量值见 §15.3。
 
@@ -1006,7 +1006,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 指纹 `a85f7a79bcebc6479f1600e278146ffc198d0688ea829e7730fa5c47b1d7eef3`：`./work/build.sh` BUILD OK；
 Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向：`-OReleaseFast` 与 `-OReleaseSmall` 各对
-`block-param`、`zstack-param`、`loop-switch`、`switch-continue`、`zfn-call-result-load-dispatch`、
+`block-param`、`stack-param`、`loop-switch`、`switch-continue`、`zfn-call-result-load-dispatch`、
 `zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield` 共 **46/46 PASS**（`ZIG_CO_NO_BATCH=1`）。
 
 ## 16. 后续调整：loop-switch head 并入 block-param 家族（2026-12-19）
@@ -1087,7 +1087,7 @@ Debug 全量 `run-tests.sh` **865/865 PASS**（此前 864 例，新增 `zfn-loop
 `run-reject.sh` **150/150 REJECT**、`run-unit.sh` **158/158 PASS**、
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向：`-OReleaseFast` 与
 `-OReleaseSmall` 各 **47/47 PASS**，覆盖
-`block-param`、`zstack-param`、`loop-switch`（含新 capture 用例）、`switch-continue`、
+`block-param`、`stack-param`、`loop-switch`（含新 capture 用例）、`switch-continue`、
 `zfn-call-result-load-dispatch`、`zfn-param-loop-switch`、`zfn-param-switch-dispatch-after-yield`
 （`ZIG_CO_NO_BATCH=1`）。未跑全量 Release 矩阵。
 
@@ -1194,4 +1194,4 @@ BUILD OK；Debug 全量 `run-tests.sh` **867/867 PASS**、
 `run-reject.sh` **150/150 REJECT**、`run-unit.sh` **160/160 PASS**、
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向（`ZIG_CO_NO_BATCH=1`）：
 `-OReleaseFast` **31/31 PASS**、`-OReleaseSmall` **31/31 PASS**，覆盖
-`zstack-param`、`block-param`、`loop-switch` 与新增 `zfn-block-param-unified`。
+`stack-param`、`block-param`、`loop-switch` 与新增 `zfn-block-param-unified`。

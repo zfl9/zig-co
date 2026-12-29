@@ -155,11 +155,11 @@ cleanup body-host 方案不是本条的“完全体”，而是另一条形状�
 
 **判词与依据：** **不做：取样点属于语言语义，不属于 lowering。** `z-spec.md` §6.9 把线程上下文固定在**求值点**上；一个 zfn body 等价于显式的结构体状态 + 普通函数，挂起是保存状态并 return，resume 是按保存状态继续执行。任何跨挂起保存的 thread id、`&tls_var` 指针、`runtime_nav_ptr` 及其投影链都只是普通的 spill value，在定义点存入 `frame.locals`，恢复后读回同一份保存值；lowering 不做重定位、修补或在后续 drive 上 replay（用户裁定，2026-12-18）。重求值等于推翻 §6.2 的参数不可变与“表达式求值一次”，并让 `zcall f(x++)` 这类代码的语义无法推理。需要当前 drive 上下文时，用户应在操作点显式调用线程 API／实时访问 TLS 变量。
 
-**重开判据：** 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
+**重开判据：** 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-argument.zig`、`tests/spawn-threadlocal-frozen-argument.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
 
 ### 在 lowering 里区分“被折进使用点的绑定”与 place，或让 frontend 不折
 
-**判词与依据：** **不做：上游前端的原生行为，本仓不干预。** 一个从未取址的 `const` 绑定会被前端折进它的使用点，于是 AIR 里既没有槽也没有 load，store 的目的地操作数直接是那条 `runtime_nav_ptr`；lowering 看不出源程序写的是 place 还是值，两者在 AIR 里同形。按用户裁定（2026-12-18），本 lowering 不干预折叠，也不在 reader 处重放地址链：折进后的 AIR 指令仍在它的发射位置求值，跨越挂起时按普通 spill value 保存并读回，因此 `const p = &g` 的跨挂起使用与经存储往返的指针值一样冻结在定义点线程实例上；需要当前 drive 的 TLS 实例必须在操作点实时访问变量。回归用例：`tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-arg.zig`（均按冻结值口径断言）。
+**判词与依据：** **不做：上游前端的原生行为，本仓不干预。** 一个从未取址的 `const` 绑定会被前端折进它的使用点，于是 AIR 里既没有槽也没有 load，store 的目的地操作数直接是那条 `runtime_nav_ptr`；lowering 看不出源程序写的是 place 还是值，两者在 AIR 里同形。按用户裁定（2026-12-18），本 lowering 不干预折叠，也不在 reader 处重放地址链：折进后的 AIR 指令仍在它的发射位置求值，跨越挂起时按普通 spill value 保存并读回，因此 `const p = &g` 的跨挂起使用与经存储往返的指针值一样冻结在定义点线程实例上；需要当前 drive 的 TLS 实例必须在操作点实时访问变量。回归用例：`tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-argument.zig`（均按冻结值口径断言）。
 
 **重开判据：** 上游前端停止折进（ZIR/AIR 里重新出现 load 或槽），或用户再次裁定改 §6.9 的这段措辞，或该形状在非迁移场景下也造成实测故障（给出配对测量值）。
 

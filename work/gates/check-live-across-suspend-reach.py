@@ -19,7 +19,7 @@ from pins import Pins, count_event_subjects, run_pins  # noqa: E402 (sibling hel
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = (
-    "z-inst-slot-loop-carried",
+    "z-instruction-slot-loop-carried",
     "while-let-loop-suspend",
     "control-loop-continue-label",
     "loop-switch-head-placement",

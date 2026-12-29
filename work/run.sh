@@ -308,7 +308,7 @@ run_unit() {
     local extra_args=()
     # @cImport cases need libc linkage for include-path probing.
     case "$unit" in
-        *cimport*) extra_args=(-lc) ;;
+        *c-import*) extra_args=(-lc) ;;
     esac
     case "$IR_MODE" in
         pre) extra_args+=(--verbose-llvm-ir="$RUN_DIR/t_${unit}.pre.ll") ;;

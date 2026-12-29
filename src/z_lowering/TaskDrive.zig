@@ -295,7 +295,7 @@ fn emitDriveGuard(
     // every other safety decision asks: `Sema.wantSafetyByMode` owns the answer. The pass cannot
     // take the finer-grained route -- a `Block` carries `@setRuntimeSafety` and the comptime
     // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
-    // is still guarded (`tests/resume-after-done-setrt.zig` pins that limitation).
+    // is still guarded (`tests/resume-after-done-set-runtime-safety.zig` pins that limitation).
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_input.state_tag_ty, TaskAbi.StateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(probe.tag_inst.toRef(), yielded_tag);
@@ -627,7 +627,7 @@ fn expandCancel(
 test "the drive guard's safety decision follows the build mode" {
     // The pass has no `Block`, so the mode default is the whole answer it gets; this pins the
     // direction a mistaken flip would break. The scope override the pass cannot see is pinned by
-    // `tests/resume-after-done-setrt.zig`, which re-drives inside `@setRuntimeSafety(false)`.
+    // `tests/resume-after-done-set-runtime-safety.zig`, which re-drives inside `@setRuntimeSafety(false)`.
     try std.testing.expect(Sema.wantSafetyByMode(.Debug));
     try std.testing.expect(Sema.wantSafetyByMode(.ReleaseSafe));
     try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseFast));

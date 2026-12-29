@@ -57,7 +57,7 @@ LangRef（`research/llvm/alias/LangRef-noalias-and-based-on.rst`）：
    （`Emitter.emitChildCall`）。但子帧在父帧内部，子帧的参数槽可以存父帧地址——`zcall child(&parent_local)`
    就是把父帧地址写进父帧的 child 槽，子帧之后读回它。
 
-`tests/frame-addr-taken-cross-suspend.zig` 的四种形状（裸指针、全局持有者、普通调用返回、整数
+`tests/frame-address-taken-cross-suspend.zig` 的四种形状（裸指针、全局持有者、普通调用返回、整数
 往返）锁定的正是第 1 条；自引用用例锁定第 2 条。它们不是边缘写法，是这套协程模型"帧不移动、
 地址跨挂起稳定"的直接推论。`noalias` 要求的是"帧地址永不经内存往返"，与这条推论正面冲突。
 

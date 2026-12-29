@@ -8,7 +8,7 @@ pub const ZContext = struct {
 // a suspend). Sibling of ptr-param-family-cross (u32 half); this half carries its own
 // error-union Result.
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 zfn list_ptr(alloc: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
     @yield();
     try list.append(alloc, 42);

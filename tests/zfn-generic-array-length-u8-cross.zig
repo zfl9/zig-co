@@ -1,0 +1,23 @@
+const std = @import("std");
+const Heap = @import("lib/Heap.zig");
+pub const ZContext = struct {
+    pub const Result = u8;
+    pub const ResumeArg = void;
+};
+// A comptime N value plus a T type spawned with a matching Result (u8).
+// Sibling of zfn-generic-array-length-cross (u32 half).
+zfn f(comptime T: type, comptime N: usize, v: [N]T) T {
+    @yield();
+    var sum: T = 0;
+    for (v) |x| sum += x;
+    return sum;
+}
+pub fn main() !void {
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
+    const t = try @spawn(a, f, .{ u8, 2, [2]u8{ 10, 20 } });
+    defer t.free(a);
+    while (t.state == .yielded) @resume(t, {});
+    if (t.state.done != 30) return error.Want30;
+}

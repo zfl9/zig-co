@@ -9,7 +9,7 @@ pub const ZContext = struct {
 // StringHashMapUnmanaged put/get across a suspend (control for the managed `StringHashMap` case).
 // Expect: 42.
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var m: std.StringHashMapUnmanaged(u32) = .empty;
     defer m.deinit(alloc2);

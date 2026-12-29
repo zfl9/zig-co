@@ -10,7 +10,7 @@
 > 本文描述放置家族、计数与零宽边界。
 > 相关锁定用例：`tests/zcall-result-placement.zig`、`tests/block-param-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-head-placement.zig`、
-> `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
+> `tests/loop-carried-value-read.zig`、`tests/frame-address-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
 > 读回与 store 目的地锁定用例另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
 > 与 `tests/zcall-store-delivery-*`。
 
@@ -113,7 +113,7 @@ zfn h() u32 {
 ```
 
 这里 `p` 的派生与 `p.*` 分处 `@yield` 两侧，理由名是 `crosses_suspend`，不是 `address_escape`。
-`tests/frame-addr-taken-cross-suspend.zig` 覆盖裸指针、全局 holder、普通调用参数和整数洗白四种形状：
+`tests/frame-address-taken-cross-suspend.zig` 覆盖裸指针、全局 holder、普通调用参数和整数洗白四种形状：
 裸指针与直接整数往返是后续段的访问／派生，理由为 `crosses_suspend`；全局 holder 与普通调用参数
 把地址交给闭包跟不出的持有者，理由为 `address_escape`。仅“取地址”不足以进帧：同段内可跟踪的
 派生访问仍可留栈（`alloc-derived-address-same-segment`）。

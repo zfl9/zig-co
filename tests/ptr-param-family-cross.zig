@@ -10,7 +10,7 @@ pub const ZContext = struct {
 };
 
 // double pointer parameter
-zfn twostar(pp: **u32) u32 {
+zfn double_pointer(pp: **u32) u32 {
     @yield();
     pp.*.* += 1;
     return pp.*.*;
@@ -40,7 +40,7 @@ pub fn main() !void {
     // double pointer
     var a: u32 = 10;
     var pa: *u32 = &a;
-    const t1 = try @spawn(alloc, twostar, .{&pa});
+    const t1 = try @spawn(alloc, double_pointer, .{&pa});
     defer t1.free(alloc);
     while (t1.state == .yielded) @resume(t1, {});
     if (t1.state.done != 11 or a != 11) return error.TwostarWant11;

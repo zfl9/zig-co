@@ -1,5 +1,5 @@
 // A zfn returns a slice and writes back to main's buffer (the write control for
-// ret-slice-escape) --
+// return-slice-escape) --
 // fill 99 and return; main verifies.
 
 const std = @import("std");

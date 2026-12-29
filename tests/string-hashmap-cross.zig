@@ -2,7 +2,7 @@
 // `a` = 40 before the yield, `b` = 2 after it. Expect 42.
 //
 // The error set is spelled out so the spawn signatures name one root result type; an inferred set
-// works in a zfn too (`tests/zfn-inferred-errset-fs-write.zig`).
+// works in a zfn too (`tests/zfn-inferred-error-set-fs-write.zig`).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

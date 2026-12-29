@@ -4,7 +4,7 @@ const Heap = @import("lib/Heap.zig");
 // Real I/O inside a zfn: the task yields once, then creates a file, writes to it and closes it
 // through a defer. The error set is spelled out (`anyerror`) so the spawn signatures agree on one
 // root result type per file; the inferred spelling works too (counterpart:
-// tests/zfn-inferred-errset-fs-write.zig). The file name is relative on purpose: the engine starts
+// tests/zfn-inferred-error-set-fs-write.zig). The file name is relative on purpose: the engine starts
 // a case's binary inside that run's own log directory, so the write lands there and no two runs
 // share a path.
 pub const ZContext = struct {

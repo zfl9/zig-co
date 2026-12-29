@@ -9,7 +9,7 @@ zfn which(take_first: bool) []const u8 {
     return if (take_first) "alpha" else "beta";
 }
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).

@@ -58,7 +58,7 @@
   merge 的块参数值直接作为唯一一条 `.call` 的第四实参，只发一次 `DriveStatus` 比较。这样每个站点
   只有一个内联点，也避免两条 call 各带一套状态检查。
 - 零字段 tuple 站点（没有 `stack` 参数或 slot 为空，`hasStackParams()` 为 false）直接传 typed null 常量，不碰共享存储也不建 merge label；
-  函数内全为空 tuple 时 entry-zone 存储也不建（`tests/zstack-param-only-empty.zig` 锁定）。
+  函数内全为空 tuple 时 entry-zone 存储也不建（`tests/stack-param-only-empty.zig` 锁定）。
 - 否决的替代方案：
   - 每站点一个 alloca：站点数增长时栈用量线性增长；共享槽在同步 drive 内各站点生命期不重叠，
     一份足够。
@@ -132,12 +132,12 @@
 
 新增或重塑的语料：
 
-- `tests/zstack-param-values.zig`：两个不同 size/align 的非空 zcall 站点、一个空 tuple 站点、
+- `tests/stack-param-values.zig`：两个不同 size/align 的非空 zcall 站点、一个空 tuple 站点、
   root spawn tuple，以及跨挂起 `frame` 参数对照；运行断言各字段值正确。
-- `tests/zstack-param-only-empty.zig`：所有 tuple 为空，IR gate 锁定无共享存储、无 merge 块参数、传 null。
-- `tests/zstack-param-opt.zig`：noinline 与 inline 叶子形状，优化面 IR gate 锁定槽折叠、单 call、
+- `tests/stack-param-only-empty.zig`：所有 tuple 为空，IR gate 锁定无共享存储、无 merge 块参数、传 null。
+- `tests/stack-param-optimized.zig`：noinline 与 inline 叶子形状，优化面 IR gate 锁定槽折叠、单 call、
   内联体只出现一次。
-- `tests/zstack-param-spawn-zfn.zig`：zfn 宿主在循环内 `@spawn` 一个带 stack 参数的 callee，
+- `tests/stack-param-spawn-zfn.zig`：zfn 宿主在循环内 `@spawn` 一个带 stack 参数的 callee，
   pre-opt IR gate 锁定 per-site `StackParams` 栈 `.alloc`、逐字段写入与第四参传递。
 - `tests/zfn-param-branch-merge-stack.zig`、`tests/zfn-param-stack-arm-reader.zig`：stack 参数
   在条件分支臂与合并点的放置形状。
@@ -164,11 +164,11 @@ gate 与仪器：
 - 结构 gate：`./work/gates.sh` **64/64 绿**。
 - Debug 全量：`./work/run-tests.sh` **831/831 PASS**（含新增 5 例）；
   `./work/run-reject.sh` **150/150 REJECT**；`./work/run-unit.sh` **158/158 PASS**。
-- 优化档定向：`-OReleaseFast` 与 `-OReleaseSmall` 下 `zstack-param-*`、`zfn-param-branch-merge-stack`、
+- 优化档定向：`-OReleaseFast` 与 `-OReleaseSmall` 下 `stack-param-*`、`zfn-param-branch-merge-stack`、
   `zfn-param-stack-arm-reader`、`zfn-debug-vars`、`zfn-debug-shadow` 各 **7/7 PASS**。
-- 复核修订（新增 `tests/zstack-param-spawn-zfn.zig` 与表项替换单测后，当前树实测）：Debug 全量
+- 复核修订（新增 `tests/stack-param-spawn-zfn.zig` 与表项替换单测后，当前树实测）：Debug 全量
   tests **832/832 PASS**、unit **159/159 PASS**、reject **150/150 REJECT**、gates **64/64 绿**；
-  `-OReleaseFast` 下 `zstack-param-spawn-zfn` 单例 PASS。上面几行与 `open-issues.md` §2 的基线保留为
+  `-OReleaseFast` 下 `stack-param-spawn-zfn` 单例 PASS。上面几行与 `open-issues.md` §2 的基线保留为
   stack 参数落地那次测量，帧字节／普查基线待下一次全量刷新。
 - 普查（Debug 全量逐例 `--debug-log z_lowering`，799 例有帧 / 1,506 帧，均帧 14.9 B）：
   - `param-crossing`：`frame=637`、`stack=344`（共 981 个多值参数）。

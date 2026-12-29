@@ -1,6 +1,6 @@
 // .canceled terminal translation: a single-yield leaf; one @cancel drive finishes it -> drive done plus
 // canceling=true -> state=.canceled (user semantics 2026-09-05).
-// Control: the same leaf resumed without cancel -> .done (the natural completion path, see l2c-resume-min).
+// Control: the same leaf resumed without cancel -> .done (the natural completion path).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;

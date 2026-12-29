@@ -26,8 +26,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 72) {
-        std.debug.print("FAIL p05-zip-for-cross: got {d} want 72\n", .{got});
+        std.debug.print("FAIL zip-for-cross: got {d} want 72\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p05-zip-for-cross: {d}\n", .{got});
+    std.debug.print("ok zip-for-cross: {d}\n", .{got});
 }

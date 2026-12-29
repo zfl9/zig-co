@@ -387,16 +387,16 @@ gate `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-pl
 与 `address_escape` 都可达：
 
 * `tests/alloc-loop-exit-not-carried.zig`：循环在挂起后退出，环不携带任何访问；
-* `tests/alloc-br-block-result.zig`：源 `.block` 的结果值把地址交给后续消费者；
+* `tests/alloc-branch-block-result.zig`：源 `.block` 的结果值把地址交给后续消费者；
 * `tests/alloc-derived-address-same-segment.zig`：下标、字段、切片、`@ptrCast`、
   直接 `@intFromPtr` 往返都在同一 segment 访问，`stack`；
 * `tests/alloc-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后，`frame`
   （含两个用户 cell 形状）；
 * `tests/alloc-derived-address-loop-carried.zig`：派生访问被回边带到挂起点之后，`frame`，
   并打 `live-across-suspend: func=... kind=alloc`；
-* `tests/alloc-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，新 task 只在本次 drive 内读；
+* `tests/alloc-drive-argument-same-segment.zig`：`@spawn(..., .{&x})`，新 task 只在本次 drive 内读；
   `stack`；
-* `tests/alloc-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
+* `tests/alloc-drive-argument-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
   drive 实参与 origin 不在同一 segment ⇒ `frame`；
 * `tests/alloc-call-return-address.zig`：普通 `fn identity(p: *T) *T` 返回 `&obj`，
   `@yield` 后读返回值；`obj` 是 `frame`（普通调用 escape），返回值指针自身按值放置。
@@ -409,9 +409,9 @@ gate `work/gates/check-alloc-placement-reach.py` 跑下列用例，按 `alloc-pl
 * `tests/alloc-init-zcall-branch-init.zig`：两条分支各自 store 的失败闭路径判 `crosses_suspend`，
   合并 `if` 表达式只有一个静态 store 的形状留栈。
 
-保留用例：`tests/frame-addr-taken-cross-suspend.zig`（裸指针跨挂起访问、全局 holder、普通
-调用实参、整数洗白都进帧）、`tests/loop-carried-local.zig`、`tests/selfref-*.zig`、
-`tests/addr-local.zig`、`tests/locals-*.zig`、`tests/zcall-*` 与 `tests/spawn-*`。
+保留用例：`tests/frame-address-taken-cross-suspend.zig`（裸指针跨挂起访问、全局 holder、普通
+调用实参、整数洗白都进帧）、`tests/loop-carried-local.zig`、`tests/self-reference-*.zig`、
+`tests/address-local.zig`、`tests/locals-*.zig`、`tests/zcall-*` 与 `tests/spawn-*`。
 `placement-reach` 与 `live-across-suspend-reach` 的口径不变。
 
 ## 风险与决定

@@ -20,7 +20,7 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 NO_STACK_CASE = "zcall-chain-result"
-STACK_CASE = "zstack-param-values"
+STACK_CASE = "stack-param-values"
 GATE_ROOT = LOG_ROOT / "gate-zfn-abi-attrs"
 NO_STACK_IR = GATE_ROOT / "no-stack.ll"
 STACK_IR = GATE_ROOT / "stack.ll"

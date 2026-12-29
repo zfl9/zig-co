@@ -9,7 +9,7 @@ pub const ZContext = struct {
 };
 
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// inferred set works in a zfn too (tests/zfn-inferred-error-set-fs-write.zig).
 zfn lookup(map: std.StringHashMap(u32), key: []const u8) error{NotFound}!u32 {
     @yield();
     const v = map.get(key) orelse return error.NotFound;

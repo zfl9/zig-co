@@ -22,8 +22,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 42) {
-        std.debug.print("FAIL p13-call-mod-cross: got {d} want 42\n", .{got});
+        std.debug.print("FAIL call-mod-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p13-call-mod-cross: {d}\n", .{got});
+    std.debug.print("ok call-mod-cross: {d}\n", .{got});
 }

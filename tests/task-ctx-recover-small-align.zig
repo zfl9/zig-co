@@ -8,7 +8,7 @@
 // growing `Result` or `ResumeArg` cannot make this test lie.
 //
 // The safety build's alignment check is the witness: an unaligned result would trap here rather
-// than pass quietly. `tests/task-ctx-refcount.zig` covers the aligned case (its context holds an
+// than pass quietly. `tests/task-ctx-reference-count.zig` covers the aligned case (its context holds an
 // `Allocator`, so no `@alignCast` is needed); this is the neighbouring boundary.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

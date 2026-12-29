@@ -271,7 +271,7 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 - ReleaseFast 本轮链深 1/2/4/8/16 = 1.441/1.492/1.629/2.008/3.841 ns/resume，斜率约
   0.16–0.17 ns/层（与旧批约 0.13 ns/层同量级，受同批频率/热态影响）。
 
-### 4.3 `zstack-param-opt` 与 merge 块参数
+### 4.3 `stack-param-optimized` 与 merge 块参数
 
 - pre-opt：`keep_leaf` 与 `inline_leaf` 都经 stack tuple 传参；`worker` 共享 `[8 x i8]` tuple
   存储，两个非空站点各以 merge `z_label(?*const anyopaque)` 的 `phi ptr`＋null 传递第四参，单 call 结构。
@@ -323,8 +323,8 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
   - 头分布 16×39、24×1,281、32×187、40×3、48×3；
   - 每任务请求均值 **39.75 B**，二次幂类 **54.88 B**，glibc **55.38 B**（`corpus-footprint.py`
     按 `ZContext.Result` 启发式折算头，忽略非空 `ResumeArg`/ctx，误差约 ±2 B；本语料多数 ctx 为空）。
-- 最大帧（测试极端形状，不是常态）：`frame-align-child-mixed` 320/208/128 B、`manyarg-64-cross`
-  260 B（params 256）、`bigstruct-param-cross` 152 B（params 144）、`zfor-payload-shapes` 184 B、
+- 最大帧（测试极端形状，不是常态）：`frame-align-child-mixed` 320/208/128 B、`many-argument-64-cross`
+  260 B（params 256）、`big-struct-param-cross` 152 B（params 144）、`zfor-payload-shapes` 184 B、
   `zfn-inline` 160 B（locals 124＋child 24）。这些用例证明布局极端值，不代表普通程序。
 - 形状矩阵 156 例：6654 B 帧 / 10998 zfn 指令 / 3584 块；与上一基线相同，说明本轮参数/调试/
   覆盖率改动未改变生成形状计数。
@@ -394,7 +394,7 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
 4. **嵌套帧对齐 padding**：深层 align-8 `zcall` 链每层 8 B（1 B pc＋7 B padding），`chain-depth-16`
    的 160 B 帧中 119 B 是 padding；语料均值只显示 4.0% 可回收，是因为极端形状占比小。若未来要
    优化，需要改变 pc/child layout（spec 级）或通过内联消层；不建议在 release 窗口为平均 4% 重开。
-5. **`StackParams` 共享存储的残余**：`zstack-param-opt` 优化后仍可见为已内联站点写入的 tuple
+5. **`StackParams` 共享存储的残余**：`stack-param-optimized` 优化后仍可见为已内联站点写入的 tuple
    stores；按站点拆 alloca 会把栈占用随站点数放大，当前共享取舍合理。可考虑在 LLVM 层给其他
    站点未逃逸的 tuple 片段做死 store 定位，或按“站点调用是否内联”信息拆分，收益是少量栈内
    指令，低优先。

@@ -154,12 +154,12 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守 fallback 是�
 
 | 用例 | 覆盖的形状 |
 |---|---|
-| `tests/selfref-ptr-cross-suspend.zig` | 局部节点 `n.next = &n`，跨 `@yield` 后写 `n.val = 9`，通过 `n.next.?.val` 读回 9 |
-| `tests/selfref-pair-cross-suspend.zig` | 两个局部结构体互相指向，跨挂起后双向链仍正确 |
-| `tests/selfref-array-slice-cross.zig` | 数组元素互相指向，slice 基址与元素指针跨挂起保持一致 |
-| `tests/frame-addr-taken-cross-suspend.zig` | 裸指针、全局变量、普通调用实参、整数洗白四种发布地址的形状都进帧 |
-| `tests/spawn-ctx-init-selfref.zig` | `ZContext.init` 构造头内自引用节点，挂起前后及任务外部读回都保持 `prev == self && next == self` |
-| `tests/addr-local.zig` | 调用方局部地址经 `zcall` 参数进入子帧，写入跨挂起可见 |
+| `tests/self-reference-ptr-cross-suspend.zig` | 局部节点 `n.next = &n`，跨 `@yield` 后写 `n.val = 9`，通过 `n.next.?.val` 读回 9 |
+| `tests/self-reference-pair-cross-suspend.zig` | 两个局部结构体互相指向，跨挂起后双向链仍正确 |
+| `tests/self-reference-array-slice-cross.zig` | 数组元素互相指向，slice 基址与元素指针跨挂起保持一致 |
+| `tests/frame-address-taken-cross-suspend.zig` | 裸指针、全局变量、普通调用实参、整数洗白四种发布地址的形状都进帧 |
+| `tests/spawn-ctx-init-self-reference.zig` | `ZContext.init` 构造头内自引用节点，挂起前后及任务外部读回都保持 `prev == self && next == self` |
+| `tests/address-local.zig` | 调用方局部地址经 `zcall` 参数进入子帧，写入跨挂起可见 |
 
 ## 7. 源码锚点
 

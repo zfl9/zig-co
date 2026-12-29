@@ -441,9 +441,9 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    - 两个 try 指令在 `LoweredTry.lower` 之后就不是 body 成员了（body 里躺的是 flag／payload 替身），
      `buildUsersIndex` 只收录 `pos_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
      替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
-10. ✓ gate 与锁定用例：`check-alloc-placement-reach.py` 加 `alloc-br-block-result`，精确计数
+10. ✓ gate 与锁定用例：`check-alloc-placement-reach.py` 加 `alloc-branch-block-result`，精确计数
     `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（源 `.block` 的结果值不再算
-    发布）。锁定用例 `tests/alloc-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
+    发布）。锁定用例 `tests/alloc-branch-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
     读全在挂起之前 ⇒ 留栈（值断言 23）、读写在挂起之前而回边把它带到挂起之后 ⇒ 进帧且报
     `live-across-suspend: func=... kind=alloc`（值断言 2）。
 
@@ -578,7 +578,7 @@ frame=**403**（新锁定用例自己的 6 个局部里 2 个留栈、4 个进�
 | 量 | 源 `.block` 的结果值算逃逸 | 源 `.block` 的结果值算派生 |
 |---|---|---|
 | 帧组和 | 12,430 B | **12,426 B**（−4） |
-| 逐例差异 | — | 只有 `alloc-br-block-result`：36 → 32 B |
+| 逐例差异 | — | 只有 `alloc-branch-block-result`：36 → 32 B |
 | `locals` 放置 frame | 509 | **508** |
 
 其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估
