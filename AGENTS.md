@@ -4,7 +4,7 @@ All contributors and automated agents must follow these rules. This file defines
 engineering norms and is the entry point to `docs/conventions.md`, which owns the
 repository-specific contracts: directory layout, scripts, commands, gates, caches and logs,
 source architecture, concrete naming tables, and detailed procedures. **Read `docs/conventions.md`
-before editing any file**, especially `work/`, `tests-*/`, or a gate. When the two files disagree,
+before editing any file**, especially `work/`, `tests*/`, or a gate. When the two files disagree,
 `docs/conventions.md` governs.
 
 ---
