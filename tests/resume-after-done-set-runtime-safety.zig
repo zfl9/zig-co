@@ -11,8 +11,8 @@ const Heap = @import("lib/Heap.zig");
 //
 // tests/resume-after-done-panics.zig pins the mode-level half (the same re-drive panics with safety
 // on and does not with safety off). If the guard ever learns the scope, that case keeps passing and
-// this one turns red: update this pin and the sentence in `z-spec.md` §4 together rather than
-// loosening the case.
+// this one turns red: update this pin and the drive-guard rule in `docs/z-spec.md` together
+// rather than loosening the case.
 //
 // Why the scope: in ReleaseFast/ReleaseSmall the guard is a bare `unreach`, which LLVM may use to
 // fold the `state != .done` check into `error.NotDone`, so the case only holds with safety checks.

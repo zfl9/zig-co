@@ -1,8 +1,8 @@
 // A `threadlocal` address handed to a `zcall` callee as an argument, with the rest of the task
 // driven on a second thread. Expect: main 42, worker 0.
 //
-// `z-spec.md` §6.9 names the sampling point: a `zcall` argument is evaluated once, in the drive that
-// first reaches the call site, and the call setup writes it into the callee frame's `params` slot.
+// A `zcall` argument is evaluated once, at the sampling point: in the drive that first reaches the
+// call site, whose setup writes it into the callee frame's `params` slot.
 // From then on the callee reads a value. The store after the yield therefore runs in the worker's
 // drive but writes the main thread's instantiation; the delivery-destination cases
 // (`tests/zcall-store-delivery-threadlocal-cross-thread.zig`,

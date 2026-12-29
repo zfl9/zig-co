@@ -2,7 +2,7 @@
 // over an entry-zone operand slot) against a head ordinary switch (`head`, a `while` with the same
 // state machine). Modes: `z` uses `continue :sw`, `head` uses `while` + ordinary `switch`. Run:
 // ./work/run-coroutine-cost.sh bench-loop-switch-dispatch
-// Shape rule: docs/z-spec.md §1.1.
+// Shape rule: zfn forms are classified by their z elements; this is a leaf with @yield.
 // This probe is a measurement instrument, not a test.
 const std = @import("std");
 

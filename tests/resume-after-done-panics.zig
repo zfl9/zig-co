@@ -13,7 +13,7 @@ const Heap = @import("lib/Heap.zig");
 // Why the scope: `emitDriveGuard` emits the panic call only when the optimize mode wants safety.
 // ReleaseFast/ReleaseSmall get a bare `unreach` instead; LLVM may use that UB to fold the
 // pre-redrive `state != .done` check into `error.NotDone`, so this case is Debug/ReleaseSafe-only
-// (`z-spec.md` §4: repeated resume of a terminal task is UB, silently so in optimized modes).
+// (repeated resume of a terminal task is UB, silently so in optimized modes).
 //
 // Why a custom handler: the engine judges a case by exit status, and an aborting process is
 // indistinguishable from any other run failure. The handler translates "the guard's panic

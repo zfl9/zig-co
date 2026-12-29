@@ -1,11 +1,11 @@
 // A `@spawn` argument that is a `threadlocal` address, with the task's later drives on a second
 // thread. Expect: main 42, worker 0.
 //
-// `z-spec.md` §6.9 names the argument's evaluation point: a `@spawn` argument is evaluated at the
-// spawn point, on the spawning thread, and written into the root frame's `params` slot before the
-// first drive. The callee therefore reads a *value* -- the main thread's `g` -- for as long as the
-// task lives, whatever thread drives it afterwards. The store after the suspension runs on the
-// worker, and still writes the spawning thread's instantiation.
+// A `@spawn` argument is evaluated at the spawn point, on the spawning thread, and written into
+// the root frame's `params` slot before the first drive. The callee therefore reads a *value* --
+// the main thread's `g` -- for as long as the task lives, whatever thread drives it afterwards.
+// The store after the suspension runs on the worker, and still writes the spawning thread's
+// instantiation.
 //
 // The zcall delivery cases freeze the same way: a saved TLS pointer is a spill value, not a
 // per-drive place (see `tests/zcall-store-delivery-threadlocal-cross-thread.zig`). A per-drive

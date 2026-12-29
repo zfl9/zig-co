@@ -53,8 +53,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 81) {
-        std.debug.print("FAIL p01: got {d} want 81\n", .{got});
+        std.debug.print("FAIL spawn-deep-nesting-12: got {d} want 81\n", .{got});
         return error.ValueMismatch;
     }
-    std.debug.print("ok p01: {d}\n", .{got});
+    std.debug.print("ok spawn-deep-nesting-12: {d}\n", .{got});
 }

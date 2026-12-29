@@ -22,8 +22,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 2) {
-        std.debug.print("FAIL replay-load-chain: got {d} want 2\n", .{got});
+        std.debug.print("FAIL load-chain-snapshot-cross: got {d} want 2\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok replay-load-chain: {d}\n", .{got});
+    std.debug.print("ok load-chain-snapshot-cross: {d}\n", .{got});
 }

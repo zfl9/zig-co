@@ -25,8 +25,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 2) {
-        std.debug.print("FAIL replay-expr-u32: got {d} want 2\n", .{got});
+        std.debug.print("FAIL u32-arithmetic-snapshot-cross: got {d} want 2\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok replay-expr-u32: {d}\n", .{got});
+    std.debug.print("ok u32-arithmetic-snapshot-cross: {d}\n", .{got});
 }

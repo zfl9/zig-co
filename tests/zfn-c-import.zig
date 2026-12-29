@@ -25,5 +25,5 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.Want42;
-    std.debug.print("ok: cimport abs\n", .{});
+    std.debug.print("ok: c-import abs\n", .{});
 }

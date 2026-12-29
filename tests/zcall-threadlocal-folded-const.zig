@@ -1,8 +1,8 @@
 // A `threadlocal` address taken into a never-address-taken `const` and used as a `zcall` store's
 // destination, with the rest of the task driven on a second thread. Expect: main 42, worker 0.
 //
-// This pins the frozen-value rule of `z-spec.md` §6.9 even when the frontend folds the binding:
-// the AIR holds no slot and no load for `p`, so the store's destination operand is the
+// This pins the frozen-value rule even when the frontend folds the binding: the AIR holds no slot
+// and no load for `p`, so the store's destination operand is the
 // `runtime_nav_ptr` from the entry block. That address was derived before the suspension and is a
 // normal spill value, so the completing drive's store writes the main thread's instantiation.
 const std = @import("std");

@@ -11,7 +11,8 @@
 //
 // A `load` of the `acc` slot after the `call fastcc` is the roundtrip. `-femit-llvm-ir` writes the
 // optimized module; `--verbose-llvm-ir` writes unoptimized IR and cannot answer this. The analysis
-// lives in `docs/z-spec.md` §4.1 and `docs/discussions/2026-11-28-frame-noalias.md`.
+// lives in the hidden-region contract (`docs/z-spec.md`) and
+// `docs/discussions/2026-11-28-frame-noalias.md`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

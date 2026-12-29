@@ -27,8 +27,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 4) {
-        std.debug.print("FAIL replay-shift: got {d} want 4\n", .{got});
+        std.debug.print("FAIL shift-snapshot-cross: got {d} want 4\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok replay-shift: {d}\n", .{got});
+    std.debug.print("ok shift-snapshot-cross: {d}\n", .{got});
 }

@@ -28,11 +28,11 @@ pub const ZContext = struct {
     }
 };
 
-var selfref_ok: bool = false;
+var self_reference_ok: bool = false;
 
 zfn worker() void {
     const node = &@task().ctx.node;
-    selfref_ok = node.prev == node and node.next == node;
+    self_reference_ok = node.prev == node and node.next == node;
     @yield();
 }
 
@@ -42,7 +42,7 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{}, .{4242});
     defer task.free(alloc);
-    if (!selfref_ok) return error.NodeNotSelfLinked;
+    if (!self_reference_ok) return error.NodeNotSelfLinked;
     // Read back after the suspension, from outside the worker entirely.
     const node = &task.ctx.node;
     if (node.prev != node or node.next != node) return error.LinksDriftedWhileParked;
