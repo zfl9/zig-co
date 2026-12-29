@@ -1,12 +1,9 @@
 # Agent Directives & Engineering Guidelines
 
 All contributors and automated agents must follow these rules. This file defines the core
-engineering norms and is the entry point to the repository documents indexed by `docs/README.md`,
-which own the repository-specific contracts: directory layout, scripts, commands, gates, caches
-and logs, source architecture, concrete naming tables, and detailed procedures. **Read
-`docs/README.md` and the applicable documents before editing any file**, especially `work/`,
-`tests*/`, or a gate. When this file disagrees with a repository document, the repository document
-governs.
+engineering norms; the repository documents indexed by `docs/README.md` own the repository-specific
+contracts. **Read `docs/README.md` and the applicable documents before editing any file.** When this
+file disagrees with a repository document, the repository document governs.
 
 ---
 
@@ -43,7 +40,7 @@ governs.
   change history belongs to git, not to a hand-maintained second ledger. Apply the retention test: if
   a sentence can be deleted without preventing a reader from acting correctly, it is history. Dates
   are allowed only for measurement vintages, decision provenance, and corrections that prevent
-  misreading. Full rules and examples: `docs/writing.md`.
+  misreading.
 * **Define Current Names Affirmatively:** Define each term by its present role in one affirmative
   statement. Rejected spellings, aliases, and abandoned designs belong in git; cite such a name in
   reader-facing prose only when an existing artifact would otherwise be misread, and name that
@@ -78,10 +75,10 @@ governs.
   technical description.
 * **Reject Opaque Codenames:** Never use opaque letter-number tags or incident/bug ordinals in code,
   comments, docs, filenames, commit messages, branch names, or conversation. Name the thing by
-  symptom and mechanism; cross-references use section names. Full naming rules: `docs/naming.md`.
+  symptom and mechanism; cross-references use section names.
 * **Reserve Single-Letter Names for Trivial Scopes:** Use single-letter names only for loop indices
-  (`i`, `j`, `k`), established mathematical or domain notation (`x`, `y`, `r`, `w`), and brief error
-  bindings (`err`, `e`).
+  (`i`, `j`, `k`) and established mathematical or domain notation (`x`, `y`, `r`, `w`); brief
+  error bindings use `e` or `err`.
 * **Follow Idiomatic Casing:** Use the language's native casing conventions (`snake_case`,
   `camelCase`, `PascalCase`, depending on the language and identifier kind).
 
@@ -98,8 +95,7 @@ governs.
   others', and stage only your own named paths. Rewriting unpushed commits is allowed; never rewrite
   pushed history.
 * **Commit Incrementally:** Land each self-contained change as its own commit, state in the commit
-  message how far it was verified, and remove temporary files before committing. Full git procedures
-  and hunk-level conflict handling: `docs/workflow.md` §5.
+  message how far it was verified, and remove temporary files before committing.
 
 ---
 
@@ -120,5 +116,4 @@ governs.
   spec mandates a behavior that a test contradicts, the test is stale by definition; never change
   the implementation to satisfy it.
 * **Rename Identifiers With the Tool:** Route every identifier rename through
-  `work/rename-identifiers.py`; never use ad-hoc search-and-replace scripts. Full procedure and
-  verification: `docs/naming.md` §11.
+  `work/rename-identifiers.py`; never use ad-hoc search-and-replace scripts.
