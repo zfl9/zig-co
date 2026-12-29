@@ -1279,54 +1279,54 @@ if (needs_index) index.appendAssumeCapacity(key);
 
 ### 8.1 一个概念一个词
 
-| 概念 | 用 | 不要用 |
+定义见 `glossary.md`；本节只约束现行用词与禁用拼法。
+
+| 概念 | 用 | 不用 |
 |---|---|---|
-| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`；`z_yield` 位置见 `BodyTree.yieldInsts`） | `station`；用 `site` 指运行期 |
-| 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
-| 块参数（源 block/inline join、合成 loop-switch head 与 stack 参数 merge） | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 已退役的值容器概念不再作为术语 |
-| z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
-| 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame_requests`、`alloc_frame_slots`、`ValueRequests.classifyAllocs`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（六个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
-| `alloc` 局部进帧 | `promotion`（`PointerFlow.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
-| 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
-| 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
-| 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
-| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `block_param` / `register_value` / `ret_slot`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（head 是 `BlockParams` 里的合成块参数，`block-param-placement` 报 `direct`，不占帧槽也永不进 `FrameSlotSource`；stack 参数 merge 同理） |
-| 函数的输入参数集合 | `input: XxxInput`（类型名、参数名与局部量均用单数；字段名直接说明各输入） | `inputs`／`XxxInputs`；多个同类型位置参数并列 |
-| 失败账本的引用 | 局部量／参数 `sink`；per-body 对象字段 `failure_sink`（与类型 `FailureSink` 同名）；写入口 `FailureSink.fail` | `failures`；把账本叫 `failure`／`error`；字段与局部量混用同一名字导致遮蔽 |
-| 帧内存储槽 | `slot`（`alloc_frame_slots`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
-| 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
-| `ret_ptr` 的返回位置决策 | `ValueRequests.RetLocation` / `ValueRequests.ret_location` 是 tagged union：`none` 无 payload、`direct: Type`、`frame: Type`；布局槽为 `ValueRequests.ret_frame_slot`（`Storage.retFrameSlot()` 查询），prologue 填写的字段指针为 `FlatBody.ret_frame_slot_ptr`，槽来源为 `FrameSlotSource.ret_slot` | `result_location` / `ResultLocation`；不要与 ABI `result_ptr`、`callResultLocation` 混用 |
-| 跨作用域的容器名 | 三种含义各带限定词：**body container**（控制流 tag 与子 body）用 `TagSets.body_container`／`isBodyContainer`／`bodyContainerToken`；**cycle container**（preheader load 锚点）用 `cycleContainer`／`LoadAnchorKind.cycle_container`／`anchor_kind=cycle_container`。两者定义见 `glossary.md` | 类型名、enum field、函数名／API 和日志 token 里用裸 `container`；唯一豁免是无歧义短作用域内的局部变量 |
-| 帧槽的读取者（操作数读该槽的指令） | `reader`（`groupReaders`、`isEmittedRead`；日志计数 `readers`） | 用 `load` 指读取者；代码里把 reader 另叫 `consumer` 一套 |
-| 帧槽的读回指令 | `load`（`LoadAnchor`、`LoadAnchorKind`、`LoadSummary`、`insertSlotLoads`、`*-load` 事件；一条 load 可服务多个 reader） | 用 `read` 指 load 指令；把 `readers` 叫 `loads`，或把 `readers` 叫 `uses`（那是操作数出现次数，不是 reader 数）；把 `.direct`／zero-width 的读也叫 load（它们没有 load） |
-| 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
-| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifyCrossing` 的 `.crossing` 四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
-| per-zfn lowering 事务 | `Session`（局部量 `session`：持有 transaction snapshot、发布标记、`plan/call_sites/value_requests/spawn_allocs/param_fact/frame_layout/storage/flat_body` 与 scope facts） | `BodyPipeline`、`Context` |
-| 规划层状态容器 | `Plan`（`session.plan`：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`） | `PlanSession`、`PlanRun`、`run`、`segment` |
-| 标签与续点表 | `LabelTables`（`plan.label_tables`） | `FlatPlan` |
-| 存储查询视图 | `Storage`（`session.storage`；借用 `frame_layout: FrameLayout` 与各值族 owner 的只读门面；`Storage.build` 只负责布局槽分配；只暴露最终存储/帧形状查询，不返回 owner 指针、策略表或独立审计来源） | `SlotLayout`；把该对象叫 `layout`；把集合放回视图当数据 owner |
-| 跨阶段 call 策略 | `CallSites`（`session.call_sites`：解码站点、stack merge 站点、child/StackParams 摘要、call-result/取消/零宽调用策略） | `PlanTables`、裸 `Tables`、`SessionTables`（已退役） |
-| body 派生放置请求与判决 | `ValueRequests`（`session.value_requests`：`alloc_insts`/`ret_ptr_insts`/`resume_value_requests`/`resume_value_zero_width` 与 `alloc_stack`/`alloc_anchor`/`alloc_frame_requests`/`alloc_frame_slots`/`resume_value_direct`/`resume_value_frame_requests`/`resume_value_frame_slots`/`ret_location`/`RetLocation`/`ret_frame_slot`；`build` 一次收集，判决在 emission 表后） | `PlacementTables`、裸 `Requests` |
-| spawn 追加栈分配 | `SpawnAllocs`（`session.spawn_allocs`：spawn 展开登记的 per-site `StackParams` `.alloc` 集合） | 放进 `ValueRequests.alloc_insts`／`Plan` 派生表或放入 `Storage` 视图 |
-| 发射态 | `FlatBody`（`session.flat_body`：emitted_body/writer/marks/splices/frame access/prologue→emitter maps/`ret_frame_slot_ptr`/entry-zone storage handles） | `EmissionState`、`BodyEmission` |
-| 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
-| 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
-| 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |
-| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（zcall 与 spawn 两侧都用 `callee_result_ty`；帧类型用 `CallSite.frame_ty` / `SpawnSite.frame_ty`） | 单字母 `R` |
-| 调用侧实参 / callee 侧形参 | `user_args`（`CallSite` 的 `[]UserArg` 元数据、`SpawnSite` 的 `[]CallArg` 带值 ref）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
-| 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
-| 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
+| 识别期记录 | `site` | `station`；拿 `site` 指运行期 |
+| 运行期挂起位置 | `suspend point` / `suspend_ordinal` / `resume` | 另造一套词 |
+| 块参数 | `block_param` / `BlockParams` / `z_label(T)` / `z_br(label, arg)` | 旧值容器相关词 |
+| z 方言 AIR 指令 | `z instruction`；局部量 `z_inst` | `pseudo` 指 fork 的 z 指令 |
+| 未展开 z 指令 | 集合 `frontend z tag`；实例 `unlowered z instruction` | 用 `z instruction` 概括 inserted tag |
+| `.alloc` 指令 | `alloc` | `local`／`locals` 指指令 |
+| `alloc` 局部进帧 | `promotion` | `demote`；与值级 `spill` 混用 |
+| 跨挂起值经帧槽 | `spill` | 当作 `placement` 档名；`ssa` |
+| 寄存器值放置 | `register-value-placement:`，档位 `direct`／`frame` | `register-values`；`spilled` 当档名 |
+| 帧内局部存储组 | `locals` | 与 `alloc_stack` 混用；另设 `spills` 组 |
+| 帧槽来源 | `FrameSlotSource` | `Kind`／`Reason`；`loop_switch` 作来源 |
+| 函数输入参数 | `input: XxxInput`，字段名说明输入 | `inputs`／`XxxInputs`；多个同型位置参数 |
+| 失败账本引用 | 局部量／参数 `sink`；字段 `failure_sink`；`FailureSink.fail` | `failures`；`failure`／`error`；局部量与字段同名遮蔽 |
+| 帧内存储槽 | `slot` | 用 `slot` 指出参（出参用 `out`） |
+| 值放置 | `placement`（`direct`／`stack`／`frame`） | `tier`／`ladder`／`off_frame`；`location` 只指解析地址 |
+| `ret_ptr` 返回位置 | `ValueRequests.RetLocation`／`ret_location`；`ret_frame_slot`、`ret_frame_slot_ptr`、`FrameSlotSource.ret_slot` | `result_location`／`ResultLocation`；与 `result_ptr`／`callResultLocation` 混用 |
+| 容器名字 | `body_container` 与 `cycleContainer`／`cycle_container` 各带限定词 | 跨作用域裸 `container` |
+| 帧槽读者 | `reader`；日志 `readers` | 用 `load`／`consumer` 指 reader |
+| 读回指令 | `load`；日志 `loads` | 用 `read` 指 load；把 `readers` 叫 `loads`／`uses`；把无 load 的读叫 load |
+| 执行段 | `segment` | `run`；旧线性 `segment number`／`seg_of` |
+| 跨挂起关系 | `SuspendCrossing`；同段关系 `isSameSegment` | `Separation`；`separatedBySuspend`；`crossesSuspendBothWays`；`AcrossSuspend`／`LiveAcrossSuspend` |
+| lowering 事务根 | `Session` | `BodyPipeline`／`Context` |
+| 规划层状态 | `Plan` | `PlanSession`／`PlanRun`／`run` |
+| 标签与续点表 | `LabelTables` | `FlatPlan` |
+| 存储查询视图 | `Storage` | `SlotLayout`；把该对象叫 `layout` |
+| 跨阶段 call 策略 | `CallSites` | `PlanTables`／裸 `Tables`／`SessionTables` |
+| 值放置请求与判决 | `ValueRequests` | `PlacementTables`／裸 `Requests` |
+| spawn 追加栈分配 | `SpawnAllocs` | 并入 `ValueRequests.alloc_insts`／`Plan`／`Storage` |
+| 发射态 | `FlatBody` | `EmissionState`／`BodyEmission` |
+| 发射序及坐标表 | `EmissionOrder` | `OrderWalk` |
+| 子调用一侧 | `child`（子帧与 `frame.child` 槽）、`callee`（被调函数） | 混用；`子任务`／`child task` |
+| 调度实体 | `task`（整块分配）；`@Task()` 只指 head 类型 | `子任务`；用 `Task` 指整块 |
+| 返回类型与结果位置 | `user_ret`／`result_ty`；`callee_result_ty`；`CallSite.frame_ty`／`SpawnSite.frame_ty` | 单字母 `R` |
+| 调用侧实参 / callee 侧形参 | `user_args`／`user_param_insts` | 用 `user_args` 指 callee `.arg` 序列 |
+| 未提交输出体 | `emitted_body` | `z_main`／`lowered_body` |
+| 提交后 AIR | `lowered_air` | `lowered_body` |
 
-`Air.hasZTag` 回答“还有任何 z tag”，frontend z tag 用 `Air.isZFrontendTag`，inserted 用 `Air.isZInsertedTag`，
-待展开族用 `needsExpansionTag`；不要让一个谓词同时承担这三种问题。跨结构复用同一个概念必须同名：
-`user_args` 是调用侧的实参记录，callee 侧的 `.arg` 序列叫 `user_param_insts`（形参槽的来源，
-不是实参记录）；`UserArg.param_ty`/`CallArg.param_ty` 是 callee 声明的类型，`CallArg.ref` 是发射
-时从 live AIR 取的值引用。换名只有一种正当理由：角色真的不同。
+`Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend）、`Air.isZInsertedTag`（inserted）与
+`needsExpansionTag`（待展开族）各答一个问题，不合并。跨结构复用概念必须同名：`user_args` 是调用侧
+实参记录，callee 的 `.arg` 序列叫 `user_param_insts`；`UserArg.param_ty`／`CallArg.param_ty` 是
+callee 声明类型，`CallArg.ref` 是发射时从 live AIR 取的值引用。换名只在角色真的不同时成立。
 
-**同一个量一个名字**：一个值在同一文件被两处读取时不得两个拼法（`state_ptr` 与 `state_ptr_idx`
-并存，迟早只改一处）。save/restore 写 `prev_<field>`（`prev_z_defer_depth`）；token 局部量按
-关键字命名（`zcall_token`，同 `comptime_token`）。
+**同一个量一个名字**：同一值不得有两种拼法；save/restore 写 `prev_<field>`（如 `prev_z_defer_depth`）；
+token 局部量按关键字命名（如 `zcall_token`）。
 
 ### 8.2 名要副实
 
