@@ -101,19 +101,20 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ## 6. Agent Workflow Rules
 
-* **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not touch
-  unrelated code or reformat untouched files. When refactoring, verify boundary conditions, lifecycle
-  allocations, and failure paths.
-* **Verify Before Editing:** Inspect existing patterns and conventions in the target directory before
-  writing code; understand how and why the code is shaped that way.
-* **Review Every Diff Hunk:** After editing, read all of `git diff` and confirm every hunk is
-  intentional, compliant with language, naming, and formatting rules, and free of unrelated changes.
-* **Treat Tests as Specification:** A legitimate failing test indicts the product, not the test. When
-  implementation and test disagree, suspect the implementation first; never rewrite expectations to
-  match current behavior. Changing what a test pins requires either a user-confirmed product decision
-  or a concrete reason the test is stale, presented to the user before editing. Precedence:
-  `docs/z-spec.md` > pinned tests > implementation. When the spec mandates a behavior, a test pinning
-  anything else is stale by definition; never change the product to satisfy it.
-* **Rename Identifiers With the Tool:** Use `work/rename-identifiers.py` for every identifier rename;
-  never use ad-hoc search-and-replace scripts. Full workflow and verification:
-  `docs/conventions.md` §8.10.
+* **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not modify
+  unrelated code or reformat untouched files. When refactoring, check boundary conditions, ownership,
+  lifetimes, and failure paths.
+* **Verify Before Editing:** Read the surrounding code and applicable repository conventions before
+  editing; understand how the implementation works and why it has its current shape.
+* **Review Every Diff Hunk:** After editing, read every hunk of `git diff` and confirm that each
+  change is intentional, follows the language, naming, and formatting rules, and is scoped to the
+  task.
+* **Treat Tests as Specification:** A valid failing test indicates an implementation defect, not a
+  test defect. When implementation and tests disagree, suspect the implementation first; never
+  rewrite test expectations to match current behavior. Before changing what a test pins, present the
+  user with either a confirmed product decision or a concrete reason the test is stale. Precedence:
+  `docs/z-spec.md` > pinned tests > implementation. If the spec mandates a behavior that a test
+  contradicts, the test is stale by definition; never change the implementation to satisfy it.
+* **Rename Identifiers With the Tool:** Route every identifier rename through
+  `work/rename-identifiers.py`; never use ad-hoc search-and-replace scripts. Full procedure and
+  verification: `docs/conventions.md` §8.10.
