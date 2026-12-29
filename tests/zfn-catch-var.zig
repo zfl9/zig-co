@@ -1,6 +1,5 @@
-// An explicit var binding of a catch-unwrapped result plus a cross-suspend use
-// (it was once wrongly rejected: the block def_seq was recorded at the wrong time; now def_seq =
-// the moment the result is born = supported)
+// An explicit var binding of a catch-unwrapped result used across a suspend: maybe(105) returns
+// error.TooBig, catch 7 binds b, and b survives the yield.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

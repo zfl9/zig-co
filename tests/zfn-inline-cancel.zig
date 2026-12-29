@@ -1,20 +1,16 @@
-// Cancellation crosses an inlined body unchanged: the suspension point is the callee's, the
-// guard that cuts the caller's tail is the site's (now inside the inlined body), and the drive tail
-// still turns a set flag into `.canceled`. This case pins three shapes:
-//   * a leaf callee in an inline wrapper, where the leaf observes `@task().canceling` after its
-//     yield and reports it through a global;
-//   * a compositor callee with two sites, where the first site's guard must cut the whole inlined
-//     tail (the side effect between the sites must not run);
-//   * a site with a live `errdefer`, which is denied the inline: its guard runs the errdefer on
-//     the cancel path, and the error the canceled leaf returns must stay dead;
-//   * a `const` alias whose tail still runs caller code, which is denied the inline: its site's
-//     guard is what cuts that store on the cancel path, and the emitted-interval scan is what
-//     keeps the site a call.
-//   * a `defer` declared after the site, denied for the same reason and through a different door:
-//     the `defer` statement emits nothing into the tail the scan reads, while its body's
-//     instructions do land there, so the cancel path keeps the guard that skips the defer.
-// The `zfn-inline` gate reads the pre-optimization IR: the first two wrappers must not call
-// their callees, and the denied sites must.
+// Cancellation crosses an inlined body unchanged: the suspension point is the callee's, the guard
+// that cuts the caller's tail lives inside the inlined body, and the drive tail turns a set flag
+// into `.canceled`. The case pins:
+//   * a leaf callee in an inline wrapper observing `@task().canceling` after its yield;
+//   * a compositor callee with two sites where the first guard cuts the whole inlined tail;
+//   * a site with a live `errdefer`, denied the inline: its guard runs the errdefer on the cancel
+//     path and the canceled leaf's error stays dead;
+//   * a `const` alias whose tail runs caller code, denied the inline: its guard cuts the store on
+//     the cancel path;
+//   * a `defer` after the site, denied for the same reason: its body lands in the tail the scan
+//     reads while the `defer` statement emits nothing there.
+// The `zfn-inline` gate reads pre-optimization IR: the first two wrappers must not call their
+// callees, and the denied sites must.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -50,7 +46,7 @@ zfn comp_leaf(v: u32) u32 {
     return v + 1;
 }
 
-zfn comp(v: u32) u32 {
+zfn compositor(v: u32) u32 {
     const a = zcall comp_leaf(v);
     // Between the two sites: the first site's done-path guard owns this statement when the task is
     // canceling, and the inlined body must not run it.
@@ -60,7 +56,7 @@ zfn comp(v: u32) u32 {
 }
 
 zfn comp_wrapper(v: u32) u32 {
-    return zcall comp(v);
+    return zcall compositor(v);
 }
 
 zfn comp_root(v: u32) u32 {

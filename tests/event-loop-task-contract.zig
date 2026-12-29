@@ -1,39 +1,9 @@
-// Two perspectives meet in this case: the application that owns a task's business, and the
-// event-loop library that owns everything around suspension.
-//
-// Business (this file): a task is one business flow. The program chooses `ZContext.Result`,
-// spawns the flows, owns cancellation, and decides what result each flow must produce. It never
-// sees a callback or a resume value.
-//
-// `ZContext` is the carrier of that business context. The compilation declares the type once
-// (`Result`, `ResumeArg`, hooks); every `@spawn` constructs a fresh value of it in that task's
-// head. `init` builds one context, `on_finish` finishes it on the terminal route. The flows run
-// logically concurrently: the loop interleaves their requests, while each flow is written as
-// ordinary synchronous calls.
-//
-// Library (lib/event_loop.zig): `connect`/`write`/`read`/`sleep` deliver a request's completion
-// through a callback. The callback parameter is the request's one `Result`; the resume value is
-// the library's `ResumeArg`, a tagged union of `.req_done` (that Result) and `.task_cancel` (the
-// business's `@cancel`). `@yield()` returns the union, which the program adopts as
-// `ZContext.ResumeArg`.
-//
-// Cancellation is a business decision (`@cancel(task, .task_cancel)`) whose entire async
-// reaction happens in the library: the leaf asks the loop to cancel its outstanding request,
-// keeps yielding until that request's one Result arrives (ok or canceled), and only then
-// returns to the zcall site. The compiler then cuts the caller's done path, the flow's cleanup
-// runs, the task settles `.canceled`, and `on_finish` observes the state. The canceled flow
-// never sees any of it; the decision is taken elsewhere in the program (here, by the watchdog
-// flow), and the mechanism is entirely the library's.
-//
-// Ownership follows the same split. The task is driven by the loop, not by the spawning scope,
-// so it must not carry pointers into main's stack: `init` receives the allocator and the
-// expected result by value, and `on_finish` validates the committed state and releases the
-// task. That is why main only spawns the flows and calls `loop.run()`.
-//
-// The two payload declarations the compiler derived from `ZContext` are published on the head:
-// `@Task().Result` is `ZContext.Result` (or void) and `@Task().ResumeArg` is
-// `ZContext.ResumeArg` (or void). They are the field types of `state`, not a parallel copy; the
-// file-root `comptime` block below pins both, and each against its `state` payload.
+// Two perspectives meet in this case: this file owns the application side (ZContext, business
+// flows, cancellation decisions, on_finish validation), while `lib/event_loop.zig` owns suspension
+// and resume delivery. The case pins the event-loop contract described in
+// `docs/event-loop-example.md`: connect/write/read/sleep as zfn leaf calls, exactly one Result per
+// request, cancellation reaching the leaf and settling `.canceled`, and `@Task()` head types
+// matching `ZContext.Result` and `ZContext.ResumeArg`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const EventLoop = @import("lib/event_loop.zig");

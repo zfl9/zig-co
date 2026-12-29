@@ -4,18 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V71 graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
-// where small is rewritten before the suspend -- snapshot semantics: v must be the 5 from
-// definition time (not crossed by 9).
-// History: V69 silently produced 9009; V70 the dep guard rejected it (a safety net); V71 the recognizer arm
-// was extended (as_node dest_type dual-path resolution plus an alloc_tys interned registration fix)
-// and the spill took effect: the value enters a tail spill slot and boundary reloads take over.
-
-// V70 closeout graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
-// where small is rewritten before the suspend -- graceful compile-time reject (snapshot violation).
-// V69 silently produced 9009; V70 the dep guard took the Full form (drilling to the root of the
-// intcast value-transform chain)
-// plus user-write reverse tagging, precisely rejecting the small=9 crossing window.
+// A `@as` implicit intcast snapshot across a suspend: `const v = @as(u32, small)` keeps 5 while
+// `small` is rewritten to 9 before the yield. Result: 5 * 1000 + 9 = 5009.
 zfn job() u32 {
     var small: u8 = 5;
     const v = @as(u32, small);

@@ -1,6 +1,5 @@
-// Boundary 2b+: the suspend is only in the else arm (a passthrough then arm plus a suspending else
-// arm plus a cross-suspend spill in the suffix).
-// Status (Slice C landed): PASS, RUN=0 (v=5: then passthrough, ret=1006; v=0: else suspends, ret=12).
+// The suspend sits only in the else arm of an `if`, with a cross-suspend spill in the suffix.
+// Expect v = 5 -> 1006 and v = 0 -> 12.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

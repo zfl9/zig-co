@@ -1,7 +1,5 @@
-// The mis-addressed slot used to turn the parameter behind an empty struct into an uninitialised
-// pointer, which made the shift a memory-safety bug rather than a wrong number.
-// Coverage: a pointer parameter behind a single-valued one is stored and reloaded at its own slot,
-// and its pointee is read after the resume.
+// A pointer parameter behind a single-valued parameter is stored and reloaded at its own slot,
+// and its pointee is read after the resume. Expect 77.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

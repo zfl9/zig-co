@@ -4,14 +4,10 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Multiple events alternating @yield x3 plus zcall x2 plus defer/errdefer
-// Verifies defer/errdefer interleaving with multi-segment reload (defer-yield-cross has only a single defer).
-// (2026-09-03 correction: an earlier assertion had want 135 by misreading defer semantics -- return
-// evaluates its
-// operands first and the defer runs afterwards, so a defer writing a local cannot change the
-// already-determined return value -> 35 is correct.
-// Whether the defer actually ran is witnessed through a global sink: on normal completion the defer
-// always runs and the errdefer does not.)
+// Alternating `@yield` and `zcall` events with a defer and an errdefer: `return` evaluates its
+// operand first and the defer runs afterwards, so a defer writing a local cannot change the
+// already-determined return value (35). Whether the defer ran is witnessed through a global sink:
+// on normal completion the defer runs and the errdefer does not.
 var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
 zfn leaf(x: u32) u32 {

@@ -1,16 +1,6 @@
-// [V77] Two-level spawn: @spawn a second task inside a zfn body (root-cause fix).
-// 2026-09-12 ruling: any @spawn'ed f IS a root zfn (wherever the spawn sits) and its
-// R must equal the unit Result; the same f may also be zcall'ed (no conflict). This
-// file exercises both roles of one function: `leaf` is spawned by `mid` (root zfn,
-// R = !u32) and also called by `mid` through zcall (non-root callee).
-// Blockers (all red here): (1) no pass claims a zfn body containing z_spawn (leaf gate
-// bans spawn, compositor demands zcall, drive gate demands an ordinary fn); (2) `try` on a
-// zcall result needs post-call-site control flow; (3) the pass must then lower a spawn inside a
-// compositor. Minimal !u32 root spawn outside a zfn is green.
-// History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the
-// spawned task completion signal was not returned) was fixed alongside by normalized type
-// resolution during replay plus memory-form suspend stores. The assertion below reflects the dual
-// role: leaf(7) via @spawn (70) + leaf(4) via zcall (40) + 1 = 111.
+// Two-level spawn: `leaf` is spawned by `mid` (a root zfn with `Result = error{OutOfMemory}!u32`)
+// and also called by `mid` through zcall as a non-root callee. Expect leaf(7) via spawn (70) +
+// leaf(4) via zcall (40) + 1 = 111.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
@@ -41,8 +31,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 111) {
-        std.debug.print("FAIL p01: got {d} want 111\n", .{got});
+        std.debug.print("FAIL nested-spawn-two-level: got {d} want 111\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p01: {d}\n", .{got});
+    std.debug.print("ok nested-spawn-two-level: {d}\n", .{got});
 }

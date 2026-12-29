@@ -1,15 +1,11 @@
-// @shuffle reverse plus @splat fill across a suspend: zirShuffle's elem_type resolution is
-// normalized during replay, so @shuffle compiles and runs correctly in a zfn context, and the
-// const-bound w/s take correct values across segments.
-// Expect: 49 (4*10+9).
+// `@shuffle` plus `@splat` const-bound results across a suspend; the element type resolves during
+// replay and both values keep their lanes. Expect 49 (4 * 10 + 9).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// @shuffle reverse plus @splat fill across a suspend.
-// Expect: 49 (4*10+9).
 
 zfn job() u32 {
     const v: @Vector(4, u32) = .{ 1, 2, 3, 4 };

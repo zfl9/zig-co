@@ -1,14 +1,9 @@
-// Task pool inside a zfn: the zfn parks once, then spawns a leaf per loop iteration,
-// drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
+// Task pool inside a zfn: the zfn parks once, then spawns a leaf per loop iteration, drives each
+// with `@resume` and aggregates their results. Assertion: (1 + 2 + 3 + 4) * 10 = 100.
 //
-// Shape note (2026-09-17 correction, spec docs/z-spec.md): @spawn/@resume/@cancel are ordinary
-// primitives that may appear in any function (an ordinary fn may spawn and drive; the file's own main
-// does), while a zfn is *defined* by containing @yield or zcall -- the table at the primitives
-// section lists them as "anywhere" but @yield as leaf-only and @task as zfn-only. A spawn target
-// must be a zfn, so a zfn cannot exist without a suspension primitive of its own: this one
-// carries a single @yield, which is what makes it a leaf zfn. The pool-and-drive loop after that
-// park is the interesting half -- a zfn that both suspends itself and drives children -- and it
-// is the shape whose routing was missing before the lowered zfn route landed.
+// `@spawn`/`@resume`/`@cancel` may appear in any function, while the zfn carries a single `@yield`
+// to remain a leaf zfn. The pool-and-drive loop after that park covers a zfn that both suspends
+// itself and drives child tasks.
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

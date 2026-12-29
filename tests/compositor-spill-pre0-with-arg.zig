@@ -1,0 +1,53 @@
+// A value defined before the first zcall (`x = 5`) survives two zcalls plus an argument-carrying
+// second zcall (`leafB(100)`): x + g * 2 + g = 5 + 22 + 1111 = 1138.
+const std = @import("std");
+const settle_and_free = @import("lib/task.zig").settle_and_free;
+const Heap = @import("lib/Heap.zig");
+pub const ZContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = void;
+};
+var g: u32 = 0;
+
+zfn leafA() void {
+    g = g + 1;
+    @yield();
+    g = g + 10;
+}
+zfn leafB(v: u32) void {
+    g = g + v;
+    @yield();
+    g = g + 1000;
+}
+zfn compositor() u32 {
+    const x = g + 5; // seg0 def x=5
+    zcall leafA(); // g: 1 -> 11
+    zcall leafB(100); // g: 111 -> 1111
+    const y = g * 2; // tail-segment def y=2222 (does not cross segments)
+    return x + y + g; // x used across segments: 5+2222+1111=3338
+}
+pub fn main() !void {
+    var heap: Heap = .{};
+    defer heap.deinit();
+    g = 0;
+    const t = try @spawn(heap.allocator(), compositor, .{});
+    defer settle_and_free(t, heap.allocator());
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded1,
+    }
+    if (g != 1) return error.WrongSeg1;
+    @resume(t, {});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded2,
+    }
+    if (g != 111) return error.WrongSeg2;
+    @resume(t, {});
+    switch (t.state) {
+        .done => |v| {
+            if (v != 3338) return error.BadRes;
+        },
+        else => return error.NotDone,
+    }
+}

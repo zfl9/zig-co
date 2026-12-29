@@ -1,7 +1,6 @@
-// Container-admission boundary nails: a safety guard whose operand setup the body tree hoists
-// into the surrounding flow, a straight-line scope block wrapping a suspend point, and a value
-// computed between two suspend points that a later suspend point consumes. All three used to sit outside
-// the body tree's container admission.
+// Container-admission boundaries: a safety guard whose operand setup is hoisted into the
+// surrounding flow, a straight-line scope block wrapping a suspend point, and a value computed
+// between two suspend points that a later suspend point consumes.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

@@ -4,12 +4,11 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// The emitted entry dispatch carries one arm per suspend point, so the suspend point count is a shape the pass
-// has to lower, not a work bound it may refuse on. This body has 1100 of them, past the 1024-body
-// cap the self-check used to impose (every dispatch arm is one body in the emitted body's tree);
-// the cap refused the program through a named body-walk origin, which is why the cap is gone rather
-// than raised. `inline for` is only here to keep the shape one line wide: the
-// unrolled iterations are separate `z_yield` instructions, hence separate suspend points.
+// The emitted entry dispatch carries one arm per suspend point, so the suspend point count is a
+// shape the pass must lower. This body has 1100 of them, past the former 1024-body self-check cap
+// (every dispatch arm is one body in the emitted body's tree). `inline for` keeps the shape one
+// line wide: the unrolled iterations are separate `z_yield` instructions, hence separate suspend
+// points.
 //
 // The rule this case pins is wider than this one cap: an internal capacity bound is not a work bound.
 // A body's width costs the pass linear work it already owes, so reading a legal width as an

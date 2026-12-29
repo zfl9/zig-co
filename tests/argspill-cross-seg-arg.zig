@@ -21,7 +21,7 @@ zfn leafB(v: u32) void {
     @yield();
     g = g + 1000;
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     const a = g + 5; // seg0 def a=5 (survives across zcall(0))
     zcall leafA(); // g: 1 -> 11
     zcall leafB(a); // g: 16 -> 1016 (argument spilled across segments)
@@ -31,7 +31,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     g = 0;
-    const t = try @spawn(heap.allocator(), comp, .{});
+    const t = try @spawn(heap.allocator(), compositor, .{});
     defer settle_and_free(t, heap.allocator());
     switch (t.state) {
         .yielded => {},

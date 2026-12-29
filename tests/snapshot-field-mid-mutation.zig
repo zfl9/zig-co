@@ -1,12 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// Named struct field snapshot read across a suspend:
-//   const v = s.x; s.x = 9; @yield(); return v*1000+s.x
-// v must be the snapshot value from definition time (5), even if s.x is user-written to 9 before the yield.
-// Expect 5009 (snapshot semantics).
-//
-// History: only elem_val_node/load were covered at first -> field_val slipped through (a silent wrong value 9009).
-// The inst_map start offset misalignment in zReloadZCallResults was fixed and the spill took effect.
+// A named struct field snapshot across a suspend: `const v = s.x` keeps 5 while `s.x` is written
+// to 9 before the yield; result is 5 * 1000 + 9 = 5009.
 zfn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;

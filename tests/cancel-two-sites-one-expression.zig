@@ -1,28 +1,13 @@
-// A cancel that lands on the second of two sibling `zcall` sites inside one binary expression.
+// A cancel landing on the second of two sibling zcall sites in `zcall f(1) + zcall g(2)`: each
+// site has its own continuation, result location, and cancel guard, and the `add` stands after the
+// second guard. A cancel at the first site never reaches the second; a cancel at the second keeps
+// the first site's delivered result readable (the cut removes caller code, not storage) and the
+// expression value is never bound. A defer registered after the sites is not in either cleanup
+// set; an earlier defer is. Callee defers follow their own return paths: `f` already ran its
+// defer, `g` runs its on the cancel-driven cooperative return.
 //
-// The source spells `zcall f(1) + zcall g(2)` as one expression, but AIR has no expression-level
-// suspension: each `zcall` is its own instruction with its own continuation label, its own result
-// location and its own cancel guard, and the `add` that consumes both results stands after the
-// second guard. The cut is therefore site-level here exactly as it is for two separate statements,
-// and nothing about the spelling makes a half-evaluated expression reachable.
-//
-// Four facts are pinned, none of which the single-site cases (`cancel-arm-call-site`,
-// `cancel-switch-call-site`) can show:
-//
-//   * a cancel parked at the *first* site never reaches the second one;
-//   * a cancel parked at the *second* site leaves the first site's delivered result readable -- the
-//     cut removes caller code, it does not rewrite bytes, so a defer registered between the two
-//     sites reads the value `f` really delivered (which write that was depends on who delivers:
-//     see `cancel-cleanup-reads-result-location`);
-//   * the expression's own value is never bound: reading `x` from the cut tail is a use of caller
-//     code that no longer runs, not a read of an unwritten location;
-//   * a defer the caller registers after the sites is not in either site's cleanup live set, while
-//     the one registered before them is.
-//
-// The callee-side defers follow their own return paths rather than the cut: `f` returned normally
-// on the first drive, so its defer already ran before the cancel; `g` was parked and runs its defer
-// on the cooperative return the cancel drives. Pinned (2026-11-14): `g_*_tail` stay 0, the
-// second-site cleanup reads 30 (f(3) * 10), and both terminal states are `.canceled`.
+// Pinned: `g_*_tail` stay 0, the second-site cleanup reads 30 (f(3) * 10), both terminal states
+// are `.canceled`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -2,8 +2,8 @@
 // stored expression (local, parameter, capture, field, element, global, `p.*`,
 // `it.?`, `@field`) is a value operand copied into the loop's slot, while its
 // `&` form or a pointer is a pointer operand borrowed in place.
-// Coverage: value copies for each stored shape with a `*Self` receiver (the
-// original does not move); explicit borrows of a mutable field, array element,
+// Coverage: value copies for each stored shape with a `*Self` receiver (the source
+// value does not move); explicit borrows of a mutable field, array element,
 // and global; a const field read through a `*const Self` receiver.
 const assert = @import("lib/assert.zig").assert;
 
@@ -83,7 +83,7 @@ pub fn main() void {
         assert(second == 0 + 1, @src());
     }
 
-    // An optional unwrap names a value; the copy is the loop's, so the original
+    // An optional unwrap names a value; the copy is the loop's, so the source
     // optional payload is untouched.
     const optional_counter: ?Counter = .{ .end = 2 };
     var optional_sum: u32 = 0;

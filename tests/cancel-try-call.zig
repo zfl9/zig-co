@@ -8,7 +8,7 @@ const Heap = @import("lib/Heap.zig");
 // must never run, and the error is abandoned. `catch` with a counter stands in for `try` -- it is the
 // same probe with an observation point (a bare `const v = try f()` has nowhere to observe), and the z lowering pass
 // requires the arm to USE the error, so the arm inspects it rather than dropping it.
-// The comp-callee half lives in tests/cancel-try-chain.zig (a chain with probes at both levels), and
+// The compositor-callee half lives in tests/cancel-try-chain.zig (a chain with probes at both levels), and
 // tests/cancel-no-tail-effects.zig pins the same chain without probes.
 // Observable state, not `.done`: reading an inactive union field after a cancel would read 0xAA
 // (tests/zfn-erru-cancel.zig documents the same trap).
@@ -31,7 +31,7 @@ zfn leaf_err() E!u32 {
     return 7;
 }
 
-// Root comp: probes the leaf's result. On the cancel path the guard cuts the site's tail first, so
+// Root compositor: probes the leaf's result. On the cancel path the guard cuts the site's tail first, so
 // neither the probe's catch arm nor the code after it runs.
 var leaf_caller_caught: u32 = 0;
 var leaf_caller_tail: u32 = 0;

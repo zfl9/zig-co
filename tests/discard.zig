@@ -1,9 +1,5 @@
-// Boundary survey bnd-discard: a non-void zcall result is discarded (_ =); the suspend semantics
-// must survive.
-// Conclusion (2026-09-05 run): PASS -- a z instruction with no use still emits drive (the side effect
-// g==21 happens),
-// done payload == 21 (hand-computed value confirmed by the run). At keep-body split time a use-free
-// point must still be split (for the suspend alone).
+// A non-void zcall result discarded with `_ =`: the suspend still drives the callee and runs its
+// side effect, so g == 21 and the done payload is 21.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -18,7 +14,7 @@ zfn callee(v: u32) u32 {
     @yield();
     return v * 2;
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     _ = zcall callee(21);
     return g;
 }
@@ -27,7 +23,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

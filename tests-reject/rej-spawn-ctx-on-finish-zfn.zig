@@ -1,8 +1,7 @@
 // error: ZContext.on_finish must be an ordinary function, not a zfn
 // The pass calls the terminal hook directly, with the two declared parameters and nothing else,
 // while a zfn's machine signature appends the three hidden zfn parameters and returns DriveStatus.
-// The report sits on the hook's own declaration: validating the context needs the hook's signature,
-// so the shape used to surface as "dependency loop detected" instead.
+// The report sits on the hook's own declaration: validating the context needs the hook's signature.
 const std = @import("std");
 
 pub const ZContext = struct {

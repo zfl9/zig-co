@@ -48,7 +48,7 @@ pub fn main() !void {
     const re = try @spawn(alloc, te, .{});
     defer re.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone); the completion
-    // order is recorded on done-transitions, reproducing the original per-drive trace.
+    // order is recorded on done-transitions, reproducing the per-drive trace.
     var done: [5]bool = .{false} ** 5;
     var out: [64]u8 = undefined;
     var n: usize = 0;

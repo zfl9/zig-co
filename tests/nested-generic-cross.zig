@@ -1,6 +1,5 @@
-// The nested generic container ArrayList(ArrayList(u8)) across a suspend.
-// Main case: append before the yield is fine; the same op after the yield crashed (once SIGSEGV 0x30).
-// Expect 42 (6*7).
+// A nested generic container `ArrayList(ArrayList(u8))` across a suspend: append before the yield,
+// then append again after it. Expect 42 (6 * 7).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

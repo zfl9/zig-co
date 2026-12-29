@@ -6,9 +6,7 @@
 // From then on the callee reads a value. The store after the yield therefore runs in the worker's
 // drive but writes the main thread's instantiation; the delivery-destination cases
 // (`tests/zcall-store-delivery-threadlocal-cross-thread.zig`,
-// `tests/zcall-threadlocal-folded-const.zig`) now freeze the same way. A lowering that
-// re-evaluated the argument or replayed the address on every drive would flip those expectations,
-// which `docs/closed-issues.md` refuses.
+// `tests/zcall-threadlocal-folded-const.zig`) freeze the same way.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

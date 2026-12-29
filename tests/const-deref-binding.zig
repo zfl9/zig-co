@@ -1,11 +1,7 @@
 // A pointer deref bound to a const inside a zfn across a suspend (`const v = p.*` with p from
-// @ptrCast). The chain descent must tell a first-order load (slot read) apart from a second-order
-// load (deref of a value): the const-binding path descends one childType level
-// instead of taking the root slot type as the value's type (the old symptom was "expected '*u8',
-// found 'u8'", ordinary-fn semantics were already correct). The direct-deref spelling is covered by
-// tests/ptrcast-cross.zig. The z-instruction-free spelling fell under the must-contain rule, which
-// masked the deref-binding capability this case pins.
-// The result is asserted: the pilot original only printed it.
+// `@ptrCast`): the chain descent tells a first-order load (slot read) apart from a second-order
+// load (deref of a value) and descends one childType level. `tests/ptrcast-cross.zig` covers the
+// direct-deref spelling.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

@@ -1,16 +1,10 @@
-// [tests-bug] SYM-ZERO minimal reproduction (independent of std internals): the user-level generic
-// struct method Wrap(u32).get() across a suspend -> symtab assert crash. The pure form of the generic-method
-// collection gap -- the first choice for fix verification.
+// A user-level generic struct method call (`Wrap(u32).get()`) across a suspend. Expect 6 (5 + 1).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend
-// (Wrap(u32).get()). For the const-inference binding reject boundary see
-// tests-reject/fail-generic-method-const-bind.zig.
-// Expect: 6 (5+1).
 fn Wrap(comptime T: type) type {
     return struct {
         v: T,

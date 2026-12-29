@@ -1,17 +1,13 @@
-// zcall inside a loop with the cancel arriving while the callee is parked: the call site's done
-// path checks the task's cancel flag, so the rest of the body -- the accumulator
-// add and the `@task().canceling` check behind it -- never runs, and the finale is the terminal
-// `.canceled` state. The value the body would have returned is discarded by design, exactly as
-// in cancel-basic.zig; reading `state.done` here would name an inactive union field, which is
-// what the original assertion did while this shape was still rejected at compile time.
+// A zcall inside a loop with cancel arriving while the callee is parked: the call site's done
+// path checks the task's cancel flag, so the rest of the body -- the accumulator add and the
+// `@task().canceling` check behind it -- never runs and the task ends `.canceled`. The value the
+// body would have returned is discarded; reading `state.done` would name an inactive union field.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// zcall in a loop with cancel during the suspend: after resuming, the loop checks canceled -> returns early
-// (a cancel + loop + frame locals combination)
 zfn leaf() u32 {
     @yield();
     return 1;

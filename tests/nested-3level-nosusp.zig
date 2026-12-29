@@ -1,6 +1,6 @@
-// the middle level now takes its z element from zcall
-// instead of a z-instruction-free body, so the shape still has a suspend-free middle level over a
-// leaf that yields twice.
+// A suspend-free middle level over a leaf that yields twice: the middle level takes its z element
+// from zcall, which connects to the leaf without suspending itself. Expect done == 8 after two
+// resumes.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

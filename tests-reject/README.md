@@ -1,12 +1,8 @@
-# tests-reject -- expected compile-rejection set (scanned by run-reject.sh)
+# tests-reject -- expected compile-rejection set (run-reject.sh)
 
-Each file is a rejection case that fails **by design**: gracefully rejected by a z-extension guard
-at compile time (verdict REJECT counts as green), **not a bug**. A compiler crash (panic/assert)
-counts as CRASH (zero tolerance).
-
-> Contrast: `tests-bug/` = genuine booked bug exhibits (wrong values/crashes; promote to tests/
-> once fixed); `tests/` = positive cases (must carry strict assertions). Triage verdicts live in
-> `docs/conventions.md` §3.
+Each top-level `.zig` file is a rejection case that fails **by design**: a z-extension guard rejects
+it gracefully at compile time (verdict REJECT counts as green). A compiler crash (panic/assert)
+counts as CRASH with zero tolerance. `./work/run-reject.sh [kw...]` runs the suite.
 
 ## Annotation convention (upstream zig compile_errors style)
 
@@ -23,27 +19,18 @@ in its allowlist. `ls` is the listing.
 
 ## Helper modules
 
-`lib/` holds modules imported by cases (today: `nonpub-zfn.zig` for zfor and `nonpub.zig` for
-ordinary `for`); both declare a cross-file `next` that is not `pub`.
-The engine scans only top-level `*.zig`, and the annotation gate reads the same set, so a helper is
-not a case: it carries no `// error:` annotation and is never run. Keep such modules here so the
-directory listing stays the case list; a helper placed among the cases would be compiled as one.
-
-## Upstream-owned async remains (0 files)
-
-The retired `rej-async-*` group pinned **upstream** behavior, not a z-extension guard, and four of
-its six `// error:` annotations did not match the actual first error. The fork inherits upstream
-state rather than deleting it: no upstream file is deleted (D=0), and no deleted line in the
-compiler tree mentions async/await/anyframe/frame/suspend, so do not reintroduce cases here:
-upstream parity is not this suite's subject.
+`lib/` holds modules imported by cases: `nonpub-zfn.zig` (for `zfor`) and `nonpub.zig` (for
+ordinary `for`); both declare a cross-file `next` that is not `pub`. The engine scans only
+top-level `*.zig`, and the annotation gate reads the same set, so a helper is not a case: it carries
+no `// error:` annotation and is never run. Keep such modules here so the directory listing stays
+the case list; a helper placed among the cases would be compiled as one.
 
 ## Submission discipline
 
-New negative cases: must carry `// error:` annotation line(s) + follow-up comments explaining the
-root cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH),
-then land with the closeout commit.
+New negative cases carry `// error:` annotation line(s) plus follow-up comments explaining the root
+cause. Run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH).
 
-`./work/gates.sh` runs `./work/gates/check-reject-annotations.py` automatically against
-the transcript it just produced, so the suite is red when an annotation no longer matches the
+`./work/gates.sh` runs `./work/gates/check-reject-annotations.py` automatically against the
+`work/log/run-reject` transcript, so the gate is red when an annotation no longer matches the
 compiler output. Each `// error:` line must be produced by a distinct log error line; order is
 irrelevant; uncovered cascades are reported as a count without failing the check.

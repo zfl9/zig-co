@@ -4,23 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// History BUG (found by the V66.5 snapshot guard, graduated by the V67 spill implementation): a
-// cross-suspend const
-// snapshot was polluted by boundary replay and produced a silent wrong value.
-//
-// Original defect: `const v = arr[0]` is used after a user store (arr[0]=9) and before @yield;
-// semantically v should be the snapshot 5 from definition time, but it measured 9 (the fresh replay
-// value), turning 5009 into 9009.
-//
-// The V66.5 guard: at compile time it rejects a snapshot read whose definition->boundary window is
-// crossed by a non-downstream user write.
-// The V67 spill implementation: at declaration time it recognizes a const snapshot read (a
-// validate_const target with a container
-// pointing straight at an in-frame local) and allocates a tail spill slot; the value at
-// definition time enters the slot, boundary reloads take over the inst_map,
-// the slot, so it compiles and runs to 5009.
-// The guard degrades to a safety net for complex (non-straight-chain) shapes.
-// This case graduated from tests-reject back into tests/.
+// A const snapshot across a suspend with an intervening user write: `const v = arr[0]` keeps 5
+// although `arr[0]` is written to 9 before the yield; result is 5 * 1000 + 9 = 5009.
 
 zfn worker() u32 {
     var arr: [2]u32 = .{ 5, 6 };

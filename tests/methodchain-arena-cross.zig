@@ -1,17 +1,13 @@
-// spill of method-chain intermediate values (arena.allocator() as the obj of alloc;
-// across a suspend the ref reload re-referenced a dead value from an old segment, so the scan now
-// spills method-chain intermediates, field_call)
-// plus generic method ret_ty instantiation (zGenericMethodRetTy) now yields 42.
+// `std.heap.ArenaAllocator` across a suspend with two allocations: the arena state and method-chain
+// intermediates cross the suspension. Expect 42 (5 + 37).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = void;
 };
-// std.heap.ArenaAllocator across a suspend with two allocations (the arena state crosses segments).
-// Expect: 42 (5+37).
-// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// The error set is spelled out so the spawn signatures name one root result type; an inferred set
+// works in a zfn too (`tests/zfn-inferred-errset-fs-write.zig`).
 zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var arena = std.heap.ArenaAllocator.init(alloc2);
     defer arena.deinit();

@@ -1,10 +1,6 @@
 // error: @yield is not allowed in a defer or errdefer
-// Boundary survey bnd-errdefer-suspend: @yield inside an errdefer body (a narrow-reject candidate).
-// Conclusion (2026-09-05): rejected by the AstGen gate (@yield is not allowed in a defer or
-// errdefer, precise location 11:13) --
-// the shape is never visible to Sema (no static error exit -> no re-analysis -> missed at
-// first-pass depth 0), so a real fix can only live in AstGen.
-// This probe becomes a permanent rejection anchor.
+// A `@yield` inside an errdefer body is rejected by the AstGen gate at the `@yield` location. Sema
+// never sees the body with an error-exit depth above 0, so the gate lives at AstGen.
 const std = @import("std");
 pub const ZContext = struct {
     pub const Result = u32;

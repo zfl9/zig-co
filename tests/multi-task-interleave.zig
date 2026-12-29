@@ -30,7 +30,7 @@ pub fn main() !void {
     const t_b = try @spawn(alloc, task_b, .{});
     defer t_b.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone); the completion
-    // order is recorded on done-transitions, reproducing the original "acb" trace.
+    // order is recorded on done-transitions, reproducing the "acb" trace.
     var out: [8]u8 = undefined;
     var n: usize = 0;
     var done_a = false;

@@ -10,9 +10,8 @@ zfn leaf(v: u32) void {
     _ = v;
 }
 // The call site sits in the then-arm while the else-arm only returns. A void result has no
-// payload, so the suspension-free path must leave through done rather than demand a delivery
-// constant it cannot have (the acceptance line requires legal programs to compile). Matrix
-// case: if-one-arm-return--void, whose suspension-free section used to trip the gate assertion.
+// payload, so the suspension-free path leaves through done rather than demanding a delivery
+// constant it cannot have.
 zfn worker(flag: bool) void {
     if (flag) {
         return zcall leaf(1);

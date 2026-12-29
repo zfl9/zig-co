@@ -11,9 +11,8 @@ zfn leaf(v: u32) u32 {
     @yield();
     return v * 10;
 }
-// The spec's z-element classification forbids mixing zcall and @yield in one body, so the bare
-// suspension this case was written with becomes a call into this leaf: the leaf owns the parking,
-// the suspend point connects.
+// The bare suspension becomes a call into this leaf: the leaf owns the parking and the zcall site
+// connects to it.
 // The error set is explicit because an inferred one is rejected for a zfn.
 zfn yield_leaf() void {
     @yield();

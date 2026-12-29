@@ -1,7 +1,5 @@
-// Boundary survey bnd-multi-spawn: two spawns of the same fn driven interleaved (a shared global g
-// interleaves).
-// Conclusion (2026-09-05 run): PASS (t1==111, t2==211, hand-computed values confirmed; two tasks
-// from the same fn interleave without interference).
+// Two spawns of the same zfn driven interleaved through a shared global g: the first returns 111
+// and the second 211 without interfering.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -16,7 +14,7 @@ zfn leaf(v: u32) void {
     @yield();
     g += 100;
 }
-zfn comp(v: u32) u32 {
+zfn compositor(v: u32) u32 {
     zcall leaf(v);
     return g;
 }
@@ -25,9 +23,9 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t1 = try @spawn(alloc, comp, .{1});
+    const t1 = try @spawn(alloc, compositor, .{1});
     defer settle_and_free(t1, alloc);
-    const t2 = try @spawn(alloc, comp, .{10});
+    const t2 = try @spawn(alloc, compositor, .{10});
     defer settle_and_free(t2, alloc);
     switch (t1.state) {
         .yielded => {},

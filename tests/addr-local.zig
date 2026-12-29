@@ -1,8 +1,5 @@
-// Boundary survey bnd-addr-local: &var as a pointer argument, read and written across the suspend
-// (a live promotion case).
-// The pointer now rides the frame: the flat path redirects the local's address to its frame slot,
-// including the argument read in the live inner `.call`, so the suspended half reads what the
-// first half wrote. RUN=0 (done payload == 16: 5+1+10, hand-computed).
+// A local's address passed through a pointer argument and read/written across a suspend: the
+// local stays addressable in its frame slot, so 5 + 1 + 10 = 16.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -16,7 +13,7 @@ zfn leaf(p: *u32) void {
     @yield();
     p.* += 10;
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     var x: u32 = 5;
     zcall leaf(&x);
     return x;
@@ -25,7 +22,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

@@ -8,7 +8,7 @@
 // -> the mul recomputed at u8 width -> a 200*2 overflow panic. The fix: resolve types normally
 // during replay; on resolution
 // failure zReanalyzeDependents swallows the error and removes the dependency -> consumers hit
-// the guard reject and no longer silently take the old value.
+// the guard rejects instead of silently taking the old value.
 // Expect: 402 (200*2+2).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

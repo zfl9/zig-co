@@ -1,7 +1,7 @@
-// [coroutine cost: head proposal] Layout simulation of the 8-byte-smaller head. The
-// minimal change is `alloc_align: u16` alone: the compiler's automatic layout packs the
-// 1-byte `canceling` and `state` into the space the wider alignment used to reserve, so
-// moving `canceling` before `state` changes no size. A plain struct, not @Task().
+// Layout simulation of the 8-byte-smaller head. The minimal change is `alloc_align: u16` alone:
+// the compiler's automatic layout packs the 1-byte `canceling` and `state` into the space the
+// wider alignment reserves, so moving `canceling` before `state` changes no size. A plain struct,
+// not `@Task()`.
 // Run: ./work/run-coroutine-cost.sh head-layout-proposal
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");

@@ -4,8 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V72 graduated: @yield inside an inline for body -- multiple suspends after comptime unrolling;
-// each unrolled round yields its own segment boundary and acc accumulates correctly across segments.
+// `@yield` inside an `inline for` body: after comptime unrolling each round has its own segment
+// boundary and `acc` accumulates across segments. Expect 3.
 zfn job() u32 {
     var acc: u32 = 0;
     inline for (0..3) |i| {

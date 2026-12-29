@@ -6,7 +6,7 @@ pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = void;
 };
-// StringHashMapUnmanaged put/get across a suspend (control against p14's managed crash).
+// StringHashMapUnmanaged put/get across a suspend (control for the managed `StringHashMap` case).
 // Expect: 42.
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).

@@ -1,18 +1,14 @@
-// A `zcall` site marked as an inline candidate inlines its callee's body: the child frame, the
-// parameter copies and the call disappear, and the callee's suspension points become the caller's.
-// The current shape criterion is a pure tail site; this case pins the authorized shapes and the
-// values they produce: a leaf callee, a chain of inline wrappers, a call with a `defer` in an
-// already-exited block, a `const` alias with nothing between the site and the return, a return that
-// stands inside an `if` arm with nothing after it, and the three UserRet forms (error union, large
-// aggregate, void). The `zfn-inline` gate reads the pre-optimization IR and asserts that each
-// inlined wrapper no longer calls its callee, while the sixteen denied shapes still do.
+// A pure-tail `zcall` site inlines its callee: the child frame, parameter copies, and call
+// disappear, and the callee's suspension points become the caller's. Authorized shapes: a leaf
+// callee, a wrapper chain, a defer in an already-exited block, a const alias with nothing between
+// the site and return, an if-arm tail, and the three UserRet forms (error union, aggregate, void).
+// The `zfn-inline` gate reads pre-optimization IR and asserts inlined wrappers no longer call their
+// callees, while denied shapes still do.
 //
-// The denied shapes are here for the other direction: an identity `@as` around the site, a
-// post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `const` alias whose tail
-// still runs caller code (from the function body or from an `if` arm), a `defer`/`errdefer`
-// declared after the site, a `noinline` callee, a live plain `defer`, a live `errdefer`, a return
-// type that differs from the callee's UserRet, and the two inferred-error-set owners (callee and
-// caller) must stay on the ordinary path. None is a diagnostic; they simply do not inline.
+// Denied shapes stay ordinary calls: identity `@as`, post-processed results (`+ 0`, field access,
+// try, catch, orelse), a const alias whose tail runs caller code, defer/errdefer after the site,
+// a `noinline` callee, live plain/error defers, a return type differing from the callee's UserRet,
+// and the two inferred-error-set owners.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

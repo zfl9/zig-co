@@ -1,8 +1,5 @@
-// Boundary survey bnd-slice-derive: a slice derived from a local array, read and written through a
-// pointer across the suspend.
-// Expect (flatten status quo): REJECT (alloc/pointer/aggregate across blocks, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (done payload == 14: buf={2,12}, hand-computed, pending run
-// verification; buf goes by promotion).
+// A slice derived from a local array and read/written through a pointer across a suspend.
+// Expect 14 with buf = {2, 12}.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -16,7 +13,7 @@ zfn leaf(s: []u32) void {
     @yield();
     s[1] += 10;
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     var buf = [_]u32{ 1, 2 };
     const s = buf[0..];
     zcall leaf(s);
@@ -26,7 +23,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

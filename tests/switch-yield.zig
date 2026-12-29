@@ -1,6 +1,5 @@
-// Boundary survey bnd-switch-yield: one zcall per switch arm, used across segments.
-// Expect (flatten status quo): REJECT (switch_br lands in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (with k=1 done payload == 1010, hand-computed, pending run verification).
+// One zcall per `switch` arm, with the result used across segments: k = 1 adds 10 then 1000,
+// so the done payload is 1010.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -15,7 +14,7 @@ zfn leaf(v: u32) void {
     @yield();
     g += 1000;
 }
-zfn comp(k: u32) u32 {
+zfn compositor(k: u32) u32 {
     switch (k) {
         0 => zcall leaf(1),
         1 => zcall leaf(10),
@@ -28,7 +27,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{1});
+    const t = try @spawn(alloc, compositor, .{1});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

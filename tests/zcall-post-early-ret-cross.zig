@@ -8,11 +8,10 @@ zfn callee() u32 {
     @yield();
     return 7;
 }
-// Post-call-site early return: the call site's z instruction feeds the container predicate, so its use
-// point sits in the early-return predicate chain -- a spliced part of the call-site segment
-// (emitSegFlow re-emits that chain at the container position), not a top-level segment
-// member. Both paths are driven: the fallthrough (root) and the taken early exit (early).
-// Pre-call-site early return is the leaf-side sibling (bnd-early-ret).
+// Post-call-site early return: the call result feeds the container predicate, so its use point
+// sits in the early-return predicate chain (re-emitted at the container position). Both paths are
+// driven: the fallthrough (`root`) and the taken early exit (`early`). Pre-call-site early return
+// is covered by `tests/early-ret.zig`.
 zfn root() ?u32 {
     const v = zcall callee();
     if (v != 7) return null;

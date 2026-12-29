@@ -1,7 +1,6 @@
-// A runtime `void` parameter through `zcall`: the child-call setup used to store the void value into
-// the child frame, which is illegal AIR, and the reload loop would then load it back.
-// Coverage: neither the setup stores nor the call's argument array may take a slot for it; the
-// array still carries one entry per declared parameter, filled with the one value the type has.
+// A runtime `void` parameter through `zcall`: neither the setup stores nor the call's argument
+// array takes a slot for it, while the array still carries one entry per declared parameter
+// filled with the type's one value. Expect 11.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

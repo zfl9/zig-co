@@ -1,6 +1,6 @@
 // A call result from an earlier completed zcall, read inside a loop in the cleanup of a later
 // zcall. The cleanup copy is an ordinary child body: its loop reader gets the loop's own preheader
-// load, and the normal return path's loop keeps its load too. The cleanup no longer forces a load
+// load, and the normal return path's loop keeps its load too. The cleanup does not force a load
 // at its entry.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

@@ -1,21 +1,9 @@
-// Branch hints must survive lowering. `@branchHint` sits on the AIR `cond_br`/`switch_br` prongs;
-// the pass lowers a `cond_br` to `z_cond_br` and re-emits a `switch_br` as `z_switch_br`, whose
-// cases name the case-body labels directly. A hint dropped on either path is invisible at run time:
-// the program still returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
-// shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
-// gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
-// weights as its ordinary counterpart. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
-// the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong
-// past the first ten-prong hint bag, so both the packing boundary and the block-level marker are
-// exercised. The cold switch pair pins that the marker stands in the block the switch names, not in
-// a separate jump pad, and it holds one cold item prong and one cold range prong, because the two
-// reach their block through different dispatch shapes (a switch case, and the range test's `br i1`).
-// A flattened branch records the cold target label and marks that child body's entry,
-// so the cold forms here pin the same marker on an `if` and on `try`/`try_cold`, where the try
-// branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides swapped.
-// Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
-// The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary counterpart is the value
-// control, because the backend's loop-switch jump table does not carry the case weights.
+// Branch hints must survive lowering: `@branchHint` sits on AIR `cond_br`/`switch_br` prongs and
+// the lowered branches must carry the same `!prof` weights or cold marker as their ordinary
+// counterparts. This case runs every hinted shape (if, cold if, both-cold collapse, wide/switch,
+// range, try/try_cold, loop switch) and is the pin the branch-hints gate compiles to read pre-opt
+// IR. A cold prong is an `llvm.assume` carrying the `cold` callsite attribute; the wide switch
+// crosses the ten-prong hint bag and checks the block-level marker.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -58,9 +46,7 @@ zfn hinted_cold_if(x: u32) u32 {
     return 301;
 }
 
-// Both prongs ask for cold. One LLVM conditional edge carries one hint, so the collapse rule has to
-// decide: the then prong wins, the same precedence an ordinary `cond_br` already applies. The
-// lowered form marks the then prong's label, matching the ordinary collapse.
+// Both prongs ask for cold: the then prong wins, matching the ordinary `cond_br` collapse.
 fn ordinary_both_cold_if(x: u32) u32 {
     if (x == 0) {
         @branchHint(.cold);

@@ -15,8 +15,7 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{21});
     defer task.free(alloc);
-    // resume 1 -> suspends at z_yield#2; resume 2 -> finishes.
-    // (The original third resume re-drove done; re-driving done is UB now.)
+    // Resume 1 suspends at the second yield; resume 2 finishes with 42.
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.ValueMismatch;
 }

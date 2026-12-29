@@ -29,7 +29,7 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 
-zfn comp() u32 {
+zfn compositor() u32 {
     @yield();
     @panic("boom");
 }
@@ -38,7 +38,7 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

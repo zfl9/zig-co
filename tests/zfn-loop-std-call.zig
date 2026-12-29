@@ -1,9 +1,5 @@
-// the loop body now takes a suspend per iteration (a zfn body wants a
-// z element), so the loop itself stays the subject.
-// Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a zfn --
-// a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
-// The result is asserted: the pilot original only printed it.
-
+// A runtime std function (`std.mem.indexOfScalar`) called inside a loop in a zfn; one suspend per
+// iteration keeps the loop itself the subject. Expect total == 3.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

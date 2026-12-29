@@ -4,19 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V71 graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend plus a
-// user write s.inner.x=9 between definition and suspend -- snapshot semantics: v = 5 from
-// definition time. V69 rejected it conservatively
-// ("promoting a nested struct is not supported yet"); the V71 recognizer arm recursively resolves
-// the field type level by level
-// (Outer.inner -> Inner.x) and the snapshot entered its slot.
-
-// V69 probe graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend
-// with a user write between
-// definition and suspend -- expects a graceful compile-time reject (snapshot violation).
-// The spill path does not support an unpromoted named nested struct yet (the field chain is not
-// fully resolved at declaration time),
-// so a conservative reject is the correct end state (never a silent wrong value such as 9009/5009).
+// A nested field snapshot across a suspend: `const v = s.inner.x` keeps 5 while `s.inner.x` is
+// rewritten to 9 before the yield. Result: 5 * 1000 + 9 = 5009.
 const Inner = struct { x: u32, y: u32 };
 const Outer = struct { inner: Inner, tag: u32 };
 

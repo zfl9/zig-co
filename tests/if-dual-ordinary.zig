@@ -1,6 +1,4 @@
-// Boundary 2b+: then/else arms each suspend once, with no cross-suspend value (pure control, two suspends).
-// Status (split frozen, A will finish): REJECT (multi-suspend gate).
-// Target (A): PASS, RUN=0 (v=5: g=1 -> yield -> g=101, ret=101; v=0: g=2 -> yield -> g=202, ret=202).
+// Both `if` arms suspend once with no cross-suspend value. Expect v = 5 -> 101 and v = 0 -> 202.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

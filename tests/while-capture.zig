@@ -1,7 +1,5 @@
-// Boundary survey bnd-while-capture: a while (opt) |v| capture plus in-body mutation of opt plus zcall.
-// Expect (flatten status quo): REJECT (loop + capture + var, a threefold deny, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (acc: 5->16->34->60->95->140 -> done payload == 140,
-// hand-computed, pending run verification).
+// A `while (opt) |v|` capture with in-body mutation of `opt` plus zcall: acc accumulates
+// 5 + 11 + 18 + 26 + 35 + 45 = 140 before `opt` becomes null.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
@@ -14,7 +12,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     var opt: ?u32 = 5;
     var acc: u32 = 0;
     while (opt) |v| {
@@ -33,7 +31,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer t.free(alloc);
     var k: u32 = 0;
     while (k < 6) : (k += 1) {

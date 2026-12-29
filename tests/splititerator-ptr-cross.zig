@@ -1,16 +1,11 @@
-// Graduated (V83): the validate_const snapshot chain supports a field_call root (the chain root of
-// it.next().? is
-// field_call(next), whose return type comes from fieldCallRetTy) plus a frame-slot load derivation
-// exemption (is_frame_derived) now yields 16.
+// A `std.mem.splitScalar` iterator across a suspend: the iterator state (slice plus index) crosses
+// segments and `it.next().?` snapshots through a field-call result. Expect 16 (1 * 10 + 1 + 1 * 5).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index
-// across segments).
-// Expect: 16 (1*10 + 1("d") + 1*5).
 zfn job() u32 {
     const text = "a,b,c,d,e";
     var it = std.mem.splitScalar(u8, text, ',');

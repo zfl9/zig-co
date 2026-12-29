@@ -1,10 +1,5 @@
-// Boundary survey bnd-zcall-in-cond: a zcall result used directly as the if condition (a consumer
-// in condition position).
-// Expect (flatten status quo): REJECT (cond_br plus a consumer across blocks, whole-function TODO;
-// if Sema rejects first,
-// it is recorded as a boundary datum just the same -- note which layer the reject comes from).
-// Target (keep-body): PASS, RUN=0 (leafB(1) returns false, takes else -> g==101, hand-computed,
-// pending run verification).
+// A zcall result used directly as the `if` condition: leafB(1) returns false, so the else arm
+// calls leafA(100) and the done payload is 101.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
@@ -22,7 +17,7 @@ zfn leafA(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     if (zcall leafB(1)) {
         zcall leafA(10);
     } else {
@@ -35,7 +30,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer t.free(alloc);
     var k: u32 = 0;
     while (k < 2) : (k += 1) {

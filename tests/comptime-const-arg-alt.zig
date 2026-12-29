@@ -4,10 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V72 graduated: the official replacement for fail-zfn-comptime-param -- a runtime parameter plus a
-// call-site comptime constant argument (the idiomatic form for generic-style zfn tasks). A zfn parameter
-// cannot be comptime (no compile-time value at frame declaration time); a call-site constant
-// travels as a runtime argument.
+// A runtime parameter plus a call-site comptime constant for a generic-style zfn task: zfn
+// parameters cannot be comptime at frame declaration time, so the constant travels as a runtime
+// argument. Expect fill of 8 entries to return 8 with buf[7] == 14.
 zfn fill(buf: []u32, size: usize) u32 {
     @yield();
     var i: usize = 0;

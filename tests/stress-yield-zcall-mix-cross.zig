@@ -4,11 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Stress: @yield x5 alternating with zcall x5 (a deep frame chain plus multiple children slots).
-// s is passed as the argument to leaf(s)=s+1 -> exponential growth 0->1->3->7->15->31.
-// (2026-09-03 correction: an earlier assertion had want 5 by mistake -- assuming leaf always adds 1;
-// in fact s is passed to leaf as an argument and leaf(s)=s+1, so s doubles and adds one each time.
-// The behavior was always correct.)
+// Stress: five `@yield` events alternating with five `zcall` events (a deep frame chain plus
+// multiple child slots). `s` is passed to `leaf(s) = s + 1`, so it grows 0 -> 1 -> 3 -> 7 -> 15 ->
+// 31.
 zfn leaf(x: u32) u32 {
     // Z instruction required of a zfn body (this helper is the chain's leaf).
     @yield();

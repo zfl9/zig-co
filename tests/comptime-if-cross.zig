@@ -1,23 +1,11 @@
-// `if (comptime c)` compile-time branch pruning across a suspend.
-// Three fixes together: reading the block_comptime extra layout (an out-of-bounds crash -> zBlockLikeBody
-// dispatch); double execution of block replay containing a store (got 84 -> the store check in
-// zBlockReplaySafe);
-// the un_node tag grouping in zInstSrc (error-path robustness).
-// [tests-bug] `if (comptime c)` compile-time branch pruning inside a zfn -> compiler panic
-// (reached unreachable code, the same panic shape as p06/p10/p12).
-// Symptom: `const c = comptime true; if (comptime c) {...}` inside a zfn aborts at compile time
-//       (SIGABRT) -- the comptime condition branch and the frame analysis/guard chain interaction
-//       is unhandled.
-// Expected end state: the normal 42 (only the runtime path enters the frame after pruning).
-// Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
+// `if (comptime c)` branch pruning plus a suspend: with c = true only the runtime branch remains,
+// so n becomes 42 before the yield.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// `if (comptime c)` compile-time branch pruning plus a suspend.
-// Expect: 42 (21*2).
 
 zfn job() u32 {
     const c = comptime true;

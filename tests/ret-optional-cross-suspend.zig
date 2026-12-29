@@ -4,8 +4,8 @@ pub const ZContext = struct {
     pub const Result = ?u32;
     pub const ResumeArg = void;
 };
-// V72 graduated: a zfn returns ?u32 -- the true/false tasks return 42/null and the main side
-// unwraps with orelse and asserts. An optional return value is read as `task.state.done`.
+// A zfn returning `?u32`: the true/false tasks return 42/null and the main side unwraps and
+// asserts, reading the optional return value from `task.state.done`.
 zfn job(found: bool) ?u32 {
     @yield();
     if (found) return 42;

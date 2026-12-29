@@ -1,5 +1,5 @@
-// Boundary 2b control: a then-only arm with an empty head suspend (zero demand; else passthrough).
-// Status (Slice C landed): PASS, RUN=0 (v=5: yield -> ret=5; v=0: passthrough ret=10). A must stay green.
+// A then-only arm with an empty-head suspend and an else passthrough. Expect v = 5 -> 5 and
+// v = 0 -> 10.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

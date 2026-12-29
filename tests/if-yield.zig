@@ -1,7 +1,5 @@
-// Boundary survey bnd-if-yield: one zcall in each if arm, used across segments.
-// Expect (flatten status quo): REJECT (cond_br lands in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (with c=true done payload == 4103, hand-computed, pending run
-// verification).
+// One zcall in each `if` arm, with the result used across segments: with c = true the done
+// payload is 4103.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -16,7 +14,7 @@ zfn leaf(v: u32) void {
     @yield();
     g += 1000;
 }
-zfn comp(c: bool) u32 {
+zfn compositor(c: bool) u32 {
     if (c) {
         zcall leaf(1);
     } else {
@@ -31,7 +29,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{true});
+    const t = try @spawn(alloc, compositor, .{true});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

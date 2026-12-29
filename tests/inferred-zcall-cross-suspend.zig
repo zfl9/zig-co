@@ -4,11 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// An inferred-type var binding a zcall result, used across a suspend: the replay layer already
-// handles it
-// (the replay garbage read that expect-fail once feared no longer occurs -- boundary reloads
-// take over);
-// this case verifies that the accumulation is correct after crossing two segments.
+// An inferred-type var binding a zcall result and used across a suspend: boundary reloads keep
+// the accumulation correct across two segments.
 zfn leaf() u32 {
     @yield();
     return 5;

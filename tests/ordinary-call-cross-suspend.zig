@@ -4,15 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Ordinary const-call result delivery: an ordinary (non-zcall) function call whose result is
-// bound to a
-// const and used across a suspend. AstGen does not generate an alloc for a local const (a bare call
-// + validate_const),
-// so it cannot use the locals/inferred-spill slot mechanism -> this was a compile reject (an x86
-// genSetReg panic earlier). Since V64 the call-result scan recognizes the shape (a candidate with a
-// later suspend
-// event), stores the result in a frame slot and reloads it at boundaries, and the replay path reads
-// from the slot.
+// An ordinary (non-zcall) call result bound to a const and used across a suspend: the call-result
+// scan stores the result in a frame slot and reloads it at the boundary.
 fn helper(x: u32) u32 {
     return x * 3;
 }

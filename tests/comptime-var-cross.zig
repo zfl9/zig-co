@@ -6,7 +6,7 @@ pub const ZContext = struct {
 };
 // comptime var + inline for compile-time unrolling, result across a suspend.
 // Expect: 42 (32+10).
-// (The original external pow2(comptime) form is rejected in 0.15 as a redundant comptime --
+// (The external pow2(comptime) form is rejected in 0.15 as redundant comptime --
 //  a comptime var with inline for inlines into the zfn body, see the t3 verification)
 zfn job() u32 {
     comptime var p: u32 = 1;

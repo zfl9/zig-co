@@ -1,18 +1,9 @@
-// A local whose address is only *observed* across a suspension still needs a frame home.
-//
-// `PointerFlow.useRole` separates an access (the storage the address names is read or written) from an
-// observation (the address bits are compared, tested or prefetched) and from a carrier-field read
-// (a slice's length, a union's tag -- a sibling field of the aggregate that carries the address).
-// None of the last two touches the storage the address names, which is why they are not accesses --
-// but both read a value the declaring segment produced, so the observation has to see the same one.
-// A pointer compare in a later segment reads whatever the stack slot holds then: the first
-// segment's, or in the emitted body a slot no predecessor of the continuation defines at all.
-//
-// The shapes below cover the read roles that are neither accesses nor escapes: a compare and an
-// optimized-mode compare and a `@prefetch` for `observe`, a slice length and a union tag for
-// `carrier_field`. The last zfn in the case runs the same reads *before* the yield, which is the
-// same-segment side: the address never crosses, so that local stays on the stack and the rule must
-// not promote a read by itself.
+// A local whose address is only observed across a suspension still needs a frame home.
+// `PointerFlow.useRole` separates an access from an observation (compare, prefetch) and a
+// carrier-field read (slice length, union tag): none touches the storage the address names, but
+// each reads a value the declaring segment produced. The shapes cover compare, optimized compare,
+// prefetch, slice length, and union tag across the yield; the last zfn reads the same forms before
+// the yield, where the address never crosses and stays on the stack.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

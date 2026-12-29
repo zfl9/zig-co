@@ -4,11 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// cont-suffix loop plus a suspend after the loop:
-// the loop-head block's exit break points at the outer loop -- this once crashed with zirBreak null
-// because a block
-// with no suspend subtree was registered as a cross-segment dependency and the boundary replay left
-// the label chain (fixed by zBlockHasEscapingBreak)
+// A `continue`-suffix loop plus a suspend after the loop: the loop-head block's exit break points
+// at the outer loop and a block with no suspend subtree is not registered as a cross-segment
+// dependency.
 zfn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
@@ -23,7 +21,7 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    // One suspension; drive exactly to completion (the original second resume re-drove).
+    // One suspension; drive exactly to completion.
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 30) return error.ValueMismatch;
 }

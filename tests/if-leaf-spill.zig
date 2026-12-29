@@ -1,7 +1,5 @@
-// Boundary 2b: a suspend in an if branch inside a leaf plus a pure AIR value across the suspend
-// (the store@D shape: D dominates S before the if).
-// Status (Slice B landed): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> 12; v=0: no suspend, passthrough
-// 2, empty-else arm).
+// A suspend in one `if` arm of a leaf, with a pure value (`x`) live across it. Expect v = 5 -> 12
+// and v = 0 -> 2 with no suspend.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

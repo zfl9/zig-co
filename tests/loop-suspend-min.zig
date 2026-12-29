@@ -1,6 +1,5 @@
-// Boundary 2c-min: @yield inside a while loop body (a leaf-side loop suspend, minimal zero-spill shape).
-// Expect (status quo): REJECT (loop-lowering-nyi).
-// Target (A3-loop-min): PASS, RUN=0 (n=3: done after 3 yields, rv==3).
+// `@yield` inside a `while` loop body in a leaf, with no spill: n = 3 yields three times and
+// returns 3.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

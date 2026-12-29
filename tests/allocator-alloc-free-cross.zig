@@ -1,18 +1,13 @@
-// Graduated: method-level generic instantiation (Allocator.alloc/free ret_ty depends on the method's own
-// generic parameter T; the call site evaluates a comptime argument -> generic_inst_map -> declaration-file
-// slice resolveGenericBody) plus cross-segment spill (try wrapping / snapshot-guard
-// pointer-derived writes
-// admitted / a dedicated airArg entry slot) now yields 42.
+// Generic method calls (`Allocator.alloc`/`free`) with two allocations across a suspend: each
+// allocation is held across the suspension and freed by defer. Expect 42 (6 + 36).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = void;
 };
-// allocator.alloc/free (generic method calls) across a suspend with two allocations.
-// Expect: 42 (6+36). Control from the same family as arena-alloc (a SYM-ZERO crash).
-// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+// The error set is spelled out so the spawn signatures name one root result type; an inferred set
+// works in a zfn too (`tests/zfn-inferred-errset-fs-write.zig`).
 zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);

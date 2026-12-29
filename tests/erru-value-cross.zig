@@ -4,12 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// An error-union *value* crossing a suspension point. The shape is the one the
-// graduated siblings use: a const snapshot of a var, with the var overwritten afterwards, so a
-// rematerialised copy would read the new value and the analysis has to spill the snapshot instead.
-// The whitelist in the spill analysis stops after .vector, so the snapshot's type (error{Bad}!u32)
-// decides the answer here. Values: q == 7 while p becomes error.Bad; reading p back would give 100,
-// so the assertion tells the correct answer apart from a stale re-read.
+// An error-union value snapshot crossing a suspend: `q` keeps 7 while `p` becomes error.Bad;
+// expect 8.
 zfn job() u32 {
     var p: error{Bad}!u32 = 7;
     const q = p;

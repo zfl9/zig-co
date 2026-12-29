@@ -1,9 +1,6 @@
-// the loop body now takes a suspend per iteration (a zfn body wants a
-// z element), so the loop itself stays the subject.
-// A while loop plus an ordinary function call inside a zfn (it once crashed in Liveness) --
-// the fix: the loop-head pre-scan only recognizes the zcall modifier (Sema.zig), so an ordinary
-// call no longer triggers
-// loop-head refresh injection. sum = ordinary_fn(0..2) = 1+2+3 = 6.
+// A `while` loop with an ordinary function call inside a zfn; the loop-head pre-scan recognizes
+// only the zcall modifier, so an ordinary call does not trigger loop-head refresh injection.
+// One suspend per iteration keeps the loop itself the subject. Sum of ordinary_fn(0..2) = 6.
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

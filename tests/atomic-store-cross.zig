@@ -5,8 +5,8 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // The walker understands the atomic store's bin shape, so the
-// crossing scan no longer refuses the body.
-// [Crash variant] @atomicStore across a suspend (p06 crashes on load -- the store control).
+// crossing scan accepts the body.
+// `@atomicStore` across a suspend (store control beside the atomic-load case).
 // Expect: 5 (global read after the store).
 var g: u32 = 0;
 zfn job() u32 {

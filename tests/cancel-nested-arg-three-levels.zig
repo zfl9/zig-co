@@ -1,30 +1,11 @@
-// A three-level nested argument: `zcall f(zcall g(zcall h(5)))` with one cancel cut per level.
+// A three-level nested argument `zcall f(zcall g(zcall h(5)))` with one cancel cut per level.
+// Nested arguments split innermost first (`h` delivers before `g`'s setup, `g` before `f`'s),
+// giving three park points: at `h` no defer has run; at `g` `h`'s defer ran; at `f` `h`'s and `g`'s
+// defers ran and only `f`'s has not. Defers run in callee return order, no caller tail runs, and
+// the expression value is never materialized.
 //
-// The nested argument is a different split shape from sibling sites
-// (`tests/cancel-two-sites-one-expression.zig`). A sibling pair is split left to right -- each site is
-// a member of the same body, so the second site's setup follows the first site's guard. A nested
-// argument is split innermost first: the argument expression is a value the outer site's setup
-// needs, so `h` runs and delivers before `g`'s setup runs, and `g` delivers before `f`'s setup. AIR
-// shows the three guards as three separate labels (8, 11 and 14 for `h`, `g` and `f` here), each
-// branching to the shared done exit, with the three setup sequences in evaluation order between
-// them: a consumer with several suspends is split iteratively, and the evaluation order is
-// preserved.
-//
-// That gives three distinct places for a cancel to land, and each cuts a different amount:
-//
-//   * parked at `h` -- nothing has delivered, so no level's defer has run yet;
-//   * parked at `g` -- `h` returned normally on an earlier drive, so only its defer has run;
-//   * parked at `f` -- `h` and `g` both returned, so both their defers have run and only `f`'s
-//     has not.
-//
-// The invariant across all three is that the defers run in the order the callees return, never in
-// the order the cancel unwinds, and that no tail of the caller runs. The value `f` would have
-// consumed never becomes visible: the cut removes the `add` and the store the expression feeds.
-//
-// Drive counts are part of the pin because they are what makes the three park points addressable at
-// all: spawn drives once, so `h` parks there, and each `@resume` advances exactly one level.
-// Pinned (2026-11-14): the normal run completes 1,060 in 4 drives with all three defers run; the
-// three cancel runs all end `.canceled` with the defer counts above and `g_tail == 0`.
+// Pinned: the normal run completes 1,060 in 4 drives with all three defers run; each cancel ends
+// `.canceled` with the accumulated defer counts and `g_tail == 0`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

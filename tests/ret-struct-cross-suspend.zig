@@ -1,8 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// V72 graduated: a zfn returns a struct value (a composite return value across a suspend) -- a
-// local Pair crosses the suspend
-// and its field values are assembled correctly for the return; main destructures and asserts.
+// A zfn returning a struct value across a suspend: the local `Pair` crosses the suspension and
+// its field values are assembled for the return; main checks the fields.
 pub const ZContext = struct {
     pub const Result = Pair;
     pub const ResumeArg = void;
@@ -23,8 +22,8 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done.a != 3 or task.state.done.b != 4) {
-        std.debug.print("FAIL p02: got {any}\n", .{task.state.done});
+        std.debug.print("FAIL ret-struct-cross-suspend: got {any}\n", .{task.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p02: {d},{d}\n", .{ task.state.done.a, task.state.done.b });
+    std.debug.print("ok ret-struct-cross-suspend: {d},{d}\n", .{ task.state.done.a, task.state.done.b });
 }

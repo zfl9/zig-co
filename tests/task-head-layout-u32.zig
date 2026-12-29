@@ -1,6 +1,6 @@
 const std = @import("std");
 // [task head budget] The dominant corpus shape: Result=u32, empty ResumeArg and ctx. With the
-// 16-bit alignment field the head is 24 bytes (the old head was 32), so 94% of the corpus frames
+// 16-bit alignment field the head is 24 bytes, so 94% of the corpus frames
 // sit one size class lower. The alignment still comes from the entry pointer (8), not the u32
 // payload.
 pub const ZContext = struct {

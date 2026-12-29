@@ -1,15 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// V71 graduated: err union try unwrap (const v = try val) snapshot across a suspend plus the payload
-// user-written before the suspend (val = 9) -- snapshot semantics: v = 5 from definition time. History: V69
-// once silently produced 9009; V70 rejected it; V71's recognizer arm for .@"try" (inferring from
-// the payload) made the spill work.
-
-// V70 closeout graduated: err union try unwrap (`try val`) snapshot across a suspend plus the payload
-// user-written before the suspend (val = 9) -- graceful compile-time reject (snapshot violation).
-// V69 once silently produced 9009; V70's dep guard took the Full form (transform shapes including .@"try")
-// plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
-// user writes inside the window.
+// A snapshot through `try` unwrap across a suspend: `const v = try val` keeps 5 while `val` is
+// rewritten to 9 before the yield. Result: 5 * 1000 + 9 = 5009.
 pub const ZContext = struct {
     pub const Result = E!u32;
     pub const ResumeArg = void;

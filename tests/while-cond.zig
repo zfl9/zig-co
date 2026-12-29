@@ -1,8 +1,5 @@
-// Boundary survey bnd-while-cond: a zcall result used directly as the while condition (a loop
-// condition-bit consumer).
-// Expect (flatten status quo): REJECT (loop + cond_br, a double deny, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (g: 0->10->20->30 then stop -> done payload == 30, hand-computed,
-// pending run verification).
+// A zcall result used directly as the `while` condition: the loop bumps g by 10 until g == 30
+// and returns 30.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
@@ -20,7 +17,7 @@ zfn bump() void {
     g += 10;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     while (zcall more()) {
         zcall bump();
     }
@@ -31,7 +28,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer t.free(alloc);
     var k: u32 = 0;
     while (k < 7) : (k += 1) {

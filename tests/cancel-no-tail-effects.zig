@@ -9,7 +9,7 @@ pub const ZContext = struct {
 // unwound -- and the result an unwound callee never wrote must not be read. The leaf stays
 // cooperative, so it does return 7; what must not happen is `middle` consuming it. Each level
 // bumps a tail counter and folds its result into a global, so a missing guard shows up as a
-// nonzero counter and, for the result, as garbage folded in. `middle` is a comp that unwinds, so
+// nonzero counter and, for the result, as garbage folded in. `middle` is a compositor that unwinds, so
 // `outer` is exactly the caller whose callee delivered nothing: reading it would be a silent
 // wrong value. Assertions: g_defers == 2 (both levels unwound), g_tail == 0, g_result == 0,
 // terminal state `.canceled`.

@@ -36,7 +36,7 @@ pub fn main() !void {
     const t2 = try @spawn(alloc, worker, .{false});
     defer t2.free(alloc);
     // True branch: 2 suspends; false branch: 3 suspends. Drive each exactly
-    // to completion (re-driving done is UB; the original extra resumes re-drove).
+    // to completion; re-driving done is UB.
     while (t1.state == .yielded) @resume(t1, {});
     while (t2.state == .yielded) @resume(t2, {});
     std.debug.print("VAL[rt1]={d}\n", .{t1.state.done});

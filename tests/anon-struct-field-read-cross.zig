@@ -4,13 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Anonymous struct across a suspend (graduated after the Air-concrete collection pass):
-// var s = struct{...}{...}; the alloc type inferred at the resolve point is already known (a complete
-// anonymous struct type) -> it enters the frame -> cross-segment field snapshot reads/writes work.
-// Expect 5009 (v=5 snapshot + s.x=9).
-// The old design (guessing the type from ZIR at declaration time) could not solve anonymous structs
-// (zirTypeInstLazy returns null for an extended struct_decl) -> graceful reject; the two-pass
-// architecture removed that limit.
+// An anonymous struct across a suspend: `s.x` copied to `v` before `s.x` is rewritten to 9;
+// snapshot result 5 * 1000 + 9 = 5009.
 zfn job() u32 {
     var s = struct { x: u32, y: u32 }{ .x = 5, .y = 3 };
     const v = s.x;

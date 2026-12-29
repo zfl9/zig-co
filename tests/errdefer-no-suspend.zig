@@ -1,6 +1,5 @@
-// Boundary survey bnd-errdefer-no-suspend: an errdefer present but never fired, coexisting with zcall.
-// Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves nothing behind; g==1
-// proves it did not run spuriously).
+// An `errdefer` that never fires coexisting with zcall: the normal path returns g == 1 (leaf(1)),
+// proving the errdefer does not run spuriously.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -14,7 +13,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     errdefer g += 5000;
     zcall leaf(1);
     return g;
@@ -24,7 +23,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

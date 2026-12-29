@@ -1,6 +1,6 @@
 const std = @import("std");
 // [task head budget] Result=u64 moves the state union's payload to 8 bytes; with the 16-bit
-// alignment field the head is 32 bytes (the old head was 40). The u16 field still saves the
+// alignment field the head is 32 bytes. The u16 field still saves the
 // same 8 bytes because the state payload, not the alignment, is what forces the larger class.
 pub const ZContext = struct {
     pub const Result = u64;

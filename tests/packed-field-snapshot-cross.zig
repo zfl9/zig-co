@@ -1,15 +1,7 @@
-// packed struct bitfield snapshot read across a suspend plus a write after the read:
-// Fix chain: (1) the field-name table is lazy during scanning (nameIndex null), so it is re-read after
-// resolveFields and the u5 snapshot type can be inferred -> the value enters its spill slot
-// (evaluated at the read point 7, not replayed);
-// (2) zAirMemReadDirty gained value-transform unary descent (bitcast/trunc and friends) --
-// the packed read chain load -> bitcast -> shr -> trunc no longer breaks (it once admitted replay -> a silent
-// wrong value 409, violating the snapshot red line). The plain struct control (snapshot-field-
-// mid-mutation) is unaffected.
+// A packed struct bitfield snapshot across a suspend plus a user write before it: `v = p.b` keeps
+// 7 while `p.b` is rewritten to 4; result is 7 * 100 + 9 = 709.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// packed bitfield snapshot read across a suspend plus a user write before the suspend.
-// Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
@@ -30,8 +22,8 @@ pub fn main() !void {
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 709) {
-        std.debug.print("FAIL p01-packed-field-cross: got {d} want 709\n", .{got});
+        std.debug.print("FAIL packed-field-snapshot-cross: got {d} want 709\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p01-packed-field-cross: {d}\n", .{got});
+    std.debug.print("ok packed-field-snapshot-cross: {d}\n", .{got});
 }

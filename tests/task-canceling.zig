@@ -1,9 +1,5 @@
-// Boundary survey bnd-task-canceling: @task() takes a pointer and reads canceling (no cancel drive;
-// both paths are false).
-// Conclusion (2026-09-05): the reject point is in the pass (z_task z instruction across blocks,
-// whole-function TODO);
-// PASS after keep-body (@task is rewritten to the hidden task parameter and carried as an ordinary
-// value, covered naturally; the cancel drive path is covered by canceled-final and friends).
+// `@task()` read across a zcall: `canceling` is false on both sides of the suspension when no
+// cancel is pending, so the done payload is g == 1.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -17,7 +13,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     const t = @task();
     if (t.canceling) return 999;
     zcall leaf(1);
@@ -29,7 +25,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

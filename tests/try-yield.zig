@@ -1,6 +1,5 @@
-// Boundary survey bnd-try-yield: try/catch (an ordinary fallible call) coexisting with zcall.
-// Expect (flatten status quo): REJECT (try/try_cold land in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (with v=5 done payload == 100, hand-computed, pending run verification).
+// An ordinary fallible call (`catch`) coexisting with zcall: with v = 5, a = 50 and leaf adds 50,
+// so the done payload is 100.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -18,7 +17,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp(v: u32) u32 {
+zfn compositor(v: u32) u32 {
     const a = fallible(v) catch 0;
     zcall leaf(a);
     return a + g; // v=5: a=50, g=50 -> 100
@@ -28,7 +27,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{5});
+    const t = try @spawn(alloc, compositor, .{5});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

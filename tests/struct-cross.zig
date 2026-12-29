@@ -1,8 +1,5 @@
-// Boundary survey bnd-struct-cross: a const struct surviving across zcall, with fields read across segments.
-// Conclusion (2026-09-05 run): PASS -- const aggregate field access does not create a cross-block
-// value edge (straight through as of now),
-// done payload == 7 (hand-computed value confirmed by the run). This behavior must hold at
-// keep-body rewrite time (a regression anchor).
+// A const struct surviving across zcall with fields read across segments: aggregate field access
+// does not create a cross-block value edge, and the done payload is 7 (3 + 4).
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -18,7 +15,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     const p = Pt{ .x = 3, .y = 4 };
     zcall leaf(p.x);
     return p.x + p.y;
@@ -28,7 +25,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

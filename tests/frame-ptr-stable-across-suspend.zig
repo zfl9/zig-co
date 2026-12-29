@@ -4,12 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V72 graduated: pointer stability inside the frame across a suspend -- take &v before the suspend
-// and store it in a const, then
-// write a new value through the pointer after the suspend and read it back through the original
-// variable (the same frame-slot address). Idiomatic use: a coroutine callback context handle.
-// Note: the pointer must not escape the task (after the task is done the scheduler reclaims the
-// frame memory, so an external holder dangles).
+// Pointer stability inside the frame across a suspend: `p = &v` taken before the yield, then
+// `p.* = 9` after it; reading `v` returns 9 through the same frame address. The pointer must not
+// outlive the task because the scheduler reclaims frame memory with the task.
 zfn job() u32 {
     var v: u32 = 5;
     const p: *u32 = &v;

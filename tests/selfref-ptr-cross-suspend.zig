@@ -1,10 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// V72 graduated: a self-referential struct across a suspend (n.next = &n) -- under the frame
-// promotion mechanism the local
-// alloc is itself allocated in a frame slot, so &n takes an in-frame address that stays stable
-// across suspend/replay.
-// Measured: writing n.val=9 after the suspend, n.next.?.val reads back 9 (not the old copy 5).
+// A self-referential struct across a suspend (`n.next = &n`): the local sits in a frame slot, so
+// `&n` is an in-frame address that stays stable across suspend/replay. Writing `n.val = 9` after
+// the suspend makes `n.next.?.val` read back 9.
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

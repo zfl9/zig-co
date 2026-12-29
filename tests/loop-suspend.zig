@@ -1,6 +1,4 @@
-// Boundary 2c: @yield inside a while loop body (a leaf-side loop suspend).
-// Expect (status quo): REJECT (loop-lowering-nyi: loop_depth>0).
-// Target: PASS, RUN=0 (n=3: done after 3 yields, rv==6).
+// `@yield` inside a `while` loop body in a leaf: n = 3 yields three times and accumulates 6.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

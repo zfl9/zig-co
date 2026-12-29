@@ -22,7 +22,7 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{true});
     defer task.free(alloc);
-    // One suspension; drive exactly to completion (the original second resume re-drove).
+    // One suspension; drive exactly to completion.
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10) return error.Want10;
 }

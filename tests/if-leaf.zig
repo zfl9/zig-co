@@ -1,7 +1,5 @@
-// Boundary 2b: a suspend in an if branch inside a leaf (pure control: no cross-suspend value edge,
-// no var, no promotion).
-// Status (Slice A landed): PASS, RUN=0 (true path: g=1 -> 101 through one yield; false path: g=1000
-// straight to done).
+// A suspend in one `if` arm of a leaf with no cross-suspend value edge: the true path goes
+// g = 1 -> 101 after one yield; the false path sets g = 1000 and completes immediately.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

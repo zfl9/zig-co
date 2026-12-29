@@ -14,7 +14,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < 10) {
@@ -33,7 +33,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer t.free(alloc);
     var k: u32 = 0;
     while (k < 10) : (k += 1) {

@@ -1,12 +1,8 @@
-// A union(enum) value parameter plus a switch capture-arm result bound to a const
-// across a suspend:
-// the zCheckCrossSegmentUse (c) branch was extended to switch_block/_ref replay -- a narrow operand
-// guard (zSwitchOperandPersistent: parameters and literals, where replay equals the snapshot) plus
-// no call/store/suspend in the prong and no escaping break. The switch extra used to be misread
-// as a Block (which crashed); a unified zWalkInstSubtree walks it now.
+// A union(enum) value parameter plus a switch capture-arm result bound to a const across a
+// suspend: replay reads the persistent operand (a parameter or literal) and the prong has no
+// call/store/suspend with no escaping break. Expect 6.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// Expect: 6.
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

@@ -1,8 +1,5 @@
-// Boundary survey bnd-nested-block: zcall inside a label block plus a break with a value, used
-// across segments.
-// Expect (flatten status quo): REJECT (block lands in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (r==2, g==11 -> done payload == 13, hand-computed, pending run
-// verification).
+// A zcall inside a labeled block whose break carries a value used across segments, followed by a
+// second zcall. Expect r = 2, g = 11 and done payload 13.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
@@ -15,7 +12,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     const r = blk: {
         zcall leaf(1);
         break :blk g * 2;
@@ -28,7 +25,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer t.free(alloc);
     var k: u32 = 0;
     while (k < 2) : (k += 1) {

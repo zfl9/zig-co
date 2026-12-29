@@ -1,8 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// An ordinary call: const v = g(x); x written to 5 afterwards (g is pure).
-// Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
-// collection miss gives 10 or a REJECT.
+// An ordinary call result snapshotted across a suspend: `const v = g(x)` keeps 2 while `x` is
+// written to 5 afterwards (g is pure).
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

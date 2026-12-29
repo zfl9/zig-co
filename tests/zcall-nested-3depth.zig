@@ -4,11 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Computed zcall args: the pass re-emits the call site from the call-site table, so argument
-// sources must stay in the flow -- Sema keeps the argument-evaluation prefix and cuts only
-// the inner zcall itself (bisection 2026-09-12: .arg/constant args were the only
-// expressible kind while the whole interval was dropped).
-// Nested zcall depth 3 -- a->b->c, a three-level cross-segment result chain
+// Computed zcall arguments across a three-level nested chain (a -> b -> c): the pass re-emits the
+// call site from the call-site table, so argument sources stay in the flow while Sema keeps the
+// argument-evaluation prefix and cuts only the inner zcall itself.
 zfn c(v: u32) u32 {
     @yield();
     return v * 3;

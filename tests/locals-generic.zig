@@ -4,10 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// A local of a generic instantiation type (the function-call expression Box(u32)) across a suspend:
-// earlier second-stage
-// lazy resolution could not reach it (a call was not in the resolution set) -> left on the stack ->
-// compile reject; V69 handles it correctly.
+// A local of a generic instantiation type (`Box(u32)`) across a suspend: the local stays in the
+// frame and its field write after the yield is observed. Expect 6.
 fn Box(comptime T: type) type {
     return struct { v: T = undefined };
 }

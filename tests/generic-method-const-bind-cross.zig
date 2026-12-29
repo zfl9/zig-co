@@ -1,17 +1,11 @@
-// A generic instance method call (Wrap(u32).get()) with the result bound to a const
-// across a suspend: fieldCallRetTy obj inference extracts zFieldCallObjTy (recursively supporting
-// ref wrapping) -- make_ptr_const's block_comptime type ref is no longer blocked by the stale
-// guard and takes the zirTypeInstLazy execution gate once the scan-time closure context is
-// complete); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
-// (closure_get reads T from the instance captures).
+// A generic instance method call (`Wrap(u32).get()`) bound to a const across a suspend; method
+// return-type inference must resolve the instance namespace. Expect 6.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// A generic instance method call result across a suspend.
-// Expect: 6.
 fn Wrap(comptime T: type) type {
     return struct {
         v: T,

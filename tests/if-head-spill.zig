@@ -1,10 +1,5 @@
-// Boundary 2b+: the head member uses a pre value (same chunk, direct, no slot) plus a cross-suspend
-// tail/suffix (spill).
-// Coverage: one pre-def used in three places (head direct / tail via R-load / suffix else-direct
-// plus R-load) plus
-// a tail-local relay (u=t+1, a pure forward reference inside R, zero demand).
-// Status (Slice B+ landed): PASS, RUN=0 (v=5: t=11, g=11 -> yield -> (u=12) g=23, ret=34;
-// v=0: t=1, passthrough ret=1).
+// A suspend in one `if` arm: `t` is used in the head, the tail, and the passthrough arm, with a
+// tail-local relay `u = t + 1`. Expect v = 5 -> 34 and v = 0 -> 1.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

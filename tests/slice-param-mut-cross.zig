@@ -1,15 +1,11 @@
-// [tests-bug] SYM-ZERO family case 6: a slice parameter across a suspend (snapshot read plus
-// writing main's buffer after the suspend) -> symtab assert (idx=1947).
-// Expected end state: the normal 59 with buf[1]==9.
+// A slice parameter across a suspend: read the snapshot value plus main's buffer after the yield,
+// then write through the parameter. Expect 59 (5 * 10 + 9) with `buf[1] == 9`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// slice parameter across a suspend: read the snapshot plus write main's buffer through the
-// parameter after the suspend.
-// Expect: 59 (5*10+9); buf[1] should be written to 9 (observable on the main side).
 zfn job(sl: []u32) u32 {
     const v = sl[0];
     @yield();

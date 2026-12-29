@@ -33,8 +33,7 @@ pub fn main() !void {
     defer t1.free(alloc);
     const t2 = try @spawn(alloc, worker, .{false});
     defer t2.free(alloc);
-    // Each branch suspends once; drive each exactly to completion (re-driving
-    // done is UB; the original extra resumes re-drove).
+    // Each branch suspends once; drive each exactly to completion (re-driving done is UB).
     while (t1.state == .yielded) @resume(t1, {});
     while (t2.state == .yielded) @resume(t2, {});
     if (t1.state.done != 10) return error.ValueMismatch1;

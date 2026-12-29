@@ -16,8 +16,8 @@ pub fn main() !void {
     const task = try @spawn(alloc, counter, .{3});
     defer settle_and_free(task, alloc);
     @resume(task, {});
-    // First resume completes; ldone via state re-read (re-driving done is UB,
-    // so the second signal read of the original is inexpressible).
+    // The first resume completes the task; re-driving a done task is UB, so the state is read back
+    // instead of resuming again.
     switch (task.state) {
         .done => {},
         else => return error.FirstResumeShouldComplete,

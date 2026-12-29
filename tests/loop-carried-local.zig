@@ -1,26 +1,9 @@
-// Probe: a local whose only reads sit in a loop head that is re-entered after every suspension.
-// The write that mutates it happens in one iteration and the read that observes it happens in the
-// next, so the local is live across the `@yield` even though every one of its uses is statically
-// inside the same linear segment as its allocation. Expected result: 202 + 7 = 209.
-//
-// The second shape exercises a conditional write: the write that sets the local lives in a nested
-// body, so every later iteration skips it, and a barrier that counted it as a re-establishment would
-// leave the local on the native stack. The pass log shows the allocation rule promoting the local on
-// the loop-carried clause instead, which is the reading this shape documents; it is not sensitive to
-// an order-only barrier, because another rule promotes that local anyway. Expected: 4 * 22 + 7 = 95.
-//
-// The third shape puts the two ends in different bodies: every write to the local happens before the
-// outer loop, the read sits in the inner loop body, and the suspend point sits in the outer loop body, so
-// the clause that promotes the local is the loop-carried one. Removing that clause re-settles the
-// decision but not the value -- the native slot the read lands in still holds what the write left
-// there -- so this shape pins the result of a legal program rather than the clause.
-// Expected: 3 rounds * 2 reads * 3 + 7 = 25.
-//
-// The fourth shape is built so a stale read is visible and not merely wrong: two tasks execute this same
-// function, so their native frames cover the same addresses, and the second task's drive leaves its
-// seed where the first task's local lives. The frame keeps the two apart; with the loop-carried
-// clause disabled the first task reads the other seed and reports a different sum, which is the
-// witness that clause needs. Expected: 2 * 3 + 1 = 7 and 2 * 555 + 2 = 1112.
+// A local whose only reads sit in a loop head re-entered after every suspension, so it is live
+// across the yield even though every use is statically in the same linear segment as its
+// allocation. Four shapes: (1) write in one iteration, read in the next -> 209; (2) conditional
+// write in a nested body -> 95; (3) write before the outer loop, read in the inner loop with the
+// suspend in the outer body -> 25; (4) two tasks sharing native frame addresses so a stale read
+// would be visible -> 7 and 1112.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

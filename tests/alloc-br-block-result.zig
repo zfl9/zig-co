@@ -8,8 +8,7 @@
 // express.
 //
 // The flag keeps the block opaque to the optimizer: a block that can deliver one of two addresses is
-// still a block whose result slot carries the pointer, which is the value the escape rule used to
-// see as leaving the analysis.
+// still a block whose result slot carries the pointer.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

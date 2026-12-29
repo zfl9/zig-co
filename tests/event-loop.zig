@@ -1,8 +1,5 @@
-// Boundary survey bnd-event-loop: the ultimate target shape, a while(true)+switch(@yield()) event loop.
-// Expect (flatten status quo): REJECT (loop + switch + cross-segment var, a threefold deny,
-// whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (tick 5 + tick 7 + stop -> done payload == 12, hand-computed,
-// pending run verification).
+// A `while (true)` loop switching on `@yield()` values, with an accumulator crossing suspends:
+// ticks 5 and 7 then stop -> done payload 12.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const Ev = union(enum) { tick: u32, stop: void };

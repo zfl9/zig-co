@@ -9,10 +9,8 @@ pub const ZContext = struct {
 // it -- and that walk tables the nested then/else bodies right after it. Cancelling at the third
 // site must run exactly the defers live there, in one pass: the outer one, the second site's block
 // one and the third site's two. The defer declared after the call is not registered at the site, so
-// the cut must not run it. Pinned (2026-10-21): the site-to-cleanup lookup used to assume the i-th
-// cleanup body sat at `cleanup_body_base + i`, which the nested bodies of an earlier cleanup break -- the
-// third site then ran the first cleanup's then-body, and emitting its instructions a second time
-// failed the emitter's duplicate check.
+// the cut must not run it. The site-to-cleanup lookup indexes by the body table, not by
+// `cleanup_body_base + i`, because nested bodies of an earlier cleanup shift the offsets.
 var g_first: u32 = 0;
 var g_second: u32 = 0;
 var g_third: u32 = 0;

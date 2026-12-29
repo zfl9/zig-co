@@ -1,11 +1,6 @@
-// Boundary survey: method-chain intermediate across a suspend (the arena-cross theme without
-// std.heap.ArenaAllocator, so a failure isolates the frame-slot rule itself). `w.get()` returns
-// mem.Allocator by value; Sema materializes that temporary as an alloca + store + load pair, which
-// puts a by-value struct def in the same body as the suspend. The narrow gate and the spill record
-// must visit only real body members: Sema's append-only instruction table keeps superseded slots
-// alive with stale Data, and a flat scan that trusted such a slot fabricated a reference from it
-// (the original shape was refused here with "user pos missing").
-// Expect: link succeeds, RUN=0 (done payload == 42).
+// A method-chain intermediate across a suspend without ArenaAllocator: `w.get()` returns
+// `mem.Allocator` by value, and Sema materializes the temporary as an alloca + store + load in the
+// suspending body. Expect 42 (5 + 37).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

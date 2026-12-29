@@ -4,12 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Combined: a const binding of a catch-unwrapped error-union zcall result plus a cross-suspend use.
-// V62 used to reject it gracefully (a catch block containing a zcall -> the dependency re-analysis
-// mechanism could not cover a block result crossing segments).
-// Under the double-pointer/slot mechanism the semantics hold naturally (the zcall result
-// travels through the result slot and the replay path):
-// chef(5) -> maybe(105) yields, then returns error.TooBig -> catch 7 -> b=7 survives across @yield.
+// A const binding of a catch-unwrapped error-union zcall result used across a suspend:
+// chef(5) -> maybe(105) yields, then returns error.TooBig -> catch 7 -> b = 7 survives across the
+// yield.
 zfn maybe(id: u32) anyerror!u32 {
     @yield();
     if (id > 10) return error.TooBig;

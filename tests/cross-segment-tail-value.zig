@@ -1,6 +1,6 @@
-// Boundary nail: a non-void task whose tail return consumes a value computed after the first
-// suspend. The value's only other use is the second call site's argument, which the call site
-// setup serves directly, so the tail needs the value's spill slot.
+// A non-void task whose tail return consumes a value computed after the first suspend. The value's
+// only other use is the second call site's argument, which the call setup serves directly, so the
+// tail needs the value's spill slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {

@@ -4,13 +4,9 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// cont-suffix loop plus composite locals plus a suspend after the loop:
-// it once crashed twice -- (1) a block with an escaping break was registered for replay -> zirBreak
-// null; (2) the reload table
-// entry slot_idx of a frame-slot load inside the loop head was reset to 0 by branch scope
-// restoration (zRestoreLocalScope dropped
-// slot_idx) -> the boundary reload read from l0 (arr) -> a "[4]u32 vs comptime_int" type drift.
-// Fix: the zBlockHasEscapingBreak exemption plus carrying slot_idx throughout snapshot and restore
+// A `continue`-suffix loop plus composite locals plus a suspend after the loop: the loop-head
+// array stays in its frame slot across the suspension and the block with an escaping break is
+// excluded from replay dependency registration.
 zfn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     var i: u32 = 0;

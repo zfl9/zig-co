@@ -29,7 +29,7 @@ pub fn main() !void {
     const task = try @spawn(alloc, caller, .{});
     defer task.free(alloc);
     // One suspension (leaf's yield); drive exactly to completion (re-driving done
-    // is UB, so the original second resume is inexpressible).
+    // is UB, so a second resume is inexpressible).
     while (task.state == .yielded) @resume(task, {});
     const expect = @intFromPtr(task);
     if (seen_leaf != expect) return error.LeafTaskMustBeRoot;

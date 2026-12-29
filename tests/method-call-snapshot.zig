@@ -4,22 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// Graduated from tests-bug/struct-method-call-link-crash.zig: a struct method
-// call snapshot read across a suspend.
-//
-// Evidence chain: the method call c.get() has the AstGen tag field_call
-// (not .call) -- the call-result scan, ordinary `.call` result-type inference and replay short-circuiting were all
-// written for .call -> method calls never entered the scan -> the slot was absent -> the guard
-// rejected -> zfn body analysis failed -> a half-built NAV entered linking -> an empty-name symbol
-// symtab assert crash. The fix is the three-part set:
-//   - the call-result scan collects .field_call (auto/never_tail/always_inline)
-//   - fieldCallRetTy: obj value instruction -> struct -> field func / decl reverse lookup of the ret ty
-//   - zirStructMethodRetTy: the method nav does not exist during scanning, so look up declaration
-//   -> func ret_ty from the struct
-//     declaration-time ZIR (the decls body of the struct_decl extra)
-//
-// Semantics: v = c.get() snapshots 5 (a spill slot, kept fresh by boundary reloads); after c.inc() c.n=6;
-// after the suspend return v*1000 + c.n -> 5006.
+// A struct method call result snapshot across a suspend: `const v = c.get()` keeps 5 while
+// `c.inc()` changes `c.n` to 6 before the yield; result is 5 * 1000 + 6 = 5006.
 const Counter = struct {
     n: u32,
     fn inc(self: *Counter) void {

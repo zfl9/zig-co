@@ -1,6 +1,5 @@
-// Boundary 2b+: both arms suspend with an empty head plus a pure suffix (zero demand).
-// Status (split frozen, A will finish): REJECT (multi-suspend gate).
-// Target (A): PASS, RUN=0 (v=5: yield -> ret=5; v=0: g=10 -> yield -> ret=10).
+// Both arms of an `if` suspend once with an empty head and a pure suffix. Expect v = 5 -> 5 and
+// v = 0 -> 10.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");

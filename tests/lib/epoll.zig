@@ -12,12 +12,12 @@
 // policy (ready table). That split is a readability choice, not a pass limitation: a drive also works
 // from a generic body, an array element, or a function that never spawned the task
 // (`tests/resume-cross-function.zig`, `tests/task-array-dynamic-index.zig`).
-// Done-ness is tracked in the caller's sigs table (1 = complete), preserving the original
-// convention; completion is done-or-canceled (both terminal).
+// Done-ness is tracked in the caller's sigs table (1 = complete); completion is done-or-canceled
+// (both terminal).
 
 const std = @import("std");
 
-/// Mock kernel event kind (a placeholder only for now: @resume carries no event payload yet).
+/// Mock kernel event kind (placeholder: @resume carries no event payload yet).
 pub const Event = enum(u8) {
     readable,
     writable,
@@ -50,8 +50,8 @@ pub fn isReady(ready: []const ReadySpec, fd: u32, round: u32) bool {
 }
 
 // Inline-driver contract: tasks stay individually named so the unrolled driver reads one block per
-// task. A drive does not need the spawn in scope (`tests/resume-cross-function.zig`). Preserving the
-// original round convention (the final all-done round counts):
+// task. A drive does not need the spawn in scope (`tests/resume-cross-function.zig`). Round
+// convention: the final all-done round counts.
 //   var rounds: u32 = 0;
 //   while (true) {
 //       rounds += 1;

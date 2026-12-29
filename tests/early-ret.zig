@@ -1,6 +1,5 @@
-// Boundary survey bnd-early-ret: an early return before the suspend point.
-// Expect (flatten status quo): REJECT (cond_br lands in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (c=false -> 999; c=true -> g==1 after leaf); both paths are exercised.
+// An early return before a suspend point: c = false returns 999 immediately; c = true runs leaf
+// and returns g == 1.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -14,7 +13,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp(c: bool) u32 {
+zfn compositor(c: bool) u32 {
     if (!c) return 999;
     zcall leaf(1);
     return g;
@@ -24,7 +23,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t1 = try @spawn(alloc, comp, .{false});
+    const t1 = try @spawn(alloc, compositor, .{false});
     defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .done => |v| {
@@ -32,7 +31,7 @@ pub fn main() !void {
         },
         else => return error.NotDoneEarly,
     }
-    const t2 = try @spawn(alloc, comp, .{true});
+    const t2 = try @spawn(alloc, compositor, .{true});
     defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},

@@ -4,19 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// V71 graduated: @bitCast snapshot across a suspend (const bits = @as(u32, @bitCast(f))),
-// where f is rewritten to 9.0 before the suspend -- snapshot semantics: bits = @bitCast(5.0) = 0x40A00000.
-// History: V69 silently produced a wrong value; V70 rejected it; V71 fixed both (full no-op coerce
-// chain reload coverage
-// prevents a ZFN dead-track crash, plus the bitcast/as_node recognizer arm) and the spill took effect.
-
-// V70 closeout graduated: @bitCast snapshot across a suspend (const bits = @as(u32, @bitCast(f))),
-// where f is rewritten before the suspend -- graceful compile-time reject (snapshot violation).
-// History: V69 once hit a guard failure on the replay path whose message was destroyed by a wrong
-// error branch -> a dangling
-// entry -> InternPool assert (rc=134); V69 fixed both (zDiscardSemaErr plus the chain
-// recognizer value transform) to reach a graceful reject. V70 unified the dep guard on the Full
-// form and closed this shape.
+// A `@bitCast` snapshot across a suspend: `const bits = @as(u32, @bitCast(f))` keeps the bits of
+// 5.0 (0x40A00000) while `f` is rewritten to 9.0 before the yield.
 zfn job() u32 {
     var f: f32 = 5.0;
     const bits = @as(u32, @bitCast(f));

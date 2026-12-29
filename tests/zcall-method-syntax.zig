@@ -1,16 +1,10 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// Pinned (2026-09-18): `zcall` accepts field syntax, which covers both the namespace-qualified
-// form (`ns.helper(v)`) and real methods (`c.bump(5)`). AstGen cannot tell them apart -- that needs
-// the resolved function's first parameter -- so such a site is emitted as `.z_field_call` carrying a
-// `ZFieldCall` payload, and Sema turns it into a zcall site once `fieldCallBind` reports which form
-// it is.
-// The receiver is then an ordinary bound argument, so it must be accounted for both in the argument count
-// check and in the z instruction's argument count. Field syntax was previously rejected
-// outright, so this case replaces tests-reject/rej-zcall-method-syntax.zig.
-// Hand-computed: ns.helper(40) = 41; Counter{}.bump(1) = 1 (pointer receiver, so c.n becomes 1);
-// c.scaled(2) = 1 + 2 = 3 (value receiver); the bound `f = ns.helper` called with 9 gives 10; the
-// root returns 41 + 1 + 3 + 10 = 55.
+// `zcall` accepts field syntax for both namespace-qualified functions (`ns.helper(v)`) and methods
+// (`c.bump(5)`). AstGen emits `.z_field_call` and Sema resolves it to a zcall site; the receiver is
+// an ordinary bound argument and counts in both the argument-count check and the z instruction.
+// Values: ns.helper(40) = 41; Counter{}.bump(1) = 1; scaled(2) = 3; bound `f = ns.helper` with 9
+// gives 10; root returns 41 + 1 + 3 + 10 = 55.
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

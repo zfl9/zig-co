@@ -1,9 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// V72 graduated: local array elements pointing at each other plus a slice relay across a suspend --
-// s[0].link.?.val=3
-// (arr[2]) and the two-hop chain link.?.link.?.val=20 (arr[1] rewritten after the suspend).
-// The slice base and the element pointers address the same frame, consistently across the suspend.
+// Local array elements pointing at each other plus a slice relay across a suspend: `s[0].link.?.val`
+// is 3 (arr[2]) and the two-hop chain is 20 (arr[1] rewritten after the suspend). The slice base
+// and element pointers address the same frame consistently across the suspension.
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;

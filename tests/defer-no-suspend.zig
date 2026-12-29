@@ -1,7 +1,5 @@
-// Boundary survey bnd-defer-no-suspend: defer with no suspend inside (pure cleanup) coexisting with zcall.
-// Conclusion (2026-09-05 run): PASS -- the defer inlined-exit path coexists with flatten chunks,
-// done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
-// Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).
+// A `defer` with no suspend inside it coexisting with zcall: the done payload is 1 and g == 10001
+// after the defer runs.
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
@@ -15,7 +13,7 @@ zfn leaf(v: u32) void {
     g += v;
     @yield();
 }
-zfn comp() u32 {
+zfn compositor() u32 {
     defer {
         g += 10000;
     }
@@ -27,7 +25,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     g = 0;
-    const t = try @spawn(alloc, comp, .{});
+    const t = try @spawn(alloc, compositor, .{});
     defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},

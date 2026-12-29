@@ -4,11 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// comptime condition branch x @yield: the comptime constant do_cancel decides which branch runs; each branch
-// assigns an initial value -> @yield -> then accumulates. Verifies branch frame synthesis and
-// cross-segment values after comptime folding.
-// (2026-09-03 correction: an earlier assertion had want 1/2 wrong -- v += 10/20 after ignoring the yield;
-// the behavior was always correct: the true branch is 1+10=11, the false branch 2+20=22.)
+// A comptime condition selects the branch before a suspend; each branch assigns an initial value,
+// yields, then accumulates: true -> 11, false -> 22.
 zfn worker(comptime do_cancel: bool) u32 {
     var v: u32 = 0;
     if (comptime do_cancel) {

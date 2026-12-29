@@ -1,16 +1,12 @@
-// A comptime-foldable array length ([blen(4)]u32) across a suspend:
-// zirLenLazy gains the official block_comptime evaluation branch (resolveInlineBody, the same mechanism as
-// generic instantiation), so the length is treated like the literal [8]u32; on evaluation failure
-// or a non-integer
-// value it degrades to the original reject path.
+// A comptime-foldable array length (`[blen(4)]u32`) across a suspend: `zirLenLazy` evaluates the
+// block through `resolveInlineBody` (the same mechanism as generic instantiation), treating it
+// like `[8]u32`. Evaluation failure or a non-integer value takes the reject path. Expect 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// A compile-time-evaluated array length (blen(4)) across a suspend.
-// Expect: 42.
 fn blen(n: u32) u32 {
     return n * 2;
 }
