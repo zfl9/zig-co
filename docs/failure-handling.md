@@ -101,8 +101,8 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
-子帧按值内联进父帧，环需要无限帧类型。guard 入口逐字传整句（`zFnScopeTopOrFail`），guard 清点
-才看得见它们。
+子帧按值内联进父帧，环需要无限帧类型。每条 guard 的整句报错文案都由调用点原样传给 helper
+（如 `zFnScopeTopOrFail`），这样 guard 清点工具才能从调用点读到完整消息。
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它。没有独立的 gate facade：
 “gate 已经保证不可能”这一层语义只写在具体报文里，值位置由 `abortCompilation` 直接承担。
@@ -110,9 +110,9 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 编译的其余部分藏起来。其余所有出口都是拒绝。
 
 现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `abortCompilation`；
-Task 头偏离发射器编码的 layout 常量（字段移位、
+Task 头偏离发射器使用的 layout 常量（字段移位、
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
-`lib/std/co.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
+`lib/std/co.zig`；zfn 已完成 lowering 却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
 折叠成一条分支，无值类型才拒绝（Sema 已拒该形状，这条分支是防 Sema 行为变化的哨兵，报文是
 `internal.decode` 的 ICE，不是“本 pass 不支持”的用户形状；origin `body-walk-switch-zero-width`
 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
@@ -234,9 +234,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，guard 可以被优化掉，
 然后拿着垃圾继续执行。**`.?` 是同一件事的另一种拼法**（`x.?` 即 `x orelse unreachable`），同样禁用：
 值位置写 `requirePresent`，其余写 `abortCompilation`/`alwaysAssert`；eager `abiSize`/`abiAlignment` 同样直接断言布局已解析并命中 `unreachable`，一律改走 `abiSizeSema`/`abiAlignmentSema`。gate `unwrap` 对整份 pass 源码
-锁定这些禁令（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。
+执行这些禁令检查（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。
 
-构建模式：`work/build.sh` 把 stage3 锁定在 ReleaseSafe（`-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`）：
+构建模式：`work/build.sh` 把 stage3 固定在 ReleaseSafe（`-DZIG_STAGE3_OPTIMIZE=ReleaseSafe`）：
 安全检查、`std.debug.assert`、panic 文本与调试符号都在，崩溃仍是带 file:line 的栈，而编译器
 编译语料比 Debug 版快一个数量级。ReleaseFast/Small 才是不能用的一档——那里 `unreachable` 是
 真未定义行为，panic 变成无输出的 SIGSEGV 且被 strip。`work/build.sh` 另传
@@ -249,7 +249,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 <!-- log-schema-table: begin -->
 每一条诊断行都是跟"以后来 grep 它的人"的契约，所以这个集合是封闭的，每个成员都有写明用途。
-`work/gates/check-log-schema.py`（gate `log-schema`）在源码里锁定事件头与字段名，并从本节提取
+`work/gates/check-log-schema.py`（gate `log-schema`）在源码里校验事件头与字段名，并从本节提取
 事件集合与 `EVENTS` 对账（缺一行、多一行都报红）；扫描范围由 `log-schema-table` 的 begin/end 注释
 界定，改标题不会让它失配。本表是它的读者版，两者必须同批维护。要加一行，必须同时改代码、本表和 gate。
 
@@ -343,7 +343,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `.arg`，也没有这一行）。`crossing` 取 `none`／`crossed`（任一 emitted reader 与 `.arg` 之间有挂起点
   跨越，`unknown` 计入 `crossed`）；`passing` 取 `stack`／`frame`，与 `crossing` 一一对应
   （`none ⇔ stack`、`crossed ⇔ frame`）。它记录 `ParamFact.init` 的判据，是 `frame.params` 槽数
-  下降的分子与 `param-load` 两档的区分来源；`check-param-crossing.py` gate 锁定关系与两类都出现。
+  下降的分子与 `param-load` 两档的区分来源；`check-param-crossing.py` gate 校验该对应关系，并要求两类都出现。
 - `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   —— 每个有 reader 的形参一行：`body_id` 是形参自己的 body（0），`anchor`
   是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`branch` 时是那条 `cond_br`），
@@ -354,7 +354,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `cycle_container` 的 `admissible`。`frame` 参数的 `reason` 在首条 load 为 `entry`
   （`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或
   `cycle_container`（`admissible`）时出现。它同时是插入判定的诊断和 census 测量值；
-  `param-load` gate 按 `param-crossing` 区分两档锁定落点。
+  `param-load` gate 按 `param-crossing` 区分两档并校验落点。
 - `register-value-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`readers` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
@@ -374,7 +374,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。无 emitted reader 的
   `@yield` 不发任何 task/state 或 payload 指针材料，也不发这一行；`ResumeArg = void` 走
   `resume_value_zero_width`，同样无 payload 材料（`tests/zfn-resume-value-no-reader.zig`、
-  `tests/zfn-resume-value-void.zig` 与 gate 锁定）。未共享的帧放置报
+  `tests/zfn-resume-value-void.zig` 与 gate 覆盖）。未共享的帧放置报
   `continuation`（槽在 yield continuation 之后才被填），未共享的直投放置报 `def_reader`；当 zfn 的
   `ret_location` 是 `.direct` 时，直投半边在 yield continuation 先发一条 payload 快照 load（同样报
   `continuation`，不占帧槽），再重定向全部 reader，避免 root 的 `.done`/`.resuming` 共享载荷被结果字段
@@ -384,13 +384,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`）。`delivery`（恢复点）
   要成立得有一条路径读到两个组的读者：
-  `tests/zfn-resume-value-load-direct-switch.zig` 锁定 `@yield` 后接 `switch` 的形状（case reader 与
+  `tests/zfn-resume-value-load-direct-switch.zig` 覆盖 `@yield` 后接 `switch` 的形状（case reader 与
   join reader 都由 yield 恢复点前的一条 load 服务，`readers=2 loads=1`）。
   `readers/loads` 是两种放置共同的收益观测面：`readers` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
   load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `readers > loads`，而
   `readers == loads` 仍是每 reader 一条槽 load 的形态。
   `check-resume-value-load.py`（gate `resume-value-load`）同时读 frame 与 direct 两半；同一个
-  `@yield` 只会出现在其中一行。gate 另读两个无 reader pin（`tests/zfn-resume-value-no-reader.zig`
+  `@yield` 只会出现在其中一行。gate 另检查两个无 reader 用例（`tests/zfn-resume-value-no-reader.zig`
   与 `tests/zfn-resume-value-void.zig`）的 pre-opt IR：无 task-field／payload 指针、无 load 行、
   `frame-bytes locals=0`，有运行期位者仍记 `direct` 且 `frame=0`，void 不进 placement 事件。
 - `call-result-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
@@ -429,10 +429,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   日志先后或后续 `emit: func=N` 的区块边界；同一函数的多行即使与其它函数的分析交错，也按 `func`
   分组。`emit:` 仍只作为函数 lowering 起止的阶段标记，不承担 placement 归属。
 - 字段顺序是消费者契约而不是排版：`func=` 固定是事件头后的第一个字段（与 `param-load`／
-  `alloc-load` 等一致）；`check-placement-reach.py` 锁定它读的放置计数（`call-result`
+  `alloc-load` 等一致）；`check-placement-reach.py` 检查它读取的放置计数（`call-result`
   的 `direct` / `stack` / `frame`、`block-param` 的 `direct` / `frame`、`resume-value` 的
   `direct` / `frame` 与 `block-param` 的 `direct_bytes` / `frame_bytes`）以及 `call-result` 的字节尾；`check-param-stack.py` 按 `func`
-  直接汇总 placement 行；`frame-bytes.py` 锁定 `locals`
+  直接汇总 placement 行；`frame-bytes.py` 依赖 `locals`
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
 - `locals-placement: func=... total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... max_slot_bytes=...` ——
@@ -441,7 +441,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   各自是相应事件的加和；`register_value` 的 `direct` 是唯一没有表可走的一项（它由该类 `total`
   减去已落槽数得到），源码在求和循环之后单独加一次。`frame` 就是**整个
   `locals` 组**：该帧每个局部字段都有唯一的产出判决（`FrameSlotSource`），所以这个数**就是**组内
-  字段数；源码里 `alwaysAssert` 锁定这条分区等式，再印一个同值的别名字段只会让人以为有两个独立测量值。
+  字段数；源码里 `alwaysAssert` 检查这条分区等式，再印一个同值的别名字段只会让人以为有两个独立测量值。
   `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/instruments/frame-bytes.py`
   聚合这行，槽字节与帧表对不上就退出。
 - `alloc-placement: func=... total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
@@ -510,12 +510,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ## 没有 fixture 的 guard：不可达与内部态
 
-`tests-reject/` 是拒绝的 specification，但有四类 guard 不在语料里，入口理由要写下来，否则下一轮盘点会
-把它们当成漏掉的锁定用例：
+`tests-reject/` 是拒绝的 specification，但有四类 guard 不在语料里，不覆盖它们的理由要写下来，否则下一轮盘点会
+把它们当成漏掉的覆盖项：
 
 - **库契约**（`std.co` 缺失、`std.co.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
   不是 `(yielded, done)`、`@Task()` 建不出来）。这些说的是"发行版里的 std 被换掉
-  了"，本 fork 的完整发行版里写不出来；要锁定得让 reject 矩阵能换掉 `std` 模块，而那属于 run 脚本的
+  了"，本 fork 的完整发行版里写不出来；要让它们进入 reject 语料，就得让矩阵能换掉 `std` 模块，而那属于 run 脚本的
   能力，不是 guard 的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活 fixture。

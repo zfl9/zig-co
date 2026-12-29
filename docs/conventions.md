@@ -205,7 +205,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   **不进 `gates.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
 - **作用域铁律**：lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）里的 `test` 块必须写在文件根作用域，不能塞进 `struct`／`union` 等嵌套容器。facade 的 `test` 块创建的是模块的根类型，嵌套容器未必被分析，测试会静默掉出 `test-unit` 而没有任何用例变红。`test-scope` gate 按 source-ast 的 owner 事实判红；`test-registration` 只管模块 import，两者缺一不可。
 - **单测的定位（与语料互补，不是替代）**：语料只能回答“**运行结果对不对**” —— 它看不见“**layering 决定对不对**”
-  （用例可以照旧绿，而结构已静默 UB）；单测拿来锁定：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
+  （用例可以照旧绿，而结构已静默 UB）；单测用来验证：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
   “哪些指令算写者”）。反之，AIR 遍历 / 发射 / 运行期语义仍归语料管。
 
 ### 2.2 脚本复用纪律（禁止重复造轮子）
@@ -219,7 +219,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自动写入） |
 | **问 `*.zig` 源码的结构问题**（哪个函数／哪条 switch／哪个循环／哪个容器／某个 token 在哪、某段表达式是什么形状） | **`work/source-ast/`**：`zig_source_ast_client.load_file`／`load_files`／`SourceText`／`find_container`／`fields_for_container`／`members_for_container`／`declarations`，以及在其上的 `air_facts.py`／`expression_facts.py`。**禁止**行窗口、正则边界、手写 brace 计数器、`splitlines()` 后按缩进猜作用域 |
 | 问“这次调用的某个实参是什么”（格式串、消息字面量、参数表边界） | `token_facts` 里的 `call` 事实：`parts` 是实参 span，`arg_literals` 与之一一对应并给出该实参的字符串字面量 run（`complete` 区分"整段就是字面量"与"`++` 前的头部"）。**禁止**用"从这里往后 N 行"的窗口定调用边界 |
-| 问“这段文本去掉注释后说什么” | `work/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
+| 问“这段文本抹掉注释与字符串字面量后是什么样” | `work/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `work/lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当测量值 |
 | 问某次 pre-opt IR 里帧字段／alloca 的 load 与 reader 数（container、alloc 等没有放置事件读写回 load 的来源） | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`：按 `frame[N]`／`alloca` 解析直接 load、非 debug use 与 store；cast/GEP 跟随，其余指针形状报 `other`；只读，不改编译器，也不替代逐例 gate |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/gates/check-import-boundaries.py`：facade 与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
@@ -232,9 +232,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
-| 问发布档／剥离符号下的 lowering 是否仍过发射后自检（Debug 矩阵看不见的形状） | gate `release-lowering`（`./work/gates/check-release-lowering.sh`）：`-fstrip`（`Sema` 不发 `dbg_stmt`）与 `-OReleaseFast`（关安全检查，穷尽 switch 的 else 体为空）各编一遍锁定的形状；编译器指纹与源码不符即红 |
+| 问发布档／剥离符号下的 lowering 是否仍过发射后自检（Debug 矩阵看不见的形状） | gate `release-lowering`（`./work/gates/check-release-lowering.sh`）：`-fstrip`（`Sema` 不发 `dbg_stmt`）与 `-OReleaseFast`（关安全检查，穷尽 switch 的 else 体为空）各编译一遍受检形状；编译器指纹与源码不符即红 |
 | 结构 gate 全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的 gate） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
-| guard 覆盖清点（“有 guard 无锁定用例”） | `./work/gates/check-guard-coverage.py [-v]` |
+| guard 覆盖清点（找出没有对应用例的 guard） | `./work/gates/check-guard-coverage.py [-v]` |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
 | 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/gates/check-failure-origins.py`（gate `failure-origins`） |
 | 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/gates/check-log-schema.py`（gate `log-schema`） |
@@ -262,14 +262,14 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 不是某个当时够用的数字。该 gate 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
-lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
+lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（`src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
 看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 
 所以判据是**结构问题看 AST，文本问题看文本**：
 
 - 结构问题（“哪段范围”、“属于哪个函数 / 容器 / switch 臂”）——桥给 span，不自己算。
-- 真正只需要词法的问题（“这行注释里说了什么” 、“抹空字符串字面量前这段文本长什么样”）——`work/lib/strip_comments.py`，
+- 真正只需要词法的问题（“这行注释里说了什么”、“抹掉注释与字符串字面量后这段文本长什么样”）——`work/lib/strip_comments.py`，
   它保字节长度，所以行号能直出；**但它不是结构信息的替代品**。
 - 非 `*.zig` 的输入（`.ll` IR、`*.log` 运行日志、`manifest.tsv`）——桥不管，按各工具自己的格式解析，这是合理的例外。
 - 扫全体源文件的文档引用／spec 编号——只需要行文本，不需要结构，允许直接读行。
@@ -400,7 +400,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   helper 当用例。
 - **发布档缺席靠用例自己的注解，不靠白名单**：用例在注释里写 `// mode-scope: safety-only`，就表示它
   只在 runtime safety 打开的档位成立（Debug／ReleaseSafe）；safety 关掉的两档（ReleaseFast／
-  ReleaseSmall）里它 pin 的检查已被编译掉，生成器把它整例移出 plan（不编译、不运行），plan 头行与
+  ReleaseSmall）里它验证的安全检查已被编译掉，生成器把它整例移出 plan（不编译、不运行），plan 头行与
   矩阵摘要都列出被排除的用例，total 变小不静默。注解必须是整行注释、取值闭集，拼错或重复即 fail-fast；
   维度是 safety 而不是“release”，所以 ReleaseSafe 照跑。gate `mode-scope` 对每个带注解的用例双向
   对账：Debug 必须 PASS，`-OReleaseFast` 必须编译通过并 RUNFAIL——哪天真成立就删注解，不许把排除
@@ -660,7 +660,7 @@ lowering pass 的 `.emittedBody(.exit_pair, "native_ret={d}", .{...})`（现位�
   则是“收走、重放、再还原”，实测连别人的改动也完整回来。所以它不会销毁在途工作，
   但它会在还原时把所有改动重新写进工作区——跑之前仍然先 `git status --short` 看清楚，
   别人的那几行用 `git stash push -- <path>` 收走更稳。
-- **提交可以很小**：纯注释、一行文档修正、一条锁定用例，各自成提交都比攒着好。
+- **提交可以很小**：纯注释、一行文档修正、一条回归用例，各自成提交都比攒着好。
   小提交不丢人，丢工作才丢人。
 - **只提交自己的**：见 5.1。并行作业时“落地即提交”还有第二个作用——它把你的工作移进 git 对象库，
   从此别人的 `reset --hard` 再也碰不到它。**提交本身就是备份**，这是它相对工作区的唯一优势，
@@ -938,7 +938,7 @@ append 后旧视图。动过体遍历后重跑 lowering pass 与 gate。
   同样，不得为了给 `pub-visibility` gate 制造引用证据而在调用方补写显式类型标注（例如把
   `const x = owner.make()` 写成 `const x: Owner.PrivateType = owner.make()`）：推断类型足够
   就说明没有外部命名需求，正确修复是去掉声明的 `pub` 并保留推断，而不是用标注把多余的公开面
-  锁定。gate 无法解析推断路径时按工具盲区处理（见上），不得通过加 `pub`、补类型标注或改调用形状
+  固定下来。gate 无法解析推断路径时按工具盲区处理（见上），不得通过加 `pub`、补类型标注或改调用形状
   来迁就工具。
 - **工具是活的。** 补视野（多解析一种类型、多跟一条逃逸路径、多认一个调用形状）比在代码里绕
   更便宜，且修一次对所有后续代码生效；绕法只对当下这一处生效，并且会随下一次重命名或重构再次
@@ -1489,7 +1489,7 @@ token 局部量按关键字命名（如 `zcall_token`）。
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateBody`、`call_result_delegated`/`CallSites.isCallResultOnStack`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
-| 工具/测试名描述旧实现或旧 setup | gate 名、测试名写成触发 setup 或旧 helper 的名字（如把失败 gate 叫成旧理由 gate） | 工具名写**属性**（它检查什么），测试名写**断言**（它锁定什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 工具/测试名描述旧实现或旧 setup | gate 名、测试名写成触发 setup 或旧 helper 的名字（如把失败 gate 叫成旧理由 gate） | 工具名写**属性**（它检查什么），测试名写**断言**（它验证什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | 旧 helper 名、旧字段名仍在 gate 名、文档、注释里流通 | 代码、日志 key、gate/工具、测试名、活文档、`docs/discussions/**` 同一批改。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZContract` 与 `ZTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
 
@@ -1505,8 +1505,8 @@ token 局部量按关键字命名（如 `zcall_token`）。
 - **公开/上游名字不内改**：公开 z 语法、`std.co` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **名字分工以 README 为准**：`README.md` §命名契约按职责列出 `zig-co` / `std.co` / `+co` / `task` / `z` 前缀 / `async` / `ztask` / `zio`，这里适用其中的公开名字不内改规则。
 - **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
-- **测量值不随改名重写**：讨论档里的测量值保留各自的基线；改名只动名字、路径与机制描述，
-  不把旧测量值“更新”成今天复测的数字（要复测就整段替换并标新基线）。以改名为主题的审查档
+- **测量值不随改名重写**：讨论档里的测量值保留各自测得的基线；改名只动名字、路径与机制描述，
+  不把旧测量值“更新”成今天复测的数字（要复测就整段替换并标明新基线）。以改名为主题的审查档
   可以保留 old→new 映射（那是它的内容），`--verify-sweep` 用精确文件前缀 `--except`，
   不要整目录豁免。
 

@@ -8,7 +8,7 @@
    通过；fail-open（空体跳过且下游没有 gate 检查）必须改为显式 reject。
 2. **Data/extra 布局**：diff `Air.Inst.Data` 联合＋各 `extraData` 结构→复核 walker
    `visit/extra` 分支、`bodyOf`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
-   comptime pin 先爆，仍需人肉确认新布局语义。
+   顶层 comptime 断言会先报错，但仍需人工确认新布局语义。
 3. **emit 侧的 else-drop**：`grep -rn "else => {}," src/z_lowering` 的每处命中逐一定级 ——
    fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游没有 gate 检查）
    必须改为显式 reject。发射主开关对未列出的标签由 `TagSets.non_register` ＋
@@ -32,8 +32,8 @@
    运行位、且 case 列表非空（tag 白名单的 `else => unreachable`、`lowerValue` 走到
    `Builder.intType(0)`、`switchCaseItemRange` 的 `min.?`）。上游自 0.16.0 起在 Sema 按
    `onePossibleValue` 把这种操作数折叠成 `loop`/`block`（`continue` 发射 `repeat`），
-   `switchCaseItemRange` 同时改返回 `?[2]Value`。该形状现收在 `tests-bug/void-switch-ordinary.zig`
-   （已从 `tests-probe/` 移入）；拉到上游形状后转正为 `tests/`，并复核 lowering pass 的零位 loop
+   `switchCaseItemRange` 同时改返回 `?[2]Value`。该形状现收在 `tests-bug/void-switch-ordinary.zig`；
+   拉到上游形状后转正为 `tests/`，并复核 lowering pass 的零位 loop
    switch 折叠是否已冗余（先看 `singleValueRef` 的调用点：它同时覆盖 zfn 体内非 comptime 的零位
    ref）。
 10. **`zcall` 纯尾判据的静默假设**：形状判据（`AstGen.fnDeclInner` +
@@ -49,7 +49,7 @@
     * 簿记表的 tag 集合与 `.extended` 的 opcode 归属：上游可能改名、新增，或把 `dbg_empty_stmt` /
       通用 `restore_err_ret_index` 移出 `.extended`。改名会先编译失败（tag 名参与穷尽 switch），
       新增默认按 caller-authored（保守）；要放宽则按 opcode 点名，并在同一提交里带一个需要它的正例。
-    锁定用例：`tests/zfn-inline.zig`（正例 `alias_tail`/`arm_tail`，负例 `alias_tail_observed`/
+    回归用例：`tests/zfn-inline.zig`（正例 `alias_tail`/`arm_tail`，负例 `alias_tail_observed`/
     `alias_arm`/`alias_defer_tail`/`alias_errdefer_tail`）、`tests/zfn-inline-cancel.zig`（取消结果）、
     gate `zcall-inline` 的 `EXPECT`（逐符号 call edge）。
 
@@ -62,7 +62,7 @@
   链接与新文件；重点逐行审 §3 的七处行为改写与 §4 的两处默认值，不静默保留两份上游行为。
 - **新增原语/ABI 面**：新 ZIR 指令或原语会触及 `Zir.zig`／`AstGen.zig`／`BuiltinFn.zig`／`Sema.zig`／
   `print_zir.zig`；帧与 ABI 收敛会触及 `Type.zig`／`InternPool.zig`／`codegen/llvm.zig` 与 lowering pass。
-  逐文件改动面与对应锁定用例以 `fork-divergence.md` §2 为准。
+  逐文件改动面与对应验证用例以 `fork-divergence.md` §2 为准。
 - **跨 LLVM 代际复测 cold 标记**（不在 gate 上）：cold 标记依赖该代 LLVM 消费 `llvm.assume` 的 `"cold"`
   operand bundle（LLVM 20 的 BPI/BFI 不读它，症状是冷块频率与父块同频）。换 LLVM 代际时用
   `--verbose-llvm-ir` 编 `tests/zfn-branch-hint.zig` 取 pre-opt IR，用系统 `opt`（与 stage3 同代，如

@@ -231,10 +231,10 @@ token 后分析、结束再还原；`AstGen.rewindSourceCursor` 是这次回退�
 | `doc/langref.html.in` | 十个签名加值形式与判词 |
 
 契约：这个差异与 `for` 迭代器协议同域（非 z 语言面），不登记 `z-spec.md`／`z-guide.md`；
-`test/cases/compile_errors` 里没有锁定“这些 builtin 的操作数必须是 type”的 fixture，逐条复核后
-未同步任何期望（`struct_init_passed_to_type_param.zig` 锁定的是普通 `comptime T: type` 形参，仍拒）。
+`test/cases/compile_errors` 里没有覆盖“这些 builtin 的操作数必须是 type”的 fixture，逐条复核后
+未同步任何期望（`struct_init_passed_to_type_param.zig` 针对的是普通 `comptime T: type` 形参，仍拒）。
 
-锁定用例：`tests/type-query-value-operand.zig`（十个值形式与 `@TypeOf` 形式对拍、类型操作数旧语义
+回归用例：`tests/type-query-value-operand.zig`（十个值形式与 `@TypeOf` 形式对拍、类型操作数旧语义
 （含 comptime 计算出的类型）、指针与 enum literal 不转换、comptime 上下文里的运行期值、
 操作数与调用实参均不被求值、未初始化值不被读取、两个签名依赖形状）；
 `tests-reject/rej-type-query-generic-poison.zig`（generic poison 走诊断，verdict 是 REJECT 而不是
@@ -267,7 +267,7 @@ CRASH）。gate：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibil
 | `lib/std/zig/Ast/Render.zig` | 对 `@"resume"`/`@"suspend"` 保持引号，保障 stage1 自举链 |
 | `lib/std/zig/parser_test.zig` | `resume`/`suspend` 裸标识符与引号形式格式化测试；`nosuspend` 恢复测试替代已退役的 suspend 恢复测试 |
 
-锁定用例：`tests/import-this-module-root.zig`（同模块不同文件、`@embedFile("this")`）、
+回归用例：`tests/import-this-module-root.zig`（同模块不同文件、`@embedFile("this")`）、
 `tests/resume-suspend-identifiers.zig`（裸标识符、字段/函数/枚举、`nosuspend` 与 `@resume`）、
 `work/gates/check-main-module-context.sh`（`zig test` 的 `main_mod` `ZContext`、多模块依赖上下文忽略、
 `this` 模块名允许、`--dep this` 拒绝）以及 `work/gates/check-case-batches.py` / sweep 的
@@ -288,10 +288,10 @@ CRASH）。gate：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibil
    否则与 `lowerType` 的跳过顺序不一致）
 6. `src/Sema.zig`（`zirAsm`，28 行）：拒绝没有运行期表示的 inline-asm 操作数（输入、值输出、
    类型输出；裸函数体值改走 `&f`）。这是上游 0.15.2 的崩溃缺口（`airAssembly` → `lowerValue`），
-   配套 codegen backstop；锁定用例 `tests-reject/rej-asm-*`、`tests/asm-function-pointer.zig`、
+   配套 codegen backstop；覆盖用例：`tests-reject/rej-asm-*`、`tests/asm-function-pointer.zig`、
    `tests/asm-one-value-runtime-bits.zig`。
 7. `lib/std/zig/tokenizer.zig`（删除 2 行）：从关键字表移除 `resume`/`suspend`，恢复为普通标识符；
-   `Ast/Render.zig` 保留已引号形式以维持 stage1 自举，`nosuspend`/`@resume` 不变；锁定用例
+   `Ast/Render.zig` 保留已引号形式以维持 stage1 自举，`nosuspend`/`@resume` 不变；覆盖用例
    `tests/resume-suspend-identifiers.zig` 与 `parser_test.zig`。
 
 ## 4. 两处 fork 个性化默认值
@@ -306,7 +306,7 @@ CRASH）。gate：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibil
 | 文件 | `lib/compiler/build_runner.zig`（+10/−6） |
 | 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
 | 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；`build.zig`、`std.Build`、参数注入与自定义 runner 四条路都被逐个排除（见 `docs/discussions/2026-10-26-zig-build-summary-default.md` 的“为什么放在 build runner，而不是其它层”一节） |
-| 锁定用例 | 新 gate `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
+| 验证方式 | 新 gate `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
 | 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/port-checklist.md` 处置，不要静默保留两份默认 |
 
 ### `src/Compilation.zig` ＋ `src/main.zig`：C/C++ 优化级别映射
@@ -317,15 +317,15 @@ CRASH）。gate：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibil
 | 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
 | 覆盖关系 | `Compilation.addCCArgs` 的默认 `-O` 先写入，C 源的 `extra_flags` 随后追加；因此 `src/libs/wasi_libc.zig` 自带的 `-O3`/`-Os` 仍覆盖默认值 |
-| 锁定用例 | 手工 port 检查 `work/gates/check-c-opt-flags.sh`：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来；上游合并后运行 |
+| 验证方式 | 手工 port 检查 `work/gates/check-c-opt-flags.sh`：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来；上游合并后运行 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；合并后手工运行 `check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
 
 ## 5. 精读批次（上游 0.15.2 → HEAD）
 
 上游侵入按依赖顺序分十一批：越靠左的文件越先失配（`Zir` 一变，`AstGen` 的载荷、`Sema` 的 handler
 与后端的 tag 白名单同时静默错位），所以先读左边。批内逐文件、逐 hunk 读；`src/z_lowering/**` 只核
-API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `open-issues.md`（问题）或对应锁定用例文档
-（规则），不另立评审报告。
+API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `open-issues.md`（问题）或承载规则的文档，
+不另立评审报告。
 
 | # | 批次 | 文件 | 审什么 |
 |---|---|---|---|
@@ -353,4 +353,4 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 
 ## 6. 记录在哪
 
-- pull 的流程与逐文件锁定用例：`docs/port-checklist.md`
+- pull 的流程与逐文件检查项：`docs/port-checklist.md`

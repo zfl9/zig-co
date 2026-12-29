@@ -37,7 +37,7 @@
 - 新增挂起点要明确是硬 drive 边界（如 `@yield`）还是软边界（如 `zcall`）；`SuspensionGraph.build`
   的 `is_yield` 与 `driveRootsAtOrBefore` 依赖这个区分。
 - 验证：`suspension-graph-arms` gate 从 `TagSets.suspend_point` 读集合；`SuspendCrossingFixture` 单测
-  锁定不可达读、witness、continuation 定义与回边剪枝；补一条跨挂起正例与一条负例。
+  覆盖不可达读、witness、continuation 定义与回边剪枝；补一条跨挂起正例与一条负例。
 
 #### 1.2.2 新增 container 或 control-flow tag
 
@@ -52,7 +52,7 @@
   回边、零宽与 by-ref 用例。
 - cleanup body 是 `z_call` 拥有的 body host，但不是 `body_container`；通用扫描器走
   `InstView.childBodies`／`TagSets.body_host`，不为 `z_call` 另加独立臂。
-- 验证：容器形状至少一条值断言加一条放置／计数锁定用例；纯控制流 tag 补一条能区分“边接上”与“边漏掉”的
+- 验证：容器形状至少一条值断言加一条检查放置／计数的回归用例；纯控制流 tag 补一条能区分“边接上”与“边漏掉”的
   `local-*` 或 `live-across-suspend` 用例。
 
 #### 1.2.3 新增 z 原语、隐藏操作数或载荷布局
@@ -93,7 +93,7 @@
 
 - 只支持直接 `bitcast` 形状；Debug 与 ReleaseFast 的 `@ptrFromInt` 对齐检查可能不同，不要断言跨模式
   放置结果一致。
-- 验证用 `alloc-placement-reach` 的计数锁定行为，不用跨模式逐字节比较。
+- 验证用 `alloc-placement-reach` 的计数确认行为，不用跨模式逐字节比较。
 
 #### 1.2.7 修改 reason 或日志
 
@@ -114,7 +114,7 @@
 - stack 参数不占帧槽：`ParamFact` 归为 stack 后由 `SlotLoads.groupReaders` 在首驱锚点读 tuple 字段，
   不做 entry 回退；`@spawn` 的每站点栈 `.alloc` 归 `SpawnAllocs`，`FrameSignature` 只放行已登记项。
 - 同步 gate 与测试：`param-load`（`anchor_kind` 闭集）、`param-crossing`、`param-stack`；形参 cleanup
-  形状锁定在 `zfn-param-cleanup-*` 与 `check-param-load.py`；日志事件 `param-load` 改字段时同步
+  形状由 `zfn-param-cleanup-*` 与 `check-param-load.py` 覆盖；日志事件 `param-load` 改字段时同步
   `log-schema` 与 `failure-handling.md`。
 
 #### 1.2.9 改帧槽 load 插入
@@ -133,7 +133,7 @@
   不占操作数槽。block param：label 是单写点，经 `SpillAnalysis`／`SpillRecord.block_param_defs` 与
   `BodyPrologue.emitSpills` 落槽，事件 `block-param-placement`／`block-param-load`。
 - alloc：`forwardAllocLoads` 只做同段单 store 转发或环 preheader 提升，证据不足退回 per-load；
-  `alloc_forwarded_loads` 记录被丢的 load，`check-alloc-load.py` 锁定正反例与 preheader 位置。
+  `alloc_forwarded_loads` 记录被丢的 load，`check-alloc-load.py` 检查正反例与 preheader 位置。
 - 日志契约：`register-value-load`／`resume-value-load`／`call-result-load`／`block-param-load`／
   `alloc-load` 与 `anchor_kind` 闭集同 `check-log-schema.py`、`failure-handling.md` 同步；改发射
   条件时同步 gate 与文档清单。
