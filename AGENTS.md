@@ -9,16 +9,16 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ---
 
-## 1. Language & Communication
+## 1. Language Policy
 
 * **Chinese Scope:** Chinese is reserved exclusively for direct conversation with the user and the
   fork's narrative documentation: the root `README.md` and files under `docs/`.
 * **English Scope:** All other files -- source code, identifiers, inline comments, docstrings,
-  system logs, commit messages, PR descriptions, branch names, research, tests, and tools -- MUST be
+  system logs, commit messages, PR descriptions, branch names, research, tests, and tools -- must be
   written in clear, natural, technical English; Chinese characters and non-English prose are not
   allowed.
 * **Upstream Sources:** Upstream-sourced files are English and stay that way. A file under `docs/`
-  may quote an English artifact verbatim, but its surrounding prose follows the language rule above.
+  may quote an English artifact verbatim while keeping Chinese prose around it.
 
 ---
 
@@ -28,20 +28,20 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
   explain why a solution was chosen, document complex algorithms, record non-obvious workarounds, or
   capture critical architectural context.
 * **Write Precise, Active Prose:** Use active verbs and imperative mood for function and method
-  descriptions. Keep language precise and unambiguous; avoid archaic terms, obscure vocabulary, and
-  over-engineered jargon.
+  descriptions. Keep language precise and unambiguous; avoid archaic or obscure vocabulary and
+  unnecessary jargon.
 
 ---
 
 ## 3. Documentation
 
 * **State the Present, Not the History:** Documents and comments state what is true now and why;
-  change history belongs to git, not to a hand-maintained second ledger. If deleting a sentence still
-  leaves a reader able to act correctly, it is history. Dates are allowed only for measurement
-  vintages, decision provenance, and corrections that prevent misreading. Full rules and examples:
-  `docs/conventions.md` §10.
+  change history belongs to git, not to a hand-maintained second ledger. Apply the retention test: if
+  a sentence can be deleted without preventing a reader from acting correctly, it is history. Dates
+  are allowed only for measurement vintages, decision provenance, and corrections that prevent
+  misreading. Full rules and examples: `docs/conventions.md` §10.
 * **Define Current Names Affirmatively:** Define each term by its present role in one affirmative
-  statement. Rejected spellings, aliases, and abandoned designs belong in git; cite one in
+  statement. Rejected spellings, aliases, and abandoned designs belong in git; cite such a name in
   reader-facing prose only when an existing artifact would otherwise be misread, and name that
   artifact in the same sentence. Omit contrastive clauses (`not`, `rather than`, `instead of`,
   `never`) when the remaining text still states the current rule.
@@ -55,11 +55,11 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
   measurement needed to act correctly.
 * **Keep Cross-References Minimal:** Each document owns its subject and states what the reader needs
   directly. Add a reference only when the reader must consult the target for binding authority,
-  complete detail, or executable proof, and name what the target supplies; delete completeness
-  links, "see also" links, reciprocal pointers, and pointers whose removal leaves the text fully
-  actionable. Place a necessary reference once at the end of the paragraph or section it serves (or
-  in an index table), and do not repeat it. Index documents (`docs/README.md`, root `README.md`) own
-  navigation; other documents do not double as indexes.
+  complete detail, or executable proof, and name what the target supplies; delete links added only
+  for completeness, "see also" links, reciprocal pointers, and pointers whose removal leaves the
+  text fully actionable. Place a necessary reference once at the end of the paragraph or section it
+  serves (or in an index table), and do not repeat it. Index documents (`docs/README.md`, root
+  `README.md`) own navigation; other documents do not double as indexes.
 
 ---
 
@@ -69,15 +69,16 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
   ad hoc abbreviations (`usr_mgr`, `ret_val`, `proc_data`) and redundant verbosity
   (`ConvertUserAuthenticationDataTransferObjectToDatabaseModelEntity`); prefer `user_manager`.
 * **Avoid Transient Labels:** Never use transient phase/version markers or temporal identifiers
-  (`Phase 1`, `P2`, `v2_fix`) in code or comments. Unfinished or deferred work must use a standard
-  tag (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) with a clear technical description.
-* **Reject Opaque Codenames:** Never use bare letter-number tags or incident/bug ordinals in code,
+  (`Phase 1`, `P2`, `v2_fix`) in code, comments, docs, filenames, or commits. Unfinished or deferred
+  work must be marked with a standard tag (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) and a clear
+  technical description.
+* **Reject Opaque Codenames:** Never use opaque letter-number tags or incident/bug ordinals in code,
   comments, docs, filenames, commit messages, branch names, or conversation. Name the thing by
   symptom and mechanism; cross-references use section names. Full naming rules:
   `docs/conventions.md` §8.
-* **Reserve Single-Letter Names for Trivial Scopes:** Single-letter names are allowed for loop
-  indices (`i`, `j`, `k`), established mathematical or domain notation (`x`, `y`, `r`, `w`), and
-  brief error bindings (`err`, `e`).
+* **Reserve Single-Letter Names for Trivial Scopes:** Use single-letter names only for loop indices
+  (`i`, `j`, `k`), established mathematical or domain notation (`x`, `y`, `r`, `w`), and brief error
+  bindings (`err`, `e`).
 * **Follow Idiomatic Casing:** Use the language's native casing conventions (`snake_case`,
   `camelCase`, `PascalCase`, depending on the language and identifier kind).
 
@@ -86,7 +87,7 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 ## 5. Git & Commit Guidelines
 
 * **Imperative Commit Messages:** Use `<type>(<scope>): <short imperative description>`, where the
-  description completes "If applied, this commit will...".
+  description completes the sentence "If applied, this commit will...".
 * **Respect the Shared Working Tree:** Other agents and human sessions edit this checkout
   concurrently, often leaving uncommitted changes. Never use tree-wide destructive or staging
   commands (`git add -A`, `git commit -a`, bare `git stash`, `git reset --hard`, `git checkout .`,
@@ -101,20 +102,20 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ## 6. Agent Workflow Rules
 
-* **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not modify
+* **Keep Edits Surgical:** Limit changes to those required by the requested task. Do not modify
   unrelated code or reformat untouched files. When refactoring, check boundary conditions, ownership,
   lifetimes, and failure paths.
 * **Understand Before Editing:** Read the surrounding code and applicable repository conventions before
   editing; understand how the implementation works and why it has its current shape.
 * **Review Every Diff Hunk:** After editing, read every hunk of `git diff` and confirm that each
-  change is intentional, follows the language, naming, and formatting rules, and is scoped to the
-  task.
-* **Treat Tests as Specification:** A valid failing test indicates an implementation defect, not a
-  test defect. When implementation and tests disagree, suspect the implementation first; never
-  rewrite test expectations to match current behavior. Before changing what a test pins, present the
-  user with either a confirmed product decision or a concrete reason the test is stale. Precedence:
-  `docs/z-spec.md` > pinned tests > implementation. If the spec mandates a behavior that a test
-  contradicts, the test is stale by definition; never change the implementation to satisfy it.
+  change is intentional, conforms to the language, naming, and formatting rules, and is scoped to
+  the task.
+* **Treat Tests as Specification:** When implementation and tests disagree, suspect the
+  implementation first; never rewrite test expectations to match current behavior. To change what a
+  test pins, either confirm the product decision with the user or present the user with a concrete
+  reason the test is stale. Precedence: `docs/z-spec.md` > pinned tests > implementation. If the
+  spec mandates a behavior that a test contradicts, the test is stale by definition; never change
+  the implementation to satisfy it.
 * **Rename Identifiers With the Tool:** Route every identifier rename through
   `work/rename-identifiers.py`; never use ad-hoc search-and-replace scripts. Full procedure and
   verification: `docs/conventions.md` §8.10.
