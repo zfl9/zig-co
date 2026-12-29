@@ -104,7 +104,7 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 * **Keep Edits Surgical:** Keep changes minimal and scoped to the requested task. Do not modify
   unrelated code or reformat untouched files. When refactoring, check boundary conditions, ownership,
   lifetimes, and failure paths.
-* **Verify Before Editing:** Read the surrounding code and applicable repository conventions before
+* **Understand Before Editing:** Read the surrounding code and applicable repository conventions before
   editing; understand how the implementation works and why it has its current shape.
 * **Review Every Diff Hunk:** After editing, read every hunk of `git diff` and confirm that each
   change is intentional, follows the language, naming, and formatting rules, and is scoped to the
