@@ -1,10 +1,8 @@
 # alloc 存储：地址流与逃逸判据
 
 本文解释 `PointerFlow.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
-有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
-回归钉在 `tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-placement-reach`；跨挂起可达性本身
-（`SuspensionGraph.classifyCrossing`，放置路径经 `liveAcrossSuspend` 消费）见
-`docs/discussions/2026-11-09-cfg-suspend-crossing.md`，本文只讲地址流这一半。
+有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。回归钉在
+`tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-placement-reach`；本文只讲地址流这一半。
 
 ## 判据
 
@@ -437,7 +435,7 @@ while (round < 4) : (round += 1) {
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。
 
-当前读数见 `docs/perf-baseline.md` §2.19；水线见 `docs/open-issues.md` §2。
+当前水线见 `docs/open-issues.md` §2。
 
 ## 源码锚点
 

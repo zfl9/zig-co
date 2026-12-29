@@ -1,6 +1,6 @@
 # z-dialect port checklist（上游拉取静默假设防线）
 
-> 地位：每次 pull/rebase 上游 tag 必走（见 `conventions.md` §6 版本策略）。
+> 地位：每次 pull/rebase 上游 tag 必走。
 > 背景：lowering pass 约 60 `@ptrCast`＋35 `else` 的隐式假设全列于此；machine
 > 能钉的已钉 comptime（顶层 Index/Ref 布局 pin），钉不了的靠本表人肉。
 > 定案 2026-09-09（全量普查零 A 级结论的落地）。
@@ -102,9 +102,8 @@
 `llvm.assume` 上读出这个属性（LLVM 20 的 BPI/BFI 不读 `"cold"` operand bundle，症状就是冷块频率与
 父块同频）。换 LLVM 代际时手工复测一次：`--verbose-llvm-ir` 编 `tests/zfn-branch-hint.zig` 取 pre-opt IR，
 用系统 `opt`（本仓不附带，与 stage3 同代，如 `opt-20`）跑 `-passes='print<block-freq>'`，
-`ordinary_cold_if` 的冷块要低于父块一个数量级（读数与命令见 `perf-baseline.md` 的块级 cold 行）；
-同频即该代不再消费这个形态，`Builder.callIntrinsicAssumeCold` 的载体要与门 `branch-hints` 的形态断言、
-`perf-baseline.md` 的读数同批重定。
+`ordinary_cold_if` 的冷块要低于父块一个数量级；
+同频即该代不再消费这个形态，`Builder.callIntrinsicAssumeCold` 的载体要与门 `branch-hints` 的形态断言同批重定。
 
 **新增面 ✓**：新 ZIR 指令／原语 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + lowering pass ✓

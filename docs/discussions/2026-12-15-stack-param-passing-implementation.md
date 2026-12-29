@@ -1,9 +1,6 @@
 # stack 参数传递落地记录：实现取舍与读数
 
-> 按当前树维护。设计档见 `docs/discussions/2026-12-15-stack-param-passing.md`；行为契约以
-> `docs/z-spec.md`（§3.1、§4.1、§5.1、§5.2、§6.9）为准，机制维护说明见 `docs/maintenance.md`，
-> 事件口径见 `docs/failure-handling.md`，读数登记在 `docs/perf-baseline.md` 与
-> `docs/open-issues.md` §2。本文只记录落地时做出的取舍、边界与验收读数，不重复 spec 条文。
+> 按当前树维护。本文记录落地时做出的取舍、边界与验收读数。
 
 ## 1. 现行形状摘要
 

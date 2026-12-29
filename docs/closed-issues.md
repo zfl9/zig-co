@@ -1,9 +1,7 @@
 # z-dialect 已评估、不做（判词 · 重开判据）
 
-> **本文件不是已关闭实现的台账。** 已关闭实现的判词写在承载该规则的文档与源码注释里：语义与契约在
-> `z-spec.md`，纪律与命名在 `conventions.md`，失败通道在 `failure-handling.md`，术语在 `glossary.md`，
-> 机制在源码注释，行为由 `tests/`／`tests-reject/` 与门钉住；过程在 git，读数在
-> `perf-baseline.md` 与 `docs/discussions/`。本文件只保留**已经评估、决定不做**的方向，
+> **本文件不是已关闭实现的台账。** 已关闭实现的判词写在承载该规则的文档与源码注释里，行为由
+> `tests/`／`tests-reject/` 与门钉住。本文件只保留**已经评估、决定不做**的方向，
 > 只回答一个问题：**这件事为什么不做，什么证据能推翻它？**
 
 ## 保留规则（必须同时满足）
@@ -25,9 +23,8 @@
 
 - **已关闭的实现判词。** 修好的缺陷、已落地的边界、当前机制的逐步说明。现在成立的规则属于
   `z-spec.md` 与源码注释，行为由测试与门固定；改动过程属于 git。它们不进入本文件。
-- **度量与旧水线。** 帧字节、指令数、事件计数、墙钟、旧指纹、旧语料规模。当前读数只进
-  `perf-baseline.md`；设计推导中的测量进 `docs/discussions/`。本文件不复述数字，只引用拥有
-  该读数的文档。
+- **度量与旧水线。** 帧字节、指令数、事件计数、墙钟、旧指纹、旧语料规模。设计推导中的测量进
+  `docs/discussions/`；本文件不复述数字。
 - **变更史。** 何时改的、改了哪些文件或多少处、在哪个提交、谁先做的、改名前后、上一版是什么。
   这些用 `git log` / `git blame` / `git log -S` 查，本文件不承接变更史。
 - **指向别处的重复。** 同一判词已经由 `z-spec.md`、`conventions.md`、`failure-handling.md`、
@@ -213,7 +210,7 @@ Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直�
 
 **判词与依据：** **当前不做；这是一条可重新评估的取舍，不是“不可能”。** 现在每个需要槽的值各拿一个独立槽位；完美复用的字节上界是每个 body 的 `frame_bytes - max_slot_bytes` 之和，而多数 body 只有 0–1 个槽，所以上限很大程度上由语料形状（每体槽数与槽宽分布）而非分析精度决定。代价是生命周期重叠与大小／对齐兼容的完整分析，且它只动帧字节、不动指令数与帧版式以外的任何东西。
 
-上界读数由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的 0–1 槽占比就是它的分母），当前数值在 `perf-baseline.md` 的“槽位复用上界”行。
+上界读数由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的 0–1 槽占比就是它的分母）。
 
 **重开判据：** 要么语料形状变了（出现大宗“多槽且槽宽差异大”的 body，即新应用面的常态形状，而不是同一批语料的更细读数），要么手里有真实复用实现的同机配对测量——任何一条都足以重开；重开时按新读数重写本条，不沿用旧数字。
 
@@ -253,7 +250,7 @@ pass 只有发射序与挂起边，证明不出来的回退是恒等变换。
 
 反例钉 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall` 续点经 dispatch 回到 head；基线 `def_reader 1/1`；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询。
 
-只豁免 `user == container` 的 loop-switch 头（正面钉 `tests/zfn-param-loop-switch-zcall.zig`，`placement=preheader reason=admissible`；读数 `perf-baseline.md` §2.48）。
+只豁免 `user == container` 的 loop-switch 头（正面钉 `tests/zfn-param-loop-switch-zcall.zig`，`placement=preheader reason=admissible`）。
 
 **重开判据：** 出现一个反例，证明被移动的 preheader 在 resume 路径上仍然安全（例如续点被证明不会到达 reader，且不是 anchor 判据能覆盖的形状）；或 `driveRootsAtOrBefore` 的消费者归零（当前 `preheaderFor` 与非头 `classify` 仍在用）。
 

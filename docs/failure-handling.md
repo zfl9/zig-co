@@ -383,10 +383,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   它的 load 从 `params` 指针指向的 tuple 字段派生，只在 anchor 处出现，`reason` 只有可能为
   `cycle_container` 的 `admissible`。`frame` 参数的 `reason` 在首条 load 为 `entry`
   （`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或
-  `cycle_container`（`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的
-  census 读数；`param-load` 门按 `param-crossing` 区分两档钉落点。
-  该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
-  行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
+  `cycle_container`（`admissible`）时出现。它同时是插入判定的诊断和 census 读数；
+  `param-load` 门按 `param-crossing` 区分两档钉落点。
+  该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body 行。
 - `register-value-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`readers` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
@@ -426,8 +425,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   与 `tests/zfn-resume-value-void.zig`）的 pre-opt IR：无 task-field／payload 指针、无 load 行、
   `frame-bytes locals=0`，有运行期位者仍记 `direct` 且 `frame=0`，void 不进 placement 事件。
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
-  `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
-  读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
+  `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。
 - `call-result-load: func=... def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
   runtime-bit 且未走 caller-result 委托的 `zcall` 站点一行（`call_result_requests` 全体；
   委托站点没有我们的 load，见 `CallSites.collectCallResults`/`call_result_delegated`），
@@ -522,8 +520,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
 - `alloc-promotion: func=... inst=... reason=...`（首行主理由）与 `alloc-promotion: func=... inst=... also_reason=...`（后续次理由行）/
   `alloc-placement: func=... total=... stack=... frame=...` —— 提升与按需放置两种分析要 grep 的分类行
-  （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
-  其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
+  （机制判据见 `docs/z-spec.md` §3.1 与 `docs/maintenance.md` §1.2.7）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
   `address_escape`，主理由按严重度 `address_escape` > `crosses_suspend` 选取；其余已触发的
   后续行仍用 `alloc-promotion` 事件与同一格式（`inst` 相同，字段为 `also_reason`）。`log-schema` 的

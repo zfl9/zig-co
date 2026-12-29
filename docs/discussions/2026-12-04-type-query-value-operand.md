@@ -1,8 +1,6 @@
 # 类型查询 builtin 的值操作数
 
-> 本文是**语言提案与设计记录**，不是判据：现行语义以 `doc/langref.html.in`、源码注释与
-> `tests/type-query-value-operand.zig` 为准；上游触碰面记在 `docs/fork-divergence.md` 的
-> “非 z 的语言面差异：类型查询 builtin 的值操作数”一节。
+> 本文是**语言提案与设计记录**，不作判据。
 > 决策归属（用户裁定）：先调研记档为 2026-12-04；随后决定落地，并要求
 > `fn f(x: anytype, comptime v: @FieldType(x, "v"))` 与 `fn f(x: anytype) @FieldType(x, "v")`
 > 这类签名依赖也能写（2026-12-05）。这不是 z 方言扩展，与 `for` 迭代器协议同域。

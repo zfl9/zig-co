@@ -1,8 +1,6 @@
 # z-dialect 语言规范（z-spec）
 
 > 地位：语言语义、ABI、帧版式、窄拒绝清单与出厂判据的唯一权威定义。行为由 `tests/`／`tests-reject/` 与门钉住。
-> 过程、读数和待办不在本文：分别归 git、`perf-baseline.md`／`docs/discussions/`、`open-issues.md`；
-> 已评估不做的方向与重开判据在 `closed-issues.md`，工作纪律在 `conventions.md`。
 
 ## 0. 使用说明
 
@@ -12,7 +10,7 @@
 
 ### 0.2 范围
 
-- 在内：语言语义、ABI、帧版式与验收口径；性能读数与取舍归 `perf-baseline.md`。
+- 在内：语言语义、ABI、帧版式与验收口径。
 - 在外：非 LLVM 后端（只搞 LLVM，其余 unreachable/todo 保持）；panic 路径（fatal/noreturn，
   与原生一致，天然在"运行正确"之外；普查带一个 panic 行为一致探针确认即可）。
 
@@ -382,7 +380,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
-且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**（实测见 `docs/perf-baseline.md` §2.5）。
+且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**。
 
 ### 4. Lowering 模型（lowering pass 核心）
 

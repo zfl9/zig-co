@@ -1,10 +1,7 @@
 # 扁平 zfn CFG 块参数：AIR 形状、放置管线与实施计划
 
 > 记录日期：2026-12-18。性质：设计讨论稿，供拍板与实施参考，**不作判据**。
-> 语义权威是 `docs/z-spec.md`；当前待办见 `docs/open-issues.md`；维护面契约见
-> `docs/maintenance.md`；失败与日志见 `docs/failure-handling.md`；命名与纪律见
-> `docs/conventions.md`。本文的基础对象是 `docs/discussions/2026-12-17-flat-cfg-emitter.md`
-> 描述的扁平标签 CFG，以及 `docs/open-issues.md` 中的“扁平 zfn CFG 块参数”条目。
+> 本文基于扁平的标签 CFG。
 
 > 记录的方案已由用户于 2026-12-18 确认四项基础决策：`z_label(T)` 自身定义块参数、`z_br` 改为
 > `pl_op` 携带分支实参、独立 `block-param-*` 放置账目、显式 fallthrough 契约作为前置提交；
@@ -389,8 +386,8 @@ Emitter：
 - `work/gates/check-value-container-load.py`、`check-placement-reach.py` 的容器段、
   `check-log-schema.py` 的 `value-container-*` 条目、`work/gates/sweep/cases_ir_pins.py`
   中的 value-container 牙齿与 `case-names.txt` 对应项；
-- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
-  `docs/perf-baseline.md` 中的 value-container 机制/计数说明。
+- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 中的
+  value-container 机制/计数说明。
 
 ## 5. LLVM 后端方案
 
@@ -563,7 +560,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `check-block-param-load.py` 替换 `check-value-container-load.py`、`work/gates/sweep/`
   牙齿与 `case-names.txt`、`work/gates.sh`；
 - 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
-  `docs/perf-baseline.md`、`docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
+  `docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
 - `tests-probe`/`tests-reject` 不需要新增用户可见拒绝（这是编译器内部表示能力，不改变
   语言语义），但内部校验单测要覆盖非法 AIR/发射形状。
 
@@ -879,9 +876,8 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    “`serveZeroWidthReads` 只服务 z_yield/z_call”保留后端解析。
 5. **独立 block-param 账目与命名**：保留 `block-param-placement`/`block-param-load` 与
    `FrameSlotSource.block_param`，不并入 register-value；`PlacementAudit` 聚合仍为七类事件，顺序
-   保持 `block-param` 在原 `value-container` 位置。测试/门全部更名，但 docs 历史讨论（如
-   `perf-baseline.md`）保留旧事件名作为历史读数；活跃文档已改为 block-param。请确认无需保留
-   `value-container-*` 旧门别名。
+   保持 `block-param` 在原 `value-container` 位置。测试/门全部更名，历史讨论保留旧事件名作为历史
+   读数；活跃文档已改为 block-param。请确认无需保留 `value-container-*` 旧门别名。
 6. **未新增后向边合成单测**：基础源码形状不产生指向 value-carrying block label 的回边（loop
    backedge 目标是 void loop head）；步骤 2 的 LLVM 预扫/延迟 phi 仍未由合成 AIR 单测直接覆盖，
    新 `zfn-block-param-loop-carried` 只覆盖 block-param 跨挂起 spill 与 `live-across-suspend
@@ -1144,7 +1140,7 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 - 代价很小且局部化：`BlockParams` 多一个 `EntryKind` 分支与 loop-switch head 映射；容器 label id
   由 plan 刷新、loop-switch label id 由 emitter 在发射点写入（两阶段 id 约定要读注释）；为覆盖不在
   emission order 中的 head label，`SpillAnalysis` 多传一个 `BlockParams` 指针并显式累加其分母。
-  日志消费者不能再读 `loop-switch-placement`（门/文档已同步，历史 `perf-baseline` 读数保留原事件名）。
+  日志消费者不能再读 `loop-switch-placement`（门/文档已同步，历史读数保留原事件名）。
   综合看，维护性和一致性明显优于原先独立事件，没有增加语义风险。
 
 ## 17. stack params merge 并入统一 `BlockParams` 模型（2026-12-19）

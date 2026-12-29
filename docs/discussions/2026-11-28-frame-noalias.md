@@ -1,12 +1,11 @@
 # frame 隐藏参数不能标 noalias：别名承诺与帧地址的内存往返
 
-> 记录日期 2026-11-28。对象是 `docs/z-spec.md` §4.1「不声明 `noalias`」这条裁定在 `frame` 上的
-> 适用性：原文给出的理由（root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写同一段字节）
-> 只解释 `task`/`result`，没有解释 `frame`。本文补上 `frame` 那一半，并用可执行的最小例钉住它。
+> 记录日期 2026-11-28。本文补上 `frame` 隐藏参数为何不能标 `noalias` 的那一半：root 的 `result`
+> 是 `state.done` 的载荷，与 `task` 读写同一段字节，这只解释了 `task`/`result`；`frame` 的别名与
+> 内存往返用可执行的最小例钉住。
 >
-> 材料（LLVM 源码摘录与探针）在 `research/llvm/alias/`。**设计记录，不作判据**：规则以
-> `z-spec.md` §4.1 与源码注释为准；读数取自 2026-11-28 工作树的 stage3 构建与 LLVM 20.1.8
-> 宿主机工具链（x86_64-linux）。
+> 材料在 `research/llvm/alias/`。**设计记录，不作判据**；读数取自 2026-11-28 工作树的 stage3 构建
+> 与 LLVM 20.1.8 宿主机工具链（x86_64-linux）。
 
 ## 1. 结论
 

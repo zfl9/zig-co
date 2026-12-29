@@ -1,8 +1,6 @@
 # `src/z_lowering` 发布前全文 review
 
-> 日期 2026-12-27。性质：review 工作记录与待裁定清单（草稿，逐模块补充中）。
-> 语义权威是 `z-spec.md`，纪律与命名在 `conventions.md`，失败分档在 `failure-handling.md`，
-> lowering 维护面在 `maintenance.md`。详细问题与修复内容记在本档，`open-issues.md` 只挂入口。
+> 日期 2026-12-27。性质：review 工作记录与待裁定清单。详细问题与修复内容记在本档。
 >
 > 状态图例：**已修** = 已落地并通过 build/test/gates 验证；**待修** = 高置信、尚未落地；**待确认** = 需要人工裁定方向。
 > 本轮验证（2026-12-27）：`./work/build.sh` BUILD OK（`0.15.2+co.83a166ee...`）、`run-unit` 162/162、`run-tests` 883/883（含新增同锚点回归 pin）、`run-reject` 152/152、`gates` pass=65 red=0 skip=0、`gates/sweep` pass=214 fail=0 skip=0。

@@ -1,18 +1,15 @@
 # 协程内存布局与运行期开销
 
-> 性质：**参考记录，不作判据**。可执行的结论都有主：口径归 `perf-baseline.md`，决定归承载它的文档
-> （“不做”的方向归 `closed-issues.md`），用户可读的运行期注意归 `z-guide.md`（逐条对应见 §6、§7）。探针在
-> `tests-probe/coroutine-cost/`，单入口 `work/run-coroutine-cost.sh`，语料级折算在
-> `work/instruments/`。测量不改编译器源码。
+> 性质：**参考记录，不作判据**。探针在 `tests-probe/coroutine-cost/`，单入口
+> `work/run-coroutine-cost.sh`，语料级折算在 `work/instruments/`。测量不改编译器源码。
 >
 > **基线**：编译器指纹 `1853d5ab`（`build/stage3/.source-stamp`），语料 633 例。
 >
 > **后续变化**：局部地址放置已由 `PointerFlow.Flow` 取代旧的发布判据（2026-11-07）；本文引用的
-> `address_escape` 保守面与帧字节是 `1853d5ab` 的读数，当前水线见 `perf-baseline.md` §2.19。
-> **2026-12-06 复测**（指纹 `36f10d75`，i7-12700H ＋ WSL2）：§3–§5 的帧与墙钟读数仍是旧水线；
-> 本轮同一批仪器与 ReleaseFast/Small 全量矩阵的新读数在 `perf-baseline.md` §2.62。发布档当前
-> 不满足出厂条件：三条 `-fstrip` ＋ safety-off 批量根的形状错配进入 `tests-bug/`，判词见
-> `open-issues.md` §1；§6.7 的“不建议动”清单本身未被这轮数据推翻。
+> `address_escape` 保守面与帧字节是 `1853d5ab` 的读数。
+> **2026-12-06 复测**（指纹 `36f10d75`，i7-12700H ＋ WSL2）：§3–§5 的帧与墙钟读数仍是旧水线。
+> 发布档当前不满足出厂条件：三条 `-fstrip` ＋ safety-off 批量根的形状错配进入 `tests-bug/`；
+> §6.7 的“不建议动”清单本身未被这轮数据推翻。
 >
 > **环境**（墙钟与 RSS 跨机器不可比，按批记）：
 > * **语料级**（帧字节、头尺寸、放置、每任务请求字节）：由编译器决定，与机器无关；语料运行是 Debug。
@@ -31,8 +28,7 @@
    **46.76 B**，二次幂类 **70.83 B**、glibc **60.04 B**。只统计帧会低报每任务真实占用约 3–4.5 倍。
 3. **头 32→24 B**：只把 `alloc_align` 收窄到 `u16`（`canceling` 不需要前移）即可得 `void` 16 /
    `u32` 24 / `u64` 32；语料折算二次幂 **70.83 → 52.33（−18.5 B）**、glibc **60.04 → 54.64（−5.4 B）**。
-   收益集中在 minimal 任务掉一个类。这是 spec 决定；u16 已落地，规则见 `z-spec.md` §2，读数见
-   `perf-baseline.md` §2.18。
+   收益集中在 minimal 任务掉一个类。这是 spec 决定；u16 已落地，规则见 `z-spec.md` §2。
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32 → **96**，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
@@ -44,8 +40,8 @@
 6. **Debug 构建与 `GeneralPurposeAllocator` 的 Debug 配置会严重误导观感**：`@resume` 7.44 ns（RF 1.30）；
    GPA-Debug 每任务 **163 B**、生命周期 **21.9 µs/任务**（栈回溯 ＋ safety 元数据）。这些是分配器的成本，
    不是协程的成本。分配器选择见 `z-guide.md` §6。
-7. **帧版式不需要重做**：语料 padding 3.3 B/帧，重排收益上界由 `perf-baseline.md` §2.5 的读数给出
-   （≤4%）。一次 resume 的内存操作约“4 load ＋ 3 store ＋ 1 间接调用”，没有结构性的浪费可挖。
+7. **帧版式不需要重做**：语料 padding 3.3 B/帧，重排收益上界约 4%。
+   一次 resume 的内存操作约“4 load ＋ 3 store ＋ 1 间接调用”，没有结构性的浪费可挖。
    优化应投向头与分配器，而不是帧。
 8. **派发与内联的形状**：入口是 `load pc` ＋ dense `switch`，`zcall` 与 `@spawn` 首驱都是直接调用，
    同 module 内可被 LLVM 内联；`zfn` 里含挂起的循环会让 header 不支配 latch，是另一本账
@@ -175,8 +171,8 @@ python3 work/instruments/corpus-footprint.py
 | padding | 3,567 | 3.3 | — |
 | **合计（均帧）** | — | **14.9** | — |
 
-* **padding 地板/可回收**：`perf-baseline.md` §2.5 的读数给出重排上界 ≤4%（2.8 B/帧地板、0.6 B/帧可
-  回收），本语料 padding 3.3 B/帧与之一致 ⇒ **不建议重开帧版式**。
+* **padding 地板/可回收**：重排上界 ≤4%（2.8 B/帧地板、0.6 B/帧可回收），本语料 padding 3.3 B/帧
+  与之一致 ⇒ **不建议重开帧版式**。
 * 按需提升（本语料）：locals 候选 964、进帧 556（**57.7%**）、留栈/直投 408（42.3%）；spills 候选
   8,647、进帧 211（**2.4%**）、留寄存器 8,436（97.6%）。槽位复用上界 946 B（1.80 B per body），
   81.6% 的 body 只有 0–1 个 local 槽 ⇒ 共享无意义。
@@ -251,8 +247,7 @@ python3 work/instruments/corpus-footprint.py
 * 头分布：32 B → 1,026 帧、24 B → 42、40 B → 20、48 B → 3。
 * 每任务请求 ≤16 B 的帧占多数 ⇒ 对多数任务，“头”就是任务的全部内容；32 B 头把它们推进 64 B 类，
   缩到 24 B 后一半以上落回 32 B 类，这是二次幂 −26% 的来源。
-* 结论：**均帧 14.9 B 不是每任务成本**；引用时必须写“头＋帧＋分配器类”。同一批读数在
-  `perf-baseline.md` §2.14。
+* 结论：**均帧 14.9 B 不是每任务成本**；引用时必须写“头＋帧＋分配器类”。
 
 ### 4.3 头增长台阶
 
@@ -316,7 +311,7 @@ python3 work/instruments/corpus-footprint.py
 
 每层约 **+0.2 ns**（绝对基数随机器漂移，斜率是结论）。`chain-depth-4.zig` 的优化后 IR 里只剩 `level4`
 一个函数（`leaf`/`level1..3` 全部内联，0 条该链的 `call`）⇒ 链成本是“每层一次 `pc` load/switch ＋
-一次 `canceling` 检查”（纯 return 的 tail 层省略，见 `perf-baseline.md` §2.22），没有调用开销。
+一次 `canceling` 检查”（纯 return 的 tail 层省略），没有调用开销。
 
 ### 5.4 宽体派发
 
@@ -403,8 +398,7 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 ### 6.1 每任务占用的口径
 
 `frame-bytes.py` 报“均帧 14.9 B”，读者会把它当成每任务内存；实测“头＋帧”均值 46.76 B、二次幂类
-70.83 B、glibc 60.04 B。**口径已落在 `perf-baseline.md` §1（仪器表）与 §2.14（读数）**，引用容量时写
-“头＋帧＋size-class”。
+70.83 B、glibc 60.04 B。引用容量时写“头＋帧＋size-class”。
 
 ### 6.2 头 32→24 B
 
@@ -421,12 +415,11 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
   别用运行期 `@intCast` 陷阱。
 * 已评估的替代：`u8` log2（同样 16/24/32、无上限，代价是每次 resume/free 多一条 `shl`，字段语义从
   字节变 log2）；`u32` ＋ cancel 高位（不省 `void` 的 8 B，且每次读多一条 `and`）。
-* **决定已关闭**：规则与上限见 `z-spec.md` §2，实施读数在 `perf-baseline.md` §2.18。
+* **决定已关闭**：规则与上限见 `z-spec.md` §2。
 
 > **2026-11-06 落地注记**：`alloc_align: u16` 已实现（指纹 `56295c7a`）。本节“布局模拟/不是已实现”与
-> 46.76 → 38.76 的折算保留为决定时的读数；现状、实际语料与 `bench-resume` 读数见 `perf-baseline.md`
-> §2.18。`head-align-cap.zig` 已改成 32 KiB 正例，64 KiB 由 `rej-spawn-align-too-large` 编译期拒绝；
-> 规则见 `z-spec.md` §2。
+> 46.76 → 38.76 的折算保留为决定时的读数。`head-align-cap.zig` 已改成 32 KiB 正例，64 KiB 由
+> `rej-spawn-align-too-large` 编译期拒绝；规则见 `z-spec.md` §2。
 
 ### 6.3 分配器口径
 
@@ -458,8 +451,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 同 1 KB buffer，跨挂起 | 1024 | 1064 | 2048 |
 
 语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”在旧判据下会直接变成每任务
-内存。旧读数与验收保留在 `perf-baseline.md` §2.19 与
-`docs/discussions/2026-11-07-alloc-storage-escape-analysis.md`；当时建议的
+内存。旧读数与验收保留在 `docs/discussions/2026-11-07-alloc-storage-escape-analysis.md`；当时建议的
 workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
 
 ### 6.6 头预算的钉子只覆盖 `void` 配置
@@ -472,8 +464,7 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 
 ### 6.7 已核对、不建议动的项
 
-* **帧版式重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测收益 ≤4%（`perf-baseline.md`
-  §2.5）；不建议重开。
+* **帧版式重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测收益 ≤4%；不建议重开。
 * **`alloc_align` vs 帧偏移**：u16 落地后存对齐是 2 B（偏移若存至少 4 B），且偏移可由 `S`/`A` 派生；
   旧“同为 4 B”的等价结论随 u16 失效，不再考虑存偏移。
 * **`canceling` 前移**：u16 后头尺寸不变（§6.2），只改声明索引/偏移；不要为了“符合文档”搬字段。
@@ -486,11 +477,10 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 
 | 活文档 | 对应内容 |
 |---|---|
-| `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
 | `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、判“不做”的理由与重开判据（详细读数在 git 历史） |
 | `z-spec.md` §1.1 | 形参 load 按 reader 位置分档的规则（判据与回退见 `docs/maintenance.md` 的形参 load 条目） |
 | `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.7 ＋ `tests-probe/cross-module-inline/` | 跨 `-M` 内联是 flag 顺序的测量假象：`-M` 不是代码生成边界 |
-| `z-spec.md` §2 | 任务头 `alloc_align` 的 u16 契约与 32768 上限；读数见 `perf-baseline.md` §2.18 |
+| `z-spec.md` §2 | 任务头 `alloc_align` 的 u16 契约与 32768 上限 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |
 | `z-spec.md` §1 §2 | 头的字段表与分配/释放契约（`alloc_align: u16`，上限 32768） |
 | `z-spec.md` §1.3 | 隐藏参数的 `noalias` 判为“不做”（跨调用转发靠内联，不靠别名属性） |

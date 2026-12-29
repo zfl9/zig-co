@@ -1,14 +1,6 @@
 # no-crossing 用户参数经统一 `params` 指针走 stack 传参
 
-> 设计档，不作判据：实现落地时，语义与 ABI 规则写进 `docs/z-spec.md` 和源码注释，放置与事件规则
-> 写进 `docs/maintenance.md`／`docs/failure-handling.md`，钉子写进测试与门。
-> 本档记录**设计形状、边界论证、实现清单与取舍**，方便后续会话按同一份决定实施。
-> 待办与验收口径以 `docs/open-issues.md` 的同名条目为准；本档不提前填写落地后的测量读数。
->
-> 相关：`docs/discussions/2026-10-28-zfn-user-params-and-abi.md`（当前用户参数经
-> `frame.params` 传参的基线）、`2026-11-09-cfg-suspend-crossing.md`（`SuspendCrossing` 判据）、
-> `2026-12-05-zfn-debug-info.md`（运行时调试信息）、`2026-12-08-zcall-site-inline.md`
-> （站点内联减少的是层数，本设计减少的是每层里仍占帧槽的参数集合）。
+> 设计档，不作判据。本档记录**设计形状、边界论证、实现清单与取舍**，方便后续按同一份决定实施。
 
 ## 术语
 
@@ -586,8 +578,8 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
    为每档保留真实 reader 形状的钉子，不把旧 frame 放置钉子简单删成 stack 断言，也不为了维持旧 IR
    给测试加无意义的 post-yield 读来伪装 crossing。
 6. **读数与登记**：落地后按 `conventions.md` 的取证命令采 `frame-bytes` 的 `params`／`child` 组、
-   `param-crossing`／`param-load` 计数与优化面 IR 读数，更新 `perf-baseline.md`、`open-issues.md`
-   水线及本档对应段落；未跑的优化档与矩阵不隐含通过。
+   `param-crossing`／`param-load` 计数与优化面 IR 读数，更新 `open-issues.md` 水线及本档对应段落；
+   未跑的优化档与矩阵不隐含通过。
 
 ## 12.2 落地结果与实现记录
 

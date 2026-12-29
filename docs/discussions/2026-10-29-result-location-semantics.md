@@ -10,9 +10,9 @@
 > 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
 > `-ODebug` / `-OReleaseFast` LLVM IR；取地址／payload 捕获一节另用 `@typeName(@TypeOf(...))` 读指针
 > 类型，并看同一套 AIR。探针与列见文末“最小复现”。
-> **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费（术语表里是
-> “前端结果位置”一行）；`docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的
-> call result site（`call_result_delegated` / `CallSites.collectCallResults`），两者同名不同物，勿混用。
+> **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费；
+> lowering pass 的“结果位置（result location）”指 call result site（`call_result_delegated` /
+> `CallSites.collectCallResults`），两者同名不同物，勿混用。
 
 ## 结论
 

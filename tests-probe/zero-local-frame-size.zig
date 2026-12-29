@@ -1,7 +1,7 @@
 // Measurement fixture for the frame cost of a zero-sized local. Three zfns, one shape each: a
 // plain runtime parameter, the same plus a zero-sized local read through `&e` across a suspend,
 // and the same with a declared `align(64)`. The `frame-bytes:` debug line of each body is the
-// reading; `docs/perf-baseline.md` §2.17 quotes it.
+// reading.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

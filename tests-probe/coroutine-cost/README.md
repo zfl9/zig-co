@@ -28,7 +28,7 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 | `bench-spawn.zig` | spawn + first drive + resume to terminal + free, against a raw alloc/free | §5.6 |
 | `bench-round-robin.zig` | round-robin resume over 10..100k live tasks | §3.4, §5.5 |
 | `bench-wide-dispatch.zig` | 64 sequential suspend points (the lowered zfn's jump table) | §5.4 |
-| `bench-loop-switch-dispatch.zig` | lowered loop-switch dispatch (`z`) vs head ordinary switch (`head`) | `docs/perf-baseline.md` §2.15；形状规则见 `docs/z-spec.md` §1.1 |
+| `bench-loop-switch-dispatch.zig` | lowered loop-switch dispatch (`z`) vs head ordinary switch (`head`) | 形状规则见 `docs/z-spec.md` §1.1 |
 | `chain-depth-{1,2,4,8,16}.zig` | one suspension per level through a `zcall` chain | §5.3 |
 | `mem-shapes.zig` | resident bytes per task for minimal / medium / big frames | §4.1 |
 | `task-sizes.zig` | head size/offsets and requested allocation bytes | §3.1, §4.3 |

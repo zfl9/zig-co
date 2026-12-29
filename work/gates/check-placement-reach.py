@@ -30,8 +30,8 @@ Blind spots, by construction:
   * counts are trusted to describe the lowering decisions, except the shared stack alloca size and
     alignment, which are cross-checked against the callees' result-pointer attributes and the
     caller's emitted alloca in the pre-optimization IR;
-  * exact pins cover a small set of representative shapes, while corpus-wide counts live in
-    `docs/perf-baseline.md`.
+  * exact pins cover a small set of representative shapes; corpus-wide counts are not checked
+    here.
 
 Usage:
     python3 work/gates/check-placement-reach.py

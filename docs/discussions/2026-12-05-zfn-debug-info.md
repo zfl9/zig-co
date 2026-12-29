@@ -1,15 +1,8 @@
 # zfn 运行时调试信息：参数、局部与隐藏指针
 
-> 按当前树维护。本文说明 zfn 调试信息的记录模型、home 规则、命名和边界；维护步骤在
-> `docs/maintenance.md` §2，行为由 `tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig`、
-> `work/gates/check-zfn-debug-info.py` 与 `work/probe-zfn-debug.sh` 钉住。测量读数归
-> `docs/perf-baseline.md` 与 `docs/open-issues.md` §2，不写回本文。
->
-> 相关：`docs/discussions/2026-10-28-zfn-user-params-and-abi.md`（用户参数在帧与 stack tuple 里）、
-> `2026-12-15-stack-param-passing.md`（`stack`／`frame` 传递分类，以及 stack 参数为何没有 formal 记录）、
-> `2026-11-23-z-lowering-architecture.md`（帧版式与相位）、`2026-11-28-frame-noalias.md`
-> （为什么帧指针不能靠 LLVM 优化代劳）、`src/codegen/llvm.zig` 的
-> `airArg`／`airDbgVarPtr`／`airDbgVarVal`／`airDbgParamPtr`。
+> 按当前树维护。本文说明 zfn 调试信息的记录模型、home 规则、命名和边界；行为由
+> `tests/zfn-debug-vars.zig`、`tests/zfn-debug-shadow.zig`、`work/gates/check-zfn-debug-info.py` 与
+> `work/probe-zfn-debug.sh` 钉住。
 
 ## 1. 问题与目标
 
@@ -256,8 +249,8 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   探针只钉名字与值；IR 门是权威。
 - **strip 对照**：同一 case 用 `-fstrip -fno-error-tracing` 与 `-fno-strip -fno-error-tracing`
   比较 `.text`／`.eh_frame`，debug 不改变代码布局；用改前/改后编译器各编一次 `-fstrip` 与
-  `-OReleaseSmall`，比较 pre-opt LLVM IR 与整个二进制，必须逐字节相同。读数在
-  `docs/perf-baseline.md`，不改基线。`stack` 参数的首驱值记录不新增存储或 load；若某项要求
+  `-OReleaseSmall`，比较 pre-opt LLVM IR 与整个二进制，必须逐字节相同。`stack` 参数的首驱值
+  记录不新增存储或 load；若某项要求
   为 resume 造 alloca 或迁移 slot，按 §2 的取舍顺序丢弃该记录并计 `debug-drop`。
 - **全套件**：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、`sweep.sh`、
   `run-shape.sh`；`zig fmt --check`；`work-tree`。放置门

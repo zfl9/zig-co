@@ -1,20 +1,11 @@
 # load 共享引擎（`SlotLoads`）：写模型、锚点与证明
 
 > 记录日期 2026-11-28；按当前树维护。2026-12-13 起 cleanup body 是普通 child body，本文中
-> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形，现行机制见
-> `2026-12-13-cleanup-child-body.md`。2026-12-19 起值容器槽机制退役，`br` 投递改为块参数
-> `z_label(T)`/`z_br(label,arg)` 的普通单写点定义（见 `2026-12-18-block-params.md`）；本文涉及
+> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形。2026-12-19 起值容器槽
+> 机制退役，`br` 投递改为块参数 `z_label(T)`/`z_br(label,arg)` 的普通单写点定义；本文涉及
 > `.deliveries` / value container 的段落是当时设计记录，不再描述现行引擎，其余 load 共享规则仍按本文。
 >
-> 本文说明 load 共享的写模型、分组规则、锚点判据与正确性
-> 证明，是设计记录，**不作判据**。现行规则在 `docs/maintenance.md` §1.2.8／§1.2.9、
-> `src/z_lowering/SlotLoads.zig` 与 `BodyPrologue.zig` 的注释；行为由 `tests/` 与
-> `work/gates/check-*-load.py` 钉住；读数在 `docs/perf-baseline.md`；不做的方向与重开判据在
-> `docs/closed-issues.md`。
->
-> 相关：`docs/discussions/2026-11-09-cfg-suspend-crossing.md`（段与挂起分类）、
-> `2026-11-28-frame-noalias.md`（后端为什么不能代劳）、`docs/failure-handling.md`（load 事件）、
-> `work/README.md`（门表）。
+> 本文说明 load 共享的写模型、分组规则、锚点判据与正确性证明，是设计记录，**不作判据**。
 
 ## 1. 目标与结论
 
@@ -446,8 +437,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 钉 load 条数与使用者 |
 
 口径：六个事件都报 `readers`（这个槽服务的 reader 数）与 `loads`（真正铺下的条数），两者相等是
-per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。读数按
-语料与 unit 的配对口径记在 `perf-baseline.md`；门本身的 red path（删计数行、补一条 load、把
-cleanup 行改回 entry 等）由 `work/gates/sweep/case-names.txt` 与 `work/gates/sweep.sh` 覆盖。
+per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。门本身
+的 red path（删计数行、补一条 load、把 cleanup 行改回 entry 等）由 `work/gates/sweep/case-names.txt`
+与 `work/gates/sweep.sh` 覆盖。
 收口时跑全量 `run-tests`、`run-reject`、`run-unit` 与 `gates.sh`；改 `src/` 后先重建，stale 守卫
 是权威判据。

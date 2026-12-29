@@ -1,18 +1,13 @@
 # placement 家族：局部值放置与寄存器值 spill
 
+> 记录日期 2026-11-04；按当前 `src/z_lowering/` 更新。本文是阅读记录，只作参考、**不作判据**。
+>
 > **现行判据**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；跨挂起问题由
 > `SuspensionGraph.classifyCrossing` 回答，放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费。
-> 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
-> `docs/discussions/2026-11-09-cfg-suspend-crossing.md` §4–§6，扩展步骤见 `docs/maintenance.md` §1。
 > **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
 > 否则按 reader 一条；`ret_location == .direct` 的 zfn 先在 yield 续点做一次 direct resume
-> 快照 load，再重定向全部 reader（不占帧槽）；见 `docs/discussions/2026-11-28-load-sharing.md` 与
-> `docs/maintenance.md` §1.2.9。
-> 本文描述放置家族、计数与零宽边界；判据正文见 `docs/z-spec.md` §3.1，未实现和待裁定项见
-> `docs/open-issues.md`。
->
-> 记录日期 2026-11-04；按当前 `src/z_lowering/` 更新。
-> 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
+> 快照 load，再重定向全部 reader（不占帧槽）。
+> 本文描述放置家族、计数与零宽边界。
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/block-param-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-head-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；

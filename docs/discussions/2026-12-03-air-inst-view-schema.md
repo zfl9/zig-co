@@ -1,9 +1,6 @@
 # AIR 操作数载荷视图：单点 schema 与 Data/extra 漏参考审计
 
-> **性质**：讨论档，供设计与规则说明参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
-> `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
-> **关联**：`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4（新增 z 原语／操作数／tag 的同步面）、
-> `docs/conventions.md` §7.1（`air_extra` 借用纪律）、`docs/open-issues.md`（水线）。
+> **性质**：讨论档，供设计与规则说明参考，**不作判据**。
 > **术语边界**：AIR 不是 SSA；本文说“操作数引用”时指 `Air.Inst.Ref`，不引入 phi／重命名。
 > `Air.Inst.Index` 是指令槽位置（高位另有 target 编码），`Ref` 才是值引用。
 > **现行边界**：载荷/Data 的读经 `InstView.dataAs`/`payloadAs`，重写经 `InstWriter`；`AirView` 与
@@ -480,7 +477,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 | `MultiArrayList`/`extra` 追加使字段指针移动 | 写走回调式 transient 指针，不构造长期 `[]*Ref` |
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
 | 语义分类被误当成载荷形状 | `TagSets`/`PointerFlow.useRole` 回答语义；视图只解码操作数 |
-| 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵读数见 `perf-baseline.md` §2.0（各读数带自己的水线，不与其它 stamp 拼成一条） |
+| 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵读数各自保留水线，不与其它 stamp 拼成一条 |
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状，`Air.Inst.Ref` slice 与 `Window.get` anchor 在同一套规则里 |
 | 两套窗口口径漂移 | Data 窗口与 extra 半边都从 schema 推导，没有第二套路径 |
 | 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，牙齿用 doctored 行 |
@@ -543,8 +540,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   只记录，不决定。漏参考审计默认常开；`switch_br` 的 items/ranges 按 `non_operand_ref` 标注，
   不作为 operand miss。
 - **测量口径**：`@sizeOf(InstView.Payload)` = 64 B（2026-12-04，临时单测）；按值返回的拷贝成本
-  可接受。形状与全量水线见 `perf-baseline.md` §2.0 与 `open-issues.md` §2；各读数保留自己的水线，
-  本档不重复数字，也不拼接不同 stamp 的读数。
+  可接受。各读数保留自己的水线；本档不重复数字，也不拼接不同 stamp 的读数。
 - **未决**：无。
 
 ## 10. 源码与文档锚点

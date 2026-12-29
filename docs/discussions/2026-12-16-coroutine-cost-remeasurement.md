@@ -1,8 +1,6 @@
 # 协程成本复测（当前 HEAD，i5-12400 同机对比）
 
-> 性质：调研记录与测量快照，不作判据。语义与 ABI 以 `docs/z-spec.md` 为准，现行读数口径见
-> `docs/perf-baseline.md`。方法沿用
-> `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`。
+> 性质：调研记录与测量快照，不作判据。
 >
 > **测量水线**：2026-12-16；源码 HEAD `d5c7ba31`；stage3 指纹
 > `d32025f673952a48ad69ef8b18a3b52e3d64e7ad7a59c1d5eea16fa6706c9b2d`。

@@ -5,10 +5,8 @@
 > codegen 的 `undef` 只是 callee 侧的兜底。
 >
 > **基线（2026-11-05，源码 HEAD `1d1e1341`；机制按 2026-12-15 现行实现同步）**：读当前
-> AstGen / z_lowering / codegen；引用符号名而非行号。本文只作参考，不作判据：语义与帧版式以
-> `docs/z-spec.md` 为准（传递三档见 §3.1，隐藏参数与 `params` 的存储契约见 §4.1）；形参 load
-> 的放置规则见 `docs/maintenance.md` 的形参 load 条目；设计档见
-> `docs/discussions/2026-12-15-stack-param-passing.md`。§9 的 2026-11-07 读数是测量水线，保留不动。
+> AstGen / z_lowering / codegen；引用符号名而非行号。本文只作参考，不作判据。§9 的
+> 2026-11-07 读数是测量水线，保留不动。
 
 **术语（本文内）**：
 
@@ -180,7 +178,7 @@ cancel edge 在 `SuspensionGraph` 上回答跨站点的 reader）。
 所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
 形参 load 也走 `loads_before` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
 （容器结果、调用结果、yield 值、普通寄存器值）。规则、两问判据与回退条件见
-`docs/maintenance.md` 的形参 load 条目，计数见 `docs/perf-baseline.md` §2.44。
+`docs/maintenance.md` 的形参 load 条目。
 
 ## 5. `undef` 兜底与 call 的实参
 
@@ -323,8 +321,7 @@ python3 work/instruments/frame-bytes.py
 
 > **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
 > `SuspensionGraph.inCycle` ＋ `driveRootsAtOrBefore` 取代；本节“若将来要再动”的方向已落地为
-> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目，读数见 `perf-baseline.md` §2.23；下面的读数是
-> 当时的水线，保留不动。
+> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目；下面的读数是当时的水线，保留不动。
 
 **问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`
 分支，判据 `readerInLoop`／`bodyIsInLoop`，均已删除）。删掉它、一律按 reader 放置，逻辑少约 80 行

@@ -1,16 +1,13 @@
 # z-dialect fork 维护事项
 
 > **地位**：本 fork 值得长期保留的维护事项。每条回答“改这里时必须同时改什么、查什么”，
-> 不记录过程、读数与待办——那些归 git、`perf-baseline.md` 与 `open-issues.md`。
-> 语义权威是 `z-spec.md`，“不做”的方向与重开判据在 `closed-issues.md`，纪律与命名在
-> `conventions.md`。源码注释必须自足，不能把规则指向本档（`check-source-doc-refs.py` 守）。
+> 不记录过程、读数与待办。源码注释必须自足，不能把规则指向本档（`check-source-doc-refs.py` 守）。
 >
 > **收录判据**：跨轮仍需遵守，且只靠源码注释不足以让维护者找全的变更面。每条按
 > “触发条件 → 必须同步的表／注释／门／测试 → 验证方式”组织；一次性的修复、已关闭的判词、
 > 读数、旧水线与待办不进来。
 >
-> **当前条目**：§1 lowering pass 扩展契约。其它维护面按同一格式追加同级章节。上游拉取见
-> `port-checklist.md`，相对上游的差异见 `fork-divergence.md`；本档不复制它们。
+> **当前条目**：§1 lowering pass 扩展契约。其它维护面按同一格式追加同级章节。
 
 ## 1. lowering pass 扩展契约
 

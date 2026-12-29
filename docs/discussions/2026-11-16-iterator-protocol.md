@@ -1,9 +1,6 @@
 # `for` 迭代器协议与 `zfor`
 
-> 本文是**语言提案**，不是判据：现行行为以源码与 `docs/z-spec.md` 为准。
-> 普通 `for` 的迭代器协议与 z 方言无关，不登记 `docs/z-guide.md`／`docs/z-spec.md`；`zfor` 是 z 方言
-> 关键字，登记在 `docs/z-spec.md` §1.1／§1.2 与 `docs/z-guide.md` §4.1。上游触碰面见
-> `docs/fork-divergence.md` §2A，合并口径见 `docs/port-checklist.md`。
+> 本文是**语言提案记录**，不作判据。
 >
 > 决策归属（用户裁定）：`zfor` 作为可挂起迭代的循环形式、普通 `for` 语义不变、`deinit` 不进协议、
 > 操作数按值/指针二分类，均为 2026-11-17；普通 `for` 的迭代器验收语料不并入 z 语料为 2026-11-16。

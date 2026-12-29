@@ -1,9 +1,7 @@
 # `zcall` 的站点内联（当前形状判据：纯尾）：判定、等价性与边界
 
-> 判定档，不作判据：落地时与实现同一批写进 `z-spec.md`；待办与验收口径在 `open-issues.md`；
-> “在声明处标记内联”这条已否决方向的判词在 `closed-issues.md`。
-> 本文保存的是**为什么判据是这几条**、等价性怎么成立、帧与参数副本的读数、实现清单，以及本次
-> 明确不做的放宽方向。
+> 本文保存的是**为什么判据是这几条**、等价性怎么成立、帧与参数副本的读数、实现清单，以及明确
+> 不做的放宽方向。
 >
 > 读数水线：指纹 `1529ca78404894bb73cb52f8adc4063d5b0b03b62deb72eb31676fa36d49b9bd`（2026-12-08），
 > 读法 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh event-loop-task-contract`
@@ -28,8 +26,7 @@ lowered zfn 的机器签名固定为 `(task, frame, result, params)`，用户实
 store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来（`CallSite.appendUserParamStores` 的 `.frame` 区段）；
 `stack` 参数打包进 per-drive `StackParams` tuple，经第四参 `params` 传入。两档在 `zcall` 层都发生
 一次单向拷贝，`frame` 那份是**跨 drive 恢复的持久状态**，首入后永不重写，lower 侧消不掉。本节
-下面的读数是堆叠参数落地前的 measurement waterline，保留原数；`stack` 档的收益另见
-`2026-12-15-stack-param-passing.md` 与 `perf-baseline.md`。
+下面的读数是堆叠参数落地前的 measurement waterline，保留原数。
 
 `tests/event-loop-task-contract.zig` 的分层读数（单位 B）：
 

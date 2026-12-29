@@ -1,9 +1,8 @@
 # zfn 扁平控制流发射器：AIR 表示、原地扩展与 LLVM 后端映射
 
-> 记录日期 2026-12-17。本文是架构设计记录，**不是规范性判据**。语义权威为 `docs/z-spec.md`，
-> 维护与校验契约见 `docs/maintenance.md`，失败分类见 `docs/failure-handling.md`，尚未实施的设计
-> 见 `docs/open-issues.md`。本文说明 `src/z_lowering/` 将 zfn 最终函数体降级为扁平控制流图
-> （flat CFG）的动机、AIR 指令/extra 表的扩展模型，以及扁平标签与分支在 LLVM 后端的映射。
+> 记录日期 2026-12-17。本文是架构设计记录，**不是规范性判据**。本文说明 `src/z_lowering/` 将
+> zfn 最终函数体降级为扁平控制流图（flat CFG）的动机、AIR 指令/extra 表的扩展模型，以及扁平
+> 标签与分支在 LLVM 后端的映射。
 
 ## 1. 设计动机：结构化 body 树无法自然承载任意挂起续点
 

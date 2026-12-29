@@ -1,8 +1,6 @@
 # 协程性能复测与发布窗口评估
 
-> 性质：调研记录与测量快照，不作判据。语义与 ABI 以 `docs/z-spec.md` 为准，当前水线与待办以
-> `docs/open-issues.md` 为准，现行读数口径见 `docs/perf-baseline.md` 与
-> `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`。
+> 性质：调研记录与测量快照，不作判据。
 >
 > **测量水线**：2026-12-15；源码 HEAD `beccd73d`；stage3 指纹
 > `d32025f673952a48ad69ef8b18a3b52e3d64e7ad7a59c1d5eea16fa6706c9b2d`（`build/stage3/.source-stamp`）。
@@ -11,7 +9,7 @@
 >
 > 口径更新（2026-12-19）：值容器槽机制退役并改由块参数 `z_label(T)` 承载；下文测量读数中的
 > `value_container` / `value-container-*` 是当时事件与门名，数字保留原水线，现行账目为
-> `block-param-placement` / `block-param-load`（见 `2026-12-18-block-params.md`）。
+> `block-param-placement` / `block-param-load`。
 > 本文回答三个问题：当前编译器把每层协程开销压到了哪里、哪些优化在语料里实际覆盖到了什么程度、
 > 代表性事件循环程序还剩下哪些可量化的成本。上一份成本评估记于 2026-10-28，本文不重复其推导；
 > 它给出的目标口径（单线程事件循环、任务不跨线程、按头＋帧＋size-class 计内存）仍是本文的口径。
@@ -97,16 +95,15 @@
 | 语料逐例日志 | `ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` | 833/833 PASS；供 §4–§6 统计 |
 | 运行期探针 | `./work/run-coroutine-cost.sh`（快表）；另跑过 `--slow` | ran=45 failed=0（快表）；慢表见 §7 |
 
-形状矩阵合计字段：`frame_bytes=6654`、`zfn_insts=10998`、`zfn_blocks=3584`，与
-`perf-baseline.md` §2.0 的上一水线相同（源码变化只在后续参数/调试与 fuzz 覆盖路径，未改这些
-形状）。
+形状矩阵合计字段：`frame_bytes=6654`、`zfn_insts=10998`、`zfn_blocks=3584`，与上一形状矩阵
+水线相同（源码变化只在后续参数/调试与 fuzz 覆盖路径，未改这些形状）。
 
 ### 2.2 语料口径
 
 - 逐例日志运行统计 833 个编译日志；其中 801 例有帧，1,513 个 lowered zfn 帧；帧字节合计
   22,526 B（四组 17,688 B＋padding 4,838 B），均帧 14.9 B。
-- 语料较上一个 `perf-baseline.md` 水线新增用例（`zfn-coverage` 等），所以帧总数/总字节与旧水线
-  不能直接相减；本文所有语料数都按本指纹重新汇总。
+- 语料较上一个水线新增用例（`zfn-coverage` 等），所以帧总数/总字节与旧水线不能直接相减；
+  本文所有语料数都按本指纹重新汇总。
 - 墙钟使用探针自带的 best-of-5（pair 模式）或单次运行；`run-coroutine-cost.sh` 的 fast 表与
   `--slow` 表是同一指纹下的两批运行。
 
@@ -329,8 +326,8 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 - 最大帧（测试极端形状，不是常态）：`frame-align-child-mixed` 320/208/128 B、`manyarg-64-cross`
   260 B（params 256）、`bigstruct-param-cross` 152 B（params 144）、`zfor-payload-shapes` 184 B、
   `zfn-inline` 160 B（locals 124＋child 24）。这些用例证明布局极端值，不代表普通程序。
-- 形状矩阵 156 例：6654 B 帧 / 10998 zfn 指令 / 3584 块；与 `perf-baseline.md` §2.0 相同，
-  说明本轮参数/调试/覆盖率改动未改变生成形状计数。
+- 形状矩阵 156 例：6654 B 帧 / 10998 zfn 指令 / 3584 块；与上一水线相同，说明本轮参数/调试/
+  覆盖率改动未改变生成形状计数。
 - slot-load 普查（pre-opt IR，833 模块 / 1,510 zfn / 6,585 条存储行）：8,510 load、7,578 use、
   8,818 store、1,628 个无读者 load；按存储来源：frame 3,833、alloca 1,616、other 3,061；
   dead 中 frame 0、alloca 65、other 1,563（other 多为指针参数/head/间接寻址等工具不归根的

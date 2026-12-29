@@ -2,12 +2,7 @@
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
 > `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`PointerFlow.Flow`，以及
-> 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
-> `docs/z-spec.md`（现行规则都在这里与源码注释），已评估、不做的方向在
-> `docs/closed-issues.md`，纪律与命名在 `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
->
-> 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering/` 的注释，规则进 `z-spec.md`，
-> 读数进 `perf-baseline.md`。讨论档不承载规则正文。
+> 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**。
 >
 > **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
 > **segment number（段号，`seg_of`）** 指退役的线性近似（一条指令之前有几个挂起点）。
@@ -335,7 +330,7 @@ tracked .address --br--> block_inst 成为 .carrier
 正确的 join，fail-closed 不变。缺的只有 `br`/`switch_dispatch`/`loop_switch_br`/`try_ptr`
 这四类边的派生入口。
 
-- 收益上限：`address_escape` 42 行 / 36 例（657 例语料，`perf-baseline.md` §2.19）。
+- 收益上限：`address_escape` 42 行 / 36 例（657 例语料）。
 - 风险：错误方向是**悬垂栈地址**，比多付 4 字节严重一个数量级。因此这一步带值敏感钉子
   （`tests/alloc-call-return-address.zig` 是 `address_escape` 的正控），`alloc-placement-reach`
   门的精确计数随改随更。
@@ -425,7 +420,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    不在发射序里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
    外围工具（`check-live-across-suspend-reach.py`、`check-alloc-placement-reach.py`、`frame-bytes.py`、
-   `log-schema`）已改；`perf-baseline.md` 的历史读数不重写，新读数见 §11。
+   `log-schema`）已改；历史读数不重写，新读数见 §11。
 7. 支配自检没有单独进 pass：见 §4.3 末——发射后的支配由 `EmittedBody.check` /
    `dominatorIntervals` 兜底；`checkEmitOrder` 只做线性 use-before-def 检查。cleanup 体的重复
    走查在落地期间由现有检查暴露（§4.1 第 4 条）。
@@ -515,10 +510,10 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 
 1. **词表**：按最新最干净的形态重构 —— `different_segment` + `loop_carried` 合并成
    `crosses_suspend`。外围 `.py` 工具与文档跟着代码改，不让代码设计迁就它们；
-   `perf-baseline.md` 的历史读数保留原样。
+   历史读数保留原样。
 2. **spawn 展开审计**：改读支配 / `needsFrame`，不退役。
 3. **栈籍 `alloc` 的发射位置**：若节点 2 的支配自检在「循环体里的栈籍 alloc」上报伪失败，
-   授权把它挪进统一入口带；`zfn_blocks` / `zfn_insts` 读数变化追进 `perf-baseline.md`。
+   授权把它挪进统一入口带；`zfn_blocks` / `zfn_insts` 读数变化同步记录。
 
 图的所有者已经落定：
 

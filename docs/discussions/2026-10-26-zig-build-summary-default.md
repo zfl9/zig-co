@@ -4,7 +4,6 @@
 
 - 实现：`lib/compiler/build_runner.zig`（默认值一行 ＋ `printUsage` 五行 ＋ 成功路径注释）
 - 钉子：门 `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` 门）
-- 差异账本：`docs/fork-divergence.md` 的“两处 fork 个性化默认值”；上游同步处置见 `docs/port-checklist.md`
 
 本档回答两件仍会被再问的事：默认值现在是什么，以及为什么它落在 build runner 而不是别的层。
 实施过程与验证读数归 git。

@@ -5,12 +5,11 @@
 > 范围：`zcall` 结果放置、取消 guard 判据、共享 `.stack` 槽与 Release 验证；块参数与 root
 > `state.done` 载荷与 `.resuming` 载荷共享存储的问题不在本次初始实现内。同日后续方案已把每个
 > zfn 的 `ret_ptr` 结果位置条件性放进 frame（`PointerFlow` 共享闭包 + 终态复制）并删除整套
-> `remat_defs`/`emitRematPlace`，现行语义以 `docs/z-spec.md` §6 与 `docs/maintenance.md` 为准。
+> `remat_defs`/`emitRematPlace`。
 >
 > 后续变更（2026-12-19）：值容器槽体系退役，`br` / `switch_dispatch` 的值投递改由块参数
 > `z_label(T)` / `z_br(label, arg)` 承载，loop-switch head 也参数化；本文涉及 value container
-> 与 loop-switch 操作数槽的段落是当时设计记录，现行机制见 `2026-12-18-block-params.md` 与
-> `docs/z-spec.md`。
+> 与 loop-switch 操作数槽的段落是当时设计记录。
 
 ## 1. 决定
 

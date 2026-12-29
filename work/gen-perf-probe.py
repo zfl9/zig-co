@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Emit one perf cost probe: the shape named by the first argument, sized by the rest.
 
-These are the shapes whose readings live in docs/perf-baseline.md. One invocation prints one whole
-probe, so a corpus row is one shell redirect into tests-probe/; the shape is a tag rather than a
-separate tool because the two share the runtime prologue below and differ only in what they emit.
+One invocation prints one whole probe, so a corpus row is one shell redirect into tests-probe/;
+the shape is a tag rather than a separate tool because the two share the runtime prologue below
+and differ only in what they emit.
 
 Usage: gen-perf-probe.py deep LEVELS {buried,top,ordinary} [--width W]
            > tests-probe/perf-deep-LEVELS-variant.zig
@@ -43,8 +43,8 @@ def emit_deep(argv: list[str]) -> None:
     """Emit N nested runtime `if`s with a suspend point inside the innermost body or after the nest,
     plus an ordinary-function control of the same shape.
 
-    The shape is the deep axis of `docs/perf-baseline.md` §2.6 (100 and 400 levels, suspend point
-    buried against suspend point at the top). Depth reaches the pass as one body per level, so the
+    The shape covers the deep axis (100 and 400 levels, suspend point buried against suspend point
+    at the top). Depth reaches the pass as one body per level, so the
     emission-order recording walks it recursively and the emitted-body verifier sees one more block
     per level; the cross-suspend question is asked on the flat order, so it pays for the
     instructions a level adds, not for how deep the body nested them. `ordinary` is the front end's
