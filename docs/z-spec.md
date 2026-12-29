@@ -886,13 +886,9 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    `tests/zcall-threadlocal-folded-const.zig`、`tests/zcall-threadlocal-frozen-arg.zig`、
    `tests/spawn-threadlocal-frozen-arg.zig`）按此口径覆盖保存值语义，挂起后实时访问 TLS 的场景另行钉住。
 
-### 7. 工程纪律
+### 7. 语义层与 lowering pass 分工
 
-> 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
-
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
-
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`TaskAbi.publishedType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
+`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task`；入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写为 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4）。`frame` 布局、`spill`、`dispatch` 与 `driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）内闭环；`Sema` 不展开控制流、不定帧版式。
 
 ---
 
