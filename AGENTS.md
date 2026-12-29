@@ -11,14 +11,15 @@ before editing any file**, especially `work/`, `tests-*/`, or a gate. When the t
 
 ## 1. Language & Communication
 
-* **Language Boundary:**
-  * Chinese is reserved exclusively for direct conversation with the user and the fork's narrative
-    documentation: the root `README.md` and files under `docs/`.
-  * All other files -- source code, identifiers, inline comments, docstrings, system logs, commit
-    messages, PR descriptions, branch names, research, tests, and tools -- MUST be written in clear,
-    natural, technical English; Chinese characters and non-English prose are not allowed.
-  * Upstream-sourced files are English and stay that way. A file under `docs/` may quote an English
-    artifact verbatim, but its surrounding prose follows the rule above.
+Chinese is reserved exclusively for direct conversation with the user and the fork's narrative
+documentation: the root `README.md` and files under `docs/`.
+
+All other files -- source code, identifiers, inline comments, docstrings, system logs, commit
+messages, PR descriptions, branch names, research, tests, and tools -- MUST be written in clear,
+natural, technical English; Chinese characters and non-English prose are not allowed.
+
+Upstream-sourced files are English and stay that way. A file under `docs/` may quote an English
+artifact verbatim, but its surrounding prose follows the rule above.
 
 ---
 
