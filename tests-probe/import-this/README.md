@@ -1,10 +1,8 @@
 # import-this -- current-module imports
 
-The positive same-module case lives in `tests/import-this-module-root.zig` and runs through
-`./work/run-tests.sh import-this`.
-
-The remaining multi-module and standard-test comparisons need invocations the one-file matrix
-engine does not carry, so run them from the repository root:
+The one-file matrix engine covers the positive same-module case (`tests/import-this-module-root.zig`,
+run with `./work/run-tests.sh import-this`). Run the remaining multi-module and `zig test` cases from
+the repository root:
 
 ```sh
 # Multi-module build: main and dep each resolve @import("this") to their own module, while a
@@ -34,5 +32,5 @@ engine does not carry, so run them from the repository root:
 ```
 
 The reserved-name command must report `unable to import as 'this': conflicts with reserved import
-name`. The automated gate `work/gates/check-main-module-context.sh` covers the same-module,
-multi-module, `zig test` and reserved-alias checks without manual commands.
+name`. The `main-module-context` gate (`work/gates/check-main-module-context.sh`) automates the
+same-module, multi-module, `zig test` and reserved import-name checks.

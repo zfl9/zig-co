@@ -1,8 +1,8 @@
-# cross-module-inline -- does the `-M` boundary stop inlining?
+# cross-module-inline -- inlining across `-M` modules
 
-Four arms measure whether a `zcall` edge (or an ordinary call) keeps its call in the optimized
-module when the callee lives in another `-M` module. None of them is `run-probe` runnable:
-`run.sh` compiles one file per case, so the two-module shapes are run from the repository root.
+Four arms measure whether the optimizer inlines a `zcall` edge or an ordinary call across an `-M`
+module boundary. The one-file probe runner cannot compile these two-module shapes, so run them from
+the repository root with the commands below.
 
 | arm | root file | dependency |
 |---|---|---|
@@ -13,12 +13,12 @@ module when the callee lives in another `-M` module. None of them is `run-probe`
 
 ## Flag order decides the mode
 
-`-O`, `-target`, `-mcpu` and the rest are module creation options, and `-M` snapshots them
-(`handleModArg` copies `mod_opts.*` in `src/main.zig`). A `-OReleaseFast` placed after the last
-`-M` reaches no module: everything compiles at Debug, and Debug runs no inlining pipeline. The
-option belongs before the `-M` it should apply to; it then carries over to the modules that follow.
-A positional source file is not affected, because it becomes the root module after argument
-parsing.
+`-O`, `-target`, `-mcpu` and the other module creation options are snapshotted by `-M`
+(`handleModArg` copies `mod_opts.*` in `src/main.zig`). A `-OReleaseFast` placed after the last `-M`
+reaches no module: everything compiles at Debug, where no inlining pipeline runs. Place the option
+before the `-M` it should apply to; it then carries over to the modules that follow. A positional
+source file is unaffected: it becomes the root module after argument parsing and uses the final
+module options.
 
 ## Commands
 
@@ -48,26 +48,26 @@ parsing.
   -femit-llvm-ir=work/tmp/scratch/cross-module-inline/import-ordinary.ll -fno-emit-bin
 ```
 
-`-femit-llvm-ir` writes the optimized module, which is the only reading that answers "did it
-inline". `--verbose-llvm-ir` writes the unoptimized module and shows a call in every arm.
+`-femit-llvm-ir` writes the optimized module and shows whether the call was inlined;
+`--verbose-llvm-ir` writes the unoptimized module, which shows a call in every arm.
 
 ## Readings (2026-11-07, source stamp `9ea7b1d7`, compiler `0.15.2+co`)
 
 | arm | optimized IR |
 |---|---|
 | cross-module `zcall` | no call to the child; its blocks appear inside `comp` (`dep-z.leaf.exit`), and `comp`'s body is line-for-line the same as the same-module arm (53 lines each, after normalizing symbol names and debug metadata) |
-| same-module `zcall` | same body; the only remaining call is the driver's first drive of `comp`, which is the spawn path, not the `zcall` edge |
+| same-module `zcall` | same body; the only remaining call is the driver's first drive of `comp`, which belongs to the spawn path; the `zcall` edge is inlined |
 | cross-module ordinary | `run` holds only `shl nuw i32 %0, 1` and `or disjoint`, so both `comp` and `leaf` were inlined |
 | same-module ordinary | same |
 
-The two controls are also reproduced with the flag order swapped (`-OReleaseFast` after the last
-`-M`): then the cross-module and same-module `zcall` arms both keep `call fastcc i1 @...leaf`. The
-symptom follows the optimize mode, not the module boundary. Stock 0.15.2 gives the same pair of
-readings for the ordinary arm.
+The two controls reproduce with the flag order swapped (`-OReleaseFast` after the last `-M`):
+then both `zcall` arms keep `call fastcc i1 @...leaf`. The symptom follows the optimize mode; the
+module boundary has no effect. Stock 0.15.2 gives the same pair of readings for the ordinary arm.
 
-## Why the boundary does not matter here
+## `-M` modules share the LLVM object
 
 All `-M` modules of one compilation share one `Zcu` and one LLVM object
-(`Compilation.zcu`, `Zcu.llvm_object`), so `-M` bounds name spaces, the dependency graph and module
-options, not code generation. A separate compilation artifact (another `Compile` step, a `.a` or
-`.so` input) is the boundary that needs LTO before the optimizer can see the callee's body.
+(`Compilation.zcu`, `Zcu.llvm_object`). `-M` limits namespaces, the dependency graph and module
+options; the optimizer sees the callee's body across the boundary. A separate compilation artifact
+(another `Compile` step, a `.a` or `.so` input) is the boundary that needs LTO before the optimizer
+can see the callee's body.
