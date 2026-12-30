@@ -6288,7 +6288,7 @@ pub const TypeTuple = struct {
     pub const Flags = packed struct(u32) {
         /// Whether the trailing data carries one declared alignment per field. Frontend tuples never
         /// set it, so their key carries no alignments and their extra data gains only this flags
-        /// word; the z-dialect sets it when a frame slot has to carry an alignment its field type
+        /// word; it is set when a frame slot has to carry an alignment its field type
         /// does not give.
         any_aligned_fields: bool = false,
         _: u31 = 0,

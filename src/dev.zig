@@ -279,12 +279,12 @@ comptime {
         const feature: Feature = @enumFromInt(field.value);
         if (std.mem.endsWith(u8, field.name, "_backend")) {
             if (Env.supports(.llvm_only, feature) != (feature == .llvm_backend)) {
-                @compileError("z-dialect backend slimming: classify this *_backend feature in Env.supports");
+                @compileError("backend slimming: classify this *_backend feature in Env.supports");
             }
         } else if (std.mem.endsWith(u8, field.name, "_linker")) {
             const kept = feature == .lld_linker or feature == .macho_linker;
             if (Env.supports(.llvm_only, feature) != kept) {
-                @compileError("z-dialect backend slimming: classify this *_linker feature in Env.supports");
+                @compileError("backend slimming: classify this *_linker feature in Env.supports");
             }
         }
     }

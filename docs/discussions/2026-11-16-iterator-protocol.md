@@ -16,7 +16,7 @@
   借用语义。这是 `for (it)`（快照）与 `for (&it)`（借用）的分界。
 - 条件里恰好调用一次 `next`，返回 `?T`；`null` 终止循环，载荷写进循环自己的槽，`for_capture` 在
   体内解包。indexable/range 操作数完全走既有值语义，不被物化。
-- `z 方言`另给一个循环形式 `zfor`，用于 `next` 声明为 `zfn` 的迭代器：每次条件求值是一条 `zcall`，
+- 另一个循环形式 `zfor` 用于 `next` 声明为 `zfn` 的迭代器：每次条件求值是一条 `zcall`，
   可能挂起。普通 `for` 遇到 `zfn` 的 `next` 报错并指向 `zfor`，反向亦然。
 - 两处实现都不新增 AIR tag，`src/z_lowering/` 不感知：`for` 只发出既有 `.call`／`.load`／`.store`／
   `.alloc`／`.is_non_null`／`.optional_payload`／`.cmp_lt`／`elem_val`／`elem_ptr`；`zfor` 复用既有的
@@ -213,7 +213,7 @@ location 与有类型操作数。
 
 ### 3.5 可挂起的迭代：`zfor`
 
-z 方言另给一个循环形式，用于「`next` 是 `zfn`」的迭代器：
+另有一个循环形式 `zfor`，用于「`next` 是 `zfn`」的迭代器：
 
 ```zig
 zfor (operand) |capture| { ... }
@@ -508,7 +508,7 @@ compositor，不需要放宽任何分类 gate。
 | `tests/iterator-*.zig`、`tests-reject/rej-for-*.zig` | 普通 `for` 的 `next` 协议与编译期拒绝 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
 | `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` | `zfor` 与普通 `for` 的 z 侧交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
 
-普通 `for` 的用例不依赖 z 方言，但测的是本 fork 的语言面，因此按与 z 语料相同的规则转正：正例
+普通 `for` 的用例不依赖 z 协程原语，但测的是本 fork 的语言面，因此按与 z 语料相同的规则转正：正例
 必须带严格断言，反例必须优雅拒绝。批量根按 `ZContext` 契约分单元；没有 `ZContext` 的普通循环
 用例共享默认单元，而每例仍在自己的进程里运行，语义不变（域规则见 `docs/workflow.md` §4）。
 

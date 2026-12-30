@@ -1,4 +1,4 @@
-# z-dialect 语言规范（z-spec）
+# 协程语言规范（z-spec）
 
 > 地位：语言语义、ABI、frame layout、窄拒绝清单与出厂判据的唯一权威定义。行为由 `tests/`、`tests-reject/` 与 gate 验证。
 
@@ -104,7 +104,7 @@ zfn name(params) T { body }
 ```zig
 // 主模块根源文件（无声明则全缺省）
 // 声明钩子：只认下面列出的固定名字（Result/ResumeArg/init/on_finish），
-// 可带任意运行时载荷字段；其余声明不是 z 方言钩子。
+// 可带任意运行时载荷字段；其余声明不是钩子。
 // 结构体本体作为运行时载荷内联进 @Task()。
 // 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`src/z_lowering/TaskAbi.zig` 的 `TaskAbi.Head.resolve`）。
 pub const ZContext = struct {
@@ -126,7 +126,7 @@ pub const ZContext = struct {
 | `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`） | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并把函数值与余下形参交给 spawn 头；有 `init` 时第 4 个 `@spawn` 实参元组必传（零尾参写 `.{}`），在分配后、首驱前转发给它 |
 | `on_finish` | 无该 decl ⇒ 不插入终态调用 | `pub` 普通函数 `fn (*@This(), *@Task()) void`：两参精确匹配，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并发布 nav + 指针类型；lowering pass 在每条终态路线上先提交 tag、再调它，之后不再访问 task（语义见 §5.1） |
 
-除了主模块声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点；用户可替换的钩子仅上述声明。钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。`Task` 是纯实例化模板 `Task(Context, Result, ResumeArg)`：Sema 传入已推导并校验过的三个类型，模板不再按名读取任何声明。
+除了主模块声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不参与协程契约。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点；用户可替换的钩子仅上述声明。钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。`Task` 是纯实例化模板 `Task(Context, Result, ResumeArg)`：Sema 传入已推导并校验过的三个类型，模板不再按名读取任何声明。
 
 `Result` 与 `ResumeArg` 都跨帧边界：前者存在任务头的完成态里，后者由 driver 写进 payload 再被挂起体
 读回，所以两者都必须**能持有值**，zfn 自身的 user 返回值同理。两类拒绝，机理各一句话：

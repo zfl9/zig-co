@@ -11,7 +11,7 @@
 #   value     the tag's references are values; an address is a pointer and this tag does not take one
 #   no-ref    the payload holds a type, a body index, a nav index or nothing -- no value reference
 #   flow      a container, branch or terminator: its references are bodies, labels and conditions
-#   fork-tag  a z-dialect tag the pass expands or lays down itself
+#   fork-tag  a fork-added tag the pass expands or lays down itself
 #   escape    an address can appear, and the fail-closed escape is the intended verdict
 #
 # Baseline: the gap as of 2026-11-16, 119 of the 217 tags `visit` covers (221 upstream tags; the four

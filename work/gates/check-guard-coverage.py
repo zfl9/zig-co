@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every user-facing z-dialect guard is pinned by a reject case or allowlisted.
+"""Check that every user-facing coroutine guard is pinned by a reject case or allowlisted.
 
 Guard messages come from calls to AstGen/Sema/pass failure helpers and from forwarding wrappers
 derived from their signature shape. The gate compares the inventory with `tests-reject/`

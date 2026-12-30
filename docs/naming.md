@@ -1,6 +1,6 @@
 # 命名规范
 
-本档规定标识符、声明、日志词汇与 z 方言专名的命名规则。术语定义与代码锚点见 `docs/glossary.md`。
+本档规定标识符、声明、日志词汇与 z 前缀的命名规则。术语定义与代码锚点见 `docs/glossary.md`。
 
 ## 1. 总则
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 识别期记录 | `site` | 运行期挂起位置使用 `suspend point`、`suspend_ordinal`、`resume` |
 | 块参数 | `block_param`、`BlockParams`、`z_label(T)`、`z_br(label, arg)` | 覆盖 label 定义与分支实参 |
-| z 方言 AIR 指令 | `z instruction`；局部量 `z_inst` | |
+| z 指令 | `z instruction`；局部量 `z_inst` | |
 | 未展开 z 指令 | 集合 `frontend z tag`；实例 `unlowered z instruction` | `inserted` 指 pass 插入的 z tag，不归入未展开族 |
 | `.alloc` 指令 | `alloc` | 帧内局部存储组使用 `locals` |
 | `alloc` 局部提升进帧 | `promotion` | 与值级 `spill` 区分 |
@@ -238,11 +238,11 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 - 别名只服务本文件，默认不写 `pub`；仅当跨文件契约要求外部显式命名时公开（见 `docs/code-rules.md` §12）。别名使用路径末段的完整语义名称，不做进一步缩写；出现同名冲突时保留完整路径或添加实际区分词。
 - 别名右侧保留完整路径作为唯一来源，读者可直接回到定义；不用别名隐藏跨模块归属或制造第二个概念名。
 
-## 14. z 方言专名
+## 14. z 前缀命名
 
-- **`z` 是方言限定词**，挂在被限定的名词上，动词保持在最前：`getZContract`、`recordZUserRetType`、`recordZCallEdge`、`noteZYield`、`expandZCall`、`TaskAbi.publishedType`、`is_zfn`、lowering pass。
+- **`z` 是限定词**，挂在被限定的名词上，动词保持在最前：`getZContract`、`recordZUserRetType`、`recordZCallEdge`、`noteZYield`、`expandZCall`、`TaskAbi.publishedType`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、`z_label_blocks`。
-- **是否带标记取决于主语是否为方言概念**：主题是 z 构造的带标记（`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`），与 z 语义无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件中的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），因此 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
+- **z 构造的主题带标记**：主题是 z 构造的带标记（`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`），与 z 语义无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件中的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），因此 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
 - **tag handler 采用上游 1:1 拼法**：`zir<Tag>`、`air<Tag>`、`write<Tag>`，`Z` 只出现在 tag 名词的位置（`zirZYield`、`airZCondBr`、`writeZSpawn`）。非 tag handler 的 helper 不套用这套拼法，以免读者与工具误以为存在同名 tag。tag 名中的 `ty`（`z_task_ty`）让对应的 handler 保留 `Ty` 拼法（`zirZTaskTy`），不受 §4 函数名写全 `Type` 的规则约束：1:1 拼法优先，保留 handler 名称即保留“有同名 tag”的线索。
 - **源级与 tag 分层**：关键字为 `zfn`、`zcall`、`zfor`；AST/ZIR/AIR tag 使用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。只有 tag 及其数据字段使用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图使用 `zcall_edges`。
 - **tag 声明按作用域分组**：`z_spawn`、`z_resume`、`z_cancel`（`Air.isZAnyBodyTag`，适用于任意 body）与 `z_yield`、`z_call`、`z_field_call`、`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一组，组间顺序不承载语义；ZIR 辅助类型随后（`z_task_ty`、`z_resume_arg_ty`、`z_ctx_init_args_ty`）；pass 生成的 `z_label`、`z_br`、`z_cond_br`、`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放入所属组内部，不插入其他组中间；按 payload 或打印器分组的 switch 臂保持组内顺序。

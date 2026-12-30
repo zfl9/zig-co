@@ -625,7 +625,7 @@ ZIR 是共享的：同一个站点在不同泛型实例下可以有不同 UserRe
 的 `child=0`。所以当前要求在实践中是“顶层最终 `return zcall`”，不是“任意控制流尾部的
 `return zcall`”。
 
-**为什么只允许一条站点。** z-dialect 的类约束是：compositor = 含 `zcall`/`zfor` 且无 `@yield`；
+**为什么只允许一条站点。** `zfn` 的类约束是：compositor = 含 `zcall`/`zfor` 且无 `@yield`；
 leaf = 含 `@yield` 且无 `zcall`/`zfor`；混用是编译错。内联把站点替换成 callee 的 body，因此
 caller body 的挂起类集合只有在 caller 自己贡献 0 个挂起类元素时，才恰好等于 callee 的集合。
 两个互斥分支各有一个尾站点时，内联后 body 的集合是**两个 callee body 的并集**：一个 callee 是

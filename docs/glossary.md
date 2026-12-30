@@ -1,4 +1,4 @@
-# z-dialect 术语表
+# 术语表
 
 > 本表定义 lowering pass 及与其交界的语言、ABI 与运行期术语；每条给出定义和代码或文档锚点。
 
@@ -6,7 +6,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| `z dialect` | 本 fork 在 Zig 上增加的语言扩展：新增关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`lib/std/zig/AstGen.zig` z token 分派 |
+| 语言扩展 | Zig 上新增的关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`lib/std/zig/AstGen.zig` z token 分派 |
 | `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §3／§4；`lowered zfn`／`frame`／`dispatch` 行 |
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1.3／§2／§4.1；`Sema.getZTypes`；`TaskAbi.Head.resolve` |

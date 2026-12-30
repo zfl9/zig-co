@@ -1,4 +1,4 @@
-//! z-dialect lowering pass.
+//! z lowering pass.
 //!
 //! Responsibility: Sema emits only z instructions (`z_yield`/`z_call`/`z_task`/
 //! `z_spawn`/`z_resume`/`z_cancel`); frame layout and AIR rewriting are fully

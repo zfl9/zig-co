@@ -7573,9 +7573,9 @@ fn getZStdCoNamespace(
     const pt = sema.pt;
     const zcu = pt.zcu;
     const std_root = zcu.module_roots.get(zcu.std_mod) orelse
-        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
+        return sema.fail(block, src, "coroutine support requires the standard library (std.co)", .{});
     const std_file = std_root.unwrap() orelse
-        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
+        return sema.fail(block, src, "coroutine support requires the standard library (std.co)", .{});
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
     const str_co = try zcu.intern_pool.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
@@ -8769,7 +8769,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // describes the site.
     if (sema.z_site_inlined) {
         if (site.cleanup_body != null)
-            @panic("z-dialect: inlined zcall site carries a cancel cleanup");
+            @panic("inlined zcall site carries a cancel cleanup");
         const user_ret_ty = sema.z_inline_user_ret;
         if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
         return inner_call;
@@ -8784,7 +8784,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
         return sema.fail(block, site.call_src, "zcall inner call must be an instruction", .{});
 
     // Cut the inner .call out of the block flow; users see only the outer z instruction.
-    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-dialect
+    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the zcall path
     // re-emits the call site and needs the sources of computed arguments (constants and .arg
     // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
     // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
@@ -8867,7 +8867,7 @@ fn checkZCallArity(
 /// means that front-end invariant is broken; the predecessor lives in the same `Zir.Inst.Index`
 /// space, so this is not a conversion between two index domains.
 fn zCallDbgNode(inst: Zir.Inst.Index) Zir.Inst.Index {
-    if (@intFromEnum(inst) == 0) @panic("z-dialect: zcall has no preceding dbg_stmt");
+    if (@intFromEnum(inst) == 0) @panic("zcall has no preceding dbg_stmt");
     return @enumFromInt(@intFromEnum(inst) - 1); // enum-cast: predecessor in the same ZIR index space
 }
 
@@ -31256,7 +31256,7 @@ fn coerceExtra(
             const dest_info = dest_ty.ptrInfo(zcu);
 
             // Function body to function pointer.
-            // (z-dialect: zfn-to-pointer decay already intercepted by coerceExtra's top gate;
+            // (zfn-to-pointer decay is already intercepted by coerceExtra's top gate;
             // always non-zfn here.)
             if (inst_ty.zigTypeTag(zcu) == .@"fn") {
                 const fn_val = try sema.resolveConstDefinedValue(block, LazySrcLoc.unneeded, inst, undefined);

@@ -1,4 +1,4 @@
-// Booked bug: a zero-bit switch operand in an ordinary function, with no z-dialect involvement,
+// Booked bug: a zero-bit switch operand in an ordinary function, with no coroutine involvement,
 // reaches the LLVM backend as a runtime `loop_switch_br`. `airSwitchBr` plans its jump table on two
 // premises the shape violates: that the operand has runtime bits (`void` fails its tag whitelist,
 // a zero-bit enum or int reaches `Builder.intType(0)`), and that the case list is non-empty

@@ -575,7 +575,7 @@ const Writer = struct {
         const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = w.air.extraData(Air.Bin, pl_op.payload).data;
 
-        // Upstream select is always a vector (childType is the element type); z-dialect emits a scalar
+        // Upstream select is always a vector (childType is the element type); the lowering pass emits a scalar
         // select for routing (legal for both Liveness and LLVM, which treat it as scalar), so the
         // printer accepts scalars.
         const sel_ty = w.typeOfIndex(inst);

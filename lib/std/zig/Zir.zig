@@ -1116,7 +1116,7 @@ pub const Inst = struct {
         /// Uses the `extended` union field.
         extended,
 
-        // z coroutine primitives (z-dialect architecture; Sema emits only the AIR
+        // z coroutine primitives (Sema emits only the AIR
         // pseudo-instructions, the z lowering pass expands the semantics)
         /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
         z_yield,

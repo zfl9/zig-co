@@ -43,7 +43,7 @@ set(ZIG_VERSION_MINOR 15)
 #   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
 #     programs checking patch==2 still pass)
 #   - the fork is marked by +co build metadata only (co = the coroutine extension whose
-#     std-side ABI is lib/std/co.zig; the z_ prefix names the dialect's syntax): release = 0.15.2+co
+#     std-side ABI is lib/std/co.zig; the z_ prefix names the extension's syntax): release = 0.15.2+co
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
 #   - cache isolation: the cache manifest keys on the version string, and the +co suffix
 #     keeps it apart from upstream/older builds

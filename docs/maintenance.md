@@ -1,4 +1,4 @@
-# z-dialect fork 维护事项
+# 维护事项
 
 > 本档只记改动 lowering pass 与 zfn 调试记录时需要同步的文件、gate 与测试。机制正文在各源码文件
 > 注释；源码注释必须自足，不得把规则指向本档（`check-source-doc-refs.py` 守）。

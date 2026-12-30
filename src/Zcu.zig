@@ -4268,7 +4268,7 @@ fn registerZUserRetType(
                 if (zcu.zfn_user_ret_types_by_nav.get(template_nav)) |template_ty| {
                     if (template_ty != ty and !zcu.comp.incremental) {
                         std.debug.panic(
-                            "z-dialect: {s} UserRet for '{s}' disagrees with the declaration nav (func {d}, template nav {d}: template ty {d}, registered ty {d})",
+                            "{s} UserRet for '{s}' disagrees with the declaration nav (func {d}, template nav {d}: template ty {d}, registered ty {d})",
                             .{
                                 @tagName(registration),
                                 func_fqn,
@@ -4303,7 +4303,7 @@ fn putZUserRetTypeLocked(
     const gop = try table.getOrPut(gpa, key);
     if (gop.found_existing and gop.value_ptr.* != ty and !zcu.comp.incremental) {
         std.debug.panic(
-            "z-dialect: zfn UserRet re-registered for the same {s} key {d} ('{s}') with a different type (old ty {d}, new ty {d})",
+            "zfn UserRet re-registered for the same {s} key {d} ('{s}') with a different type (old ty {d}, new ty {d})",
             .{
                 key_kind,
                 @intFromEnum(key),

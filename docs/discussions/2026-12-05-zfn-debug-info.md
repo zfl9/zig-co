@@ -206,7 +206,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 - **cleanup body**：`zcall` 的 cancel cleanup 是 defer body 的独立 body，仅在 cancel arm 执行。
   `BodyPrologue.dropCleanupRecord` 丢弃归属于 cleanup body 的所有 `dbg_var_ptr`／`dbg_var_val`，
   计 `cleanup-clone`。因此 cleanup 内声明的变量、cleanup 里的内联参数没有记录；主函数 normal
-  body 的记录仍在，外层变量不因这条规则被删除。cleanup body 是 z-dialect 结构，不是普通函数
+  body 的记录仍在，外层变量不因这条规则被删除。cleanup body 是 `zcall` 取消路径的结构，不是普通函数
   行为；支持它需要独立 lexical scope 与重名处理，暂不做。
 - **内联参数**：`dbg_inline_block`／`dbg_arg_inline` 是 Sema 展开普通 `inline fn`（或
   `always_inline` 调用）时产生的记录，不是 zfn 自身被 Sema inline；zfn 不能声明为 inline

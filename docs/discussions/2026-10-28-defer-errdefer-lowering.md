@@ -23,7 +23,7 @@
    一起跑”两类，不存在运行时的 flag、计数或清理链表。
 3. **普通错误出口里唯一的运行时判断**出现在 `return <可能出错的错误联合表达式>` 且站点上有活 errdefer 时：
    一次 tag test。`try` 上的 tag test 属于 `try` 自己的语义（先取 payload 才能继续），不计入
-   errdefer 的成本。z 方言的 `zcall` 站点另有独立的取消 guard（`task.canceling`）在运行期决定
+   errdefer 的成本。`zcall` 站点另有独立的取消 guard（`task.canceling`）在运行期决定
    cleanup 是否执行，见 §7。
 4. **代价是代码尺寸**：body 在每个能把错误带出函数的站点各复制一份。错误路径本身与手写代码
    同形——没有 unwind 表、landing pad，也没有 per-frame 记录。
@@ -84,7 +84,7 @@ Sema 知道”不影响 errdefer 的正确性——AstGen 发的是保守检查�
 展开）里。顺序由 scope 链天然给出：**内层先，同一 scope 内按声明逆序**。错误路径上普通 defer 与
  errdefer 混在同一序列里按同一规则执行——`errdefer A; defer B;` 出错时先 B 后 A。
 
-本仓 z 方言的 `zcall` 站点 cancel cleanup 走同一次 `genDefers` 遍历，但它是独立的**合成错误退出站点**：
+本仓的 `zcall` 站点 cancel cleanup 走同一次 `genDefers` 遍历，但它是独立的**合成错误退出站点**：
 站点处 live 的 plain `defer` 与 `errdefer` 都进入 clone body；有捕获的 errdefer 使用 `.both`，其
 `err_code` 是 clone body 里先发的一条 `.error_value("ZTaskCanceled")`，捕获类型为该站点的单元素错误集
 `error{ZTaskCanceled}`（§7）。这份 clone 不是普通函数 `ret`，不改变 `return f()` 的退出核算。
@@ -102,13 +102,13 @@ Sema 知道”不影响 errdefer 的正确性——AstGen 发的是保守检查�
 - AIR 与机器码里是每个站点一份——这是“复制”，不是“跳转到共享清理例程”。
 
 AIR 层没有 defer/errdefer 标签：`.@"defer"` 分派后只留下 body 分析出的普通 AIR 指令；lowering、
-codegen 与机器码不再区分 defer/errdefer。z 方言还另有一条不是 defer 标签的表示：`zcall` 站点的
-cancel cleanup。它是站点 payload 的克隆 range（§7），不是 AIR 的 defer 指令。
+codegen 与机器码不再区分 defer/errdefer。`zcall` 站点还有一条不是 defer 标签的表示：
+cancel cleanup，即站点 payload 的克隆 range（§7），不是 AIR 的 defer 指令。
 
 这条表示对普通 `inline fn` 和 `zcall` 站点内联同样成立：两者都走 Sema 的 `Block.Inlining`，callee
 的 `ret` 只被改成到 inline merge 的 `br`；errdefer 的 `.@"defer"` / `.defer_err_code` 在源码 `ret`
 之前，Sema 已在 `ret` 变成 `br` 之前把 body 展开成普通 AIR。因此触发点仍是 callee 的错误出口；
-正常 return 不跑 errdefer。z 方言的取消 cleanup 也展开站点处 live 的 errdefer（合成错误退出，捕获
+正常 return 不跑 errdefer。`zcall` 的取消 cleanup 也展开站点处 live 的 errdefer（合成错误退出，捕获
 `error.ZTaskCanceled`），但 leaf 的 `@yield` 或取消驱动本身仍不是 error 返回，不会触发 leaf 自己的
 errdefer。错误 trace 的插入点会随 inline 变化，那是 trace/debug 的 shading，不是 errdefer 的触发条件。
 
@@ -287,7 +287,7 @@ fn f() !u32 {
 的 errdefer 也会在 `zcall` 的取消 cleanup 里被 Sema 分析并做类型检查（捕获类型为
 `error.ZTaskCanceled`）。没有 live zcall 站点的 errdefer 仍按上述按需规则不分析。
 
-## 7. 本仓（z 方言）的差异
+## 7. 本仓的差异
 
 errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在这条链上加了三点。
 

@@ -1,4 +1,4 @@
-# z-dialect 待办（open issues）
+# 待办（open issues）
 
 > 本文件只放两样：**当前 open 的事项**与**当前基线**。过程与旧测量值用 `git log` 查。
 
@@ -218,7 +218,7 @@ pass 内正例。
 **背景：** `zig test` 的编译根 `root_mod` 固定为 test_runner（内置 `compiler/test_runner.zig` 或 `--test-runner`），
 被测试的源文件只是 `main_mod`。对于把编译根当作单一事实来源的项目，这会同时劫持/替换 root 上的契约：
 
-- z 方言的 `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 已按 `main_mod` 查找，不再被 test_runner 替换；
+- `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 已按 `main_mod` 查找，不再被 test_runner 替换；
 - `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，不指向项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
 - `std.start` 调用 test_runner 的 `main()`，项目 `main()` 的应用初始化（分配器、事件循环、module_init 等）不会执行。
 

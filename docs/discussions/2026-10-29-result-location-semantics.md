@@ -360,7 +360,7 @@ return block.addBitCast(ptr_type, alloc);
 rvalue 才走 `alloc` + store + `bitCast(*const T)`。`*const` 不是优化，是这段代码写死的：`ptr_type`
 以 `.is_const = true` 建出，只有内部的 `mut_ptr_type` 拿去 store。
 
-z 方言加了一条拒绝：`zirRef` 对 zfn 报 `cannot take address of zfn`（zfn 没有函数指针语义）。
+另加了一条拒绝：`zirRef` 对 zfn 报 `cannot take address of zfn`（zfn 没有函数指针语义）。
 
 ## 上下文矩阵
 

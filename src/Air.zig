@@ -924,7 +924,7 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive z instructions (z-dialect; Sema emits, the z lowering pass expands
+        // -- z coroutine primitive z instructions (Sema emits, the z lowering pass expands
         // and rewrites, must never reach codegen) --
         // Declared by scope, matching the predicates below: the zfn-only constructs, then the ones
         // any body may carry, then the tags the pass inserts for codegen.

@@ -3,7 +3,7 @@
 // A purely tail recursive cycle: both sites are `return zcall ...`, so site inlining would
 // replace each site and remove the child frames. The Sema edge check runs before that decision,
 // and the nested edge is recorded under the callee's func index while the outer callee is being
-// inlined, so the cycle still closes. The dialect rejects recursion unconditionally; this case
+// inlined, so the cycle still closes. The compiler rejects recursion unconditionally; this case
 // pins that the inline cannot bypass the check when the edge is found inside an inline body. The
 // note's frame-size wording is the general rationale; here the
 // rejection is the language rule, not an infinite frame type.

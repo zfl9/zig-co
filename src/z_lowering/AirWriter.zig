@@ -352,7 +352,7 @@ fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void 
     words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
 }
 
-// z-dialect only: append an upstream `switch_br` with inline case bodies. The z emitter no
+// Append an upstream `switch_br` with inline case bodies. The z emitter no
 // longer calls this -- a user/loop switch and the entry dispatch go through `appendZSwitchBr`
 // over labels -- but `InstWriter.replaceSwitchArm`'s unit test uses it to build a source switch
 // whose arms can be rewritten; both paths share `appendSwitchPayload`, so the case header cannot
@@ -423,7 +423,7 @@ pub fn appendSwitchPayload(
     return payload;
 }
 
-// z-dialect only: append a `z_switch_br` whose cases name labels the emitter already opened. The
+// Append a `z_switch_br` whose cases name labels the emitter already opened. The
 // source's items, ranges and hints are copied unchanged, so the backend lays down the same dispatch
 // an ordinary function gets. `cases` must be non-empty: an empty case list is a `z_br` to the else
 // label, which the emitter builds directly.

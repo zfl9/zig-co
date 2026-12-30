@@ -2860,7 +2860,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             // poison (not yet instantiated) declaration never reaches body analysis. Returning
             // fn_ty_info.return_type (DriveStatus) instead would silently run body-time return/try
             // checks against the wrong type, so fail loud rather than degrade the type check.
-            std.debug.panic("z-dialect: user return type of zfn not registered (func {})", .{func_index});
+            std.debug.panic("user return type of zfn not registered (func {})", .{func_index});
         break :blk .fromInterned(ip_ret);
     };
 

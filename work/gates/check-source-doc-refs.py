@@ -21,7 +21,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 
 SRC_DIR = pathlib.Path("src")
 EXTRA_FILES = (pathlib.Path("lib/std/co.zig"),)
-# An anchor: the biggest z-dialect file, and the one the rule was written for. If the glob or the root
+# An anchor: the main lowering file, and the one the rule was written for. If the glob or the root
 # is wrong, the scan comes back empty and every check passes, which is the failure mode this floor
 # exists to stop. Both are relative to the root being scanned, so a scratch tree handed to --root is
 # checked against its own files rather than silently mixed with the repository's.

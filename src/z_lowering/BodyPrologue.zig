@@ -1056,7 +1056,7 @@ fn serveGroupedResumeValueReads(
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} readers={d}", .{
         @intFromEnum(inst), readers.len,
     });
-    // The grouping is the ordinary one: this dialect does not let a body mix `zcall` with `@yield`
+    // The grouping is the ordinary one: a body cannot mix `zcall` with `@yield`
     // (`rej-mix-yield-zcall`), so a cleanup clone never holds a resume reader.
     var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
