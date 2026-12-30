@@ -120,11 +120,16 @@ acceptance verdict.
 | `source-parsing` | `check-source-parsing.py` | tools use the AST bridge for source structure, not hand-written lexing or window bounds |
 | `enum-casts` | `check-enum-casts.py` | fork-added chained enum casts carry a same-line invariant comment |
 
-On-demand tools outside the default gate set: `gates-tests.sh` (gate tests proving each gate rejects
-seeded violations and accepts clean boundaries), `gates/check-c-opt-flags.sh` (C optimization-level
-forwarding and cache keys), and `gates/allowlist-guard-coverage.txt`,
-`gates/allowlist-role-coverage.txt`, `gates/allowlist-spec-refs.txt`. `gates/testdata/` holds the
-inputs consumed by the production gates.
+On-demand tools outside the default gate set:
+
+| entry | role |
+|---|---|
+| `gates-tests.sh` | prove each gate rejects seeded violations and accepts clean boundaries |
+| `gates/check-c-opt-flags.sh` | check C optimization-level forwarding and cache keys |
+
+`gates/allowlist-guard-coverage.txt`, `gates/allowlist-role-coverage.txt` and
+`gates/allowlist-spec-refs.txt` are gate allowlists. `gates/testdata/` holds the inputs consumed by
+the production gates.
 
 ## lib/
 
