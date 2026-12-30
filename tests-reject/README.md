@@ -1,8 +1,9 @@
 # tests-reject -- expected compile-rejection set (run-reject.sh)
 
-Each top-level `.zig` file is a rejection case that fails **by design**: a z-extension guard rejects
-it gracefully at compile time (verdict REJECT counts as green). A compiler crash (panic/assert)
-counts as CRASH with zero tolerance. `./work/run-reject.sh [kw...]` runs the suite.
+`tests-reject/` pins compile-time rejections. Each top-level `.zig` file is a rejection case that
+a guard rejects gracefully with its annotated diagnostic: verdict REJECT counts as green, and a
+compiler crash (panic/assert) counts as CRASH with zero tolerance. `./work/run-reject.sh [kw...]`
+runs the suite.
 
 ## Annotation convention (upstream zig compile_errors style)
 
