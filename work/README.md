@@ -68,6 +68,7 @@ acceptance verdict.
 | `ir-verifier` | `check-ir-verifier.py` | LLVM assertions stay on and both `VerifierPass` sites remain active |
 | `build-config` | `check-build-config.sh` | build-system options, stage3 arguments and CMake option pairing stay aligned |
 | `build-summary` | `check-build-summary-default.sh` | `zig build` default summary and help text stay as documented |
+| `c-opt` | `check-c-opt-flags.sh` | C optimization-level forwarding and cache keys |
 | `main-module-context` | `check-main-module-context.sh` | `ZContext` comes from `main_mod`; reserved import-name behavior matches the contract |
 | `unused-decls` | `zig-tidy.py --unused-decls` | no unreachable file-scope declaration or import |
 | `literal-types` | `zig-tidy.py --literal-check` | no rewritable typed struct or array literal |
@@ -119,17 +120,6 @@ acceptance verdict.
 | `source-ast` | `check-source-ast-bridge.sh` | source bridge tests and baseline pass under the fork-version guard |
 | `source-parsing` | `check-source-parsing.py` | tools use the AST bridge for source structure, not hand-written lexing or window bounds |
 | `enum-casts` | `check-enum-casts.py` | fork-added chained enum casts carry a same-line invariant comment |
-
-On-demand tools outside the default gate set:
-
-| entry | role |
-|---|---|
-| `gates-tests.sh` | prove each gate rejects seeded violations and accepts clean boundaries |
-| `gates/check-c-opt-flags.sh` | check C optimization-level forwarding and cache keys |
-
-`gates/allowlist-guard-coverage.txt`, `gates/allowlist-role-coverage.txt` and
-`gates/allowlist-spec-refs.txt` are gate allowlists. `gates/testdata/` holds the inputs consumed by
-the production gates.
 
 ## lib/
 

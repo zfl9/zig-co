@@ -5,7 +5,7 @@
 #
 # Checks that `zig cc -O<level>` reaches Clang with the same level (including -O0/-Og and -O4 -> -O3)
 # and module modes map to ReleaseFast -O3, ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0, with
-# distinct cache keys. On-demand port check after an upstream merge.
+# distinct cache keys. Runs as gate `c-opt`; `--zig` overrides the compiler for a direct check.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

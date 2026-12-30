@@ -1,7 +1,7 @@
 # C/C++ 优化级别映射
 
-日期：2026-10-26。状态：**现行行为**（`src/Compilation.zig` ＋ `src/main.zig`；行为由手工工具
-`check-c-opt-flags.sh` 锁定，上游合并后运行）。
+日期：2026-10-26。状态：**现行行为**（`src/Compilation.zig` ＋ `src/main.zig`；行为由 gate
+`c-opt`（`work/gates/check-c-opt-flags.sh`）锁定）。
 
 范围：本仓的 Zig 0.15.2 fork（内置 Clang/LLD 20.1.8）。代码引用以函数名与代码形状为准；
 行号会随源码漂移，不写死在文档里。
@@ -12,7 +12,7 @@
 - `src/main.zig` 的 `ClangArgIterator` 的 `.optimize` 分支
 - `src/link/Lld.zig` 的链接参数生成
 - `lib/std/Build/Module.zig` 的 build 参数生成
-- `work/gates/check-c-opt-flags.sh`（手工 port 检查）
+- `work/gates/check-c-opt-flags.sh`（gate `c-opt`）
 
 ---
 
@@ -127,7 +127,7 @@ C 文件的 `extra_flags`。整个编译的缓存键在 `addNonIncrementalStuffT
 `Compilation.create` 会 hash `build_options.version`，所以重新构建后的编译器不会复用旧的对象缓存。
 如果绕开 `work/build.sh` 用固定版本串构建，则需要手动清缓存或显式 bump 版本/缓存 schema。
 
-手工工具 `check-c-opt-flags.sh` 用一个对照锁定这条性质：在隔离缓存里，`-O3` 与 `-O4` 必须留下两条对象缓存；
+gate `c-opt` 用一个对照锁定这条性质：在隔离缓存里，`-O3` 与 `-O4` 必须留下两条对象缓存；
 同一拼写再编译一次不会新增条目（总数仍是两条），计数方法本身也被这个对照验证。
 
 ---
@@ -159,10 +159,10 @@ LLD 20 的非 LTO `-O` 主要影响输出尺寸相关的阈值（例如字符串
 
 ## 5. 验证
 
-手工工具 `check-c-opt-flags.sh` 是这条路径的判别性证据：
+gate `c-opt` 是这条路径的判别性证据：
 
 ```sh
-./work/gates/check-c-opt-flags.sh
+./work/gates.sh --only c-opt
 ```
 
 它检查四层：

@@ -271,8 +271,8 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 | 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
 | 覆盖关系 | `Compilation.addCCArgs` 的默认 `-O` 先写入，C 源的 `extra_flags` 随后追加；因此 `src/libs/wasi_libc.zig` 自带的 `-O3`/`-Os` 仍覆盖默认值 |
-| 验证方式 | 手工 port 检查 `work/gates/check-c-opt-flags.sh`：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来；上游合并后运行 |
-| 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给出 UB 论证）。合并上游时若它仍写 `-O2`，这是本仓保留的差异；合并后手工运行 `check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
+| 验证方式 | gate `c-opt`（`work/gates/check-c-opt-flags.sh`）：参数表、模块模式映射与两条路径端到端执行 |
+| 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给出 UB 论证）。合并上游时若它仍写 `-O2`，这是本仓保留的差异；合并后运行默认全量时 `c-opt` 会先红，按 `docs/port-checklist.md` 处置 |
 
 ## 5. 精读批次（上游 0.15.2 → HEAD）
 

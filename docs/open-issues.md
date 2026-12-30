@@ -459,7 +459,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（dev diagnostics 开启）。
 - Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
-- 结构 gate：`./work/gates.sh` **pass=66 red=0 skip=0**；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**。
+- 结构 gate：`./work/gates.sh` **pass=67 red=0 skip=0**；全量 `./work/gates-tests.sh` **pass=220 fail=0 skip=0**。
 - Release 定向：未重跑；已测基线为 `-OReleaseFast` 与 `-OReleaseSmall` 各跑 61 个定向用例（关键词 `zst drive-status resume-in-defer spawn-result-error-set-subset zcall-result-type-free zcall-void-result cancel-cleanup-errdefer zcall-tail-cleanup-noop zfn-inline-cancel`；各 61/61 PASS，mode-scope 排除 3 例）。未重跑：完整 Release 矩阵、`run-coroutine-cost.sh bench-resume`、输出一致性对照、全量帧字节与参数普查、`shape-matrix.py metrics`、`run-shape.sh`、全量 `run-probe.sh`、`run-cross-targets.sh`、`slot-load-census.py`。
 - 在账 bug：`tests-bug/` 保留三份 `bitcast-array-of-*` 与 `void-switch-ordinary`；`run-bug.sh` crash=4/4。
 
