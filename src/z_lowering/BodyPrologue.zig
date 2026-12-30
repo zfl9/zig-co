@@ -372,7 +372,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             ),
         }
     }
-    // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
+    // Fold a later user load into an earlier one before the frame redirect rewrites the
     // alloc's uses. The pass's own slot loads are placed below and never take this path.
     try self.forwardAllocLoads(inst_count, entry_root);
     for (self.value_requests.allocInsts()) |alloc_inst| {
@@ -442,7 +442,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     }
 }
 
-/// z-dialect: forward later user loads of one `alloc` to the first load of the same address.
+/// Forward later user loads of one `alloc` to the first load of the same address.
 ///
 /// The slot-load engine groups a definition's readers; a user local is not a definition. Its loads
 /// stand in the body and every one of them can execute, so the only proof that removes a load is

@@ -931,7 +931,7 @@ fn emitBody(self: *Emitter, body_id: u32, exit: BodyExit) FailureChannel.Error!v
             .alloc => {
                 if (self.storage.allocEmission(inst) == .member) try self.flat_body.appendEmitted(self.gpa, inst);
             },
-            // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
+            // A user load the prologue forwarded to an earlier load has no code of its
             // own. Its former readers already name the surviving load; laying it down would leave a
             // dead load in the pre-optimization IR. Every load that is still laid down takes the
             // shared definition arm, which also parks a cross-suspend definition's spill store.

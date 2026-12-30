@@ -241,7 +241,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 
 ## 13. 注释与 Zig 源码约定
 
-- 每处新增首行写 `// z-dialect:` 或 `/// z-dialect:` 段注，说明职责、时序与 guard 原因；无注释的新分支视为未完成。
+- 修改上游文件时，每处新增代码的首行写 `// z-dialect:` 或 `/// z-dialect:` 段注，说明职责、时序与 guard 原因；无注释的新分支视为未完成。该标签只用于上游文件中的新增块，注释正文、打印文本与消息文本不重复该词；fork 自有文件不加标签。
 - 新增 `AIR` tag 是 `z_lowering.zig` 的输入契约，其他层只做防御透传；控制流展开留在 lowering pass（Sema 只做发射层合成）。
 - **编译期剔除，不删除上游文件**：删除上游文件会产生 git diff 噪音并使上游 rebase 冲突增加。统一方式：在 `dev.Env` 增加环境分支，配合 `Feature` 开关、分发点 `dev.check`（编译期失活）、`Config` 静默强制与 CLI 忽略对应 `-fno-*`。
 - **Zig 语法要点**：块体 `for` 后不使用分号；`zcall`/`zfn`/`zfor` 是关键字，作为枚举成员或标识符时必须写成 `@"zcall"`/`@"zfn"`/`@"zfor"`；tag 名 `z_call` 不是关键字，`.z_call` 可以直接写。Ref 编码中 bit31 为 1 表示指令号，先按算术解码。

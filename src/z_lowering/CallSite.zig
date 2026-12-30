@@ -149,7 +149,7 @@ pub fn decode(
         error.AnalysisFail => return sink.fail(.decodeCallee("callee-analysis")),
         error.OutOfMemory => return error.OutOfMemory,
     };
-    // z-dialect: a callee with an inferred error set reports its union unresolved; the body
+    // A callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
     // resolved union is not written back: `CallSite.callee_result_ty` is the z instruction's own type,
     // the type identity every AIR use of the call site was built against, and the delivery

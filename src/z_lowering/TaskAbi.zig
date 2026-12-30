@@ -141,7 +141,7 @@ pub const Head = struct {
     }
 };
 
-/// z-dialect layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at
+/// Layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at
 /// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
 /// canceling }. The field indices are declaration indices, and `Head.resolve` below proves that
 /// each one still names its field and carries the type the emitted AIR assumes, so reordering or
@@ -345,7 +345,7 @@ const TerminalSequence = struct {
     checks_canceling: bool,
 };
 
-/// z-dialect: read the terminal hook Sema validated for the ctx type, emitting nothing. A function
+/// Read the terminal hook Sema validated for the ctx type, emitting nothing. A function
 /// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction, so using
 /// the hook costs zero instructions: intern the published nav with its published pointer type and
 /// hand its ref to the emitter. Returns null when the validated tuple declares no hook (the emitter
@@ -387,7 +387,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     } })));
 }
 
-/// z-dialect: insert the terminal hook call in a final-state arm, or a placeholder when the
+/// Insert the terminal hook call in a final-state arm, or a placeholder when the
 /// context type declares none (one emitted shape either way). The final tag is committed
 /// before this hook on every arm; the hook is the framework's last access to the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into

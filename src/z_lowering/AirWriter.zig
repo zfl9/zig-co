@@ -271,7 +271,7 @@ pub fn appendOptionalPayload(
     } } });
 }
 
-// z-dialect: `z_label(T)` opens a flat basic block and defines its block parameter value; `ty` is
+// `z_label(T)` opens a flat basic block and defines its block parameter value; `ty` is
 // that parameter's type `T` (including void and zero-width types), and the instruction index is the
 // value ref. The label number lives in the ZLabel payload.
 pub fn appendZLabel(writer: *AirWriter, label: u32, ty: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
@@ -481,7 +481,7 @@ fn appendZSwitchPayload(
     return payload;
 }
 
-// z-dialect: append `z_br(label, operand)` (static direct jump; operand is the branch argument and
+// Append `z_br(label, operand)` (static direct jump; operand is the branch argument and
 // must have the target label's exact type T; the label number lives in the ZBr payload).
 pub fn appendZBr(writer: *AirWriter, label: u32, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     const payload = try writer.sema.addExtra(Air.ZBr{ .id = label });
@@ -491,7 +491,7 @@ pub fn appendZBr(writer: *AirWriter, label: u32, operand: Air.Inst.Ref) Zcu.Sema
     } } });
 }
 
-// z-dialect: append z_cond_br (static conditional direct jump; operand = cond;
+// Append z_cond_br (static conditional direct jump; operand = cond;
 // targets and prong hints carried by the ZCondBr payload). A jump that rewrites a source
 // branch passes that branch's hints; a synthesized edit states its own.
 pub fn appendZCondBr(
