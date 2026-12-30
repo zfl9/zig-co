@@ -46,7 +46,7 @@
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向。 | `zirZSpawn` |
 | z instruction（z 指令） | 前端为 z primitive 发出的 AIR 指令；前端协程指令 tag 集合由 `Air.isZFrontendTag` 判定。 | `needsExpansionTag` / `Air.isZFrontendTag` |
 | body tree（体树） | 对 Sema 原始体的纯读扫描结果：body 归属与挂起点表。 | `BodyTree` |
-| insert / inserted | pass 插入的 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`；与前端协程指令 tag 相对。 | `Air.isZInsertedTag` |
+| insert / inserted（平坦 CFG 指令） | lowering 把源 AIR 的嵌套 body 树改写为平坦 CFG 时插入的通用控制流指令：`z_label`／`z_br`／`z_cond_br`／`z_switch_br`；`Air.isZInsertedTag` 判定的就是这个集合。它们与上游 `block`／`br`／`cond_br`／`switch_br` 在能力与语义上基本等价，差别只在 AIR 表示层：主 body 内直接以标签表达控制流，遍历无需递归 child body。 | `Air.isZInsertedTag` / `BlockParams` |
 | block param / branch arg（块参数 / 分支实参） | `z_label(T)` 定义块参数值；`z_br(label, arg)` 携带与目标 `T` 精确相等的分支实参。 | `Air.ZLabel` / `AirWriter.appendZLabel` / `BlockParams` |
 | segment（段） | 发射序 CFG 上不穿任何挂起点的一段执行；读与定义同 segment 指每条 def→read 路径都不穿挂起点。 | `SuspensionGraph.classifyCrossing` / `SuspendCrossing.none` |
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyInfo` / `BodyKind` |

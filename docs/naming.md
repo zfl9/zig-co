@@ -21,7 +21,7 @@
 | 识别期记录 | `site` | 运行期挂起位置使用 `suspend point`、`suspend_ordinal`、`resume` |
 | 块参数 | `block_param`、`BlockParams`、`z_label(T)`、`z_br(label, arg)` | 覆盖 label 定义与分支实参 |
 | 协程指令 | 局部量 `z_inst` | |
-| 未展开协程指令 | 集合称前端协程指令 tag；实例称未展开协程指令 | `inserted` 指 pass 插入的控制流 tag，不归入未展开族 |
+| 未展开协程指令 | 集合称前端协程指令 tag；实例称未展开协程指令 | `inserted` 指 pass 插入的平坦 CFG 指令 tag，不归入未展开族 |
 | `.alloc` 指令 | `alloc` | 帧内局部存储组使用 `locals` |
 | `alloc` 局部提升进帧 | `promotion` | 与值级 `spill` 区分 |
 | 跨挂起值经帧槽保存 | `spill` | 表示值与帧槽的关系，不属于 `placement` 档位 |
