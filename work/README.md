@@ -35,12 +35,12 @@ one-off scratch output go under `work/tmp/`.
 | `run-coroutine-cost.sh` | per-task memory and per-resume probe over `tests-probe/coroutine-cost/`; prints the table to stdout and keeps throwaway binaries under `work/tmp/` |
 | `probe-zfn-debug.sh` | gdb end-to-end probe for the zfn debug corpus; skips when gdb is absent |
 | `fetch-upstream-baseline.sh` | maintain `.git-upstream` at the pinned upstream tag and print divergence totals |
-| `rename-identifiers.py` | word-boundary identifier rename with per-file round-trip proof and `--verify-sweep` |
+| `rename-identifiers.py` | word-boundary identifier rename in source files with per-file round-trip proof and `--verify-sweep` |
 | `extract-declarations.py` | byte-exact declaration moves from a TSV manifest; dry-run by default, `--apply` writes |
-| `zig-tidy.py` | layout normalizer, literal-style rewrite, declaration ordering, and dead-declaration / literal checks |
-| `audit-pub-visibility.py` | report and optionally remove surplus `pub` declarations; backs the `pub-visibility` gate |
-| `gen-case-batches.py` | generate batch roots and the case plan for `run-tests.sh`; also supports `--check`, `--plan`, `--no-batch`, `--gc` |
-| `shape-matrix.py` | shape-matrix driver: `gen`, `run`, `report`, `metrics`, `list` |
+| `zig-tidy.py` | layout normalizer, literal-style rewrite, declaration ordering, and dead-declaration / literal checks on lowering-pass sources |
+| `audit-pub-visibility.py` | report and optionally remove surplus `pub` declarations in the lowering pass; backs the `pub-visibility` gate |
+| `gen-case-batches.py` | generate `tests/.z-batch-*.zig` batch roots and the case plan for `run-tests.sh`; also supports `--check`, `--plan`, `--no-batch`, `--gc` |
+| `shape-matrix.py` | shape-matrix driver over `tests-shape/`: `gen`, `run`, `report`, `metrics`, `list` |
 | `gen-perf-probe.py` | generate depth or suspend-point perf probes under `tests-probe/` |
 
 ## Gates
@@ -168,18 +168,3 @@ Read-only measurement tools; each exits nonzero when it cannot answer or when it
 | `corpus-footprint.py` | task head and allocator size-class contribution to frame counts |
 | `spawn-result.py` | compare spawn target return types with the unit's `ZContext.Result` |
 | `zir-union-layout.zig` | print the hidden ZIR safety-tag offset and width |
-
-## hand-run tools
-
-| tool | writes | result |
-|---|---|---|
-| `fetch-upstream-baseline.sh` | `.git-upstream` | pinned upstream baseline and diff totals |
-| `rename-identifiers.py` | source files | checked identifier renames and `--verify-sweep` |
-| `extract-declarations.py` | source files | byte-exact declaration moves from a manifest |
-| `zig-tidy.py` | lowering pass sources | layout, literal, order, dead-declaration and literal checks |
-| `audit-pub-visibility.py` | lowering pass sources | report or apply surplus `pub` removals |
-| `gen-case-batches.py` | `tests/.z-batch-*.zig` and plan | batch roots and `case -> unit -> run_arg` plan |
-| `shape-matrix.py` | `tests-shape/` | generate, run, report or measure the shape matrix |
-| `gen-perf-probe.py` | `tests-probe/` | depth or suspend-point perf probes |
-
-Options and exit status are in each tool's `--help` or docstring.
