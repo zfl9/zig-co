@@ -9,17 +9,13 @@
   join 分配与 source-control 审计读它；body 走查、`InstLoc`、`EmissionOrder`、`Emitter` 的 body
   下降读 `body_host`。`z_call` 仍留在 `suspend_point` 与 `non_register`。
 - `InstView.childBodies` 直接解码 `z_call` 的 `ZCall.cleanup_off/len`：空范围返回 `none`，坏区间
-  返回 `malformed`，与其它固定 body host 共用同一套软解码与 `air_table_cleanup` 审计。旧的
-  `zCallCleanup` 软解码入口已删除。
-- `BodyTree.walkBody` 在正常 walk 中把 cleanup 登记为 `cleanup_body` child；`cleanup_sites`、
-  post-walk 补扫与 `cleanupBodyOf` 的独立站点路径已删除。子 body 编号仍是 parent-first，cleanup
-  的 id 现在紧跟它的站点，不再排在整个入口可达 body 之后。
+  返回 `malformed`，与其它固定 body host 共用同一套软解码与 `air_table_cleanup` 审计。
+- `BodyTree.walkBody` 在正常 walk 中把 cleanup 登记为 `cleanup_body` child；子 body 编号按
+  parent-first，cleanup 的 id 紧跟它的站点。
 - `InstLoc.singleBodyWindow` 把 `z_call` 与 block/loop/inline 并列：读 cleanup 走 `ZCall.cleanup`，
-  写回走 `InstWriter.setZCallCleanup`。两个 locator 不再有 `z_call` 分支，`bodyContaining`/
-  `writeBodyAt` 也没有 cleanup 专用臂。
+  写回走 `InstWriter.setZCallCleanup`；`bodyContaining`／`writeBodyAt` 没有 cleanup 专用臂。
 - `EmissionOrder.recordBody` 把 `z_call` 记为挂起点后立即递归 cleanup child；发射序是“站点、
-  cleanup 子树、站点所在 body 的下一成员”。`cleanupOwner`、`cleanupSite`、`sameCleanupDomain`
-  与 build 的 cleanup 补扫已删除。
+  cleanup 子树、站点所在 body 的下一成员”。
 - `SuspensionGraph` 给 `z_call` 增加 `z_call -> cleanup entry` 的 cancel edge。`resume_of` 仍只指
   站点完成后的 continuation；cleanup 的 fall-through 仍是 `no_node`，没有普通 join。
 - `Emitter.emitCancelGuard` 只负责 cancel flag load、`.cold` 分支与目标 label 检查；cleanup 的
@@ -27,13 +23,10 @@
   共享 done label 结束。guard 保留时 cancel prong 转向 cleanup label；guard 省略（cleanup 只含
   无运行期记录）时 cleanup 仍铺成不可达终止块并被计数。输出顺序不变，`cleanup_bodies_emitted`
   与 `Session.verify` 的 tabled/emitted 计数保留。
-- `SlotLoads` 不再按 cleanup 域拆 reader：`CleanupProof`、`partitionReaders`、
-  `cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、`cleanupBodyRepeats`、
-  `CleanupLoadSummary`、`LoadAnchor.cleanup_entry` 与 `LoadAnchorKind.cleanup_entry` 均删除。
-  cleanup reader 与普通 reader 走同一套 `groupByBody` / `preheaderFor` / 三个 merge。
-- `BodyPrologue` 删除 `availability.at_cleanup`、alloc forwarding/preheader 对 cleanup body 的
-  提前拒绝，以及参数来源的 cleanup 行；`dropCleanupRecord` 仍按 body 祖先链识别 cleanup 子树，
-  只影响 `cleanup-clone` 的 debug 记录，不参与 load/order/guard。
+- `SlotLoads` 的 cleanup reader 与普通 reader 走同一套 `groupByBody` / `preheaderFor` / 三个 merge；
+  `LoadAnchorKind` 只有普通档位，没有 cleanup 专用锚点或事件行。
+- `BodyPrologue` 对 cleanup body 没有转发/参数专用拒绝或参数 cleanup 行；`dropCleanupRecord` 仍按
+  body 祖先链识别 cleanup 子树，只影响 `cleanup-clone` 的 debug 记录，不参与 load/order/guard。
 
 ## 2. 关键取舍
 
@@ -63,7 +56,7 @@ fallback 吸收成一条，此时 cleanup reader 复用 entry load。
 |---|---|---|
 | `zfn-param-cleanup-outside` | `(3,2)`：普通 1 + cleanup 1 | `(3,3) def_reader` |
 | `zfn-param-cleanup-loop` | cleanup entry 复用 | `(2,1) entry anchor-crosses-suspend` |
-| `zfn-param-cleanup-inner-loop` | `cleanup_entry (1,1)` | `(3,3) def_reader` |
+| `zfn-param-cleanup-inner-loop` | 旧入口锚点 `(1,1)` | `(3,3) def_reader` |
 | `zfn-param-cleanup-multi-root` | cleanup entry 复用 | `(5,1) entry anchor-crosses-suspend` |
 | `zfn-param-cleanup-two-params` | 每参数 `(2,2)` cleanup 行 | 每参数 `(2,2) def_reader` |
 | `zfn-param-cleanup-conditional` | 每参数 `(2,2)` cleanup 行 | 每参数 `(2,2) def_reader` |
@@ -81,7 +74,7 @@ gate 按 `def_reader`/`body_first`/`cycle_container`/`entry` 更新，不恢复 
 `anchorDominatesReader` 的祖先分支只说明 anchor 在 reader 之前发射；对普通 fall-through child 这是
 支配，对 cancel arm 还要经过站点的挂起。普通规则由 `anchorReachesInSegment` 回答：站点 bit 已在
 `fillCutRows` 的全部 successor 上播种，所以站点之前的 anchor 到 cleanup reader 一定被判 crossing。
-不再需要 `sameCleanupDomain`，也不再需要按 cleanup 域把 reader 拆开。
+因此不需要按 cleanup 域把 reader 拆开。
 
 ### 2.4 仍然必需的 cleanup 代码
 
@@ -101,6 +94,6 @@ gate 按 `def_reader`/`body_first`/`cycle_container`/`entry` 更新，不恢复 
   `tests/cancel-cleanup-reads-result-location.zig` 全绿；后者仍锁定 forwarded=6、computed=调用前值。
 - 全量 Debug：`run-tests` 822/822、`run-reject` 148/148、`run-unit` 157/157、`gates` 61/61（最终测量值见
   `open-issues.md` §2 与提交信息）。
-- `check-body-container-lockstep` 的四端改为 `body_host`；`check-walk-lockstep` 的 body 集合改为
-  `body_host` 并单独锁定 `z_call` cleanup 的 walk/emission；`check-tag-placement` 继续把 `z_call` 当
-  non-register；`check-suspension-graph-arms` 仍把 `z_call` 当 suspend point。
+- gate `body-containers` 的四端改为 `body_host`；gate `walk` 的 body 集合改为 `body_host` 并单独
+  锁定 `z_call` cleanup 的 walk/emission；gate `tag-placement` 继续把 `z_call` 当 non-register；
+  gate `suspension-graph-arms` 仍把 `z_call` 当 suspend point。

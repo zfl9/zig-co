@@ -24,9 +24,7 @@
   LLVM 后端只为有运行期位或 `fn` 表示的 `T` 在块首建 `phi`；`void`/零宽不建 `phi`。
   基础实现只扩展 `z_br`；`z_cond_br`、`z_switch_br`、`repeat` 和 source `.loop` header
   保持无分支实参（控制分裂）。
-- `value_container`（`value_container_stack`/`value_container_frame`、`br` 上的 store、
-  读者旁的 load、专用放置与分析、`value-container-*` 事件）整体退役。块参数值就是
-  `z_label(T)` 定义的值；跨挂起时它不是另造容器槽，而是按普通值进入现有
+- 块参数值就是 `z_label(T)` 定义的值，不经过专用容器槽；跨挂起时按普通值进入现有
   `SpillAnalysis`/`SlotLoads` 路径（定义点存帧，读者按需 load）。
 - 基础落地后，两个独立消费者分别提交：`stack params merge_label` 与 `loop-switch head`。
   两者都只使用同一套 `z_label(T)`/`z_br(label, branch_arg)` 能力，不把通用多参数分支一起泛化。
@@ -37,7 +35,7 @@
 |---|---|---|
 | 块参数定义形态 | `z_label(T)` 自身定义块参数值 | 少一条 tag、少一层生命周期与放置身份；LLVM 侧天然对应块首 `phi` |
 | `z_br` 载荷 | Data 改为 `pl_op`，`operand` 放分支实参，payload 仍只放 `id` | 复用现有 `pl_op` 操作数走查；不在 extra 里再造一个不透明 Ref 位置 |
-| 放置账 | 新增独立的 `block-param-placement`／`block-param-load` 与 `FrameSlotSource.block_param`，替换 `value-container-*` | 保留块参数值的可观测口径；不把 label/phi 混进 `register-value-placement` 的分母 |
+| 放置账 | 新增独立的 `block-param-placement`／`block-param-load` 与 `FrameSlotSource.block_param` | 保留块参数值的可观测口径；不把 label/phi 混进 `register-value-placement` 的分母 |
 | label 定义物化时机 | 在 lowering 变异阶段预建 `z_label(T)` 并重指容器读者，纳入发射序与挂起图 | spill/dominance/load 分组在发射前即可按真实 join 位置工作 |
 | 依赖顺序 | 先落显式 fallthrough 契约，再落基础块参数 | `z_label(T)` 的每条 `z_br` 入边必须显式带类型匹配的分支实参，不接受隐式直落 |
 
@@ -104,7 +102,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   注意两套身份不要混淆：`payload.id` 是分支目标 label id（`z_br`/`z_cond_br`/
   `z_switch_br` 引用它），而指令 index 是值的 `Ref` 目标；两者在一条 `z_label(T)` 上
   共存，但作用域不同。
-- 因此不需要独立的 `z_block_param(T)`：`z_label(T)` 一条指令同时承担“基本块入口/
+- 因此不需要独立的块参数定义指令：`z_label(T)` 一条指令同时承担“基本块入口/
   分支目标（按 id）”与“块参数定义（按 index）”两个角色。将来若支持一个 label
   多个块参数，才需要为每个块参数增加独立的值定义（或序列化的 block-param 记录），
   当前单块参数不需要。
@@ -113,7 +111,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `void`/零宽 label 不建 `phi`；若存在引用零宽 label 的读者，其值按现有零宽值/唯一值
   路径解析，不做 `z_label` 的 T 规范化。`noreturn` 结果没有 break/可读结果值，
   不物化块参数；若 Sema 发出 `.block(noreturn)`，其 join 沿用既有无结果 join 处理。
-- 块参数值不经过任何容器槽，不引入 `z_block_param` 指令；label 的类型/块参数定义只由这一条
+- 块参数值不经过任何容器槽，不引入独立的块参数定义指令；label 的类型/块参数定义只由这一条
   AIR 指令承担。
 
 需要同步的语义/读取点：
@@ -136,8 +134,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `T=void` 时写 `Air.Inst.Ref.void_value`；零宽类型 `T` 时写该类型的唯一值常量
   （如 `<Empty, .{}>`）；有运行期位/fn 的 `T` 时写同类型的常量或指令 ref。
 - `pl_op.payload` 指向原有的 `Air.ZBr{ id: u32 }`（`ZLabel` 的别名）。
-- schema 行改为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`；旧的
-  `ty_pl_z_br` 形式退役。
+- schema 行使用 `data_form = .pl_op`、`payload_form = .pl_op_z_br`。
 - `z_cond_br`/`z_switch_br` 是控制分裂，不带分支实参；基础范围内它们的目标必须是精确
   `T=void` label（按精确类型判断，不是 `!hasRuntimeBitsSema`：`Empty` 等零宽类型也算非 void，
   必须走 `z_br` 带分支实参，不能被 `z_cond_br`/`z_switch_br` 指向）。
@@ -154,7 +151,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 `pl_op` 分支已经按 Ref 走查，`InstSchema`/`InstView` 也不需要为“Data 里没有但 extra 里有”
 写专用字段；代价是 `z_br` 的 `DataForm` 变化会触发 `check-air-data-lockstep.py`、
 `InstSchema` 行与 `Air.zig` 文档同步。若希望保持 `ty_pl` 不变，备选是把 `Air.ZBr`
-扩成 `{ id, value_ref }` 并在 walker 的 `.ty_pl_z_br` 分支显式访问 trailing Ref；两种
+扩成 `{ id, value_ref }` 并在 walker 的 `ty_pl` 分支显式访问 trailing Ref；两种
 语义等价，但前者的走查面更统一。
 
 ### 3.3 块参数的 def-use、支配与放置身份
@@ -222,8 +219,8 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 建议在 `LoweredTry.lower` 之后、`prepareEmission` 开头执行块参数物化阶段
 （可新增 `BlockParams.zig`，作为 session 持有的记录表）：
 
-1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器（与旧
-   `value-container` 收集同一集合）。对源结果类型不是 `noreturn` 的容器：
+1. 遍历 body tree 中的 `.block`、`.loop`、`.dbg_inline_block` 容器。对源结果类型不是
+   `noreturn` 的容器：
    - 追加一条 `z_label` AIR 指令，`ty = 容器源结果类型`（原样保留，含 `void`/零宽），
      `id = plan.label_tables.join_label_of[container]`；
    - 记录 `container -> label_inst` 映射；
@@ -256,9 +253,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 ### 4.2 `EmissionOrder` 与 `SuspensionGraph`：把 join 变成节点
 
-旧模型中容器指令是个节点，`bodyContainerContinuation` 返回容器后面的下一个 parent
-成员；容器结果的 `br` 投递由 `value-container` 专门分析。块参数需要把预建 `z_label`
-记录为**parent body 在 child body 之后的成员节点**：
+块参数需要把预建 `z_label` 记录为**parent body 在 child body 之后的成员节点**：
 
 - `EmissionOrder.recordBody` 记录 `.block`/`.loop`/`.dbg_inline_block` 时仍先记录容器节点并
   下降 child body；child body 记录完后，若该容器有预建 join label，则把 label 作为
@@ -291,13 +286,13 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `register_count`/`register_bytes` 只计普通寄存器值，块参数的总数/字节单独记录（如
   `SpillRecord` 的 `block_param_count`/`block_param_bytes` 或由 `BlockParams` 派生）。
   `PlacementAudit.Placements.PlacementCounts.registerValue` 的 `spill.defs` 字节遍历/分母必须只统计普通类，
-  `blockArg` 也只统计块参数类，避免同一个 spilled def 落入两个事件。
-- `FrameSlotSource` 用 `block_param` 替换退役的 `value_container`。
+  块参数字节遍历也只统计块参数类，避免同一个 spilled def 落入两个事件。
+- `FrameSlotSource` 使用 `block_param`。
   `SpillAnalysis` 在 `SpillRecord.defs` 的每个 `Def` 中记录 `block_param`/`register_value` 来源，
   `Storage.build` 的 spill 布局段只遍历 `SpillRecord.frameRequests()` 的请求（`block_param` 走 `appendLocalSlot(..., .block_param)`，
   其余走 `.register_value`），`FrameLayout.local_sources` 与两个事件的 `frame` 计数分别对账。
-- `PlacementAudit` 用 `block-param-placement: func=... total=... direct=... frame=...
-  direct_bytes=... frame_bytes=...` 替换 `value-container-placement`。`total` 取物化 `BlockParams` 中
+- `PlacementAudit` 输出 `block-param-placement: func=... total=... direct=... frame=...
+  direct_bytes=... frame_bytes=...`。`total` 取物化 `BlockParams` 中
   类型有运行期位的 `z_label` 数，`frame` 取 `FrameSlotSource.block_param` 槽数，`direct` 为
   余数；`bytes` 由各块参数类型计算。`direct` 表示块参数值直接作为 SSA/phi 使用、没有槽；
   `frame` 表示跨挂起后由 spill 放入帧槽；没有 `stack` 成员（不再有 entry-zone 容器 alloca）。
@@ -306,10 +301,10 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
   `check-placement-reach.py` 同步替换该成员；
 - 溢出的块参数读者继续走 `SlotLoads` 分组；`emitSpills` 按 def tag 选择 `block-param-load`
   （块参数）或 `register-value-load`（普通值），两者字段同形；`SuspensionGraph` 的
-  `live-across-suspend` kind 也要用 `.block_param` 替换 `.value_container`，并同步
-  `check-live-across-suspend-reach.py` 的 kind 集合。`SlotLoads`/`InstView.isEmittedRead`
-  的旧容器投递豁免要按新语义审计：`z_br` 的 operand 是对块参数值的正常读取，不能把
-  `z_br` 整体排除；旧 `br.block_inst == def` 豁免只作用于源结构目标，不适用于 label index。
+  `live-across-suspend` kind 使用 `.block_param`，并同步 `check-live-across-suspend-reach.py`
+  的 kind 集合。`SlotLoads`/`InstView.isEmittedRead` 中，`z_br` 的 operand 是对块参数值的
+  正常读取，不能把 `z_br` 整体排除；`br.block_inst == def` 的豁免只作用于源结构目标，不适用
+  于 label index。
 
 备选方案是把 `z_label(T)` 直接算作 `register-value`：代码量少，但 `SpillAnalysis` 的总分母会
 把每个 `z_label(T)` 的 label/phi 都算作一条寄存器值定义，现有 `register-value-placement`
@@ -321,12 +316,8 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 
 Prologue：
 
-- 删除旧 `value_containers` / `value_container_frame`、`Storage.value_container_stack`
-  / `placeValueContainers`、`Placement.valueContainer` / `valueContainerStaysInSegment`、
-  `BodyPrologue.serveValueContainerReads` / `valueContainerSlotPtr` /
-  `collectValueContainerWrites`、`SlotLoads` 的 `SlotWrite.deliveries` /
-  `ValueContainerDeliveries` / `serveSlotReads`（及其 value-container 读取证明），以及
-  `FrameSignature` 中相应的 off-frame 白名单；
+- 块参数走现有的 `FrameSlotSource.block_param` 与 `emitSpills`；不保留容器专用槽表、投递
+  模型或读取证明，`FrameSignature` 的 off-frame 白名单中也没有对应项；
 - `z_label(T)` 定义的块参数值若跨挂起由现有 `emitSpills` 生成 `store_by_def[label_inst]` 与
   读者 load；按 §4.3 的块参数来源分支写 `block-param-load` 日志；零宽/void 块参数无运行期位，
   不进入 SpillAnalysis/槽/load；`serveZeroWidthReads` 仍只服务 `z_yield`/`z_call` 的零宽结果；
@@ -347,8 +338,8 @@ Emitter：
 - `emitBody` 的 child body 末尾 fallthrough 分支：普通 void join 按显式契约补
   `z_br(join, .void_value)`；零宽 join 补带唯一值常量的 `z_br`；有运行期位 join 的 fallthrough
   不可补值，应作为内部错误/拒绝。
-- 基础实现中 `emitChildCall` 与 `emitSwitch` 仍走原有 `params_slot_alloc`/loop-switch
-  槽逻辑；它们等后续消费者提交再切到块参数（见 §10）。但 emitter 新增的 `z_label(T)` 创建
+- 基础实现中 `emitChildCall` 与 `emitSwitch` 仍走各自的逐站点参数槽/loop-switch 槽；
+  它们等后续消费者提交再切到块参数（见 §10）。但 emitter 新增的 `z_label(T)` 创建
   能力（可传类型创建 label 并返回其 ref）要为这两个后续消费者留好 API；合成 merge/loop
   head 的块参数不跨挂起，发射时直接创建即可，不必进入 `BlockParams` 预物化表。
 - `emitExitTail` 的 done/yield label 保持 void；显式 fallthrough 契约（先决项）负责在进入
@@ -369,25 +360,12 @@ Emitter：
   否则会静默丢掉记录。若某记录位于容器体内部、早于 join 而引用该值（源码作用域上不应
   存在），重指后校验应报错而不是留下悬空引用。
 
-### 4.6 退役清单
+### 4.6 旧容器体系的替代
 
-随基础块参数一起删除/改名的现行对象：
-
-- 旧 `value_containers`、`value_container_frame`、相关 clear/collect 文档与字段；
-- `Storage.value_container_stack`、`Placement.valueContainer`、
-  `valueContainerStaysInSegment`、`placeValueContainers`；
-- `BodyPrologue.serveValueContainerReads`、`valueContainerSlotPtr`、
-  `collectValueContainerWrites`、`PlacementAudit.valueContainer`、
-  `FrameLayout.FrameSlotSource.value_container`（换为 `block_param`）及测试 fixture 中的来源；
-- `SlotLoads.ValueContainerDeliveries`、`SlotWrite.deliveries`、`serveSlotReads`、
-  `valueContainerReaches`、`ReadSource.single` 的 `value_container` 来源；
-- `SuspensionGraph.LiveAcrossSuspendKind.value_container`；
-- `Emitter.valueContainerPtr` 与 `emitBr` 的容器 store 分支；
-- 旧 value-container gate 与用例由 `work/gates/check-block-param-load.py`、
-  `check-placement-reach.py` 的容器段、`check-log-schema.py` 的 block-param 条目、
-  `work/gates-tests/cases_ir_pins.py` 与 `case-names.txt` 的对应项接管；
-- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 中的
-  value-container 机制/计数说明。
+块参数值直接走 `z_label(T)`／`z_br(label, arg)`、`SpillAnalysis`、`SlotLoads` 与
+`FrameSlotSource.block_param`；`check-block-param-load.py`、`check-placement-reach.py`、
+`check-log-schema.py` 与 `work/gates-tests/cases_ir_pins.py` 锁定现行账目与 IR 形状。
+`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 记录现行机制。
 
 ## 5. LLVM 后端方案
 
@@ -475,8 +453,7 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    - 拒绝重复的 `z_br` 边来自同一基本块 / 无标签的直落边（结合显式 fallthrough 契约）。
 3. **无非法 fallthrough**：每个非首指令前的 label 前驱必须是显式 terminator；任何 label
    不允许由隐式直落进入（校验器在 scanBlocks 后检查前一条是否为 terminator / 是否
-   是受支持的 branch）；`EmittedBody.collectBodyTargets` 的 `fallthrough_block` 分支按
-   fallthrough 契约退役/改为拒绝，不再把直落当作入边。
+   是受支持的 branch）；`EmittedBody.collectBodyTargets` 按 fallthrough 契约直接拒绝直落入边。
 4. **物化源块的 `z_label(T)` 有入边**：除 `noreturn` 容器外，源 `.block` 物化出的
    `z_label(T)` 至少有一条 `z_br` 入边；无前驱拒绝。Sema 探针（2026-12-18，raw AIR 在
    lowering 前）确认：`const x: void = b: { break :b {}; };` 的 `.block` 被 Sema 完全消掉；
@@ -511,7 +488,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    完整 `run-tests`/`run-reject`/`run-unit`/`gates`，并加合成单测覆盖延迟 phi 与回边 shape。
 3. **lowering 基础块参数**：`BlockParams` 物化与重指、发射序/图 join 节点、
    `SpillAnalysis`/`SlotLoads`/`Storage`/`PlacementAudit` 的 block-param 账目、
-   `PointerFlow` `.br` 目标映射、`Emitter.emitChild/emitBr`、移除 `value_container` 路径；
+   `PointerFlow` `.br` 目标映射、`Emitter.emitChild/emitBr`、移除旧容器槽路径；
    同步事件、gate、语料与文档。
 4. **独立消费者**：`stack params merge_label` 与 `loop-switch head` 分别提交，只使用本节
    能力；不把它们的删除项混入基础提交。
@@ -566,27 +543,26 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 8. 取舍与未采用方向
 
-- **`z_label(T)` 自身定义 vs 独立 `z_block_param(T)`**：前者少一条指令/tag 和一对
+- **`z_label(T)` 自身定义 vs 独立块参数定义指令**：前者少一条指令/tag 和一对
   生命周期，label 就是 LLVM 基本块与 `phi` 的同一入口；后者让 `z_label` 保持纯标记、
   值定义更接近普通指令，但每个 `z_label(T)` join 多一条指令，发射器必须维持“label 与
   block_param 相邻/顺序固定”的新不变量，marker/phi 顺序还要额外看后一条指令，且放置分类
-  仍需给 `z_block_param` 单独身份。当前范围只有单块参数，选前者；若将来要支持一个 label
-  多个块参数，独立 `z_block_param` 序列更自然，届时可重开。
+  仍需给独立定义单独身份。当前范围只有单块参数，选前者；若将来要支持一个 label
+  多个块参数，独立的块参数定义序列更自然，届时可重开。
 - **`z_br` 的 `pl_op` vs `ty_pl` 加 extra Ref**：前者复用现有 `operand` 走查与
   `pl_op` schema 形态，后者避免改 DataForm/文档但要在 extra 增加 Ref 位置并扩展
-  `ty_pl_z_br` 的扫描与 lockstep 约定。推荐前者；若希望减少 schema/文档改动，后者是
+  `ty_pl` 形式的扫描与 lockstep 约定。推荐前者；若希望减少 schema/文档改动，后者是
   等价的备选，但同样必须让 `Operands.collect`/`Operands.find` 等走查看见分支实参。
 - **预物化 label + 重指读者 vs 继续用容器指令作为值定义 ref**：后者不用重写读者，
   但容器指令在发射体里不存在、位置在 child body 之前，无法作为真实 def 参与
   dominance/spill/`UsersIndex`，只能继续为容器写专门分析；这与“块参数是普通值 ref”
   的目标相反。预物化多一次重指与 rebuild label id 同步，换来实现统一且可测量。
-- **独立 block-param 事件/来源 vs 并入 register-value**：独立账目保留旧
-  `value-container-placement` 的观测能力，且不改变 `register-value-placement` 语义；
+- **独立 block-param 事件/来源 vs 并入 register-value**：独立账目保留 `block-param-placement`
+  的观测能力，且不改变 `register-value-placement` 语义；
   代价是新增事件、帧来源和若干 gate 的同步。并入 register-value 改动更少，但事件分母被
   phi/label 稀释，且所有既有精确 pin 都会被无关改写；建议独立，必要时可作为后续简化。
-- **保留 `value_container` 一小段时间双轨**：可以在 schema/后端先落、lowering 后落时
-  暂时保留旧路径，但基础功能一开就必须让 `br` 只能选一种块参数交付方式，避免同一容器同时走
-  槽和块参数导致双重写/读。建议在基础提交中一次性退役旧路径，不在主干长期双轨。
+- **双轨切换**：基础功能一开就必须让 `br` 只能选一种块参数交付方式，避免同一容器同时走槽
+  和块参数导致双重写/读；基础提交一次性删除旧路径，不在主干长期双轨。
 - **成本预期**：同段 merge 从 entry-zone alloca + store + load 变为无 AIR 槽、LLVM 侧
   一个 `phi`；跨挂起 merge 从容器帧槽（每次投递 store + 读者 load）变为 label 定义处
   一次 spill store + 读者分组 load，动态次数与旧 `frame` 容器路径相当或更少（省掉
@@ -602,7 +578,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 以下四项已由用户于 2026-12-18 确认，作为实施依据：
 
-1. **采用 `z_label(T)` 自身定义块参数，不新增 `z_block_param(T)`。**（已确认）
+1. **采用 `z_label(T)` 自身定义块参数，不新增独立块参数指令。**（已确认）
    块参数的 AIR 值定义点就是 `z_label` 指令的 index；`payload.id` 仍只是分支目标 id。
 2. **`z_br` 改为 `pl_op` 携带分支实参。**（已确认）
 3. **块参数独立记账：`block-param-placement`/`block-param-load` + `FrameSlotSource.block_param`，不并入 `register-value`。**（已确认）
@@ -633,24 +609,22 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 ## 10. 后续独立消费者要点
 
 - **stack params merge_label**：`FlatBody.zcall_stack_params_alloc` 保存共享 `StackParams` alloca（由 `BodyPrologue.emitEntryStorage` 发射）；
-  `params_slot_alloc` 与其 alloca 已删除。`emitChildCall` 的非空 stack tuple
-  setup 路径改为创建带 `?*const anyopaque` 类型的 merge `z_label`，setup `z_br(merge,
-  tuple_opt)`，resume 路径 `z_br(merge, null_opt_const_anyopaque_ref)`，merge label 定义的块参数值
-  直接作为 call 的 `params_arg`；两条 store 与 merge 处 load 删除。空 tuple 路径不变。
+  共享入口区存储取代逐站点槽。`emitChildCall` 的非空 stack tuple setup 路径以
+  `?*const anyopaque` 类型的 merge `z_label` 承载第四参，setup 以 `z_br(merge, tuple_opt)`、
+  resume 以 `z_br(merge, null_opt_const_anyopaque_ref)` 汇入，merge label 定义的块参数值直接作为
+  call 的 `params_arg`；空 tuple 直接传 typed null。
   需要同步 `CallSites.stackParamsSummary`、`BodyPrologue.emitEntryStorage`、`FrameSignature` 的 off-frame 检查、
   `param-stack`/placement gate 与 stack-param 讨论档。
 - **loop-switch head**：`emitSwitch` 的 loop-switch head 由 `z_label(T)` 定义块参数，
   初入边用带分支实参的 `z_br(head, initial_operand)`（在显式 fallthrough 契约下不能直落），
-  `emitSwitchDispatch` 用 `z_br(head, next_operand)`；删除 `loop_switch_stack` 的 head
-  store/load 与 dispatch store，head 的块参数值直接作为 `z_switch_br` 的操作数。零宽/
-  折叠 switch 不建参数不建槽；source `operand_alloc` 仍保留；同步 `loop-switch-*` 事件、
-  placement gate 与语料。该形状天然提供后向边回到 `z_label(T)` 的 LLVM phi 验证面。
+  `emitSwitchDispatch` 用 `z_br(head, next_operand)`；head 的块参数值直接作为 `z_switch_br` 的
+  操作数，不设 head 专用槽或 dispatch store。零宽／折叠 switch 不建参数不建槽；source
+  `operand_alloc` 仍保留；同步 placement gate 与语料。该形状天然提供后向边回到 `z_label(T)`
+  的 LLVM phi 验证面。
 
 ## 11. 显式 fallthrough 契约落地记录与待确认项
 
-> 状态：先决项已落地并纳入当前实现；基础块参数（`z_label(T)`/`z_br(label, arg)` 与
-> `value_container` 退役）仍待用户授权后开工。本节记录已落地的不变量、实施中的取舍与需要
-> 用户过目的点；完整的语义方案仍以 §1–§10 与 `docs/z-spec.md` 为准。
+> 状态：先决项与基础块参数均已落地；完整的语义方案仍以 §1–§10 与 `docs/z-spec.md` 为准。
 
 ### 11.1 当前不变量
 
@@ -662,18 +636,18 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   1. `emitChild` 进入 `.block`/`.loop`/`.dbg_inline_block` 子体入口；
   2. `emitSwitch` 的 loop-switch `head_label` 首次进入（有/无 slot 两条路径）；
   3. `emitChildCall` 无 stack params 的 setup -> `continuation_label`；
-  4. `emitChildCall` 有 stack params 的 resume 路径 `null_store` -> `merge_label`；
+  4. `emitChildCall` 有 stack params 的 resume 路径的空分支 -> `merge_label`；
   5. `emitTryArm` 的 `try_join` -> `cont` 相邻 label；
   6. `emitBody` 的子体/主 body 末尾 -> join 或 `done_label`（主 body 无 join 时也显式进入 done）。
 - **提交 gate 形状检查。** `EmittedBody.assertFlatBlockShape` 在 `EmittedBody.check` 里检查每个 flat block
   以 terminator 结束、块内 terminator 之后没有下一条指令（因此不允许相邻 label）；违规是 pass 自身
   不变量破裂，走 `abortCompilation`，不新增 `Failure.EmittedBodyViolation` token。`collectBodyTargets`
-  删除 `fallthrough_block` 参数，块跑完没有 terminator 时直接 ICE；`checkVisibility` 与
+  不再接收 fallthrough 参数，块跑完没有 terminator 时直接 ICE；`checkVisibility` 与
   `assertGraphEdges` 的块边只来自显式转移。
 - **后端断言。** `airZLabel` 不再在未终止块上补 `incoming += 1` 与 `br`，改为要求当前 LLVM 块已
   terminated，否则 panic 报 lowering 契约破裂；所有 label 入边计数都只来自显式的
   `z_br`/`z_cond_br`/`z_switch_br`。
-- **`genBody` 的续行规则。** 退役 `hasZLabelFollower` 及其 follower panic；12 个 no-return 臂改为
+- **`genBody` 的续行规则。** 12 个 no-return 臂使用
   `if (self.isFlatMainBody(body)) continue; return;`（`isFlatMainBody` 的定义同时检查 `is_zfn` 与
   `Air.getMainBody()` 的 body 身份），最后 terminator 之后循环正常退出时显式 `return`（原先函数尾部
   `unreachable` 只对普通函数成立）。`is_zfn` 与主 body 身份两个条件都不能省：普通函数的主 body 不是
@@ -731,18 +705,17 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 12. 步骤 2 落地记录：AIR schema 与 LLVM 后端（2026-12-19）
 
-> 状态：按 §7 步骤 2 落地了 `z_label(T)`/`z_br(label, branch arg)` 的 AIR 表示、schema/走查/打印、
-> 提交 gate 防御检查与 LLVM 预扫/延迟 phi 支持；当前发射器仍只发 void label 与 `.void_value`
-> 分支，步骤 3 的 `BlockParams` 预物化与 `value_container` 退役尚未开始。以下记录实现取舍与
-> 需要用户过目的点。
+> 状态：§7 步骤 2 落地了 `z_label(T)`/`z_br(label, branch arg)` 的 AIR 表示、schema/走查/打印、
+> 提交 gate 防御检查与 LLVM 预扫/延迟 phi 支持；步骤 3 的 `BlockParams` 预物化与旧容器体系替换
+> 记录在 §13。以下记录步骤 2 的实现取舍。
 
 ### 12.1 已落地形状
 
 - **`z_label(T)`**：`ty_pl.ty` 存 `T`（当前发射器传 `.void_type`），`Air.typeOfIndex(.z_label)` 返回
   `ty_pl.ty.toType()`；`types_resolved` 检查类型 ref，`print` 打印类型 + id；`Operands` 的
   `DefinitionVisibility` 不再把同块较早 `z_label` 视为不可见值定义（它现在是普通块参数值定义）。
-- **`z_br(label, arg)`**：schema 改为 `data_form = .pl_op`、`payload_form = .pl_op_z_br`；旧
-  `ty_pl_z_br` payload form 退役。`pl_op.operand` 是分支实参，`pl_op.payload` 仍解码为
+- **`z_br(label, arg)`**：schema 使用 `data_form = .pl_op`、`payload_form = .pl_op_z_br`。
+  `pl_op.operand` 是分支实参，`pl_op.payload` 仍解码为
   `Air.ZBr{ id }`；`print` 打印 operand + id；`types_resolved` 与 `Operands` 走查 operand。
   `AirWriter.appendZLabel(label, ty)` 与 `appendZBr(label, operand)` 均无旧无参写法，现有六处
   显式直落点及 exit tail 调用同步传 `.void_type`/`.void_value`。
@@ -765,7 +738,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 12.2 实施取舍与待过目点
 
-1. **`z_br` 的 payload form 直接改名 `.pl_op_z_br`**：没有保留 `.ty_pl_z_br` 兼容别名，避免两套
+1. **`z_br` 的 payload form 直接使用 `.pl_op_z_br`**：不保留 `.ty_pl` 兼容别名，避免两套
    schema/解码路径；所有现有调用者立即切到 `pl_op` + `.void_value`。若希望保留旧枚举名作为
    过渡别名，会增加 gate/走查的重复分支，不建议。
 2. **校验通道继续用 `abortCompilation`**：分支实参类型/目标缺失/控制目标非 void 都是本 pass
@@ -794,11 +767,11 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 `gates.sh` **pass=65 red=0 skip=0**。Release 定向（`-OReleaseFast`/`-OReleaseSmall`）本轮未重跑，
 不隐含通过。步骤 3 落地后补测的块参数端到端矩阵另记。
 
-## 13. 步骤 3 落地记录：`BlockParams` 物化与 `value_container` 退役（2026-12-19）
+## 13. 步骤 3 落地记录：`BlockParams` 物化与旧容器体系替换（2026-12-19）
 
 > 状态：按 §7 步骤 3 落地了 `BlockParams` 预物化与重指、join 节点进入发射序/挂起图、
-> block-param 独立放置/load 账目、`value_container` 整体退役、LLVM 无改动复用步骤 2 的预扫/延迟
-> phi、测试与 gate 从 value-container 更名改写。剩余独立消费者（stack params merge_label、loop-switch
+> block-param 独立放置/load 账目、旧容器路径整体替换、LLVM 无改动复用步骤 2 的预扫/延迟 phi、
+> 测试与 gate 从容器路径改到 block-param。剩余独立消费者（stack params merge_label、loop-switch
 > head）未动。以下记录实施取舍、验证测量值与需要用户过目的点。
 
 ### 13.1 已落地形状
@@ -829,11 +802,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `block-param-placement: func= total= direct= frame= direct_bytes= frame_bytes=`（无 stack），
   `registerValue` 只统计 `register_defs`。`BodyPrologue.emitSpills` 对 block_param 用
   `LiveAcrossSuspendKind.block_param` 并报 `block-param-load`（字段与 register-value-load 相同）。
-  `EmissionOrder`/`Storage`/`SlotLoads`/`BodyPrologue`/`Storage` 的 `value_container*` 专用表、
-  投递模型、`serveSlotReads`、`serveValueContainerReads` 与 `SlotWrite.deliveries` 全部删除；
-  `FrameSlotSource.value_container` 改为 `block_param`；`InstLoc` 的 body-host 辅助函数更名为
-  `singleBodyHost`/`writeSingleBody`，避免残留值容器命名。
-- **PointerFlow**：`.br` 的 derive 目标从容器指令改为 `BlockParams.labelOfContainer(container)`；
+  块参数没有专用槽表或投递模型；`FrameSlotSource` 使用 `block_param`；`InstLoc` 的 body-host
+  辅助函数为 `singleBodyHost`/`writeSingleBody`。
+- **PointerFlow**：`.br` 的 derive 目标是 `BlockParams.labelOf(container)` 返回的块参数 label；
   `z_br` 是 lowering 发射产物，不在分析输入；源 `.br` 仍分类为 derive 而不是 escape。
 - **校验**：`EmittedBody.checkFlatBranchArgs` 检查物化 label 在发射体存在且有至少一条入边（除
   `noreturn` 外不物化）；分支实参精确类型与控制分支精确 void 检查沿用步骤 2。`assertAppendedStackUse`
@@ -874,17 +845,16 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
    那样），需要新增 block-param zero-width 服务阶段并会改变 AIR/IR 形状；当前按设计 §4.4
    “`serveZeroWidthReads` 只服务 z_yield/z_call”保留后端解析。
 5. **独立 block-param 账目与命名**：保留 `block-param-placement`/`block-param-load` 与
-   `FrameSlotSource.block_param`，不并入 register-value；`PlacementAudit` 聚合仍为七类事件，顺序
-   保持 `block-param` 在原 `value-container` 位置。测试/gate 全部更名，历史讨论保留旧事件名作为历史
-   测量值；活跃文档已改为 block-param。请确认无需保留 `value-container-*` 旧 gate 别名。
+   `FrameSlotSource.block_param`，不并入 register-value；`PlacementAudit` 的 `block-param` 账目
+   独立统计。
 6. **未新增后向边合成单测**：基础源码形状不产生指向 value-carrying block label 的回边（loop
    backedge 目标是 void loop head）；步骤 2 的 LLVM 预扫/延迟 phi 仍未由合成 AIR 单测直接覆盖，
    新 `zfn-block-param-loop-carried` 只覆盖 block-param 跨挂起 spill 与 `live-across-suspend
    kind=block_param`。按讨论 §7 的后续消费者（loop-switch head）会天然产生回边；请在 loop-switch
    head 提交补该端到端 pin，或在此之前单独要求合成 AIR/backend 单测。
 7. **测试计数变化**：新增 `tests/zfn-block-param-loop-carried.zig`；tests 从 862 增至 863；unit
-   测试恢复为 158（曾删除的 Storage 旧 value-container 单测不再存在，新增 BlockParams 空表单测）；
-   gates 总数保持 65（`value-container-load` 更名 `block-param-load`）。
+   测试为 158（新增 BlockParams 空表单测）；gates 总数保持 65（`block-param-load` 接管容器
+   形状检查）。
 
 ### 13.3 验证测量值（2026-12-19）
 
@@ -902,15 +872,16 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 14.1 已落地形状
 
-- `FlatBody.zcall_stack_params_alloc` 保存共享 `StackParams` alloca（`BodyPrologue.emitEntryStorage` 在存在至少一个非空 stack tuple 站点时分配共享字节数组存储；size 与 alignment 由 `CallSites.stackParamsSummary` 独立取最大值）；不再分配 `params_slot_alloc`。
-- `Emitter` 新增 `emitBlockParamLabel(id, ty)`：验证前一条为 terminator 后追加 `z_label(ty)` 并返回其
-  指令 index 的 value ref。`emitChildCall` 的非空 stack tuple 站点：
+- `FlatBody.zcall_stack_params_alloc` 保存共享 `StackParams` alloca（`BodyPrologue.emitEntryStorage`
+  在存在至少一个非空 stack tuple 站点时分配共享字节数组存储；size 与 alignment 由
+  `CallSites.stackParamsSummary` 独立取最大值）；不设逐站点指针槽。
+- `Emitter` 在 merge 处铺下 `z_label(ty)` 并返回其指令 index 的 value ref。`emitChildCall` 的非空
+  stack tuple 站点：
   - setup 写 tuple 字段后以 `z_br(merge, tuple_opt)` 结束，分支实参是 `?*const anyopaque` 的
     optional 包装值；
   - resume 续体路径以 `z_br(merge, null_opt_const_anyopaque_ref)` 汇入同一 merge；
-  - merge 处 `emitBlockParamLabel(merge, opt_const_anyopaque_ty_ref)` 直接给出 call 的第四实参，
-    只发唯一一条 `.call`；
-  - 空 tuple 站点不建 merge label，第四实参保持 typed null；原 null store/load 与指针槽 alloca 全部删除。
+  - merge 处的 `z_label` 直接给出 call 的第四实参，只发唯一一条 `.call`；
+  - 空 tuple 站点不建 merge label，第四实参保持 typed null；不含 null store/load 与指针槽 alloca。
 - merge label 在 `z_call` 站点的 origin run 内发射，不在 `BlockParams` 预物化表中（不跨挂起、不在
   AIR 分析输入里）；LLVM 后端预扫建立 `z_label_info`，在 merge 块首直接生成 `phi ptr`，setup 与
   resume 分支分别登记 tuple 指针与 null 两条 incoming，无需 `SpillAnalysis`/`Storage` 槽账目。
@@ -943,28 +914,25 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ## 15. 独立消费者二落地：loop-switch head 改为块参数（2026-12-19）
 
-> 后续调整见 §16：`loop-switch-placement` 独立事件已删除，loop-switch head 并入
-> `BlockParams` 与 `block-param-placement`；本节保留当日落地形状与测量值。
+> 后续调整见 §16：loop-switch head 并入 `BlockParams` 与 `block-param-placement`；本节保留当日
+> 落地形状与测量值。
 >
 > 状态：按 §10 把非零宽 `loop_switch_br` 的 dispatch key 改成 head `z_label(T)` 块参数，初入与
 > `switch_dispatch` 回边都携带分支实参，head 块参数值直接作为 `z_switch_br` 的操作数；删除
-> `Storage.loop_switch_stack`、`placeLoopSwitchOperands` 及 head/dispatch store/load。零宽/折叠
-> switch 保持 void head 与无参数路径；source `operand_alloc` 保留。以下记录实施取舍、过目点与测量值。
+> loop-switch head/dispatch 的专用槽与 store/load。零宽/折叠 switch 保持 void head 与无参数路径；
+> source `operand_alloc` 保留。以下记录实施取舍、过目点与测量值。
 
 ### 15.1 已落地形状
 
 - `Emitter.emitSwitch` 对 `loop_switch_br`：操作数类型有运行期位时，发出
-  `z_br(head_label, initial_operand)`，紧接着以 `emitBlockParamLabel(head_label, T)` 发出
-  `z_label(T)` 并用返回的块参数值 ref 替换 `switch_operand` 交给 `z_switch_br`；操作数零宽/折叠时
+  `z_br(head_label, initial_operand)`，紧接着发出 `z_label(T)` 并用其块参数值 ref 替换
+  `switch_operand` 交给 `z_switch_br`；操作数零宽/折叠时
   仍发 `z_br(head_label, .void_value)` + void `z_label`，不建块参数。
 - `Emitter.emitSwitchDispatch`：运行期位操作数直接发 `z_br(head_label, br.operand)`；零宽操作数
-  发 `z_br(head_label, .void_value)`；不再写 `loop_switch_stack`、不产生 load 或 store。仍拒绝未
-  被 reader 重写处理的 call-result operand。
-- `Storage` 删除 `loop_switch_stack`、`loop_switch_operand_count/bytes` 与
-  `placeLoopSwitchOperands`；`Storage.build` 少一个分配阶段。`PlacementAudit.loopSwitch` 改为
-  直接从 `Session` 收集的 `.loop_switch_br` 列表计算非零宽操作数与字节数，`loop-switch-placement`
-  事件改为 `total/direct/frame/direct_bytes/frame_bytes`：全部操作数走 `direct` 块参数，
-  `frame`/`frame_bytes` 恒 0。
+  发 `z_br(head_label, .void_value)`；不设 head 槽，不产生 load 或 store。仍拒绝未被 reader 重写
+  处理的 call-result operand。
+- `Storage` 不建 loop-switch 专用槽，`Storage.build` 少一个分配阶段；放置计数由 `.loop_switch_br`
+  列表与 `BlockParams` 承担，全部操作数走 `direct` 块参数，`frame`/`frame_bytes` 恒 0。
 - 测试 `tests/loop-switch-head-placement.zig` 覆盖 head 块参数跨挂起回边语义；
   `check-placement-reach.py` 更新事件形状并新增 pre-opt IR 检查：
   `loop-switch-head-placement.machine` 无 `alloca`，switch 的操作数是带多条 incoming 的块参数 `phi`。
@@ -977,11 +945,9 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 ### 15.2 实施取舍与待过目点
 
-1. **保留独立 `loop-switch-placement` 事件并改用 `direct/frame`**：没有把 synthetic head 块参数并入
-   `block-param-placement`（后者分母仍是 `BlockParams` 物化的源容器 label），也没有删除该事件；
-   `total` 保持原口径（非零宽操作数，零宽/折叠不计数），`direct` 为全部，`frame` 为 0。这样既保留
-   “操作数不落帧/不建槽”的可观测计数，也避免给 `BlockParams` 预物化表新增合成 label 记录。若希望
-   删除该事件，需要同步 log schema、placement gate 与 z-spec 描述。
+1. **独立放置计数与 block-param 账目分开**：synthetic head 块参数不计入 `block-param-placement`
+   （分母仍是 `BlockParams` 物化的源容器 label），保留独立 `direct/frame` 计数；`total` 为非零宽
+   操作数（零宽/折叠不计数），`direct` 为全部，`frame` 为 0。
 2. **零宽/折叠 head 保持 void label 而非零宽块参数**：运行期位判定使用 `operand_ty.hasRuntimeBitsSema`；
    零宽/折叠 switch 不建 `z_label(T)` 块参数，初入与 dispatch 都只发 `.void_value` 的 `z_br`，与
    `switchFold` 单值折叠路径一致。若未来要统一为零宽块参数，需要让折叠路径与 head 参数类型同步，
@@ -1014,29 +980,28 @@ Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT*
 > 后续调整见 §17：合成 head 的 label id 改由 `BlockParams` 统一分配并刷新，stack merge 也并入
 > 同一表与分母；本节保留当日实现记录与测量值。
 >
-> 状态：按用户要求删除独立 `loop-switch-placement` 事件；非零宽 loop-switch head 的
-> `z_label(T)` 与源容器 join 一样登记进 `BlockParams` 表并计入 `block-param-placement`。AIR/LLVM
+> 状态：loop-switch head 不再有独立放置事件；非零宽 loop-switch head 的 `z_label(T)` 与源容器 join
+> 一样登记进 `BlockParams` 表并计入 `block-param-placement`。AIR/LLVM
 > 程序语义不变，head 没有源读者，必为 `direct`（非 crossing），不产生帧槽或 load 行。
 
 ### 16.1 已落地形状
 
 - `BlockParams` 条目区分为 `container` 与 `loop_switch` 两类：`materialize` 扫描 body tree 时，对
   操作数类型有运行期位的 `.loop_switch_br` 追加一条 `z_label(T)`（`T` = 该 switch 的 condition
-  类型，原样保留），记录到 `label_of_loop_switch`，不重指任何源 AIR 引用（源 operand/condition
-  使用与 capture 用的 `operand_alloc` 保持语义）；label id 在 `Emitter.emitSwitch` 发射时分配并由
-  `InstWriter.setZLabelId` 写入。零宽/折叠 switch 不建条目，仍用 emitter 当场发出的 void label。
+  类型，原样保留），记录到 `BlockParams` 表，不重指任何源 AIR 引用（源 operand/condition 使用与
+  capture 用的 `operand_alloc` 保持语义）。零宽/折叠 switch 不建条目，仍用 emitter 当场发出的
+  void label。
 - `Emitter.emitSwitch` 从 `BlockParams.labelOfLoopSwitch(inst)` 取预物化 label 指令，在初入
   `z_br(head, operand)` 之后铺下并以其 value ref 驱动 `z_switch_br`；`emitSwitchDispatch` 不变，
   仍直接带下一操作数跳回 head。零宽路径保持原样。
 - `SpillAnalysis.analyze` 在统计 emission order 里的容器 `z_label` 之外，加上 `BlockParams` 中
   loop-switch head label 的运行期位数量/字节到 `SpillRecord.block_param_count/bytes`；Loop-switch
   head 在 emission order 中没有源读者，不进入 spill 集合、不产生帧槽或 `block-param-load`。
-- `PlacementAudit` 删除 `loopSwitch` 辅助函数与 `loop-switch-placement` 事件，`report` 的 locals
-  聚合从七个逐类事件变为六个；`Session` 删除只为旧事件服务的 `loop_switch_insts` 收集与
-  `Session` 不再携带 loop-switch 列表。
-- gate/脚本/文档同步：`check-log-schema.py` 删除 `loop-switch-placement`；
-  `check-placement-reach.py` 删除独立 loop-switch line/字段解析，把 `loop-switch-head-placement`
-  并入 `block-param-placement` 精确 pin（`total=1 direct=1 frame=0 direct_bytes=4 frame_bytes=0`），
+- `PlacementAudit` 不再有独立 loop-switch 事件，`report` 的 locals 聚合为六个逐类事件；`Session`
+  不携带 loop-switch 列表。
+- gate/脚本/文档同步：`check-log-schema.py` 不含独立 loop-switch 事件；
+  `check-placement-reach.py` 把 `block-param-placement` 作为唯一账目（`total=1 direct=1 frame=0
+  direct_bytes=4 frame_bytes=0`），
   保留 pre-opt IR 的 head phi/无 alloca 检查；`docs/failure-handling.md`、`docs/z-spec.md`、
   `docs/glossary.md`、`docs/workspace.md`、`docs/workflow.md`、`docs/code-rules.md`、`docs/naming.md`、
   `docs/writing.md`、`docs/maintenance.md`、`work/README.md` 与 placement
@@ -1122,19 +1087,18 @@ payload capture 的 loop-switch）。对应 LLVM IR：内层 head 块是 `phi i2
 label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因此两个 label 的语义与用户所述一致：
 `continue :sw next` 给内层 head label 分支实参，`break :sw value` 给外层 block join 分支实参。
 
-**合并入 block-param 家族的评估**：总体更好。原先 loop-switch head 是“也是块参数但独立记账”的
-特例：`PlacementAudit.loopSwitch` + 独立 `loop-switch-placement` 事件、`Session`
-`loop_switch_insts` 集合、独立日志 schema/gate 解析，且 head label 在发射期临时生成；它不进入
-`BlockParams`，导致同一个块参数概念分散在两条账目和两套文档里。现在：
+**合并入 block-param 家族的评估**：总体更好。loop-switch head 曾按“也是块参数但独立记账”处理，
+有自己的放置事件、Session 集合、日志 schema/gate 解析，head label 在发射期临时生成；它不进入
+`BlockParams`，同一个块参数概念分散在两条账目和两套文档里。现在：
 
 - 代码更少、概念更一致：一个 `BlockParams` 账本、一个 `block-param-placement`/`block-param-load`
-  家族、一个 placement gate 路径；删除 `loopSwitch` 函数、`loop_switch_insts` 收集与一个日志事件。
+  家族、一个 placement gate 路径。
 - 行为/性能不变：不改变 flat AIR 的控制边、类型、分支实参或 LLVM IR，不新增帧槽；`direct` 由
   “label 后紧跟唯一 `z_switch_br`”构造性保证。
 - 代价很小且局部化：`BlockParams` 多一个 `EntryKind` 分支与 loop-switch head 映射；容器 label id
   由 plan 刷新、loop-switch label id 由 emitter 在发射点写入（两阶段 id 约定要读注释）；为覆盖不在
   emission order 中的 head label，`SpillAnalysis` 多传一个 `BlockParams` 指针并显式累加其分母。
-  日志消费者不能再读 `loop-switch-placement`（gate/文档已同步，历史测量值保留原事件名）。
+  日志消费者统一读 `block-param-*` 事件（gate/文档已同步）。
   综合看，维护性和一致性明显优于原先独立事件，没有增加语义风险。
 
 ## 17. stack params merge 并入统一 `BlockParams` 模型（2026-12-19）
@@ -1149,9 +1113,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
 - **统一表与三类来源**：`BlockParams` 的 `EntryKind` 为 `container`（源 `.block`/`.dbg_inline_block`
   join）、`loop_switch`（runtime-bit `loop_switch_br` head）、`call_merge`（非空 stack tuple 的
   `z_call` merge）；每条记录 `{owner, label, kind}`。`owner` 原称 `container`（歧义覆盖 loop-switch
-  owner），改为 `owner` 后所有调用方用 `labelOf(owner)`；移除 `label_of_container` /
-  `label_of_loop_switch` 两张平行映射和 `container_of_label` 的未用 owner 值，改为 `label_of_owner` +
-  `kind_of_label` + 完整 `label_by_id`。
+  owner），所有调用方使用 `labelOf(owner)`；`BlockParams` 只保留 `label_of_owner`、`kind_of_label`
+  与完整 `label_by_id` 三张表。
 - **物化与 id 归属**：`Plan.prepareEmission` 开头调用 `materialize`（在 `LoweredTry.lower` 后）扫描 body tree 物化源容器 join 与
   runtime-bit loop-switch head，并按 `CallSites.stack_param_merge_sites`（`collectStackParamMergeSites` 按 body 成员
   顺序记录的非空 stack tuple 站点）物化 merge label；merge label 类型由
@@ -1164,8 +1127,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   （`isJoinLabel`，即 `EmissionOrder` 成员节点）打开独立 origin run，合成 head/merge 留在所属
   站点 run 内。`Emitter.emitSwitch` 从 `BlockParams.labelOf` 取 head label 与 id（只有零宽
   void head 仍由 emitter 现场分配）；`Emitter.emitChildCall` 从 `BlockParams.labelOf` 取 merge
-  label 与 id，在 resume 分支后铺下并把 label value ref 直接作为 call 第四参；
-  `emitBlockParamLabel` 删除。`BodyExit` 拆成 `done` / `block_param` / `void_label` / `terminal`，
+  label 与 id，在 resume 分支后铺下并把 label value ref 直接作为 call 第四参。`BodyExit` 拆成
+  `done` / `block_param` / `void_label` / `terminal`，
   fallthrough 只在 `block_param` 目标查 `BlockParams`，未知 id 直接 ICE；runtime-bit 目标返回
   `null`，空体（`-OReleaseFast` 下穷尽 switch 的空 else 臂）以 `unreach` 收尾，非空体直落仍
   报内部不变量违约；`SuspensionGraph.bodyContainerEntry` 同步把落到 runtime-bit `z_label` 的
@@ -1177,8 +1140,8 @@ label 处 store 到帧槽（若结果不跨挂起则保持 direct SSA）。因�
   跨挂起 spill 集合，合成 head/merge 恒为 `direct`、无 `block-param-load`、无帧槽。`CallSites`
   记录 `stack_param_merge_sites`；`Plan.prepareEmission` 首次物化传入该列表，rebuild 传 `null` 并保留已有 call_merge 条目。
 - **命名/文档/gate**：`TagSets.block_param_container` 收窄为 `block`/`dbg_inline_block`（`.loop`
-  恒 `noreturn` 永不物化 join，测试与术语同步）；清理 value-container / loop-switch slot 残留
-  注释与 placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`
+  恒 `noreturn` 永不物化 join，测试与术语同步）；清理旧容器与 loop-switch 槽残留注释与
+  placement 文档；`check-param-stack.py` 增加无帧槽的 merge `block-param-placement`
   精确计数（非空站点每例 2 direct × 8B，空 tuple 无表项）并断言无 `block-param-load`；
   `check-placement-reach.py` 的 `block-param-placement` 精确 pin 纳入 zcall 的 8B merge（direct
   由 1/4B 变为 2/12B）；`check-release-lowering.sh` 增加 `zfn-loop-switch-break-value` 锁定

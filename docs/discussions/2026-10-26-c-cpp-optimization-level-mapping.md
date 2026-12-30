@@ -88,7 +88,7 @@ try argv.appendSlice(mod.cc_argv);
 `ReleaseSafe` 的 C/C++ 编译仍是 `-O2`，但它的链接和 LTO 仍与 `ReleaseFast` 同组落在 `-O3`；
 这是既有的分组行为，不是本映射的疏漏。
 
-不新增 `c_optimize_level` 之类的模块字段。显式 `zig cc` 请求已经由 `cc_argv` 覆盖默认值，
+不新增按优化级别拆分的模块字段。显式 `zig cc` 请求已经由 `cc_argv` 覆盖默认值，
 再加一层字段只会制造第二个真相来源。
 
 ### 2.4 `-O4` 原样转发，不做归一化

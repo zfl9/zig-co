@@ -42,13 +42,13 @@
 - **性质**：用户明确要求清理“不可能失败的自证代码/过度防御分支”；但这些分支同时承载 `failure-origins` 的 origin 词表与 `operand-walk`/`Failure.operandWalk` 的封闭集合语义，直接删可能触发 `log-schema`/`failure-origins` 对未使用 origin 或错误措辞的检查。
 - **候选处理**（待确认选一）：
   - A. 保留现状作为防御性 fail-closed guard，并在 review 账本注明“按契约不可达”，不改代码；
-  - B. 收缩 `VisitResult` 契约：`.collect`/`.find` 不再返回 `ok`（或类型层面区分），删除这些死分支与对应 origin；同步收窄 `failure-origins`/`log-schema` 文档与 gate。
+  - B. 按模式收缩走查契约，删除这些死分支与对应 origin；同步收窄 `failure-origins`/`log-schema` 文档与 gate。
 - **处理（用户裁定，2026-12-28）**：选择 B，按模式收缩契约：公开入口改为 `find`/`collect`/`check`/`replace`
   （含 `z_call` 实参表）与 `checkOwnPayload`/`replaceOwnPayload`（只走自身载荷）；`check` 返回可见性
   `SemaError!bool`，`find`/`replace` 返回是否命中，`collect` 返回 `SemaError!void`（OOM 只走 error
   通道）；`replace` 只接受 `WritableWalker`，只读 walker 在类型上不能请求写。删除 `.collect`/`.find`/
   可写 `.replace` 调用点的不可达 `!ok` 分支，以及 `replace-on-read-only-walker`、`rewrite-unmodeled`、
-  `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的 `on_refuse` hook；同步
+  `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的旧拒绝 hook；同步
   `docs/failure-handling.md`/`docs/maintenance.md`/工作规范文档/架构讨论档与 `log-schema`/`walk-lockstep` gate。
 - **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`，类型修正
   `6d225dd0`），已通过本轮 build/unit/tests/reject/gates-tests（见头部测量值）。

@@ -1,15 +1,9 @@
 # zcall 结果放置收敛：caller-result 委托、共享 `.stack` 槽与终态写入契约
 
-> 记录日期：2026-12-18。适用实现：编译器指纹
-> `7508a7a2a092d0a00f2acead3ff541778abec8dd72cbe2da966bc93f02afabf0`（stage3 ReleaseSafe）。
-> 范围：`zcall` 结果放置、取消 guard 判据、共享 `.stack` 槽与 Release 验证；块参数与 root
-> `state.done` 载荷与 `.resuming` 载荷共享存储的问题不在本次初始实现内。同日后续方案已把每个
-> zfn 的 `ret_ptr` 结果位置条件性放进 frame（`PointerFlow` 共享闭包 + 终态复制）并删除整套
-> `remat_defs`/`emitRematPlace`。
->
-> 后续变更（2026-12-19）：值容器槽体系退役，`br` / `switch_dispatch` 的值投递改由块参数
-> `z_label(T)` / `z_br(label, arg)` 承载，loop-switch head 也参数化；本文涉及 value container
-> 与 loop-switch 操作数槽的段落是当时设计记录。
+> 记录日期：2026-12-18。本文说明 `zcall` 结果放置、取消 guard 判据、共享 `.stack` 槽与 Release
+> 验证；§3 的测量值取自编译器指纹
+> `7508a7a2a092d0a00f2acead3ff541778abec8dd72cbe2da966bc93f02afabf0`（stage3 ReleaseSafe），
+> 保留该基线。块参数与 loop-switch head 的现行形状见 `2026-12-18-block-params.md`。
 
 ## 1. 决定
 
@@ -27,42 +21,26 @@
 3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数
    `ret_frame_slot` 槽与终态复制处理，不再改变调用站点档位。
 
-`.store`/`.store_safe` 目的地、`.value_container`（`br` 进入容器）与 `.switch_dispatch`
-（loop-switch 操作数槽）三种 direct 投递全部删除；源 AIR 的 store/ret/br 都是普通 reader。
-（后续块参数化把 `br` 分支实参交给 `z_label(T)` 块参数、把 `switch_dispatch` 改为
-`z_br(head, value)` 回边，值容器槽与 loop-switch 操作数槽均不再存在。）
-`Delivery.zig` 与 place 重放代数（`DeliveryPlace`/`DeliveryRoot`/`DeliveryStep`）、
-`delivery_steps`、`store_filled`、`loop_switch_delivery`、`call_result_target`、
-`param_entry_load` 一并退役。`source-visible` 目的地只由 caller 尾代码写：callee 写结果槽后，
-caller 在站点 guard 之后 load 结果并执行自己的源 store/ret/br。取消时源目的地保持调用前最后
-一次写入，cleanup 读到的也是这个值，而不依赖 callee 是 leaf 还是 compositor。
+源 AIR 的 store/ret/br 都是普通 reader；源目的地只由 caller 尾代码写：callee 写结果位置后，
+caller 在站点 guard 之后 load 结果并执行自己的源 store/ret/br。`br` 的分支实参与 loop-switch
+head 由块参数 `z_label(T)`／`z_br(label, arg)` 承载。取消时源目的地保持调用前最后一次写入，
+cleanup 读到的也是这个值，而不依赖 callee 是 leaf 还是 compositor。
 
 AIR 类型判据沿用 Sema 的 coercion 形状：若 return 需要 coercion/cast，Sema 发出的
 `bitcast`/错误集 wrapper 会成为站点结果的额外 reader，委托自然拒绝；两侧 `Type` 在解析后精确
 比较（`resolveInferredErrorSetUnion`）避免 inferred error set 的 interned 形式漏判。
 
-### 1.2 终态写入契约（`zfn_result_writes_terminal`，已删除的过渡实现记录）
+### 1.2 终态写入契约（`RetLocation`）
 
-> 用户裁定（2026-12-18）：改为 callee result location 条件性进 frame + 终态复制；本节只记录
-> 7508 指纹上的过渡实现，相关表与调用点已删除（`PointerFlow` 共用闭包 + `ValueRequests.RetLocation`）。
+`ret_ptr` 是 return 结果位置的指针占位。`ValueRequests.RetLocation.decide` 在 `rewriteStorage` 前
+按 `PointerFlow` 的共享指针派生闭包判定 `ret_ptr` 根：不跨挂起且不逃逸时走 `.direct`，直接写
+caller 隐藏结果位置；否则走 `.frame`，在 `frame.locals` 分配 `ret_frame_slot`，终态 `ret_load`
+复制到调用方结果位置。两条路都不改变源 AIR 的 store/ret/br 读者关系；callee 早写落在自己的
+`ret_frame_slot` 槽，终态再复制，调用站点不按 callee 是否 terminal 分档。
 
-`ret_ptr` 是 return 结果位置的指针占位。已退役的 `resultLocationWritesTerminal` 从所有
-`ret_ptr_insts` 出发，沿指针派生 tag（bitcast、地址空间/optional/error-union cast、payload
-指针、struct_field_ptr*、slice/ptr_elem_ptr、field_parent_ptr、ptr_add/sub、slice ptr/len 指针等）
-做 taint，检查每个 `store`/`store_safe`/`set_union_tag`/payload-set 写的左值；只要任一写可以从
-发射 CFG 到达挂起点（`SuspensionGraph.reachesSuspendFrom`，缺节点保守当 `true`），答案就是
-`false`。答案不只看 store 的存在，也覆盖通过派生指针的读/写与指针逃逸。
-
-- 计算在 body emission/verification 完成后由 `Session.publishResultWrites` 发布到
-  `Zcu.zfn_result_writes_terminal`；`CallSite.decode` 读为 `callee_result_writes_terminal`，缺失
-  默认 `false`（保守走 frame）。
-- 非终态 callee 的调用站点由 `CallSites.collectCallResults`（`SuspensionGraph.zInstResultStaysInSegment`）
-  强制 `.frame` 并拒绝 caller-result 委托；这使 entry-zone `.stack` 槽被下一次
-  drive 重发、或重发的 caller 隐藏结果位置不会丢提前写入的字节。
-- 契约检查是偏保守的：无法证明的写/未知节点落到 `false`，代价只是帧槽，不会把不安全的写
-  误判为可委托。契约没有单独的单测，由 `tests/zcall-result-early-write.zig`、
-  `tests/zcall-result-early-write-internal.zig`、`…-internal-compositor.zig`（早写复合返回强制
-  frame）、`tests/zcall-result-large-aggregate.zig` 与 placement gate 覆盖。
+- 非委托站点的结果位置由 caller 提供；`.stack` 槽在 entry zone 每次 drive 重发，`.frame` 槽
+  跨挂起存活。`tests/ret-location-union-early-write.zig` 与
+  `tests/ret-location-field-pointer-cross-suspend.zig` 锁定早写与跨挂起派生指针进入帧的情况。
 - root 隐藏结果是 `task.state.done` 载荷，与 `.resuming` 载荷共享 union 存储的覆盖风险属于另一条
   open item（`docs/open-issues.md` 的“root zfn 的 `state.done` 载荷与 `.resuming` 载荷共享存储”
   条）；本条只约束 zcall 站点写入 caller 的结果槽/隐藏结果位置。
@@ -105,15 +83,12 @@ direct 尾形删除后，所有源 store/ret/br 复制结果的站点都保守�
 
 ### 1.5 跨挂起 TLS 指针按普通 spill value（2026-12-18 用户裁定，已实施）
 
-本指纹的实现曾用 `remat_defs`/`emitRematPlace` 在 crossing reader 前重发纯 TLS place 链。
-用户裁定（2026-12-18）废除该机制：zfn body 等价于显式结构体状态 + 普通函数，挂起是保存状态并
-return，resume 是按保存状态继续执行。任何在挂起前求值/保存的 thread id、`&tls_var` 或
-`runtime_nav_ptr` 派生链都只是普通 spill value：lowering 在定义点放入 `frame.locals`，恢复后
-读回同一份保存值，**不做**重定位、修补或 replay。需要当前 drive 的线程上下文时，用户应在
-操作点显式调用线程 API／实时访问 TLS 变量。旧 remat 机制已删除；
-`tests/zcall-store-delivery-threadlocal-*` 与 `tests/zcall-threadlocal-folded-const.zig` 等跨线程
-锁定用例已改为冻结值预期，并新增 `tests/threadlocal-live-cross-thread.zig` 与
-`tests/zcall-threadlocal-projection-frozen.zig`。
+用户裁定（2026-12-18）：zfn body 等价于显式结构体状态 + 普通函数，挂起是保存状态并 return，
+resume 是按保存状态继续执行。任何在挂起前求值/保存的 thread id、`&tls_var` 或 `runtime_nav_ptr`
+派生链都只是普通 spill value：lowering 在定义点放入 `frame.locals`，恢复后读回同一份保存值，
+**不做**重定位、修补或 replay。需要当前 drive 的线程上下文时，用户应在操作点显式调用线程 API／
+实时访问 TLS 变量。`tests/threadlocal-live-cross-thread.zig`、`tests/zcall-threadlocal-projection-frozen.zig`、
+`tests/zcall-store-delivery-threadlocal-*` 与 `tests/zcall-threadlocal-folded-const.zig` 锁定冻结值语义。
 
 ## 2. 取舍与未采用方向
 
@@ -127,14 +102,13 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
   之后写）与删掉整套 place 重放/目标准入。
 - **共享 `.stack`**：只减少 entry-zone alloca 数量、帧栈字节与对齐 padding；逐站点的 callee
   store 与 reader load 动态次数不变。它不减少 `.frame` 槽，也不改变无 reader 站点的 ABI 指针。
-- **终态写入检查**：多一次 `ret_ptr` 派生闭包遍历与发布表；保守 false fallback 会让少数无法证明
-  的形状退到 `.frame`，不丢正确性。没有采用“要求 root 结果写必须 terminal 否则拒绝”的
-  严格拒绝路线，也没有在本条内实现 root 专用结果暂存或 `Task.state` 布局改动（后者是另一条
-  open issue 的待讨论方向）。
-- **不保留 direct store/value_container/switch_dispatch**：没有为 store 目的地（以及后来的块参数
-  join／loop-switch head）保留
-  `compileDeliveryPlace`/replay 机制；其复杂度与目标准入分支大于少数大聚合拷贝消除的收益，
-  并且 store 直接写目的地会在取消路径上违反“源目的地在 guard 之后写”的语义。
+- **终态写入检查**：多一次 `ret_ptr` 派生闭包遍历；无法证明的形状退到 `.frame`，不丢正确性。
+  没有采用“要求 root 结果写必须 terminal 否则拒绝”的严格拒绝路线，也没有实现 root 专用结果
+  暂存或 `Task.state` 布局改动（后者是另一条 open issue 的待讨论方向）。
+- **不保留 direct store/container/switch_dispatch 投递**：块参数 join／loop-switch head 由
+  `z_label(T)`／`z_br(label, arg)` 承载，store 目的地经 caller 尾代码复制；其复杂度与目标准入
+  分支大于少数大聚合拷贝消除的收益，并且 store 直接写目的地会在取消路径上违反“源目的地在
+  guard 之后写”的语义。
 - **不做**：块参数与 block-param `z_label(T)`/`z_br(分支实参)`、Emitter 隐式 fallthrough 契约化、
   `Task.state` ABI 布局变化、root `state.done`/`.resuming` 共享载荷隔离。设计与取舍见
   `docs/discussions/2026-12-18-block-params.md`。
@@ -178,32 +152,28 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
 
 ## 4. 值得回看的点
 
-- **终态契约已由用户裁定（2026-12-18）迁移到 root 方案并实施。** 本文件 §1.2 的
-  `resultLocationWritesTerminal` / `Zcu.zfn_result_writes_terminal` 及
-  `CallSite.callee_result_writes_terminal` 已删除；现行方案由 `PointerFlow` 共享指针派生闭包
+- **终态契约由用户裁定（2026-12-18）迁移到 root 方案并实施。** `PointerFlow` 共享指针派生闭包
   判定 `ret_ptr` 的跨挂起访问/逃逸，`ret_frame_slot` 槽 + 终态复制统一 spawn/resume/cancel/zcall
   的结果交付。
-- **终态 taint 的两个漏判形状已由新方案和回归用例消除。** 旧检查在 `rewriteStorage` 之后读 live
-  操作数，会漏掉直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生字段指针；新方案在 prologue 前
-  重算 `ret_ptr` 根，`ret-location-union-early-write` 与
-  `ret-location-field-pointer-cross-suspend` 锁定这两条用例。
+- **终态写入的回归面。** `ret-location-union-early-write` 与
+  `ret-location-field-pointer-cross-suspend` 锁定直写 `ret_ptr` 的 `set_union_tag` 与跨挂起派生
+  字段指针进入帧。
 - **共享 `.stack` 的无重叠论证依赖 segment 判据。** “所有 reader 同段 + 其他 zcall 是挂起点”成立时
   共享才安全（详见 §1.3 与 `z-spec.md` §6）；若未来引入不切 segment 的新的挂起/协作原语，或改变
   `zInstResultStaysInSegment` 定义，需重新检查这一前提，不能只看共享计数 gate。
-- **非委托站点的代价是可观察的。** `store_delivery`/值容器/loop-switch 删掉 direct 后，
-  store/容器/switch 路径增加结果槽 load/store/copy（块参数化后改由块参数 phi/spill 承载）；`tests/zcall-result-large-aggregate.zig` 的
-  IR 字节测量值与 §3 的 ReleaseFast/ReleaseSmall 定向结果只是样本，未跑全量 Release 矩阵；
-  若后续发现大聚合热路径回退，优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是
-  恢复针对源码可见目的地的 direct 写（会破坏取消时源目的地在 guard 之后写的语义）。
-- **取消语义与跨挂起 TLS 指针的回归面。** `cancel-cleanup-reads-result-location` 现在断言 cleanup 读
-  源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 §6 第 9 条的冻结值语义
-  更新；用户裁定（2026-12-18）已删除 `SpillRecord.remat_defs` / `BodyPrologue.emitRematPlace`，
-  所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
+- **非委托站点的代价是可观察的。** store/容器/switch 路径增加结果槽 load/store/copy（块参数
+  路径由块参数 phi/spill 承载）；`tests/zcall-result-large-aggregate.zig` 的 IR 字节测量值与 §3 的
+  ReleaseFast/ReleaseSmall 定向结果只是样本，未跑全量 Release 矩阵；若后续发现大聚合热路径回退，
+  优先回看 `docs/open-issues.md` 的显式 out/大结果写法建议，而不是恢复针对源码可见目的地的 direct
+  写（会破坏取消时源目的地在 guard 之后写的语义）。
+- **取消语义与跨挂起 TLS 指针的回归面。** `cancel-cleanup-reads-result-location` 断言 cleanup 读
+  源目的地调用前的 7，`zcall-store-delivery-*` 与 `zcall-threadlocal-*` 按 `z-spec.md` §6 第 9 条的
+  冻结值语义更新；所有跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 链走普通 spill 帧槽。
 - **direct resume value 的 continuation 快照。** `ret_location == .direct` 时 `ret_ptr` 写直接落到隐藏
   result；root 的隐藏 result 是 `state.done` 载荷，与 `.resuming` 共用 union 字节，resume drive 里先写
   结果字段会覆盖尚未读取的 resume 参数。direct resume value 在该条件下于 yield continuation 先发一条 payload
   load 并重定向全部 reader（`SlotLoads.installContinuationSnapshot`，`anchor_kind=continuation`），
-  仍然不建 frame slot；快照入口不满足不变量时直接 abort，不回退旧分组；`tests/ret-location-direct-resume-snapshot.zig` 与
+  仍然不建 frame slot；快照入口不满足不变量时直接 abort；`tests/ret-location-direct-resume-snapshot.zig` 与
   `tests/ret-location-delegated-resume-snapshot.zig` 锁定 root 与委托 zcall 链两形状，
   `check-placement-reach.py` 锁定 `ret-location direct=1 frame=0`。
 - **未跑清单**（见 §3）：全量 Release 矩阵、`run-bug.sh`、跨目标与全量 shape/placement 普查；

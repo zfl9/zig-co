@@ -167,7 +167,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守 fallback 是�
 
 | 函数 | 作用 |
 |---|---|
-| `ValueRequests.classifyAllocs` / `PointerFlow.Flow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
+| `ValueRequests.classifyAllocs` / `PointerFlow.Flow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape |
 | `SpillAnalysis.analyze` | 推导跨挂起的 spill 集合 |
 | `isRegisterValue` / `TagSets.non_register` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |

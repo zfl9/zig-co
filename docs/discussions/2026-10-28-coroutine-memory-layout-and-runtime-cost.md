@@ -390,8 +390,7 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 
 边界：一次只测一个迟读形参；多个迟读形参的 load 数线性相加，但时间收益受 load port 和最终布局影响，
 不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本测量值只覆盖“环外形参”。
-实现后 `late_done` 的 load 已在最终块、`sparse_read` 的循环体内没有形参 load（IR gate
-`param-load` 锁定两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
+实现后 `tests/zfn-param-late-done.zig` 的 load 已在最终块、`tests/zfn-param-sparse-read.zig` 的循环体内没有形参 load（gate `param-load` 锁定两种形状，并加了 `loop_switch_br` 回边与 `tests/zfn-param-both-mutable.zig` 两侧读者）。
 
 ## 6. 发现与归属
 
@@ -434,13 +433,12 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 
 ### 6.5 `address_escape` 的保守面（`1853d5ab` 旧测量值，已由 `PointerFlow.Flow` 取代）
 
-以下表格是 `1853d5ab` 上旧判据的测量值，不是当前编译器的行为。2026-11-07 的
-`PointerFlow.Flow` 已把同 segment 的字段/下标/切片派生访问改为可留栈；2026-11-09 的 CFG 判据又把
-`different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧测量值保留作基线，现行判据见
-`z-spec.md` §3.1。
+以下表格是 `1853d5ab` 上的测量值，不是当前编译器的行为。`PointerFlow.Flow` 把同 segment 的
+字段/下标/切片派生访问判为可留栈，CFG 判据用 `crosses_suspend` 表示跨挂起。旧测量值保留作基线，
+现行判据见 `z-spec.md` §3.1。
 
-当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering/` 的
-`localUseIsPlainAccess`，已删除）；`elem_ptr` / `struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
+当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”；`elem_ptr` /
+`struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
 （都只在首个挂起前使用）：
 
 | 形状 | frame locals | alloc_size | 二次幂类 |

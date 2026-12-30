@@ -9,7 +9,7 @@
 | `ZFnParamFact.PassingMode` | 三态 enum `{ none, stack, frame }`。`none` 是单值参数（`typeHasOnePossibleValue` 非 null，等同今天的 `paramNeedsSlot == false`）；`stack` 是 no-crossing 的多值参数，打包进 callee 发布的 `StackParams` tuple，经统一 ABI 第四参 `params` 传入；`frame` 是多值且存在跨挂起读者的参数，占 `frame.params` 的一个槽 |
 | `StackParams` | 一个 callee 实例的 stack 参数 tuple 类型：只包含 `passing_mode == stack` 的声明运行期用户参数，字段按声明顺序排列，字段类型就是各参数的声明类型 |
 | `params` | 统一四参机器签名的第四个隐藏参数，形参名 `params`；类型为 `?*const anyopaque`，与 `task`／`frame`／`result` 同为擦除指针风格 |
-| `stack_param` | callee 侧单个 `stack` 参数的称呼；callee 从 `params` 指向的 tuple 字段读出它的值 |
+| `stack` 参数 | callee 侧单个 `stack` 档用户参数；callee 从 `params` 指向的 tuple 字段读出它的值 |
 | no-crossing | 以参数 `.arg` 为定义源，每一个 emitted reader 与它之间都没有挂起点跨越（`SuspendCrossing.none`）；读在源码里写得多早不重要，回边把读带到挂起点之后也算 crossing |
 | `frame.params` | 帧的 `params` 组；本设计后只装 `passing_mode == frame` 的参数槽，槽位游标跳过 `stack` 与 `none` |
 | 隐藏区间 | 隐藏参数指向的三个持久内存区间：task head、frame、result；`params` 不指向任务内存中的一个区间，它指向调用者本次 drive 的栈上 tuple |
@@ -360,11 +360,10 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
 - `lowerDebugType` 的 zfn 分支仍只把**源码用户参数**放进 `DISubroutineType`；隐藏四参（task／
   frame／result／params）都不是 formal parameter。`hidden_start = Type.zAbiHiddenStart(...)` 自动
   变成 `count - 4`，循环区间不变。
-- 隐藏具名局部量保持现有三名组 `z_task`／`z_frame`／`z_result` 与整组后缀规则，**不新增
-  `z_params` 记录**：`params` 只指向首驱的 caller 栈 tuple，resume 时为 null，既没有跨挂起稳定的
-  home，也没有理由让调试器在 resume 后看到一个失效的指针；第四个隐藏实参仍由 `airArg` 跳过
-  formal 记录。若将来要让 `p z_params` 可见，必须同时给出首驱后 unavailable 的位置语义，作为
-  单独事项处理。
+- 隐藏具名局部量保持现有三名组 `z_task`／`z_frame`／`z_result` 与整组后缀规则，**不为 `params`
+  新增记录**：`params` 只指向首驱的 caller 栈 tuple，resume 时为 null，既没有跨挂起稳定的 home，
+  也没有理由让调试器在 resume 后看到一个失效的指针；第四个隐藏实参仍由 `airArg` 跳过 formal
+  记录。若将来要让它可见，必须同时给出首驱后 unavailable 的位置语义，作为单独事项处理。
 
 ### 8.2 `frame` 参数：保持可跨挂起读取
 
@@ -457,7 +456,7 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
 | `src/z_lowering/TaskDrive.zig` | resume/cancel 四参调用，`params` 为 typed null |
 | `src/z_lowering/Emitter.zig` | 四参 call；zcall setup/resume 以分支实参进 merge `z_label(?*const anyopaque)`、单 call/空 tuple 捷径；铺下 `SpawnAllocs` 的 `.alloc`；debug 记录保留臂 |
 | `src/z_lowering/BodyPrologue.zig` | frame 参数只写帧槽；stack 参数经 `groupReaders` + 锚点字段派生 load；`logParamLoad` 记录两档 `param-load`；stack 参数首驱 `dbg_var_val` 记录与 hidden `z_task`/`z_frame`/`z_result` 组；`debugNameExists`／`homeDominates`／`isHiddenParam` 适配 |
-| `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；`StackParamLoadSummary` |
+| `src/z_lowering/SlotLoads.zig` | `installStackParamLoads`：每组派生 `optional_payload → bitcast(*const StackParams) → struct_field_ptr → load` 四连并注册有序前置片段；`groupReaders` 复用；返回 `LoadSummary` |
 | `src/z_lowering/SpliceTables.zig` | `LoadsBefore` 语义扩为有序前置片段；`anchorOf()` 供 debug 记录查锚点；`EmittedBody`/`Emitter` 按序铺下与总数对账 |
 | `src/z_lowering/CallSite.zig`／`CallSites.zig` | call-result 委托/槽策略与 `ParamFact` 发布；源 store 目的地不再经准入重放 |
 | `src/z_lowering/EmittedBody.zig` | `assertHiddenRegionsStayTyped` 仅前三区间；新增 stack splice 的可见性/支配与放置审计配合 |
@@ -561,8 +560,9 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
 
 1. **第四参的机器属性**：`params` 是 `?*const anyopaque`，`addByValParamAttrs` 默认给它 `align 1`
    与 `readonly`；`addZfnHiddenParamAttrs` 在三区间之外按 callee 的 `StackParams` tuple 类型重述其
-   `align` 与 `dereferenceable_or_null`（null 合法），并由 `check-zfn-abi-attrs` 对零字段 tuple／非空 tuple
-   两种 callee 正向锁定，不把擦除指针默认属性误判成“隐藏区间 extent”。
+   `align` 与 `dereferenceable_or_null`（null 合法），并由 gate `zfn-abi-attrs`
+   （`work/gates/check-zfn-abi-attrs.py`）对零字段 tuple／非空 tuple 两种 callee 正向锁定，不把擦除
+   指针默认属性误判成“隐藏区间 extent”。
 2. **`dbg_param_ptr`／值记录的 gdb／LLVM 行为**：实测 LLVM 丢弃非入口块 formal `dbg.value`；
    因此 stack 参数改用首驱段 `dbg_var_val` 值记录（`arg = 0` local），gdb 在 yield 前可读、
    resume 后 unavailable，不出现 null 解引用；见 §8.3 与实现档。

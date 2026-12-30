@@ -3,7 +3,7 @@
 日期：2026-10-26。状态：**已实施并锁定**。
 
 - 实现：`lib/compiler/build_runner.zig`（默认值一行 ＋ `printUsage` 五行 ＋ 成功路径注释）
-- 锁定用例：gate `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` gate）
+- 锁定用例：gate `build-summary`（`work/gates/check-build-summary-default.sh`）
 
 本档回答两件仍会被再问的事：默认值现在是什么，以及为什么它落在 build runner 而不是别的层。
 实施过程与验证测量值归 git。

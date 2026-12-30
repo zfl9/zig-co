@@ -27,10 +27,10 @@
 | 术语 | 含义 |
 |---|---|
 | 迭代器 | 一个对象，或指向对象的指针，其类型（指针则为目标类型）有可访问的 `next` 方法，返回 optional |
-| 值操作数（value operand） | 非指针的迭代器操作数；循环求值一次后复制进 `iterator_slot` |
+| 值操作数（value operand） | 非指针的迭代器操作数；循环求值一次后复制进循环自有的迭代器槽 |
 | 指针操作数（pointer operand） | 指向迭代器对象的一级指针（`*It`／`*const It`）；循环直接借用 pointee，不建槽 |
-| `iterator_slot` | 循环为值操作数分配的 mutable 局部；`iterator_ptr` 指向它 |
-| `iterator_ptr` | 「`next` 被调用时作用的那块存储」的地址：`iterator_slot` 的地址，或指针操作数本身 |
+| 迭代器槽 | 循环为值操作数分配的 mutable 局部（Sema 经 `allocLocal` 建立）；`iterator_ptr` 指向它 |
+| `iterator_ptr` | 「`next` 被调用时作用的那块存储」的地址：迭代器槽的地址，或指针操作数本身 |
 | 接收者形式 | `next` 第一个用户形参的形状：`Self`（值）、`*Self`、`*const Self` |
 | 载荷槽（payload slot） | 条件里存 `next` 返回值的那块 `?T` 存储；`for_capture` 从这里解包 |
 | 迭代器槽 vs 载荷槽 | 前者存**迭代器对象**（一份副本），后者存**本轮结果**；两者互不替代 |
@@ -66,7 +66,7 @@ fn next(self: *const Self) ?T   // 或 pub fn
 
 | 操作数形状 | 循环做什么 | `next(Self)` | `next(*Self)` / `next(*const Self)` |
 |---|---|---|---|
-| 非指针的迭代器对象：`for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))`、参数与捕获 | 复制进 `iterator_slot`；`iterator_ptr = &slot`；槽是 mutable 局部 | 允许，每次从 `iterator_ptr` load 一份 | 允许，传 `iterator_ptr`；副本的 mutable 性不受源 const 影响 |
+| 非指针的迭代器对象：`for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))`、参数与捕获 | 复制进循环自有的迭代器槽；`iterator_ptr` 指向它；槽是 mutable 局部 | 允许，每次从 `iterator_ptr` load 一份 | 允许，传 `iterator_ptr`；副本的 mutable 性不受源 const 影响 |
 | 一级指针：`for (&place)`、`for (p)`、返回指针的 call | 借用；`iterator_ptr = operand`，不建槽 | 允许，每次 load 一份 | 允许，传 `iterator_ptr`；`*Self` 要求 pointee 可变 |
 
 indexable 操作数（数组、slice、指向数组的指针、tuple）在分类之前就被既有路径接走，绝不进入这里的
@@ -160,7 +160,7 @@ for (&it) |item| { ... }            // 从上次停下的元素之后继续
 
 ### 3.2 资源所有权与清理
 
-值操作数归循环所有，`iterator_slot` 是编译器生成的、用户拿不到名字，因此**无法为它注册 `defer`**。
+值操作数归循环所有，迭代器槽是编译器生成的、用户拿不到名字，因此**无法为它注册 `defer`**。
 `for ... else` 不是清理钩子：它只在正常耗尽时执行，`break`、`return`、body 中传播的错误都不执行它。
 
 持有资源的迭代器因此采用**命名借用 + 作用域清理**：
@@ -193,7 +193,7 @@ for (&it) |item| { ... }            // 从上次停下的元素之后继续
 **测量值（2026-11-17，本树 stage3）**：AIR 形状与手写局部逐字同形——`call`（操作数）+`alloc`（槽）+
 `store`。Debug 的未优化 IR 里两种写法都多一次 `sret` 临时 + `sizeof(It)` 的 `memcpy`（12 B 与 68 B
 各测一次），那是「聚合返回值先落 sret 槽、再按 AIR 的 store 写进目的地」的通用形状，不是循环加的；
-`-OReleaseFast` 下 callee 直接写进 `iterator_slot`，临时与 `memcpy` 都消失。开销在循环**入口一次**，
+`-OReleaseFast` 下 callee 直接写进迭代器槽，临时与 `memcpy` 都消失。开销在循环**入口一次**，
 与迭代次数无关。
 
 要入口零拷贝，写有类型的局部再借用（`const it: It = ...; for (&it)`），或另行实现 call 的 result
@@ -262,7 +262,7 @@ plain `defer` 与 `errdefer`）各跑一次，终态是 `.canceled`；`errdefer 
 再恢复）。用户可见的是调用次数，不是 drive 次数。
 
 **帧后果。** `zfor (&it)` 的 `it` 地址经 `zcall` 实参进入孩子帧，callee 跨挂起仍会通过它读写，因此
-`it` 必须提升进 caller 帧（`.z_call` 的既有 `escape` 判据）。`iterator_slot` 与载荷槽跨条件站点的
+`it` 必须提升进 caller 帧（`.z_call` 的既有 `escape` 判据）。迭代器槽与载荷槽跨条件站点的
 挂起，按既有跨挂起判据提升或 spill。
 
 ### 3.6 `inline for` 与 comptime 上下文
@@ -329,7 +329,7 @@ plain `defer` 与 `errdefer`）各跑一次，终态是 `.canceled`；`errdefer 
 
 1. 求 `is_inline` 与 `is_zfor`（`for_token` 的 token tag）供 `for_state` 使用。
 2. 对每个非 range 输入求值后发 `for_state`：操作数以 `.rl = .none` 求值——循环没有可传播的左侧
-   目标，`iterator_slot` 是 Sema 后来 `alloc + store` 的目的地，不是 AstGen 的 RL。
+   目标，迭代器槽是 Sema 后来 `alloc + store` 的目的地，不是 AstGen 的 RL。
 3. 条件从 `cmp_lt(index, len)` 改为 `for_cond(index, len, states...)`。
 4. 捕获：range 继续 `add(start, index)`，非 range 走 `for_capture(state, index, is_ptr)`。
 5. `zfor` 另需：`noteZFor`（zfn 归属、`z_defer_depth`、leaf 混用——报在循环处而不是声明处）、
@@ -570,5 +570,5 @@ Release* 才现形」的危险类，改动它们时随改动补一次 ReleaseFas
   `zig1.wasm`，那不是本协议的验收项，也不改变协议本身。
 - **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于可挂起迭代循环；两者的用例命名、套件
   入口与 gate 都按这个域划分（`docs/workflow.md` §4）。
-- **命名。** `value_operand`／`pointer_operand`／`iterator_slot`／`iterator_ptr`／`payload_slot`／
+- **命名。** `value_operand`／`pointer_operand`／迭代器槽／`iterator_ptr`／`payload_slot`／
   `receiver` 是本协议的词表，`for` 与 `zfor` 共用，不引入第二套。

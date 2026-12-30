@@ -320,7 +320,7 @@ if (align_inst == .none and
 
 不成立时走**物化路径**：
 
-- 创建 typed `alloc`（或带对齐的 `alloc_extended`）；
+- 创建 typed `alloc`；
 - 初始化 RL 是 `.ptr`；
 - 结果用 `dbg_var_ptr` 记录，作用域里保存的是指针。
 

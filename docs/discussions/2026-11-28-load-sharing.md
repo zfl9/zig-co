@@ -1,8 +1,6 @@
 # load 共享引擎（`SlotLoads`）：写模型、锚点与证明
 
-> 记录日期 2026-11-28；按当前树维护。2026-12-13 起 cleanup body 是普通 child body，本文中
-> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形，其余 load 共享规则仍按本文。
->
+> 记录日期 2026-11-28；按当前树维护。cleanup body 是普通 child body，cleanup reader 走同一套分组规则。
 > 本文说明 load 共享的写模型、分组规则、锚点判据与正确性证明，是设计记录，**不作判据**。
 
 ## 1. 目标与结论
@@ -13,20 +11,20 @@ fallback（§4.6），不是无条件最优。
 
 结论：
 
-- **核心共享**。分组、preheader、三个 merge、cleanup 组、安装与读分类都由
-  `SlotLoads.zig` 的同一份实现回答；来源只提供 `SlotReadSpec`（写点、可用性、清理证明、reader 集）。
+- **核心共享**。分组、preheader、三个 merge、安装与读分类都由
+  `SlotLoads.zig` 的同一份实现回答；来源只提供 `SlotReadSpec`（写点、可用性与 reader 集）。
 - **不是所有来源一个模型**。params 走 `insertSlotLoads`（带 entry fallback）；spilled defs
   （含跨挂起块参数）、resume value、call result 走 `groupReaders`；`alloc` 单 store 是独立的
   store-load 转发，不是 load 共享。
 - **正确性不靠“单写点 + 多 readers”的口号**，而靠锚点可用性：锚点必须在每个到达 reader 的
-  drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
+  drive 上执行过、与 reader 同段、处在该值写入/投递之后。
 - **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；结构环上的组才尝试 preheader，
   是否真的能在同一 drive 重复及其 continuation 安全由 drive-root 与同段证明约束；合成锚点只在确实减少
   动态 load 时成立。
 - **后端不能代劳**。zfn ABI 的前三个隐藏指针（task／frame／result）指向同一块分配，第四参
   `params` 指向 caller 首驱栈上的 `StackParams` tuple（不属于该分配，不声明任务区间属性；有 tuple
   时只重述 tuple 自身的 `align` 与 `dereferenceable_or_null`）；
-  前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel gate、`zspawn` 这类调用与
+  前三个刻意不声明 `noalias`，相邻 use 之间又常隔 `zcall`、cancel gate、`z_spawn` 这类调用与
   store；LLVM 既不能证明同址也不能跨调用保活，所以共享必须由 pass 在发射前完成
   （`2026-11-28-frame-noalias.md`）。
 
@@ -84,16 +82,16 @@ SlotReadSpec{
 
 ### 3.2 来源分类
 
-| 来源 | 写点 | 单写？ | 同段直接值 | entry | cleanup 证明 |
-|---|---|---|---|---|---|
-| user param | caller 首驱前 | 是 | 否（槽） | 是 | `unconditional` |
-| register_value | def 处的 store | 是 | 是（def） | 否 | `write_dominates_site` |
-| resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 不适用（zfn 不能混用 `zcall` 与 `@yield`） |
-| resume direct | driver 写 payload | 每次 dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
-| call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | `write_dominates_site` |
-| alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
-| alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（需 reaching-def／别名） |
-| loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
+| 来源 | 写点 | 单写？ | 同段直接值 | entry |
+|---|---|---|---|---|
+| user param | caller 首驱前 | 是 | 否（槽） | 是 |
+| register_value | def 处的 store | 是 | 是（def） | 否 |
+| resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 |
+| resume direct | driver 写 payload | 每次 dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） |
+| call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 |
+| alloc（单 store） | 用户 store | 是 | 否 | 否（直接 load 转发，不经引擎） |
+| alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否（需 reaching-def／别名） |
+| loop-switch operand | head store + dispatch store | **否** | 否 | 否 |
 
 “同段直接值”是 `Air.Inst.Ref`：要么是 InternPool 的编译期常量，要么是 AIR 指令结果；它只是
 操作数引用，没有 phi／重命名概念。有直接值的来源（如 register value 的 def）可以在同段直接
@@ -111,8 +109,7 @@ SlotReadSpec{
 ### 3.4 合法锚点
 
 `def_reader`（per-reader 回退）、`continuation`（resume frame 的 continuation 回退）、`body_first`
-（组内最早 reader）、`cycle_container`（preheader）、`entry`、`cleanup_entry`，以及两个**合成**
-锚点：
+（组内最早 reader）、`cycle_container`（preheader）、`entry`，以及两个**合成**锚点：
 
 - `branch`：包住组员的条件体的 `cond_br`，沿 `EmissionOrder.parentBody` 的属主链穿过臂内的
   `block`／`loop`／case body 找到，到 cleanup body 截止；
@@ -156,7 +153,7 @@ preheader 还是跑了），这是文档写明的例外；没有 profile 的 pas
 这里的取舍。
 
 `refused` 的两种理由是 `root-not-before`（有 drive 入口站在容器之后）与 `anchor-crosses-suspend`
-（容器到成员之间有挂起点）；`ineligible` 覆盖“不重复、两个容器、cleanup 成员、写点在容器内”等
+（容器到成员之间有挂起点）；`ineligible` 覆盖“不重复、两个容器、写点在容器内”等
 没有 fallback 的形状。只有 params 在 `refused` 且 `at_entry` 时落 entry（§4.6）。
 
 反向锁定用例：def 在容器 body 内、reader 也在同一 body → 锚点是组内最早 reader，不挂容器；挂到
@@ -182,26 +179,12 @@ live range 反而更长；所以不合并（`zfn-register-value-load-if-arms`／
 的 case reader 与 join reader。单个组不用它（reader 锚点更近、preheader 更便宜），两臂互斥也
 不用它。
 
-### 4.5 cleanup 组：证明先于收益
+### 4.5 cleanup reader
 
-cleanup reader 不能与域外 reader 共组：cancel arm 是独立 drive，普通 body 的锚点不覆盖它，
-`partitionReaders` 先按 `cleanupOwner` 拆开。每个 body 单独回答：
-
-1. 若已有 entry 组（params），cleanup reader 并入它——只有 entry load 能跨 cancel arm 复用；
-   body／preheader load 都站在某个 drive root 之后，从 continuation 进入的 drive 可能没执行它。
-2. 否则 `cleanupEntryAdmissible` 先证明“槽在 body 首成员处已持有本 drive 的值”。
-3. 证明成立后按收益定落点：
-   - body 内 `groupByBody` 只有一个组，且没有 reader 落在 cleanup 自己的环里 → 把 load 挂在
-     该组锚点（`def_reader`／`body_first`）。cancel arm 只进入 body 一次，无环时该锚点至多执行
-     一次，与 entry 同次数，live range 更短，还能跳过条件臂之外的路径；
-   - 需要多个锚点（两个 `if` 臂、臂 + join）或 reader 在环里 → 首成员一条 `cleanup_entry`：
-     前者一条 entry 比每路径两条少，后者一条 entry 比每轮一条少。
-4. 证明不成立 → 在 cleanup 域内按 `groupByBody` 各锚点铺一条；这仍是“能证明的共享”，不是
-   漏插入。
-
-params 真正铺下 load 的 cleanup body 在 `param-load` 里报一行，`body_id` 是该 body、`anchor_kind`
-是真实落点；复用 entry 的 body 没有这一行。普通行 `body_id=0`，用于区分。其余来源的 cleanup
-load 计入该来源的 `loads`，没有单独的 body 行。
+cleanup body 是普通 child body，其 reader 与普通 reader 走同一套 `groupByBody`／`preheaderFor`／
+三个 merge 规则。cancel arm 由 `SuspensionGraph` 的 `z_call -> cleanup entry` 边建模：站点之前的
+锚点到 cleanup reader 跨过该站点的挂起位，普通 crossing 规则因此拒绝这些锚点；cleanup body 内
+自身的分组与普通 body 相同，不设 cleanup 专用域、入口证明或事件行。
 
 ### 4.6 entry fallback（params）
 
@@ -258,8 +241,6 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   成员同段；写点在容器之前。三者合起来，任何到达成员的 drive 都在本 drive 里执行过 preheader
   load。`inCycle` 说明读者在结构 CFG 环上，preheader 才作为候选；是否真的能在同 drive 重复由
   上面的 drive-root 与同段证明约束。
-- **cleanup_entry**：cancel arm 每个 task 至多进入 body 一次，body 内没有挂起点；证明给出入口处
-  槽里的值。reader 在 cleanup 自己的环里时，入口一条仍优于每轮一条。
 - **branch／delivery**：不是容器，锚点在一条路径上至多执行一次；`anchorCoversGroup` 给出覆盖，
   `groupsReadTwice` 给出“这条路径原本读两个组”的证据，所以合并只减少动态 load，不增加。
 
@@ -268,21 +249,15 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
 - `.before_body`：调用约定保证。
 - `.at`：写点必须在锚点之前并支配它（`writeReaches`：位置比较 + `anchorDominatesReader`）；
   单写点意味着没有第二个写者改写槽。
-- cleanup：§5.4 的证明。
 
 位置 guard 的反例：def 在容器 body 内、reader 也在同一 body → 若把锚点挂到容器，preheader 在写点
 之前，第二次迭代读到上一轮的值。所以规则 A 只取组内最早 reader，不取容器。
 
-### 5.4 cleanup 入口
+### 5.4 cleanup reader 的正确性
 
-`cleanupEntryAdmissible` 的三条证明：
-
-- `unconditional`：参数槽在首驱前写好，body 不写；
-- `write_dominates_site`：写点支配 body 克隆自的 `z_call` 站点。cancel arm 只在该站点已经
-  挂起后进入，所以槽里是站点暂停时的值；写点在另一个 cleanup body 或站点之后，位置/域检查拒绝；
-
-证明成立只说明“能在入口读”，不说明入口是收益最好的落点；落点由 §4.5 的收益判据决定。证明不
-成立时 body 内按覆盖锚点各一条，绝不跨 cleanup 域并入普通组。
+cleanup reader 的可用性由同一套 segment 判据回答：`z_call` 的 cancel edge 在 `SuspensionGraph`
+中携带该站点的挂起位，站点之前的定义与 cleanup 内的读因此判为跨挂起；cleanup body 内的写点、
+锚点与读者仍按 §5.1–§5.3 的私有槽与可见性规则证明，不需要分区或入口专用证明。
 
 ### 5.5 合并与 entry 的语义
 
@@ -292,8 +267,8 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   不合并（动态次数不变，live range 变长）。
 - entry 吸收所有普通组的前提是 `at_entry`：entry load 在 dispatch 前每个 drive 执行，另一条
   load 只会读同一个值；absorbed 组不发射。
-- cleanup 只复用 entry（params），不能复用普通 body／preheader load：cancel arm 是独立 drive，
-  后者可能没执行。
+- cleanup reader 与普通 reader 同规则；cancel arm 的可达性由 `SuspensionGraph` 的 cancel edge
+  决定，不额外拆分 body 或组。
 
 ### 5.6 alloc 的独立证明
 
@@ -335,8 +310,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 - `ReaderGroup`／`ReaderGroups`：组表 + `totalMembers`／`firstGroup`；每锚点一条 load + 全组
   `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`。entry 组 append 到
-  `emitted_body`（field pointer 之后、dispatch 之前）；`cleanup_entry` 与指令锚点走
-  `loads_before.add`；`Emitter.emitLoadsFor` 在锚点前发出。
+  `emitted_body`（field pointer 之后、dispatch 之前）；指令锚点走 `loads_before.add`；
+  `Emitter.emitLoadsFor` 在锚点前发出。
 - `EmissionOrder.readersOf` 是唯一的 reader 查询：内部用 `InstView.isEmittedRead` 过滤 debug record、
   `br` 的目标就是容器（那是投递，不是读）以及自引用。call-result 的源 store 是普通读者；参数收集与
   `auditUses` 用同一判定，避免新增“不是 reader”的形状只改一处。
@@ -345,15 +320,14 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   `serveDirectResumeValueReads`）；过滤条件已收口到 `EmissionOrder.readersOf`。
   后续方向在
   `open-issues.md` 的 SlotLoads 接口契约里。
-- `insertSlotLoads` 与 `groupReaders` 的步骤顺序目前各写一遍：`partitionReaders` →
-  `groupByBody` → `preheaderFor` → `mergeForwardGroups` → `mergeBranchGroups` →
-  `mergeDeliveryGroups` → cleanup 组 → `installGroupedLoads`。差别只有“preheader 被拒后是否建
-  entry 组”；收进共享 pipeline 的方向也在 `open-issues.md`。
+- `insertSlotLoads` 与 `groupReaders` 共用同一套分组步骤：`groupByBody` → `preheaderFor` →
+  `mergeForwardGroups` → `mergeBranchGroups` → `mergeDeliveryGroups` → `installGroupedLoads`；
+  唯一差别是 params 在 preheader 被拒且 `at_entry` 时追加 entry 组。
 - 新 load 的 def 不会跨挂起点：entry load 在 dispatch 前、每个 drive 重执行；preheader 与其
   reader 同段；所以引擎不需要为新增 load 再跑一遍 spill 分析。`alloc` 被 spill 的 load 不转发
   （§5.6）。跨挂起保存的 thread id、TLS 指针与 `runtime_nav_ptr` 派生链按普通 spill value 进帧，
   恢复后由槽 load 读回，不在 reader 侧重发。
-- 事件与 gate：`param-load`（含 cleanup 行）、`register-value-load`、`resume-value-load`、
+- 事件与 gate：`param-load`、`register-value-load`、`resume-value-load`、
   `call-result-load`、`block-param-load`、`alloc-load`；字段 `readers`、`loads`、`anchor`、
   `anchor_kind`，参数另有 `reason`。缺行即零，与 placement 事件同约定。
 
@@ -361,7 +335,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 引擎的判据是动态次数，不是静态条数：
 
-- 同 body 一条、preheader 每循环入口一条、entry 每 drive 一条、cleanup_entry 每 cancel 一次；
+- 同 body 一条、preheader 每循环入口一条、entry 每 drive 一条；
   `live range` 只在同一次数下比较，preheader 是唯一主动用 live range 换动态次数的例外。
 - 两臂互斥不合并：每路径本来就只读一条，合并动态次数不变、live range 变长。
 - `groupsReadTwice` 不成立就不合并；没有路径读到两组时，分支/交付锚点只会多付 live range。
@@ -373,7 +347,6 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 - 参数 entry fallback：preheader 被根/挂起拒绝，entry 每 drive 一条；body 每迭代一条更差，
   推迟 fallback 也没有安全目标（§8）；
-- cleanup 多锚点/环内 reader：entry 一条是每路径/每轮的最小；
 - alloc 多 store：没有单一值，合并会读到某一版（§8）；
 - alloc 被 spill 的 load：`store_by_def` 命名它，不能删；
 - loop-switch operand：多写/重入重写，不能提前；
@@ -390,7 +363,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | 同段兄弟 body 的帧槽 reader 互斥合并 | 两臂互斥、没有路径读到两组；分支锚点动态次数不变、live range 更长，所以 `mergeBranchGroups` 要求 `groupsReadTwice`。 | 兄弟臂各一条；有“臂 + join”才合并。 |
 | alloc 多 store 的 load 共享 | 多个 store 之间没有可证明的单一值；合并只能读到其中某一版，需 reaching-def／别名分析。 | 只有单 store 的直接 load 转发；多 store 保持原样。 |
 | 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | loop-switch 头以外的 reader 需要它：去掉后一个不在 loop-switch 头的帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
-| 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
+| 把 param 的 entry load 拆给各普通组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条。 | 没有 entry 时已是目标形态：单锚点用 body anchor，多锚点/环内用 entry。 |
 | 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | 没有目标同时满足覆盖、频率与 continuation 安全：环外锚点被 `anchor-crosses-suspend` 或 `root-not-before` 挡住（后者是反向 root 查询的盲区，合并函数不问根），环内锚点每轮执行。 | 需要新增“每个 drive root 正向到 reader 都过 target”的证明；即便有，`anchor-crosses-suspend` 仍无解。 |
 | 帧内槽位复用 | 当前每个 def 独立槽；复用会让“槽私有”的证明失效（两个 def 的字节重叠），必须重新审视 §5.1。 | 不启用；`FrameLayout.appendLocalSlot` 保持独占。 |
 | 在发射序阶段建指令级 dominator 树 | 合成锚点由属主链/恢复表**指名**，不需要在所有指令里搜索；建树只可能降低 live range，不影响动态次数。 | `branch`／`delivery` 按名字取；没有搜索消费者。 |
@@ -405,8 +378,8 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 | gate | 覆盖 |
 |---|---|
-| `check-param-load.py` | entry／body／cycle_container／cleanup／branch；cleanup 行的真实 anchor kind、`body_id`、entry 的 `reason` |
-| `check-register-value-load.py` | body_first／cycle_container／cleanup_entry／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
+| `check-param-load.py` | entry／body／cycle_container／branch；entry 的 `reason` |
+| `check-register-value-load.py` | body_first／cycle_container／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
 | `check-resume-value-load.py` | frame 与 direct 两个档位；body_first／cycle_container／delivery；cleanup 不适用 |
 | `check-call-result-load.py` | `.stack`／`.frame` 槽的 reader 分组与 no-reader `.stack` 槽 ABI pin；body_first／cycle_container／branch／delivery／per_reader／no_reader |
 | `check-block-param-load.py` | 物化块参数的 `block-param-placement` direct/frame 计数与字节、`block-param-load` 锚点与分组，以及 pre-opt IR 的 phi／spill store／槽 load 形状 |
@@ -414,7 +387,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 
 口径：六个事件都报 `readers`（这个槽服务的 reader 数）与 `loads`（真正铺下的条数），两者相等是
 per-reader 回退，差额是共享规模；除 `alloc-load` 外都报 `anchor_kind`（闭集），缺行即零。gate 本身
-的 red path（删计数行、补一条 load、把 cleanup 行改回 entry 等）由 `work/gates-tests/case-names.txt`
+的 red path（删计数行、补一条 load 等）由 `work/gates-tests/case-names.txt`
 与 `work/gates-tests.sh` 覆盖。
 收口时跑全量 `run-tests`、`run-reject`、`run-unit` 与 `gates.sh`；改 `src/` 后先重建，stale guard
 是权威判据。

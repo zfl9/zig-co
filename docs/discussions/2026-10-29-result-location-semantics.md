@@ -314,7 +314,7 @@ typed init 在 `obj = T{}` / `p.* = T{}` 这类 `.ptr` 位置上拿到的是 `is
 字段，就走第 3 条。
 
 `union` 的 typed init 走 `zirStructInit` 的 union 分支：runtime、非 `is_ref` 时是 `addUnionInit` +
-coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（tag 有多种可能时）。它同样不传播
+coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `set_union_tag`（tag 有多种可能时）。它同样不传播
 字段 RL，结论对 union 成立，只是 Sema 的 AIR tag 不同。数组 typed init 走 `array_init`（`arrayInitExprTyped`），元素
 表达式同样拿 `.coerced_ty`；`zirArrayInit` 的终局与 struct 同构（常量 / alloc + 逐元素 store /
 `addAggregateInit` + coerce）。
@@ -402,7 +402,7 @@ rvalue 才走 `alloc` + store + `bitCast(*const T)`。`*const` 不是优化，�
 - 表中的 typed init 值构造以至少一个 runtime 字段为前提；全 comptime 字段时 typed init 走 Sema 常量
   路径。匿名 init 在 `.ptr` RL 上仍是逐字段/元素 store，即使字段全是常量（见性能节的 8 个常量字段
   用例）。
-- 空 `.{}` 不展开字段，走 `struct_init_empty_result`（或 `_ref_result`）的常量 store；`T{}` 的零字段
+- 空 `.{}` 不展开字段，走 `struct_init_empty_result`（或 `struct_init_empty_ref_result`）的常量 store；`T{}` 的零字段
   同样在 Sema 常量路径。两者都没有整块聚合临时值。
 - `f(...)` 的参数只有 result type，没有 result pointer；因此 `.{}`/`T{}` 都构造值。`f(&.{...})` 与
   `f(&T{...})` 不同，因为 `&` 会提供指针 RL，见矩阵最后几行。

@@ -158,7 +158,7 @@ return block.want_safety orelse wantSafetyByMode(block.sema.pt.zcu.optimizeMode(
 
 ### 4.2 LLVM 函数属性层：读 owner module
 
-`src/codegen/llvm.zig` 的 `addCommonFnAttributes` 与 `updateFunc` / `airAlloca` 等站点按
+`src/codegen/llvm.zig` 的 `addCommonFnAttributes` 与 `updateFunc` / `airAlloc` 等站点按
 `owner_mod`（`zcu.navFileScope(nav).mod.?` 或 `zcu.fileByIndex(file_scope).mod.?`）取值：
 
 | 字段 | 落点 |
@@ -237,7 +237,7 @@ Zig 源文件没有这个待遇：它们在 Sema/AIR 阶段已合进同一个 Zc
   `airCall` 都这么读，所以这是**整单元统一**的。
 - **函数是否真的建立/维护轨迹**（`save_err_return_trace_index` 是否发出、`@errorReturnTrace()`
   是否有值）看 `block.ownerModule().error_tracing`——`Sema.analyzeSaveErrRetIndex`、
-  `zirGetErrorReturnTrace`、`zirPopErrorReturnTrace` 都是 per-module 的。
+  `zirErrorReturnTrace`、`popErrorReturnTrace` 都是 per-module 的。
 
 两个来源只要有 module 设了 `-ferror-tracing` 就会分叉：并集让**所有** `.auto` 函数都带隐藏参数，
 但只有那些 owner module 也开了的才往里写。混合配置下，root 的函数被要求接收一个自己从不填写的

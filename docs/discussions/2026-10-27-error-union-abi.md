@@ -1,6 +1,6 @@
 # error union 的运行时表示与调用 ABI（Zig 0.15.2）
 
-> **范围**：Zig 0.15.2 普通函数的 error union（`anyerror!T`、具体 error set 的 `E!T`）；`zfn` 的 `ActorRet`/`DriveStatus` 包装是另一层 ABI，不在本文范围。
+> **范围**：Zig 0.15.2 普通函数的 error union（`anyerror!T`、具体 error set 的 `E!T`）；`zfn` 的 `UserRet`/`DriveStatus` 包装是另一层 ABI，不在本文范围。
 >
 > **口径**：x86_64-linux，默认 `--error-limit`；布局测量值于 2026-11-05 用本仓 stage3（`0.15.2+co`）复测。本文是源码考据，不作判据。
 >
@@ -433,6 +433,6 @@ pub fn main() void {
 
 - 尺寸与字段顺序是 x86_64-linux + 默认 `--error-limit` 的测量值；其他目标上 C ABI 分类不同，但 `.auto` 的 byref/sret 规则由 `isByRef` 按类型统一决定，不按目标散落。
 - 本文没有做微基准；性能结论来自 IR/汇编形态，不是计时数字。
-- `z_fn` 的 `ActorRet` 包装是另一层 ABI；普通函数的 EU 规则仍如本文。
+- `zfn` 的 `UserRet` 包装是另一层 ABI；普通函数的 EU 规则仍如本文。
 - `--error-limit 0` 使 `errorSetBits` 归零，按布局公式 EU 会退化成 payload 的布局；本仓 stage3 在该配置下于 LLVM codegen 的 `errorIntType` 处中止（2026-12-25 测量值），因此没有可观测的运行时布局。
 - 行号不入档；需要定位时用第 10 节的符号名检索。

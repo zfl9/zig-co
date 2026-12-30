@@ -7,9 +7,8 @@
 > 环境：i7-12700H（10 核 20 线程）、WSL2 Linux 6.6、20 个逻辑 CPU、约 9 GiB 可用内存；
 > 墙钟测量值只在本机同一批内可比，跨机不可比。
 >
-> 口径更新（2026-12-19）：值容器槽机制退役并改由块参数 `z_label(T)` 承载；下文测量值中的
-> `value_container` / `value-container-*` 是当时事件与 gate 名，数字保留原基线，现行账目为
-> `block-param-placement` / `block-param-load`。
+> 口径更新（2026-12-19）：容器槽机制改由块参数 `z_label(T)` 承载；下文测量值中的容器槽事件
+> 数字保留原基线，现行账目为 `block-param-placement` / `block-param-load`。
 > 本文回答三个问题：当前编译器把每层协程开销压到了哪里、哪些优化在语料里实际覆盖到了什么程度、
 > 代表性事件循环程序还剩下哪些可量化的成本。上一份成本评估记于 2026-10-28，本文不重复其推导；
 > 它给出的目标口径（单线程事件循环、任务不跨线程、按头＋帧＋size-class 计内存）仍是本文的口径。
@@ -165,16 +164,16 @@ frame。
   本轮语料 84.7% 头为 24 B。头仍是每任务主要常驻字节，不是 frame layout。
 - **按需跨挂起（`SuspensionGraph`/`PointerFlow`/`SpillAnalysis`）**：
   - 只对真正跨挂起定义/读、loop-carried 回边或地址逃逸的存储分配帧槽；`live-across-suspend`
-    回边事件只出现 298 行/116 例（alloc 288、value_container 4、register_value 4、z_value 2），
+    回边事件只出现 298 行/116 例（alloc 288、容器槽 4、register_value 4、z_value 2），
     说明绝大多数判定由本地/同段规则直接落位，没有大面积保守提升。
   - `.alloc` 共 901 个：stack 196（21.8%）、frame 705（78.2%）；主理由 `crosses_suspend` 606、
     `address_escape` 99，同事件的 `also_reason=` 后续行追加 37 个 `crosses_suspend`。
     `address_escape` 的 tag 来源主要是普通 call（78）、z_call（52）、其余 store/ret/整数洗白等，
     属于无过程间分析时的 fail-closed 边界。
   - 值级放置：`call-result` 520 项 direct 89（17.1%）/stack 328（63.1%）/frame 103（19.8%）；
-    `value-container` 201 项 stack 153（76.1%）/frame 48（23.9%）；`resume-value` 77 项 direct 66
+    容器槽（现行 `block-param`）201 项 stack 153（76.1%）/frame 48（23.9%）；`resume-value` 77 项 direct 66
     （85.7%）/frame 11（14.3%）；`register-value` 9,997 项 direct 9,630（96.3%）/frame 367
-    （3.7%）；`loop-switch` 26 项全部 stack（entry-zone alloca，frame=0）。`locals-placement` 的
+    （3.7%）；`loop-switch` 26 项当时全部 stack（entry-zone alloca，frame=0）。`locals-placement` 的
     1,234 个 frame 槽字节 7,912 B 与 `frame-bytes.locals` 逐字节对上。
 - **参数传递两档**：`ParamFact.init` 用 emitted reader 与 `.arg` 的 `crossesSuspend` 分类，
   `unknown` fail-closed 进 frame；989 个多值参数中 stack 349（35.3%）/frame 640（64.7%）。
@@ -191,8 +190,8 @@ frame。
 
 ### 3.3 load 共享引擎（`SlotLoads`）
 
-同一引擎服务参数、寄存器值、resume 值、call result 与 value container，按 `SlotWrite`
-（`before_body`/`at`/`deliveries`）与 `SlotAvailability`（`at_entry`）分组，锚点集合为
+同一引擎服务参数、寄存器值、resume 值、call result 与容器槽（现行 `block-param`），按
+`SlotWrite`（`before_body`/`at`）与 `SlotAvailability`（`at_entry`）分组，锚点集合为
 `def_reader`/`continuation`/`body_first`/`cycle_container`/`entry`/`branch`/`delivery`。
 本轮语料实测：
 
@@ -202,7 +201,7 @@ frame。
 | `register-value-load` | 361 | 463 | 413 | 50（10.8%） | 36/361（10.0%） | def_reader 325 / body_first 31 / cycle 3 / branch 2 |
 | `resume-value-load` | 39 | 50 | 45 | 5（10.0%） | 5/39（12.8%） | def_reader 25 / body_first 2 / continuation 9 / delivery 1 / cycle 2 |
 | `call-result-load` | 401 | 614 | 462 | 152（24.8%） | 85/401（21.2%） | def_reader 225 / body_first 79 / continuation 91 / cycle 4 / delivery 1 / branch 1 |
-| `value-container-load` | 200 | 421 | 222 | 199（47.3%） | 52/200（26.0%） | def_reader 154 / body_first 43 / branch 2 / cycle 1 |
+| 容器槽 load（现行 `block-param-load`） | 200 | 421 | 222 | 199（47.3%） | 52/200（26.0%） | def_reader 154 / body_first 43 / branch 2 / cycle 1 |
 | `alloc-load` | 6 | 12 | 6 | 6（50.0%） | 6/6 | 单 store 前向替换 |
 
 `param-load` 分档：stack 332 行（380→332，省 48；锚点 def_reader 289/body_first 33/cycle 8/branch 2，

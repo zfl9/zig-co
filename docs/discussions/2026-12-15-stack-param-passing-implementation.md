@@ -25,10 +25,10 @@
   `StackParams` tuple 非空时重述 tuple 的 `align` 与 `dereferenceable_or_null(tuple_size)`，不声明
   `nonnull`、绝对 `dereferenceable` 或 `noalias`（它为 null 时在 resume/cancel 与空站点合法）；
   零字段 tuple（无 stack 参数时为规范空元组 `.empty_tuple_type`）的 size 为 0、align 为 1，
-  该指针恒为 null，保持 `align 1` 且不声明 extent。gate `check-zfn-abi-attrs`
+  该指针恒为 null，保持 `align 1` 且不声明 extent。gate `zfn-abi-attrs`
   同时锁定零字段 tuple（`align 1`、无 extent）和非空 stack tuple（tuple align、`dereferenceable_or_null`）
   两种形状，并接受可选的 error tracing 前导 trace 指针。
-- 没有为 `params` 生成 `z_params` 调试局部量：它在 resume 时为 null，没有跨挂起稳定的 home；
+- 没有为 `params` 生成调试局部量：它在 resume 时为 null，没有跨挂起稳定的 home；
   hidden 具名组保持 `z_task`／`z_frame`／`z_result` 三名及其整组后缀规则。
 
 ### 2.2 分类决策与发布
@@ -63,7 +63,7 @@
   - 每站点一个 alloca：站点数增长时栈用量线性增长；共享槽在同步 drive 内各站点生命期不重叠，
     一份足够。
   - setup 与 resume 各发一条 call：重复 `DriveStatus` 检查，并给 LLVM 两个内联点，容易把
-    callee 体复制成两份；gate `check-param-stack` 的优化面检查锁定内联体只出现一次。
+    callee 体复制成两份；gate `param-stack` 的优化面检查锁定内联体只出现一次。
   - 把 tuple 放进任务帧：回到持久帧副本，失去本设计的主要收益。
   - 用 entry-zone `?*const anyopaque` 指针槽模拟 phi：现已由 merge `z_label(T)` 块参数取代，
     预优化 IR 直接是块首 `phi ptr`，无额外 store/load。
@@ -101,7 +101,7 @@
   因为它是锚点前置片段的唯一注册／消费通道，改名会波及 `SpliceTables` 与 emitter 而不改变行为；
   注释不再声称“load 之间无依赖”。
 - `param-load` 事件记录两档参数：stack 参数的 `anchor_kind` 禁止出现 `entry`；gate
-  `check-param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
+  `param-load` 通过 `param-crossing` 行把参数分档，将 frame 槽字段与 tuple 字段各自映射到
   逻辑字段序，并扫描 `params` 的 SSA 派生链，拒绝 `Entry` 块内的字段偏移或 load、拒绝越界 GEP。
 - `ParamFact`/`CallSites`/`Storage` 只把 `frame` 参数作为槽管理对象；`stack` 参数只在首驱 tuple
   字段中读取。call-result 部署使用 `call_result_requests` / `call_result_delegated` / `call_result_stack_sites`，

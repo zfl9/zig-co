@@ -195,8 +195,8 @@ clone 的成员范围一致。
 1. **站点投递形状是 `.result`（或 zero-width）**。先由第 ⑤ 条（类型同一）保证 `ret` 的操作数就是
    站点本身：`Sema.coerceExtra` 在 `dest_ty.eql(inst_ty)` 时原样返回操作数，不插指令。然后
    `CallSites.collectCallResults` 按站点的**唯一** 落代码读者定形状：读这条指令的是 `ret` ⇒ `.result`；
-   `all_reader_count == 1` 由判据保证；`targetAcceptsCalleeResult` 比较的是 callee 的 UserRet 与 `ret`
-   的类型，两者在判据下是同一个类型。于是 `CallSites.callTailShape` 得到 `.delegated_direct_return` /
+   唯一 reader 由判据保证，callee 的 UserRet 与 `ret` 的类型在判据下相同。于是 `CallSites.callTailShape`
+   得到 `.delegated_direct_return` /
    `.zero_width_direct_return`。
 2. **continuation 是纯 return**。判据保证站点之后只有那条 `ret`，外加 `arg`/`ret_ptr`/`dbg_*` 这些
    不落代码的记录 ⇒ `CallSites.callContinuationIsPureReturn` 接受。
@@ -472,7 +472,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 
 ### 10.2 判据保持源码形状，不追 AIR 折后的形状
 
-`@as(u32, zcall f())` 在 Sema 里是恒等 coercion（`zirAs` 返回操作数），AIR 的 `ret` 操作数就是
+`@as(u32, zcall f())` 在 Sema 里是恒等 coercion（`zirAsNode` 返回操作数），AIR 的 `ret` 操作数就是
 `z_call`；如果按 AIR 形状判，它应当内联。落地方案**不内联**：判据在 AstGen 看源码节点，站点与
 `return` 之间出现任何节点（包括 identity `@as`）都不满足“站点是 `ret` 的操作数本身”。理由有三条：
 

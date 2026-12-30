@@ -1,7 +1,7 @@
 # `src/z_lowering` 架构与阅读指南
 
 > 记录日期 2026-12-22；结构测量值取自当前树：`src/z_lowering.zig` facade 65 行，
-> `src/z_lowering/` 46 个内部文件、27,229 行（含 inline test）。
+> `src/z_lowering/` 46 个内部文件、27,657 行（含 inline test）。
 > 性质：**架构设计记录与代码阅读指南**；只作参考、不作判据。
 > 本文回答打开一个文件之前该知道的事：它服务流水线的哪一段、上游是谁、下游是谁、
 > 改它会牵动哪些 gate 与锁定用例、哪些地方读起来像缺陷其实是别处的契约。
@@ -269,7 +269,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
 
 ## 6. gate 与锁定用例的分配
 
-`work/gates.sh` 默认全量 65 gate；本文只列直接读 lowering 源码形状或产物的关键 gate：
+`work/gates.sh` 默认全量 67 gate；本文只列直接读 lowering 源码形状或产物的关键 gate：
 
 | 漂移面 | gate | 判定口径 |
 |---|---|---|
@@ -400,7 +400,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
   `appendAlloc`、`appendRet`/`appendUnreach`、`appendBr`/`appendCmpEq`/`appendBoolOr`/`appendSub`/
   `appendBitOr`/`appendAdd`/`appendSetUnionTag`/`appendWrapOptional`/`appendIntcast`/
   `appendOptionalPayload`、`appendZLabel(id, ty)`、`appendZBr(id, arg)`、`appendZCondBr`、
-  `appendSwitchBr`/`appendZSwitchBr`、`setTag`/`setData`/`setPayload`/`setExtraWord`、
+  `appendSwitchBr`/`appendZSwitchBr`、`setTag`/`setPayload`/`setExtraWord`、
   `setBlockBody`/`setInlineBlockBody`/`setTryBody`/`setTryPtrBody`/`setZCallCleanup`/`setMainBody`。
 - 不做：顺序与决策；它只保证一次 append 的载荷写全。`SwitchCasePlan`/`ZSwitchCasePlan` 保证 switch
   载荷字节布局。
@@ -408,8 +408,8 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 - 第一处：`appendZLabel`/`appendZBr` 与 `appendSwitchPayload`/`appendZSwitchPayload`。
 
 **`InstWriter.zig`**
-- 职责：typed 原地写回：`setTag`/`setData`/`setZLabelId`/`setBody`/`setCondBr`/`setSwitchBr`/
-  `setPayload`/`setZCallCleanup`/`replaceTryBody` 等；先解码旧载荷、保留未改部分、经 `AirWriter` 预留/追加。
+- 职责：typed 原地写回：`setTag`/`setData`/`setZLabelId`/`replaceInlineBody`/`replaceCondArm`/
+  `replaceSwitchArm`/`replaceTryBody`/`setZCallCleanup`；先解码旧载荷、保留未改部分、经 `AirWriter` 预留/追加。
 - 不做：判断是否该改写（调用方决定）。
 
 **`Operands.zig`**
@@ -661,8 +661,8 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 
 **`TaskSpawn.zig`**
 - 职责：`@spawn` 展开：`Expansion{count,rewritten_insts,stack_allocs}`、`SpawnSite.decode`、
-  `expand`（逐站点循环、失败集）、`expandSpawn`、`emitSpawnHead`/`Ctx`/
-  `Frame`/`Params`/`ResultOperand`、`isExpansionInst`、`assertSpawnHeadFieldsWritten`。
+  `expand`（逐站点循环、失败集）、`expandSpawn`、`emitSpawnHead`/`emitSpawnCtx`/`emitSpawnFrame`/
+  `emitSpawnParams`/`emitSpawnResultOperand`、`isExpansionInst`、`assertSpawnHeadFieldsWritten`。
 - 不做：frame layout（读 `zfn_frame_types` 已发布类型）；spawn 自身的 alloca 由 caller 登记。
 - 牵动：`spawn-*`、`zfn-abi-attrs`、`FrameSignature`。
 - 第一处：`expandSpawn` 的相位注释与 `isExpansionInst`。
@@ -691,7 +691,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 
 **`Diagnostics.zig`**
 - 职责：`reportFailure`（shape/internal 两族措辞不混）、`reportShapeFailure`/
-  `reportInternalFailure`/`reportDecodeNote`、`scanUnlowered`（`UnloweredScan{count,subject_tag}`）。
+  `reportInternalFailure`、`scanUnlowered`（`UnloweredScan`）。
 - 不做：分类；`first_failure` 优先于 unlowered tag。
 
 **`Pass.zig`**

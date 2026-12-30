@@ -101,8 +101,8 @@ ReleaseSafe 与 Debug 的协程版都没有同等退化。旧档 ReleaseFast/Rel
 
 `f03d70f8` → `4af0ce24` 这一步把 ReleaseFast 协程版从 **1.283 升到 1.903 ns（约 +48%）**，同批 native
 对照反而 1.794→1.785 ns 不变；后续提交把测量值拉回约 1.61 ns，但仍比旧基线高约 25%。这一步的
-代码改动是 `4af0ce24` 用同 drive 的 CFG 环判定替换旧的词法 `readerInLoop`（该函数现名
-`SuspensionGraph.inCycle`，本次修复改为纯结构环）：当时的实现还在 DFS 里对 `@yield` 切断
+代码改动是 `4af0ce24` 用同 drive 的 CFG 环判定替换旧的词法环查询（`SuspensionGraph.inCycle`，
+本次修复改为纯结构环）：当时的实现还在 DFS 里对 `@yield` 切断
 出边（continuation 属于下一次 drive），于是 `bench-resume` 的 `while` 条件里读的 `rounds` 不再
 被判为“同一 drive 内重复”，load 从 worker 入口迁到 reader 块。
 

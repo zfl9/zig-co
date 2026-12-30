@@ -2,8 +2,8 @@
 
 > 记录日期 2026-11-04；按当前 `src/z_lowering/` 更新。本文是阅读记录，只作参考、**不作判据**。
 >
-> **现行判据**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；跨挂起问题由
-> `SuspensionGraph.classifyCrossing` 回答，放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费。
+> **现行判据**：跨挂起问题由 `SuspensionGraph.classifyCrossing` 回答，放置路径经 `crossesSuspend` /
+> `liveAcrossSuspend` 消费；不维护独立的回边或段号判据。
 > **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
 > 否则按 reader 一条；`ret_location == .direct` 的 zfn 先在 yield continuation 做一次 direct resume
 > 快照 load，再重定向全部 reader（不占帧槽）。
@@ -68,7 +68,7 @@ segment 内完成这次创建/驱动，不切 segment。
 
 **回边不是另一条判据**。`SuspensionGraph.classifyCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
 `@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
-投递判据都消费同一份分类答案，不再各自维护 `loop_carried` 条款。
+投递判据都消费同一份分类答案，不各自维护回边特例。
 读回 load 的锚点另有 `EmissionOrder.anchorDominatesReader` 与
 `SuspensionGraph.anchorReachesInSegment`／`isSameSegment` 等查询：它们回答“一条 load 能否服务某个
 reader”，不是 placement 判据。
@@ -367,7 +367,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 这张词汇表**只有真正会产帧槽的判决**：`alloc` / `call_result` / `resume_value` /
 `block_param` / `register_value` / `ret_slot`。loop-switch head 也在 `BlockParams` 表中，但没有
 源读者，按定义恒为 `direct`，永不进帧；给它留一个 `FrameSlotSource` 成员只会让“组内字段数 = 各来源
-之和”多一个恒为 0 的项，而那正是 `off_frame` 的错误形状。同理，`direct` 与 `stack` 也不是来源：
+之和”多一个恒为 0 的项，而那正是把非帧槽档位误列为来源的错误形状。同理，`direct` 与 `stack` 也不是来源：
 它们不产帧字段。
 
 **两侧默认值相反不是风格差异。** local 的引用集是**开放**的：存储的后续读者可以完全不以这条

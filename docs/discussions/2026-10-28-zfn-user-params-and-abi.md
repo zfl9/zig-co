@@ -319,13 +319,11 @@ python3 work/instruments/frame-bytes.py
 
 ## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 测量值，指纹 `9c1dcbeb`）
 
-> **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
-> `SuspensionGraph.inCycle` ＋ `driveRootsAtOrBefore` 取代；本节“若将来要再动”的方向已落地为
-> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目；下面的测量值是当时的基线，保留不动。
+> **状态（2026-11-09）**：本节测量属于当时基线，保留不动。现行形参 load 按 reader 放置，环判定由
+> `SuspensionGraph.inCycle`／`driveRootsAtOrBefore` 回答，preheader 归容器；规则见 `maintenance.md` 的
+> 形参 load 条目。
 
-**问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`
-分支，判据 `readerInLoop`／`bodyIsInLoop`，均已删除）。删掉它、一律按 reader 放置，逻辑少约 80 行
-（`readerBodyId`／`bodyIsInLoop`／`readerInLoop` 与其结果类型），代价只剩
+**问题**：当时有环 reader 走“序言一条 `load`”这一档。若一律按 reader 放置，逻辑少约 80 行，代价只剩
 “LLVM 能不能自己把那条 `load` 提出环”。下面两组测量值回答这个问题；做法都是手改 pre-IR 的副本再重跑
 系统 `opt`（`opt-20`，不是编译路径），即 `docs/workspace.md` §4 的隔离实验。
 

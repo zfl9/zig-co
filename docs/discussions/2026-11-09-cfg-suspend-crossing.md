@@ -1,29 +1,27 @@
 # 跨挂起判据：SuspensionGraph 的 CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
-> 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
-> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`PointerFlow.Flow`，以及
-> 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**。
+> 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、`PointerFlow.Flow`，以及
+> 消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**。
 >
-> **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
-> **segment number（段号，`seg_of`）** 指退役的线性近似（一条指令之前有几个挂起点）。
-> 两者不是同一个东西：前者由可达性回答，后者由发射序位置回答。
+> **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行；旧模型用“一条指令之前有
+> 几个挂起点”的线性近似，两者不是同一个东西：前者由可达性回答，后者由发射序位置回答。
 >
 > **现行入口**：完整判定是 `SuspensionGraph.classifyCrossing`（`.crossing` 四态加 `.reachable`）；
 > 放置路径经 `crossesSuspend` / `liveAcrossSuspend` 取布尔并按需记事件，load-sharing 与发射后审计
 > 各用 `isSameSegment` / `crossesSuspend`。图本身见 `src/z_lowering/SuspensionGraph.zig`。
 
-## 1. 改造前的形态：一个近似、五个所有者（已由 §4 取代，函数名不再存在）
+## 1. 改造前的形态：一个近似、五个所有者（已由 §4 取代）
 
-改造前，跨挂起判据由挂起点序号（`seg_of`：一条指令之前有多少个挂起点）回答，五个站点各写一遍
+改造前，跨挂起判据由挂起点序号（一条指令之前有多少个挂起点）回答，五个站点各写一遍
 语义略有不同的子句：
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| AIR 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
+| AIR 值 spill 集合 | 段号比较 + 回边子句 ⇒ 无需槽 | `crossesSuspend` |
 | spill 改写 | 同一子句 ⇒ 不改写该读 | 同一由 `crossesSuspend` 建立的 `SpillRecord` |
-| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | `liveAcrossSuspend(.z_value)` |
+| `zcall` 结果 / `@yield` resume 值 | 段号差 ⇒ frame | `liveAcrossSuspend(.z_value)` |
 | block parameter | 所有读共享同一段，且挂起点不在读之后 | `SpillAnalysis.analyze` 对 label 定义的 `crossesSuspend` |
-| `alloc` 局部 | `use_seg != local_seg` ⇒ `different_segment`；回边 ⇒ `loop_carried` | 层 1 + 层 2 |
+| `alloc` 局部 | 段号不等或回边 ⇒ 进帧 | 层 1 + 层 2 |
 
 段号只有一个本事：回答「a 在 b 之前的静态位置上吗」。它的缺陷不是算错，而是把**发射序**
 当成了**时间序**。回边让「静态上更早」的指令在时间上跑到更晚的位置，线性序表达不了控制流，
@@ -53,8 +51,8 @@
 只有“可达”会漏掉环回带到挂起之后的读（loop-carried）。
 
 `alloc` 局部、`zcall` 结果、块参数、`@yield` resume 值、寄存器值 spill 五条按需提升路径
-共用这一条判据与同一张 def-use 图（现成的 `UsersIndex`）。`loop_carried`、
-`different_segment`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 全部由它取代。
+共用这一条判据与同一张 def-use 图（现成的 `UsersIndex`）。各站点的段号、回边与其他旧子句
+全部由它取代。
 
 **层 2（只对 `alloc`）—— 地址捕获上界**
 
@@ -161,8 +159,8 @@ CFG = f(EmissionOrder.order, BodyTree, plan.label_tables.body_label_of / join_la
 把 `z_yield`／`z_call` 当挂起点，结构环查询 `inCycle` 则展开所有边（两种挂起点的 continuation
 都算边）；`src/codegen.zig` 的 `wantsLiveness` 因此对带扩展指令 tag 的 body 直接跳过上游 liveness。
 本 pass 的 AIR 又没有 `label`/`br` 循环结构（全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的
-支配树，图与环判定都得自建。`BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随
-旧形参判据退役；现行环判定由 `SuspensionGraph.inCycle`（结构 CFG 环）／`driveRootsAtOrBefore`
+支配树，图与环判定都得自建。`BodyTree` 不提供词法环信息；现行环判定由 `SuspensionGraph.inCycle`
+（结构 CFG 环）／`driveRootsAtOrBefore`
 （drive 入口）在发射图上回答。
 
 ### 3.4 落地后的五条修正（实现期量出来的，不是设计期的猜测）
@@ -233,7 +231,7 @@ classifyCrossing(d, u).crossing =
 | `@yield(); var x; use(x);` | 留栈 | `x` 的可用点是 continuation，读在射程里，两者之间没有挂起 |
 | `obj += 1; @yield();` 且有回边 | 进帧 | 定义可达 `@yield`，而 `@yield` 的 continuation 绕回环头后到达读，绕回路径不经过定义 |
 | `use(obj); @yield(); break;` | 留栈 | 定义与读同 segment；`@yield` 的 continuation 从这里出去后回不到这个读 |
-| 内层循环读、外层循环体后段挂起（`loop-carried-local` 的 `nested`） | 留栈 | 绕回 `alloc` 的路径会重新执行 `alloc`，送的是新值；`loop_carried` 曾在这里误提升 |
+| 内层循环读、外层循环体后段挂起（`loop-carried-local` 的 `nested`） | 留栈 | 绕回 `alloc` 的路径会重新执行 `alloc`，送的是新值；旧回边子句曾在这里误提升 |
 
 ### 4.1 四条实现期的修正
 
@@ -269,8 +267,7 @@ classifyCrossing(d, u).crossing =
 
 ### 4.3 被否掉的三条简化
 
-- **只用交集**（当时写作 `needsFrame = canReachSuspend(d) ∩ resumesCanReach(u) ≠ ∅`；
-  `resumes_can_reach` 后来退役，现行由 `classifyCrossing` 读的 `cut_rows` 承担同一角色——按定义
+- **只用交集**（当时的交集近似已被取代；现行由 `classifyCrossing` 读的 `cut_rows` 承担同一角色——按定义
   重建；没有 continuation 能到达该定义时与读锚点共用一张全局无剪枝表）：漏 cleanup body
   （§4.1 第 1 条）。
 - **只用可达性**（“读不在 `segment(d)` 里就进帧”，`segment` 不跨挂起点）：loop-carried 全体漏判——读在
@@ -361,11 +358,10 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 ### 节点 1：拓扑图（已落地）
 
 1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label_of, join_label_of, continuation_label_of}`
-   派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
+   派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改旧段号表。
 2. 一张全局 `can_reach_suspend` 行集，加 `classifyCrossing` 读的 `cut_rows`（从 continuation 播种，剪掉绕回
-   定义的路径；没有 continuation 能到达该定义时与读锚点共用一张全局无剪枝表）；`resumes_can_reach` 这张
-   无读者的表已退役。
-3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
+   定义的路径；没有 continuation 能到达该定义时与读锚点共用一张全局无剪枝表）。
+3. 只加一处可观测面：逐 def/use 对报 `crosses` 或 `same-segment` 的对账日志，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，`alwaysAssert` 级别，
    失败走 `abortCompilation`。——**已完成**，入口是 `EmittedBody.assertGraphEdges`（`Session.verify`
@@ -383,13 +379,13 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 （唯一 `resume-after-done-panics` 是 safety-only 用例，与基线一致）；`tests/alloc-loop-exit-not-carried.zig`
 通过。
 
-**语料级对照测量值**（同一构建，`ZIG_CO_ZFLAGS="--debug-log z_lowering"` 全量）：`segment-decisions`
+**语料级对照测量值**（同一构建，`ZIG_CO_ZFLAGS="--debug-log z_lowering"` 全量）：对账日志
 **18 行 / 13 例**，且**全部是同一方向**——`segment_verdict=frame graph_verdict=off-frame`：
 
 | 面 | 逐决策分歧 | 内容 |
 |---|---|---|
 | 值级 spill | 17 个定义 | 段号把相邻/兄弟分支的读当成跨挂起 |
-| local 进帧 | 1 个（`loop-carried-local` 的 `inner`） | 读在内层循环、挂起在外层循环体：`loop_carried` 因"同一 natural loop 里有挂起点在后"而误提升 |
+| local 进帧 | 1 个（`loop-carried-local` 的 `inner`） | 读在内层循环、挂起在外层循环体：旧回边子句因"同一 natural loop 里有挂起点在后"而误提升 |
 | **反向** | **0** | 全语料没有一例"段号说同 segment、可达性说跨挂起"，即新判据不会凭空多要帧槽 |
 
 这是节点 2 的安全前提：换判据不会丢掉任何旧判据认定的跨挂起。
@@ -403,21 +399,20 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 | 逐组 | `pc` 1,143 / `params` 3,589 / `locals` 3,332 / `spills` 1,425 / `child` 3,022 B |
 | `locals` 放置 | total 1,024：frame 508（49.6%）、off-frame 516 |
 | `live-across-suspend` | spill 30 行/16 例、block_param 6/6、z_inst 2/1 |
-| promotion reasons | `different_segment` 247 行/161 例、`loop_carried` 111/70、`address_escape` 42/36 |
+| promotion reasons | 旧段号理由 247 行/161 例、旧回边理由 111/70、`address_escape` 42/36 |
 
 节点 2 收口时这三张表逐行对照：组和与 `locals` 的 frame 数只降不升，`spills` 的 frame 数只降不升。
 
 ### 节点 2：五条路径统一到新判据（完成）
 
 5. `ValueRequests.classifyAllocs` / `SuspensionGraph.zInstResultStaysInSegment` / `SpillAnalysis.analyze` /
-   `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
-   `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
+   `emitSpills` 都改为消费同一个判定；旧的段号比较、回边特例与辅助类型已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
 6. `PointerFlow.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏掉的 ref 与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
    不在发射序里是内部不变量（abort）。
-   `segment-decisions` 事件与影子字段随两条旧判据一起退役。
+   对账日志与影子字段随两条旧判据一起删除。
    外围工具（`check-live-across-suspend-reach.py`、`check-alloc-placement-reach.py`、`frame-bytes.py`、
    `log-schema`）已改；历史测量值不重写，新测量值见 §11。
 7. 支配自检没有单独进 pass：见 §4.3 末——发射后的支配由 `EmittedBody.check` /
@@ -486,31 +481,26 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 的后备**，任何“改判据会让语料变红/变绿”的期待都是错的 —— 这条改动在 663 例上逐字节中性
 （12,426 B / 1,146 帧 / `locals` frame 508 / `spills` 1,329，与节点 3 完全相同：这一块不发指令）。
 
-12. ✓ **段号表退役**。`EmissionOrder.seg_of` 的最后一个读者就是第 10 条改掉的那处比较；它的值从此
-    没有读者，只剩“这条指令被走查记录过吗”这个存在性问题。`pos_of` 与它同键集（两个表都在
-    `record` 里同时写），于是整张表删掉，`pos_of` 兼任“已记录”的判据（`buildUsersIndex` 的那处
-    跳过改成问 `pos_of`）。判据侧最后一点段号模型的残留也随之消失：代码里不再有“一条指令之前有
-    几个挂起点”这个概念。随同一次清扫，源码注释里的“段号/segment”措辞也统一了：段号模型已退役，
-    `segment` 现在指发射序 CFG 上的存活单位（见文首术语注）；
-    `no_segment` 后来更名为 `not_laid_down`，最终删除：记录不全属于内部不变量（abort），
-    不是提升理由。
+12. ✓ **旧段号模型移除**。最后一个读段号的地方就是第 10 条改掉的那处比较；该表没有读者后只剩
+    “这条指令被走查记录过吗”这个存在性问题。`pos_of` 与它同键集，于是整张表删掉，`pos_of` 兼任
+    “已记录”的判据。代码里不再有“一条指令之前有几个挂起点”这个概念；`segment` 现在指发射序 CFG
+    上的存活单位。记录不全属于内部不变量（abort），不是提升理由。
 
 **收口纪律**（每个节点做完就跑，不等全部完成）
 
 - 改 `src/` 的节点：`run-tests` 全量 + `run-reject` + `run-unit` + `gates` 全绿；收口前 ReleaseSafe /
   ReleaseFast 复跑。中间节点可 keyword 抽样，但「全量只留给收口」不适用于**改变判据**的节点。
-- 不引入 shadow / record-only 对照 gate：会话裁定「显然有收益，直接实现」。（节点 1 的那条
-  `segment-decisions:` 日志不是 gate，是逐句对账手段，节点 2 完成后可删。）
+- 不引入 shadow / record-only 对照 gate：会话裁定「显然有收益，直接实现」。（节点 1 的逐句对账
+  日志不是 gate，节点 2 完成后已删。）
 - 不改 `tests/` 的既有值断言；不新增用户可见拒绝；不做 A 类跨过程摘要（§7）。
 
 ## 9. 已裁定的决策
 
 会话（2026-11-09）已经拍板，实现时不再重开：
 
-1. **词表**：按最新最干净的形态重构 —— `different_segment` + `loop_carried` 合并成
-   `crosses_suspend`。外围 `.py` 工具与文档跟着代码改，不让代码设计迁就它们；
-   历史测量值保留原样。
-2. **spawn 展开审计**：改读支配 / `needsFrame`，不退役。
+1. **词表**：按最新最干净的形态重构 —— 旧段号与回边理由合并成 `crosses_suspend`。外围 `.py`
+   工具与文档跟着代码改，不让代码设计迁就它们；历史测量值保留原样。
+2. **spawn 展开审计**：改读支配与挂起图，不退役。
 3. **栈籍 `alloc` 的发射位置**：若节点 2 的支配自检在「循环体里的栈籍 alloc」上报伪失败，
    授权把它挪进统一入口带；`zfn_blocks` / `zfn_insts` 测量值变化同步记录。
 
@@ -525,7 +515,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 
 | # | 组件 | 结论 |
 |---|---|---|
-| 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
+| 1 | CFG 可达性（层 1） | **取代**静态段号判据与旧回边子句；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
 | 2 | `PointerFlow.Flow` 地址闭包（`PointerFlow.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
@@ -541,17 +531,16 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | 逐组 | `pc` 1,143 / `params` 3,589 / `locals` 3,332 / `spills` 1,425 / `child` 3,022 | `pc` 1,143 / `params` 3,589 / `locals` 3,305 / `spills` 1,325 / `child` 3,022 |
 | `locals` 放置 | total 1,024，frame 508 | total 1,024，frame 502 |
 | `alloc-placement` | total 494，stack 94，frame 400 | total 494，stack **95**，frame **399** |
-| `spills-placement` | total 9,132，frame 232 | total **8,559**，frame **217** |
-| 提升理由 | `different_segment` 247/161、`loop_carried` 111/70、`address_escape` 42/36 | `crosses_suspend` 357/205、`address_escape` 42/36 |
+| 旧 spill 放置计数 | total 9,132，frame 232 | total **8,559**，frame **217** |
+| 提升理由 | 旧段号 247/161、旧回边 111/70、`address_escape` 42/36 | `crosses_suspend` 357/205、`address_escape` 42/36 |
 
-表里的 `spills` 列与 `spills-placement` 行是当日的测量值口径，数字保持不动：`spills` 组今天已并入
-`locals` 组，`spills-placement` 事件今天叫 `register-value-placement`
-（字段 `direct` / `frame` / `*_bytes`）。
+表里的旧 `spills` 列与旧 spill 放置计数行是当日的测量值口径，数字保持不动：`spills` 组今天已并入
+`locals` 组，该放置事件今天叫 `register-value-placement`（字段 `direct` / `frame` / `*_bytes`）。
 读那时的逐组测量值时，`locals + spills` 才是今天的一列。
 
 三点需要读对：
 
-- `spills-placement: total` 变小不是判据变严，而是 §4.1 第 4 条的重复记录消失：分母从此是
+- 旧 spill 放置计数的 `total` 变小不是判据变严，而是 §4.1 第 4 条的重复记录消失：分母从此是
   “发射的寄存器值定义数”，之前是被重复走查放大的数。`frame` 从 232 降到 217 是判据的真实收益。
 - `alloc-placement` 只动了一个局部（`loop-carried-local` 的 `nested.inner`），且方向是**进帧→留栈**；
   全语料没有反向。这正是节点 1 影子对照给出的 18 条分歧里唯一属于层 1 局部的那一条。
@@ -585,7 +574,7 @@ frame=**403**（新锁定用例自己的 6 个局部里 2 个留栈、4 个进�
 
 663 例的绝对值：651 例有帧 / 1,146 帧、组和 **12,426 B**、均帧 14.0、padding 3,671；逐组
 `pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置
-total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理由
+total 1,034 / frame 508；旧 spill 放置计数 total 8,617 / frame 218；提升理由
 `crosses_suspend` 362/207 ＋ `address_escape` 42/36（与节点 2 同，**没有**因为这次改动变化：
 那 42 个局部走的是调用／返回／未知目标存储／asm／整数运算）。语料 **663/663**（Debug ＋
 ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
@@ -611,6 +600,5 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 - 改 integer roundtrip：先看当前构建下 `@ptrFromInt` 的 `bit_and`，不要断言 Debug/ReleaseFast 放置一致。
 - 改 reason / log：只使用两条 reason，改事件或字段前先改 gate 与解析器。
 
-旧清单的处置也写在那份契约的审计表里：`useIsLoopCarried`、`loop_carried`、
-`suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`seg_of`、写前屏障、“def 在 loop 里才剪”
-都已退役；`record-only` / shadow 对照不作为常设 gate，`EmissionOrder` 与 emitter 同步下降这条仍然有效。
+旧判据、写前屏障与“def 在 loop 里才剪”等特例已删除；`record-only` / shadow 对照不作为常设 gate，
+`EmissionOrder` 与 emitter 同步下降这条仍然有效。

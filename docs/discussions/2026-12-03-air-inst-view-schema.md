@@ -253,13 +253,13 @@ switch (AirView.tagOf(sema, inst)) {
 }
 ```
 
-`walk` 的四种上下文（find/replace/check/collect）保持不变；`visitOperand` 的
-`writableRef`/`writableExtra` supplier 仍然存在，地址由 `InstView` 的字段游标给出。
+`walk` 的四种上下文（find/replace/check/collect）保持不变；写侧 `visitOperand` 使用
+`WritableWalker` 的 transient 字段指针，地址由 `InstView` 的字段游标给出。
 
 ### 3.5 写路径
 
-- `InstView` 只读；操作数替换走 `Operands.RefRewriter` 的 transient 字段指针（一次 walk 内的地址写，
-  不是载荷重写）。`InstWriter` 只记录，不决定。
+- `InstView` 只读；操作数替换走 `Operands.WritableWalker` 的 transient 字段指针（一次 walk 内的
+  地址写，不是载荷重写）。`InstWriter` 只记录，不决定。
 - `AirWriter` 是 raw 写层：append 整条指令/整条记录，拥有预留、无 gap、`setPayload` 的
   tag→字段映射与 switch case 编码。storage 原语（`dataPtrOf`/`setTag`/`setExtraWord`/
   `setPayload`/`appendSwitchPayload`）只给 `InstWriter` 与自身；`setExtraWord` 另给
@@ -271,8 +271,8 @@ switch (AirView.tagOf(sema, inst)) {
 - switch 编码只有 `AirWriter.appendSwitchPayload` 一份：`appendSwitchBr`（新建）与
   `replaceSwitchArm`（重写）共用它。
 - 不构造长期存活 `[]*Air.Inst.Ref`：`MultiArrayList` 或 `air_extra` 的 append 都可能移动底层数组；
-  回调式 `forEachOperand` 在 append 之间立即完成写入。appender 的调用方切片必须在 `air_extra`
-  之外；`AirWriter.assertOwned` 把这条契约变成运行时检查。
+  写出 `air_extra` 时先 reserve 再读调用方切片。appender 的调用方切片必须在 `air_extra` 之外；
+  `AirWriter.assertOwned` 把这条契约变成运行时检查。
 - 上游 Sema 的写入不在这一层；`schema` 只覆盖 pass 读取的 AIR，不能替 Sema 做类型检查。
 
 ### 3.6 四模块边界
@@ -308,8 +308,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
   `InstWriter`（重写）；不直接调 `AirView` 的 payload/Data 面，也不绑定 `airOf` 视图或直接构造
   `Air`：`tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower` 在 `AirView` 的 live
   薄包装里一次取视图并查询。
-- `InstView` 只读、`InstWriter` 只写旧载荷以外的决定；两者由 `air-data` 的
-  `module_dependencies`/`writer_ownership` 从源码事实双向对账。
+- `InstView` 只读、`InstWriter` 只写旧载荷以外的决定；`air-data` 从源码事实对账模块依赖方向与 writer ownership。
 
 归口判据（按顺序问）：
 
@@ -356,18 +355,18 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
   一条指令是否被发射，仍由现有检查负责。
 
 因此单点是“一个可信表 + 一个解码器”，不是“零约定”。单点必须配 schema 对账：
-`check-air-data-lockstep.py` 的 `schema_agreement` 与 `check-walk-lockstep.py` 的
-`schema_payload_agreement` 把表与 `Air.zig` 文档/struct、`Air/Liveness.zig`、本 fork 的扩展指令 tag 的行一起对账。
+`check-air-data-lockstep.py` 与 `check-walk-lockstep.py` 把表与 `Air.zig` 文档/struct、
+`Air/Liveness.zig`、本 fork 的扩展指令 tag 的行一起对账。
 表是手写的，所以对账靠 gate 与 doctored 行的用例，不存在“生成文件 freshness”这一层。
 
 ### 4.4 boundary 纪律
 
 - schema 建模的载荷记录只经 `InstView.payloadAs` 解码，`air_extra` 只在 decode 证明过的区间上
-  按下标读。`air-data` 的 `payload_readers` 守住这条边界：raw reader 文件是 `InstView`/`AirView`/
+  按下标读。`air-data` 的 payload reader 检查守住这条边界：raw reader 文件是 `InstView`/`AirView`/
   `Operands`、`AirWriter`/rollback，函数例外只有 `AirChecks.checkLoweredAir` 的 `main_block` 头。
   每种例外都有“为什么必须 raw”的注释；`z_call` cleanup 走 `InstView.childBodies` 的 `z_call` slot 软解码。
 - `Air.Inst.Data` 的成员读经 `InstView.dataAs`，它用 schema 的 `DataForm` 校验 tag→成员，错成员
-  在此 ICE。`air-data` 的 `data_readers` 禁止上层取 `air_instructions` 的 `Data` 列；逐指令的
+  在此 ICE。`air-data` 的 data reader 检查禁止上层取 `air_instructions` 的 `Data` 列；逐指令的
   raw 成员读只在 `InstView.rawData`，`AirView` 不导出成员读。
 - switch 只经 `payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody` 解码；`EmissionOrder`、
   `EmittedBody`、`InstLoc` 不用 raw `unwrapSwitch`；编码只在 `AirWriter.appendSwitchPayload` 一份。
@@ -386,7 +385,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 |---|---|
 | `Operands.visit` / `visitDataHalf` / `visitExtraHalf` / `visitFixedRefs` | Data 半边按 `DataForm`、extra 半边按 `PayloadForm` 各一臂；tag 只做两次 schema 查询；固定记录头由 `visitFixedRefs` 从声明证明，Ref 字段由 schema 标注；没有 per-tag 目录 |
 | 审计区间宽度 | `InstView.dataMemberBytes` 从 `InstSchema.rows` 的 `DataForm` 成员类型推导；窄成员行的 writer citation 在 schema 行里 |
-| `check-air-data-lockstep.py` | 对账 `Air.zig` 文档、schema 行、walker arm、writer citation；`data_readers`/`payload_readers`/`switch_readers`/`append_inst_literals`/`writer_ownership`/`module_dependencies` 守住调用层 |
+| `check-air-data-lockstep.py` | 对账 `Air.zig` 文档、schema 行、walker arm、writer citation；data reader、payload reader、switch reader、`appendInst` 字面量、writer ownership 与模块依赖检查守住调用层 |
 | `check-walk-lockstep.py` | schema form vs 上游 liveness/`Air.zig`；trailing 表由 schema 的 `AuditWindowRole` 表达；空槽由 `Sema.zig` 的 writer 证明 |
 | `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 区间由 `dataMemberBytes` 定界，extra operand/trailing 区间由 schema 枚举；日志带 `payload_kind`/`u32` word offset（见 §6） |
 | `AirChecks.checkLoweredAir` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands` 的模式化走查；拒绝点与日志 origin 不变 |
@@ -470,7 +469,7 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 
 | 风险 | 判据／对策 |
 |---|---|
-| schema 本身写错，所有 consumer 一起错 | schema 是单一可信基；`check-air-data-lockstep.py`（`schema_agreement`）与 `check-walk-lockstep.py`（`schema_payload_agreement`）对账 `Air.zig` 文档/struct 与上游 liveness；对 schema 做 fault injection |
+| schema 本身写错，所有 consumer 一起错 | schema 是单一可信基；`check-air-data-lockstep.py` 与 `check-walk-lockstep.py` 对账 `Air.zig` 文档/struct 与上游 liveness；对 schema 做 fault injection |
 | 新增 extra 字段后 schema 没更新 | 固定记录头区间来自 `Air` struct 实际大小，raw 审计能看到字段；完整区间缺失由 gate 发现；未知 tag 拒绝 |
 | 绕过视图直接读 `Data`/`air_extra` | `air-data` 守调用层：上层不得 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`，不得直接写 `air_extra`；`Data` 列只在 `InstView`/`AirWriter`/`Operands`/`Session` 四层被取，双向对账；`air_extra` 的函数例外只有 `AirChecks.checkLoweredAir`（主头解码） |
 | `air_extra` 追加后切片悬空 | `Window` 存 offset/len；不长期持有 `[]Ref`；遵守 `docs/code-rules.md` §11 |
@@ -480,7 +479,7 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 | 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；形状矩阵测量值各自保留基线，不与其它 stamp 拼成一条 |
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状，`Air.Inst.Ref` slice 与 `Window.get` anchor 在同一套规则里 |
 | 两套区间口径漂移 | Data 区间与 extra 半边都从 schema 推导，没有第二套路径 |
-| 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，用例用 doctored 行 |
+| 手写 schema 与上游漂移 | 不引入生成器；两份 gate 对账 `Air.zig` 文档、struct 与 liveness，用例用 doctored 行 |
 | 只覆盖 Upstream tag，漏本 fork 的扩展指令 tag | 扩展指令 tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约由 gate 维护 |
 | appender 收到指向 `air_extra` 的切片 | `appendCall`/`appendCondBr`/`appendSwitchBr` 都先 reserve 再读切片；`assertOwned` 在任何 append 前拒绝落在表内的切片（`replaceSwitchArm` 先把 case 区间拷成自有列表） |
 | switch 编解码各写一份 | 编码只在 `AirWriter.appendSwitchPayload`；解码只在 `InstView.Switch`；gate 对账 case/hint/else 的顺序与 `Air.SwitchBr` 常量 |
@@ -507,12 +506,12 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
    `failure-origins` 与 `log-schema` 同守这条分类。
 6. **语料**：`run-tests`／`run-reject`／`run-unit`／`run-shape` 覆盖行为；负例由单测或
    `tests-bug` 锁定；`release-lowering` 覆盖 `Air.Inst.Data` 读写面的 Release 形状。
-7. **gate**：schema 检查在现有 gate 内，不另立 gate——`check-air-data-lockstep.py` 的 `schema_agreement`
-   对账 `Air.zig` 文档、`InstSchema.rows` 与 walker，`check-walk-lockstep.py` 的
-   `schema_payload_agreement` 对账固定 extra／trailing／body／switch 行；
+7. **gate**：schema 检查在现有 gate 内，不另立 gate——`check-air-data-lockstep.py`
+   对账 `Air.zig` 文档、`InstSchema.rows` 与 walker，`check-walk-lockstep.py`
+   对账固定 extra／trailing／body／switch 行；
    `check-role-coverage.py` 对账语义角色表；`source-ast`／`source-set-rebase` 守源码形状。
 8. **Data 成员读**：上层成员读经 `InstView.dataAs`，逐指令 raw 读只在 `InstView.rawData`；
-   `data_readers` 禁止上层取 `Data` 列；错 form 的 doctored 调用变红；`dataAs` 的单测锁定 tag→成员。
+   data reader 检查禁止上层取 `Data` 列；错 form 的 doctored 调用变红；`dataAs` 的单测锁定 tag→成员。
 9. **switch**：`payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody`；`switchFold` 在 `InstView`；
    编码只在 `AirWriter.appendSwitchPayload`；`InstWriter.replaceSwitchArm` 的 round-trip 单测
    锁定改一个臂后其余 case/hint/else 不变；上层没有 `unwrapSwitch`。
@@ -547,8 +546,8 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 
 - `src/Air.zig`：`Inst`/`Tag`/`Data`/`Index`/`Ref`、`extraData`、`extra`、`Block`/`Call`/`CondBr`/
   `SwitchBr`/`TryPtr`/`StructField`/`Bin`/`FieldParentPtr`/`UnionInit`/`Asm`/`Shuffle*`/`Z*`。
-- `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/
-  `visitDataHalf`/`visitExtraHalf`/`visitFixedRefs`、`scanMissedRefs`、
+- `src/z_lowering/Operands.zig`：`OperandWalker`、`ReadOnlyWalker`/`WritableWalker`、`visit`/
+  `visitDataHalf`/`visitExtraHalf`/`visitFixedRefs`、`find`/`collect`/`check`/`replace`、`scanMissedRefs`、
   `findRefPayloadOffset`、`findPayloadRefIn`。
 - `src/z_lowering/AirView.zig`：私有 `airOf`、`tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/
   `mustLower`/`extraData`/`stringSlice`、`windowFits`/`assertExtraWindowFits`/`headerWordCount`/
