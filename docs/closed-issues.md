@@ -324,24 +324,6 @@ load，合并后仍是 1 条，动态收益为零。
 沿用），使 `groupsReadTwice` 不再对应动态收益，且同机配对测量值显示多出的 live range 换到了
 可测收益。仅“两臂能合成一条”不构成重开理由。
 
-### 同一 frame 槽跨 segment 的容器 load 共享
-
-**判词与依据**：**不做：要证明每个 reader 之前最近一次投递，这是段内到达定值。**
-同 body 的容器 reader 已经共享（`maintenance.md` §1.2.9）：所有投递在最早 reader 之前时，
-一条 load 在锚点处服务全部成员，`.stack` 与 `.frame` 两个档位共用这条判据。
-
-跨段形状不同：frame 槽在不同 segment 可能由不同投递写入，把 load 提到共同 reader 会读到别的投递。
-现行规则因此在 reader 跨段时整体退回 `serveReads` 的 per-reader（`groupByBody` 在锚点与 reader
-之间看到挂起点就分出新组，多于一组即拒绝）。要共享必须为每个 reader 证明“它之前最近一次投递是
-哪一条”，再按投递分组各铺一条，这需要段内到达定值或指令级支配。
-
-lowering pass 只提供发射序与挂起边，证明不出来时回退到恒等变换。
-
-**重开判据**：出现常态形状：同一容器在不同 segment 各被投递，且每段有多个 reader（给出
-`value-container-placement` 与 pre-opt IR 的配对测量值，说明 per-reader 的静态 load 数占比值得
-这套分析）；或 `EmissionOrder` 已经建立段内到达定值／指令级支配，并被第二个消费者需要。
-仅“还能再省”不构成重开理由。
-
 ### 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体移除
 
 **判词与依据**：**不做：loop-switch 头以外的 reader 需要它。**

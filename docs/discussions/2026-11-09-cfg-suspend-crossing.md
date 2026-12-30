@@ -317,8 +317,7 @@ escape 面。
 ## 6. B 类：把 `br` 投递建成派生，而不是逃逸
 
 `br` 的 operand 是源 `.block` 的结果 ref，后续 use 引用的是 `block` 指令本身，而 `UsersIndex` 里没有
-`br → block_inst` 这条边（`brNamesValueContainer` 这个 helper 的注释正是为了绕这个缺口而写：
-「the use walk does not report it」）。所以「地址经过 `br`」今天被记成逃逸，其实是一条
+`br → block_inst` 这条边（旧 use walk 不报告它）。所以「地址经过 `br`」当时被记成逃逸，其实是一条
 **carrier 派生**：
 
 ```

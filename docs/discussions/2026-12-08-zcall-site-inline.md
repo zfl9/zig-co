@@ -676,7 +676,7 @@ lowering pass 对它的处理分两层：
 
 帧与取消因此没有新的语义：inline block 不产生 child frame，callee 的 alloc/值落在 caller 的帧
 里；block 若携值，按普通块参数 `z_label(T)` 定义块参数值（`BlockParams` 对 `.dbg_inline_block`
-同样物化 join；跨挂起时由 `SpillAnalysis` 按普通值 spill），不再有容器槽。取消判定只看 `z_call`；内联站点没有 `z_call`，内部站点各自按
+同样物化 join；跨挂起时由 `SpillAnalysis` 按普通值 spill）。取消判定只看 `z_call`；内联站点没有 `z_call`，内部站点各自按
 `callTailShape` 判定。代价是调试信息少一个 inline scope，行/变量记录仍在扁平体里；这对
 `inline fn` 调用本来就是这样，不是站点内联新引入的。
 

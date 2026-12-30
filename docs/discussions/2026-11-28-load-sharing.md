@@ -1,9 +1,7 @@
 # load 共享引擎（`SlotLoads`）：写模型、锚点与证明
 
 > 记录日期 2026-11-28；按当前树维护。2026-12-13 起 cleanup body 是普通 child body，本文中
-> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形。2026-12-19 起值容器槽
-> 机制退役，`br` 投递改为块参数 `z_label(T)`/`z_br(label,arg)` 的普通单写点定义；本文涉及
-> `.deliveries` / value container 的段落是当时设计记录，不再描述现行引擎，其余 load 共享规则仍按本文。
+> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形，其余 load 共享规则仍按本文。
 >
 > 本文说明 load 共享的写模型、分组规则、锚点判据与正确性证明，是设计记录，**不作判据**。
 
@@ -18,8 +16,8 @@ fallback（§4.6），不是无条件最优。
 - **核心共享**。分组、preheader、三个 merge、cleanup 组、安装与读分类都由
   `SlotLoads.zig` 的同一份实现回答；来源只提供 `SlotReadSpec`（写点、可用性、清理证明、reader 集）。
 - **不是所有来源一个模型**。params 走 `insertSlotLoads`（带 entry fallback）；spilled defs
-  （含跨挂起块参数）、resume value、call result 走 `groupReaders`；历史 value container 的
-  `.deliveries` 扩展已随值容器退役删除；`alloc` 单 store 是独立的 store-load 转发，不是 load 共享。
+  （含跨挂起块参数）、resume value、call result 走 `groupReaders`；`alloc` 单 store 是独立的
+  store-load 转发，不是 load 共享。
 - **正确性不靠“单写点 + 多 readers”的口号**，而靠锚点可用性：锚点必须在每个到达 reader 的
   drive 上执行过、与 reader 同段、处在该值写入/投递之后；cleanup 另有入口证明（§5）。
 - **证明不出来就 per-reader**。回退是恒等变换，不是次优的占位；结构环上的组才尝试 preheader，
@@ -38,7 +36,7 @@ fallback（§4.6），不是无条件最优。
 |---|---|---|
 | segment | `SuspensionGraph.anchorReachesInSegment`（`classifyReadToRead`） | 锚点到 reader 之间有没有挂起点：决定这条 load 在恢复驱动的路径上是否已经执行 |
 | drive | `SuspensionGraph.inCycle`／`driveRootsAtOrBefore` 与 `EmissionOrder.cycleContainer` | 节点是否在结构 CFG 环上；每个能到达容器的 drive 入口是否都在它之前 |
-| 写点/可用性 | `anchorDominatesReader`、`writeReaches`、`valueContainerReaches`、`cleanupEntryAdmissible` | 锚点处槽里是否已经是该 reader 要读的值 |
+| 写点/可用性 | `anchorDominatesReader`、`writeReaches` | 锚点处槽里是否已经是该 reader 要读的值 |
 
 **唯一不变量**：
 
@@ -74,24 +72,15 @@ SlotReadSpec{
 }
 ```
 
-- `SlotWrite` 有三种，对应三种“值在哪里被写”：
+- `SlotWrite` 有两种，对应两种“值在哪里被写”：
   - `.before_body`：caller 在首驱前写，body 不写（参数）；
-  - `.at(inst)`：单一写点（def 的 store、resume save、call 的 `z_inst`）；
-  - `.deliveries{container, writes}`：value container 的多静态投递点，证明是“容器执行过”，
-    不是“某一条投递支配”。
+  - `.at(inst)`：单一写点（def 的 store、resume save、call 的 `z_inst`）。
 - `SlotAvailability`：
-  - `at_entry`：每个 drive 的 entry 都已经持有本 drive 的值，entry load 可服务所有普通组；
-  - `at_cleanup`：cleanup body 入口能读到什么，取 `CleanupProof`。
-- `CleanupProof`：
-  - `none`：cleanup reader 留在自己的 body 分组；
-  - `unconditional`：参数，槽在首驱前写好且不会被 body 写；
-  - `write_dominates_site`：单写点来源的写点支配 cleanup 克隆自的那个 `z_call` 站点；
-  - `deliveries_outside_cleanup`：所有投递都在 cleanup body 之外；cleanup 内一旦有投递，
-    入口 load 可能读到别的投递，证明拒绝。
+  - `at_entry`：每个 drive 的 entry 都已经持有本 drive 的值，entry load 可服务所有普通组。
 
-引擎只接受能给出 `SlotWrite` 的来源：单一写点（params／def／save／call），或 value container
-的“每路径单写、多个静态投递点”。用户 `alloc` 的地址可见、可逃逸，loop-switch operand 的槽每次
-dispatch 重写，两者都没有这组证明，留在引擎外；这不是“忘了接”，是模型不成立。
+引擎只接受能给出 `SlotWrite` 的来源：params／def／save／call 的单一写点。用户 `alloc` 的地址
+可见、可逃逸，loop-switch operand 的槽每次 dispatch 重写，两者都没有这组证明，留在引擎外；
+这不是“忘了接”，是模型不成立。
 
 ### 3.2 来源分类
 
@@ -102,7 +91,6 @@ dispatch 重写，两者都没有这组证明，留在引擎外；这不是“�
 | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 不适用（zfn 不能混用 `zcall` 与 `@yield`） |
 | resume direct | driver 写 payload | 每次 dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
 | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | `write_dominates_site` |
-| value container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | `deliveries_outside_cleanup` |
 | alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
 | alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（需 reaching-def／别名） |
 | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
@@ -159,8 +147,7 @@ drive-root 与同段证明（跨挂起的环由这些证明拒绝；参数源随
 
 - `driveRootsAtOrBefore(entry_root, container)`：每个能到达容器的 drive 入口都站在它之前；
 - `preheaderAdmissible` 的第二问：容器到每个成员都无挂起点；
-- 写点在容器之前：`.before_body` 直接通过；`.at` 必须在容器之前且支配容器；`.deliveries`
-  由 `valueContainerReaches(container)` 回答；
+- 写点在容器之前：`.before_body` 直接通过；`.at` 必须在容器之前且支配容器；
 - 容器是写点的**外层**：def/写点在容器 body 内时，preheader 在写点之前，必须拒绝。
 
 锚点取最外层 `.loop`／`.loop_switch_br`，`loads_before[container]`。频率论证是位置性的：一条
@@ -250,8 +237,6 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   必须重新审视。
 - **params**：caller 在首驱前写，Sema 不允许 body 写参数；`before_body` 的 `writeReaches` 直接
   为真，“槽里是本次的值”由调用约定给出。
-- **value container**：不是单写，是“每条离开 body 的路径都投递一次”。Sema 拒绝 fall-through
-  （`incompatible types: 'T' and 'void'`），所以“容器执行过”与“某个投递写过槽”是同一事实。
 - **用户 `alloc` 的对照**：`&local` 是用户可见地址，`rewriteStorage` 把它的每个 use 重定向到
   槽指针，用户可以把它存进全局、传给函数、放进 slice，任意路径写它。那属于 `PointerFlow` 的
   逃逸／跨挂起分析，不是本引擎；alloc 转发只接受直接 load/store，任何其他 use（派生指针、
@@ -283,9 +268,6 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
 - `.before_body`：调用约定保证。
 - `.at`：写点必须在锚点之前并支配它（`writeReaches`：位置比较 + `anchorDominatesReader`）；
   单写点意味着没有第二个写者改写槽。
-- `.deliveries`：`valueContainerReaches` 三问——容器和所有投递都在锚点之前、容器支配锚点、
-  锚点在容器 body 之外。容器执行过 ⇒ 某个投递发生过；所有投递在锚点之前 ⇒ 锚点之后到 reader
-  之间没有新的投递；锚点在容器 body 之外 ⇒ 它不是容器内部的半途位置。
 - cleanup：§5.4 的证明。
 
 位置 guard 的反例：def 在容器 body 内、reader 也在同一 body → 若把锚点挂到容器，preheader 在写点
@@ -298,9 +280,6 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
 - `unconditional`：参数槽在首驱前写好，body 不写；
 - `write_dominates_site`：写点支配 body 克隆自的 `z_call` 站点。cancel arm 只在该站点已经
   挂起后进入，所以槽里是站点暂停时的值；写点在另一个 cleanup body 或站点之后，位置/域检查拒绝；
-- `deliveries_outside_cleanup`：任何投递都不在 cleanup body 里。cleanup body 没有挂起点、cancel
-  arm 至多进入一次，所以从 body 入口到 reader 之间槽不会改变；cleanup 内一旦有投递，入口 load
-  可能读到别的投递，证明拒绝。
 
 证明成立只说明“能在入口读”，不说明入口是收益最好的落点；落点由 §4.5 的收益判据决定。证明不
 成立时 body 内按覆盖锚点各一条，绝不跨 cleanup 域并入普通组。
@@ -342,10 +321,9 @@ preheader 形式（`allocPreheaderShape`）再加：每条 load 都在同一环�
 
 ### 5.7 “不是单写点 + 多 readers”
 
-`SlotWrite` 的三个 arm 已经说明：引擎的契约是“锚点处值可用”，不是“一个写点”。具体地：
+`SlotWrite` 的 arm 已经说明：引擎的契约是“锚点处值可用”，不是“一个写点”。具体地：
 
 - 参数是 `before_body`（body 内没有写点）；
-- value container 是 `.deliveries`（多个静态投递点，每路径单写）；
 - call-result 的 `.stack`/`.frame` 槽每次调用写一次；
 - `alloc` 多 store 与 loop-switch operand 多写，不在引擎里。
 
@@ -364,7 +342,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
   `auditUses` 用同一判定，避免新增“不是 reader”的形状只改一处。
 - 每个来源都从 `readersOf` 或 `SlotLoads.collectEmittedReaders`（同一过滤语义）取得读者集合
   （`rewriteParamReaders`、`emitSpills`、`serveCallResultReads`、`serveGroupedResumeValueReads`、
-  `serveDirectResumeValueReads`、`serveSlotReads`）；过滤条件已收口到 `EmissionOrder.readersOf`。
+  `serveDirectResumeValueReads`）；过滤条件已收口到 `EmissionOrder.readersOf`。
   后续方向在
   `open-issues.md` 的 SlotLoads 接口契约里。
 - `insertSlotLoads` 与 `groupReaders` 的步骤顺序目前各写一遍：`partitionReaders` →
@@ -396,7 +374,6 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 - 参数 entry fallback：preheader 被根/挂起拒绝，entry 每 drive 一条；body 每迭代一条更差，
   推迟 fallback 也没有安全目标（§8）；
 - cleanup 多锚点/环内 reader：entry 一条是每路径/每轮的最小；
-- 跨段 value container：没有段内到达定值，只能 per-reader（§8）；
 - alloc 多 store：没有单一值，合并会读到某一版（§8）；
 - alloc 被 spill 的 load：`store_by_def` 命名它，不能删；
 - loop-switch operand：多写/重入重写，不能提前；
@@ -411,7 +388,6 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | 方向 | 设计结论 | 影响 |
 |---|---|---|
 | 同段兄弟 body 的帧槽 reader 互斥合并 | 两臂互斥、没有路径读到两组；分支锚点动态次数不变、live range 更长，所以 `mergeBranchGroups` 要求 `groupsReadTwice`。 | 兄弟臂各一条；有“臂 + join”才合并。 |
-| 同一 frame 槽跨 segment 的容器 load 共享 | 容器槽在不同 segment 可能是不同投递写的值；要共享必须先证明每个 reader 之前最近一次投递，这是段内到达定值。 | 跨段容器退回 per-reader；同 body 共同锚点仍共享。 |
 | alloc 多 store 的 load 共享 | 多个 store 之间没有可证明的单一值；合并只能读到其中某一版，需 reaching-def／别名分析。 | 只有单 store 的直接 load 转发；多 store 保持原样。 |
 | 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | loop-switch 头以外的 reader 需要它：去掉后一个不在 loop-switch 头的帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
 | 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
