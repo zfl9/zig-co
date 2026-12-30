@@ -76,7 +76,7 @@
   与 `silent`（无读取点）不能合并；call 族在表里为 `.escape`，`@spawn` 首驱由
   `EmissionOrder.SpawnFirstCalls` 在站点判为 `.borrow`。
 - `PointerFlow.State` 的合并走 `joinState`；cell 与非 cell 冲突记 `address_escape` 并打
-  `alloc-state-join` 事件。载荷字段超出 `Operands` 已知窗口时先同步 `InstSchema.rows` 与 `air-data` gate。
+  `alloc-state-join` 事件。载荷字段超出 `Operands` 已知区间时先同步 `InstSchema.rows` 与 `air-data` gate。
 - 验证：`alloc-placement-reach` 的精确计数随改动更新；补同段留栈／跨挂起进帧两侧的用例，并覆盖
   `observe` 与 `carrier_field` 的跨段形态（如 `alloc-observe-cross-suspend`）。
 

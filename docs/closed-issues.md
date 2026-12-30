@@ -48,26 +48,49 @@
 
 ## 分析、验证与代码形状
 
-### 参考扫描窗口改类型派生
+### 按字段类型推导 ref 扫描范围
 
-**判词与依据**：**不做：收益接近零，代价是一张 tag→成员映射表及其 guard。**
-假命中要求解码值通过 `toIndexAllowNone`（只接受 bit 31 置位的值）；最常见的 `ty_pl` 两个字段
-bit 31 都是 0，结构上不可能命中。扫描复杂度为 O(zfn 数 × air_len)，远低于噪声。
+**判词与依据**：**不做：收益接近零。**
+missed-ref 审计（`scanMissedRefs`、`findRefPayloadOffset`、`findPayloadRefIn`）用来发现 operand walk
+漏掉的 `Air.Inst.Ref`：漏掉的引用会让放置与重写基于不完整的 use 集。当前按窗口扫描两个半边：
 
-**重开判据**：实测到一例假命中（成员尾部遗留字节被当成 ref），且该 failure 可归因到这一层。
+- Data：`InstView.dataMemberBytes` 从 `InstSchema.dataForm` 取当前 tag 激活成员的 `@sizeOf`，
+  `Operands.payloadRefs` 在 `[0, size)` 内按 4 字节对齐逐 word 解码为 `Air.Inst.Ref`。窗口内不区分
+  字段类型，padding 与非 Ref 字段也参与候选；`Air.Inst.Ref` 的 size/align 均为 4，真实 Ref 字段
+  都落在 word 边界上。
+- extra：`InstView.forEachAuditWindow` 按 `PayloadForm` 给出窗口及 `AuditWindowRole`，只扫
+  `role == .operand_ref` 的窗口，窗口内同样逐 word 解码。`air_extra` 是 u32 数组，Ref 同样按 word
+  对齐。
 
-### 无关半边抽成纯函数 ＋ 手写坏体单测
+候选 word 只有通过 `toIndexAllowNone`（bit31 置位，排除 `.none` 与 InternPool ref）且目标索引
+`< live_count` 才算命中。提案针对 Data 半边：按当前激活的 `Data` 成员内的字段类型推导精确区间，
+只扫类型为 `Air.Inst.Ref` 的字段，跳过 padding 与非 Ref 字段。收益接近零：假命中要求非 Ref 字段或 padding 的
+遗留 word 恰好通过上述过滤；最常见的 `ty_pl` 两个字段（`ty` 为 InternPool 索引，`payload` 为数组
+下标）bit31 都是 0，结构上不可能命中；含真实 Ref 字段的成员扫到的是 walk 会报告的真实引用。
+扫描复杂度为 O(zfn 数 × air_len)，远低于噪声。tag→成员映射由 `InstSchema.rows` 提供并由
+`air-data` gate 校验，精确区间只增加按字段的区间推导与对应校验，当前没有观测到这类假命中。
 
-**判词与依据**：**不做：抽取只带来可测性，还要维护第二套计划形状。**
-这半边没有已知缺陷；端到端语料、验证器与 gate 已经覆盖它，而手写坏体必须与真实计划同形。
+**重开判据**：实测到一例假命中（成员 padding 或非 Ref 字段的遗留字节被当成 ref），且该 failure
+可归因到这一层。
+
+### 把发射后验证器的 Sema 无关半边抽成纯函数
+
+**判词与依据**：**不做：抽取只带来可测性，还要维护第二套体形状。**
+发射后验证器（`EmittedBody.check`）中的切块、重复落位、CFG、支配与可见性检查不依赖 Sema。
+提案是把这些检查抽成对体接口泛型的纯函数，再用整套手写坏体做单测，不经过真实 emit。
+当前 `dominatorIntervals`／`intersectDominators`／`DefinitionVisibility` 已有基于合成数据的
+单测，但整体抽取没有做。这半边没有已知缺陷；端到端语料、验证器自身与 gate 已经覆盖它。
+手写坏体必须与真实发射体保持同形，等于再维护一套体形状；抽取只增加测试面，不增加判别力。
 
 **重开判据**：在控制流图／支配／可见性里发现一个语料抓不到的缺陷，且成因是这半边不能独立调用。
 
-### 语义对照自检（用独立解释器跑 plan 对照发射体）
+### 用独立解释器对照 plan 与发射体
 
-**判词与依据**：**不做：它能抓的四类错误已有覆盖，没有独有错误类。**
-独立解释器等于计划语义的第二实现；它能抓的四类问题（丢标签、形状不符、支配、对齐）已由
-验证器与 gate 覆盖。
+**判词与依据**：**不做：没有独有错误类。**
+提案是再写一套独立解释器执行 lowering 的 plan 语义，并把结果与发射出的体对照，相当于维护
+计划语义的第二套实现。它能抓的四类问题（丢标签、形状不符、支配、对齐）已由发射后验证器
+（`EmittedBody.check`）与 gate 覆盖；当前没有点出编译期与执行测试都抓不到、只有该解释器能抓
+的错误类，而维护第二套语义实现的成本很高。
 
 **重开判据**：先点出一个编译期与执行测试都抓不到、只有独立解释器能抓的错误类。
 
@@ -159,16 +182,20 @@ walker 维护；动态执行次数没有收益（guard 仍要 task cast + cancel
 
 ### 把 switch 视图的 `body`／`label` 合成 tagged union
 
-**判词与依据**：**不做：`body`／`label` 合并视图目前没有跨 kind 误读。**
-`body` 与 `label` 只在 `Air.UnwrappedSwitch` 与 `InstView.Switch` 这两张合并视图里并存；payload
-本身按 tag 类型安全（`SwitchBr.Case.body_len` 对 `ZSwitchBr.Case.label`），fork 的消费者各按 tag
-走自己的解码器，没有一处同时处理两种 kind。union 能防的只有“取错解码器之后再读对方的字段”，
-而那一步目前要么不存在，要么会先被 `InstView` 的 always-on 拒绝抓到。代价则落在 `Air.zig` 这个
-上游文件上：`Case` 是上游类型，读 `case.body` 的是各后端自己的 switch 臂与打印器，union 会把它们
-逐个改成带标签的读法，`fork-divergence.md` 的 backstop 行因此从几行变成一整段，上游合并时这段
-冲突也不再是机械重放。契约本身已有用例覆盖：`InstView` 的单测双向校验 kind 与对方的字段
-（body 载荷 `label == 0`、z 载荷 `body.len == 0`），`Air.UnwrappedSwitch` 的同一契约写在它的文档
-注释里。
+**判词与依据**：**不做：没有跨 kind 误读，改动主要落在上游类型与后端消费者。**
+`Air.UnwrappedSwitch`（及其 `Case`）与 `InstView.Switch`（及其 `SwitchCase`）把两种 switch payload
+合并成同一视图：body kind（`SwitchBr.Case.body_len`，inline case body）与 label kind
+（`ZSwitchBr.Case.label`，label id）。每个 case 同时带 `body` 与 `label` 字段，按 kind 只有一个是
+有效值：body kind 的 `label == 0`，label kind 的 body 为空。提案是把 `body`／`label` 合成 tagged
+union，使错配字段无法访问。
+
+当前没有跨 kind 误读：payload 本身按 tag 类型安全，不同 tag 分别经 `unwrapSwitch`／`unwrapZSwitch`
+与 `payloadAs` 的解码入口取得对应视图；共享的 dispatch 逻辑只读两种 kind 共有的 items／ranges，
+不读取 `body` 与 `label`；`InstView.Switch.elseBody`／`elseLabel` 在 kind 不符时 abort。`InstView`
+单测双向 pin 了 kind 与另一字段为空（body 载荷 `label == 0`、z 载荷 `body.len == 0`），
+`Air.UnwrappedSwitch` 的同一契约写在它的文档注释里。代价则落在上游 `Air.zig`：`UnwrappedSwitch`
+与 `Case` 是上游类型，读 `case.body` 的各后端 switch 臂与打印器要逐个改成带标签的读法，
+`fork-divergence.md` 的 backstop 行随之扩大，上游合并时这段冲突也不再是机械重放。
 
 **重开判据**：出现一个必须同时消费 `switch_br` 与 `z_switch_br` 的调用点：共享的走查、打印或统计，
 使“按 tag 分派”不再是唯一写法；或上游给 `SwitchBr` 家族也加了 label 式载荷，两种 kind 落进同一个
@@ -317,21 +344,21 @@ lowering pass 只提供发射序与挂起边，证明不出来时回退到恒等
 
 ### 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体移除
 
-**判词与依据**：**不做：非头部 reader 需要它。**
-去掉 `preheaderFor` 与 `classify` 的调用，会把一个非头帧槽 load 分组从 `def_reader` 移到
-`container`；锚点判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在 resume 驱动的
-路径上被跳过。
+**判词与依据**：**不做：loop-switch 头以外的 reader 需要它。**
+去掉 `preheaderFor` 与 `classify` 的调用，会把一个不在 loop-switch 头的帧槽 load 分组从
+`def_reader` 移到 `container`；锚点判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在
+resume 驱动的路径上被跳过。
 
 反例是 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall`
 continuation 经 dispatch 回到 head；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason
-token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询。
+token 是 `root-not-before`）。保留 `preheaderFor` 与非 loop-switch 头的 `classify` 查询。
 
 唯一豁免是 `user == container` 的 loop-switch 头（正面用例是 `tests/zfn-param-loop-switch-zcall.zig`，
 `placement=preheader reason=admissible`）。
 
 **重开判据**：出现一个反例，证明被移动的 preheader 在 resume 路径上仍然安全（例如 continuation
 被证明不会到达 reader，且不是锚点判据能覆盖的形状）；或 `driveRootsAtOrBefore` 的消费者归零
-（当前 `preheaderFor` 与非头 `classify` 仍在用）。
+（当前 `preheaderFor` 与非 loop-switch 头的 `classify` 仍在用）。
 
 ### 把 param 的 entry load 拆给各普通组
 
@@ -364,21 +391,6 @@ head 被拒、head 之前的节点被误判为合格）。合并函数也不检�
 **重开判据**：出现一个形状：被 `preheaderFor` 拒绝的重复组能由某个合并锚点覆盖，且该锚点在每个
 到达 reader 的 drive 上都执行过（给出 pre-opt IR 与同机配对测量值，动态次数低于 entry）；或
 `SuspensionGraph` 新增正向 root 可达证明，并给此方向找到可测收益。仅“理论上合并更早”不构成
-重开理由。
-
-### loop-switch 操作数的地址观察改判
-
-**判词与依据**：**不做：操作数带有存储写入与地址观察。**
-`loop_switch_br`／`switch_dispatch` 的操作数要先写进 entry-zone slot，再由下一轮 drive 读出
-re-dispatch；带非 inline 捕获时，Sema 还会另建一个 `operand_alloc` 把操作数地址存进去
-（`zirSwitchBlock`）。要把它的 key 判成 `observe`，先得证明该 slot 是 drive-local、且 slot 里的
-地址位不会在后段被读到：这等于给判定再引入一个值的放置前提。带操作数回到同一 switch 的源码形状
-在真实程序里罕见，收益与证明成本不匹配。普通 `.switch_br` 没有隐式 slot，已按 state 判
-`observe`（整数 key）／`carrier_field`（union 值的 tag 读取）。
-
-**重开判据**：给出一个形状（真实程序或新语料），其中 loop-switch 的 slot 已被证明是 drive-local、
-且 key 的读取不跨段，同时放置计数显示该局部实际被 `address_escape` 推进了帧；或 slot 本身有了
-独立的放置证明，使 `.switch_br` 的收窄可以原样套到 loop-switch 上。仅“两者看起来同类”不构成
 重开理由。
 
 ## 挂起图与锚点

@@ -90,7 +90,7 @@
 ## 3. 已核对无问题（摘要）
 
 - 组 1（`FailureChannel`/`Diagnostics`/`TagSets`/`TypeFacts`/`ZFnAbi`）：失败分档与封闭 switch、tag 集合 comptime 审计、类型派生 helper 未见正确性问题。
-- 组 2（`AirView`/`InstSchema`/`InstView`/`AirWriter`/`InstWriter`/`Operands`/`InstTable`/`UsersIndex`）：schema 锁步表、窗口边界检查、switch 解码/重写、操作数走查的模型一致；§1.2 的不可达 `ok` 分支族已按 Option B 收口。
+- 组 2（`AirView`/`InstSchema`/`InstView`/`AirWriter`/`InstWriter`/`Operands`/`InstTable`/`UsersIndex`）：schema 锁步表、区间边界检查、switch 解码/重写、操作数走查的模型一致；§1.2 的不可达 `ok` 分支族已按 Option B 收口。
 - 组 3（`BodyTree`/`LabelTables`/`BlockParams`/`EmissionOrder`/`SuspensionGraph`）：图构造/边覆盖、标签编号、块参数物化、用户索引与静态图边检查逻辑核对，暂未发现确定性缺陷；`BodyTree.scanBodies` 的 yield_sites 自审已在 §2.3 改为线性审计。
 - 组 4（`PointerFlow`/`SpillRecord`/`SpillAnalysis`/`SlotLoads`/`SpliceTables`/`OriginMarks`）：除 §1.1/§2.1 外，指针状态格 join/fail-closed 规则、spill 记录与布局接口核对无确定性问题。
 - 组 5（`ValueRequests`/`CallSite`/`CallSites`/`ParamFact`/`SpawnAllocs`/`FrameLayout`/`Storage`）：值族判决/slot 表、call-site 解码与委托策略、参数事实、帧布局组序与对齐断言核对无确定性问题。

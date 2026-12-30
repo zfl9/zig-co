@@ -340,7 +340,7 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
 - `Storage.build` 只消费 `ParamFact.frameParamRequests()` 列出的 frame 参数指令，按声明序追加
   `FrameLayout.appendParamSlot`；`appendParamSlot` 只推进 `param_count`，字段索引统一由
   `FrameLayout.paramSlotFieldAt` 派生，槽位由布局唯一决定；`frame.params` 组字节随 `frame`
-  参数个数变化。`PlacementAudit`／`frame-bytes` 的组窗口仍由 `FrameLayout` 提供，无需新增组。
+  参数个数变化。`PlacementAudit`／`frame-bytes` 的 `GroupWindow` 仍由 `FrameLayout` 提供，无需新增组。
 - `ParamFact.assertArgSequence`：继续证明 `.arg` 序列与声明运行期多值参数一致，并核对 `ParamFact` 的
   `entries` 覆盖每个 `.arg`、`stack_field` 按序无跳号；frame 字段序由声明序与
   `FrameLayout.paramSlotFieldAt` 固定；`assertPrologueSlotsWritten` 只覆盖 `frame` 槽；新增的

@@ -48,12 +48,12 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 |---|---|---|
 | 叶子 | `FailureChannel` | 失败类型、断言原语、日志 scope |
 | 叶子 | `TagSets` | tag 集合与编译期审计（`count=223`） |
-| 叶子 | `AirView` | AIR 视图、`BodyRef`/`BodyCursor`、extra 窗口边界检查 |
+| 叶子 | `AirView` | AIR 视图、`BodyRef`/`BodyCursor`、extra 区间边界检查 |
 | 叶子 | `InstSchema` | tag → `DataForm`/`PayloadForm` 单表 |
 | 叶子 | `TypeFacts` | Sema 类型问答与类型派生 ref |
 | 叶子 | `InstTable`/`UsersIndex`/`SpillRecord`/`SpliceTables`/`OriginMarks` | 稠密表、def→users 反向边、spill 记录、两张 splice 表、发射归属标记 |
 | 叶子 | `ZFnAbi` | zfn ABI 常量、隐藏参数类型、`BaseRefs` 派生 |
-| 读取 | `InstView` | typed AIR/payload 解码、窗口读取、`switchFold`/`childBodies`/`isEmittedRead` |
+| 读取 | `InstView` | typed AIR/payload 解码、`Window` 读取、`switchFold`/`childBodies`/`isEmittedRead` |
 | 读取 | `AirWriter` | AIR append 与原地写原语工厂 |
 | 读取 | `InstWriter` | 先解码旧载荷再重写 tag/data/body/cleanup slot |
 | 读取 | `Operands` | 操作数走查（find/replace/check/collect）与 `DefinitionVisibility` |
@@ -65,7 +65,7 @@ zcall 结果放置收敛与 `.stack` 共享槽见 `docs/discussions/2026-12-18-z
 | 记录 | `SpillAnalysis` | 跨挂起寄存器值/块参数集合与计数 |
 | 记录 | `BlockParams` | 物化 `z_label(T)` 表（源容器 join、loop-switch head、stack-merge） |
 | 记录 | `PointerFlow` | 共享指针派生闭包：`.alloc` 根与 `.ret_ptr` 根 |
-| 布局 | `FrameLayout` | 帧槽列、组窗口、对齐、`frame_ty` 与序言发射原语 |
+| 布局 | `FrameLayout` | 帧槽列、`GroupWindow`、对齐、`frame_ty` 与序言发射原语 |
 | 布局 | `CallSite` | 一个 `.z_call` 的解码结果与子帧参数区写入 |
 | 布局 | `ParamFact` | 每参数传递事实（`none`/`stack`/`frame`）与 `StackParams` 类型 |
 | 布局 | `CallSites` | `z_call` 解码、stack merge 站点、call-result 策略与帧槽、stack/frame 分类与 ABI summary、取消/零宽调用策略 |
@@ -298,7 +298,7 @@ AIR 指令，供 `assertGraphEdges` 对拍；无主 run（label、出口尾、yi
 
 ### 6.1 单测的定位
 
-inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态/剪枝、`InstView` 的解码窗口、
+inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态/剪枝、`InstView` 的解码区间、
 `Operands` 的可见性与走查、`EmittedBody` 的支配/块扫描、`FrameLayout` 的组序、`FailureChannel`
 的失败词表、`InstSchema` 的覆盖、`InstTable`/`OriginMarks`/`SpliceTables` 的数据结构等）。
 运行期语义、AIR 遍历/发射与放置的最终证据仍归 `run-tests`/`run-reject`/`run-unit` 与各 gate。
@@ -710,7 +710,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
    `SuspensionGraph` 的挂起点集合；`TagSets.non_register` / `PointerFlow.useRole` / `Flow.classify`
    的 null 臂集合由 `role-coverage` 对账。
 2. **`InstSchema` 与走查**：`DataForm` 的成员表必须与 `Air.Inst.Data` 同序同数（编译期审计）；
-   `PayloadForm` 驱动 `Operands.visitExtraHalf` 与 `InstView` 的 typed 窗口；新增 tag 先填 schema 行，
+   `PayloadForm` 驱动 `Operands.visitExtraHalf` 与 `InstView` 的 typed `Window`；新增 tag 先填 schema 行，
    再补 walker/视图的 form 臂（若有）。
 3. **失败通道**：shape（程序可改）与 internal（编译器失败）两族措辞绝不共用；`first_failure` sticky；
    `error.ZLoweringFail` 是拒绝运输，`abortCompilation` 是 always-on 出口。

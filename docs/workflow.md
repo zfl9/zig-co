@@ -48,8 +48,8 @@
 | 需求 | 工具 |
 |---|---|
 | 构建编译器 | `./work/build.sh`（自动选择全量或增量，日志自动写入） |
-| 查询 `*.zig` 的结构（函数、switch、循环、容器、token 位置、表达式形状） | `work/source-ast/` 的 `zig_source_ast_client.load_file`/`load_files`、`SourceText`、`find_container`、`fields_for_container`、`members_for_container`、`declarations`，以及 `air_facts.py`、`expression_facts.py`。禁止行窗口、正则边界、手写 brace 计数器或按缩进推断作用域 |
-| 查询调用实参（格式串、消息字面量、参数边界） | `token_facts` 的 `call` 事实：`parts` 为实参 span，`arg_literals` 与之对应并给出字符串字面量 run，`complete` 区分完整字面量与 `++` 前的头部。禁止用固定行窗口划定调用边界 |
+| 查询 `*.zig` 的结构（函数、switch、循环、容器、token 位置、表达式形状） | `work/source-ast/` 的 `zig_source_ast_client.load_file`/`load_files`、`SourceText`、`find_container`、`fields_for_container`、`members_for_container`、`declarations`，以及 `air_facts.py`、`expression_facts.py`。禁止按固定行范围、正则边界、手写 brace 计数器或按缩进推断作用域 |
+| 查询调用实参（格式串、消息字面量、参数边界） | `token_facts` 的 `call` 事实：`parts` 为实参 span，`arg_literals` 与之对应并给出字符串字面量 run，`complete` 区分完整字面量与 `++` 前的头部。禁止用固定行范围划定调用边界 |
 | 抹掉注释与字符串字面量后的文本 | `work/lib/strip_comments.py`（保持字节长度，可直接得到行号）；不用于结构查询 |
 | 函数或文件规模、注释占比、switch 臂行数、分支嵌套、重复调用 | `python3 work/instruments/source-metrics.py [FILE...]`；span 来自 `source-ast/`，注释与空白拆分来自 `strip_comments.py`。禁止用 `wc -l` 或缩进推断函数边界与嵌套深度 |
 | pre-opt IR 中帧字段、alloca 的 load 与 reader 数 | `python3 work/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]`；按 `frame[N]`/`alloca` 解析直接 load、非 debug use 与 store，跟随 cast/GEP，其他指针形状记为 `other`。只读工具，不替代逐例 gate |
@@ -79,14 +79,14 @@
 
 ### 3.1 源码结构查询必须使用索引桥
 
-行窗口与手写词法在 Zig 源码上必然被以下形状破坏，因为这些形状中“看起来像代码”的文本与实际结构不一致：
+固定行范围与手写词法在 Zig 源码上必然被以下形状破坏，因为这些形状中“看起来像代码”的文本与实际结构不一致：
 
-1. **注释与字符串中的 `{` `}`**：格式串（如 `log.debug("failure: {s}", ...)`）与文档注释都包含花括号。按行计数 `depth += line.count("{") - line.count("}")` 会静默偏移，偏移后的窗口仍可能落在合理文本上。例如 `lib/std/zig/Zir.zig` 的 `Data` union 文档包含带 `}` 的说明，手写 `braced_block` 会把 union 截成 0 个字段。
+1. **注释与字符串中的 `{` `}`**：格式串（如 `log.debug("failure: {s}", ...)`）与文档注释都包含花括号。按行计数 `depth += line.count("{") - line.count("}")` 会静默偏移，偏移后的范围仍可能落在合理文本上。例如 `lib/std/zig/Zir.zig` 的 `Data` union 文档包含带 `}` 的说明，手写 `braced_block` 会把 union 截成 0 个字段。
 2. **缩进不表示作用域**：大量 `fn` 是缩进的方法（`genBody` 在 `llvm.zig` 中也是方法）。按列 0 匹配函数会漏掉这些方法；按“同缩进即下一个声明”切分则会把方法体边界截到下一个 `fn` 的行号。`AirView.of` 调用既可能属于持有它的方法，也可能属于外层自由函数，无法由缩进区分。
 3. **关键字与子句**：`fn f() !u32` 的 `!` 被解析器在解析返回类型前消费，行扫描 `fn_body_end` 无法恢复它，漏掉 `!` 会把推断错误集相关的 spawn 误报为类型不匹配。`zfn` 与 `fn` 共用同一 AST 节点（关键字在 `main_token` 上），按名字或体内容推断都会把普通函数误判为 zfn。
-4. **调用边界**：用“从当前行往后 N 行、遇到 `);` 停止”划定调用范围，会把下一个调用的实参算入当前调用。例如 `.emittedBody(.exit_pair, "native_ret={d}", .{...})` 以 `});` 收尾，固定行窗口会继续读入后续两个调用。多出的实参往往是重复键，字段词表检查看不出差异，但只出现在下一个调用中的键会被误认为已输出。
+4. **调用边界**：用“从当前行往后 N 行、遇到 `);` 停止”划定调用范围，会把下一个调用的实参算入当前调用。例如 `.emittedBody(.exit_pair, "native_ret={d}", .{...})` 以 `});` 收尾，固定行范围会继续读入后续两个调用。多出的实参往往是重复键，字段词表检查看不出差异，但只出现在下一个调用中的键会被误认为已输出。
 
-固定窗口还有另一个失效特征：读起来像“扫描范围”，实际是“扫描上限”，越界时报告内容错误，不报告越界错误。`check-source-parsing.py` 禁止用 `range(start, start + N)` 确定调用边界；边界必须是结构事实（调用自己的 `span`）。该 gate 的行窗口正则只检查 `.py`，`.sh` 仍需人工审阅。
+固定行范围还有另一个失效特征：读起来像“扫描范围”，实际是“扫描上限”，越界时报告内容错误，不报告越界错误。`check-source-parsing.py` 禁止用 `range(start, start + N)` 确定调用边界；边界必须是结构事实（调用自己的 `span`）。该 gate 的行范围正则只检查 `.py`，`.sh` 仍需人工审阅。
 
 因此规则是：**结构问题查询 AST，文本问题处理文本**。
 

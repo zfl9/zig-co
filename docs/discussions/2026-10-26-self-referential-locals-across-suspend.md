@@ -86,7 +86,7 @@ node.init();
 
 `rewriteStorage` 在发射 body 之前，把每个帧驻留 `alloc` 的使用替换成 `frame` 的字段指针
 （`redirectUses`）。它改写普通指令和 `z_call` inner `.call` 实参表的操作数，并用 `findRefPayloadOffset` fallback 检查操作数
-遍历没有枚举到的引用；发现漏参考时会拒绝该形状，而不是继续发射一个旧地址。帧驻留的 `.alloc`
+遍历没有枚举到的 ref；发现漏掉的 ref 时会拒绝该形状，而不是继续发射一个旧地址。帧驻留的 `.alloc`
 本身不再发射；只有留在栈上的 `alloc` 由发射器在原位放下。
 
 因此 `node.next = &node` 中写入的 `&node` 实际是帧槽地址；后续 `@yield` / `zcall` 之后读

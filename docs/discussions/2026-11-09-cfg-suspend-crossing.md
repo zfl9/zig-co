@@ -416,7 +416,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
 6. `PointerFlow.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
-   漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
+   漏掉的 ref 与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
    不在发射序里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
    外围工具（`check-live-across-suspend-reach.py`、`check-alloc-placement-reach.py`、`frame-bytes.py`、

@@ -363,7 +363,7 @@ Debug GPA minimal/medium/big = 131/163/2,148 B/任务；GPA 的 Debug 元数据�
 
 ### 6.2 头与布局探针
 
-- `task-sizes`：Result=u32 主导配置头 24 B（空 ctx），32 B（非空字段或 Result=u64 等挡位）；
+- `task-sizes`：Result=u32 主导配置头 24 B（空 ctx），32 B（非空字段或 Result=u64 等档位）；
   `head-offsets`：u32 头 24 B，`entry=0`、`state=12`、`alloc_align=20`、`canceling=22`；
   `head-layout-proposal` 确认三种写法同尺寸（u16-only 无需搬 canceling）。
 - `head-ctx-growth`：ctx=0/1/4/8/12/16/24/32 → 24/24/32/32/40/40/48/56 B。

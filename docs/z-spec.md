@@ -306,7 +306,7 @@ label 的稠密 `switch`。
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列两条**全部不成立**时留在**栈**上，否则进帧 ——
 ① 没有任何由它派生的存储访问与它不在**同一个 segment** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
 持有者（`address_escape`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
-整数运算等）。**语义边界**：局部进帧表示跨挂起存活；栈局部只在“其地址不跨挂起”时可证。漏参考与读不懂的
+整数运算等）。**语义边界**：局部进帧表示跨挂起存活；栈局部只在“其地址不跨挂起”时可证。漏掉的 ref 与读不懂的
 操作数由 `buildUsersIndex` 在放置前拒绝整个 body（`emit-verify-missed-ref`／`operand-walk`），
 到不了放置。`alloc` 或它的某个使用不在发射序里同样不构成提升理由：`alloc_insts` 来自 body tree，
 成功走查记录 main、每个 cleanup body 与每个容器子体的全部成员；两者不一致是 body 收集与走查的
@@ -640,7 +640,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
   `const r = zcall f(); observed = r; return r;` 的最终 `ret` 虽然解析到同一个 `zcall` ref，
   中间仍有 caller-authored store，不满足本条；AstGen 必须检查这段指令区间，不能只比较 ref
   （实现：`AstGen.zTailIntervalIsBookkeeping`，两端都是全局指令表的位点，所以块内站点/`ret` 在退栈后
-  仍指向同一条指令；站点自己的实参前缀在窗口之前，不进区间）。
+  仍指向同一条指令；站点自己的实参前缀在区间之前，不进区间）。
   按指令区间判断是刻意的：`defer`/`errdefer` 语句本身不向任何指令表发射东西（它的 body 作为
   一个 range 进 `astgen.extra`），它的 body 指令才落在全局表里；所以站点之后声明的 defer 靠 body
   里的那条 store/call 被拒，而空 body 的 defer 可以接受——它没有可观察效果。
@@ -796,7 +796,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
    取消 cleanup 集合、`errdefer |err|` 的 `error.ZTaskCanceled` 绑定、资源所有权与 leaf 行为见 §5.5。
 7. **地址稳定性**（§10）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
-   行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
+   走查漏掉的 ref 在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
    `tests/frame-address-taken-cross-suspend.zig` 覆盖四种跨挂起形状。
 8. **drive 实参的存活边界**（用户裁定，2026-11-04）：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
    指针只在**那一次 drive** 内有效 —— drive 的同步执行不会穿过 caller 指令流上的挂起点（segment 边界），
@@ -855,7 +855,7 @@ suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地
 
 ## 9. 任务入口
 
-`@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消 guard，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的窗口。
+`@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque, ?*const anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消 guard，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的状态。
 
 ---
 

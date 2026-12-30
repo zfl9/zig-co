@@ -413,7 +413,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 | 同段兄弟 body 的帧槽 reader 互斥合并 | 两臂互斥、没有路径读到两组；分支锚点动态次数不变、live range 更长，所以 `mergeBranchGroups` 要求 `groupsReadTwice`。 | 兄弟臂各一条；有“臂 + join”才合并。 |
 | 同一 frame 槽跨 segment 的容器 load 共享 | 容器槽在不同 segment 可能是不同投递写的值；要共享必须先证明每个 reader 之前最近一次投递，这是段内到达定值。 | 跨段容器退回 per-reader；同 body 共同锚点仍共享。 |
 | alloc 多 store 的 load 共享 | 多个 store 之间没有可证明的单一值；合并只能读到其中某一版，需 reaching-def／别名分析。 | 只有单 store 的直接 load 转发；多 store 保持原样。 |
-| 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | 非头 reader 需要它：去掉后一个非头帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
+| 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | loop-switch 头以外的 reader 需要它：去掉后一个不在 loop-switch 头的帧槽 load 分组会从 `def_reader` 移到 `cycle_container`，而 preheader 在 resume 驱动的路径上被跳过。 | 保留 `driveRootsAtOrBefore`；只豁免 loop-switch 头 reader。 |
 | 把 param 的 entry load 拆给各普通组／cleanup 组 | entry 只在结构环组 preheader 被拒时出现；该组挂回读者是每迭代一条，entry 每 drive 一条；cleanup 侧拆出仍是 +1（entry 仍在每个 drive 执行）。 | 没有 entry 时已是目标形态：单锚点 cleanup 用 body anchor，多锚点/环内用 entry。 |
 | 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | 没有目标同时满足覆盖、频率与 continuation 安全：环外锚点被 `anchor-crosses-suspend` 或 `root-not-before` 挡住（后者是反向 root 查询的盲区，合并函数不问根），环内锚点每轮执行。 | 需要新增“每个 drive root 正向到 reader 都过 target”的证明；即便有，`anchor-crosses-suspend` 仍无解。 |
 | 帧内槽位复用 | 当前每个 def 独立槽；复用会让“槽私有”的证明失效（两个 def 的字节重叠），必须重新审视 §5.1。 | 不启用；`FrameLayout.appendLocalSlot` 保持独占。 |
@@ -431,7 +431,7 @@ branch／delivery 才要求“两个组”的证据。引擎的选择是局部�
 |---|---|
 | `check-param-load.py` | entry／body／cycle_container／cleanup／branch；cleanup 行的真实 anchor kind、`body_id`、entry 的 `reason` |
 | `check-register-value-load.py` | body_first／cycle_container／cleanup_entry／branch；`@yield`／`zcall` 夹在两个 reader 之间保持两条的反例 |
-| `check-resume-value-load.py` | frame 与 direct 两个挡位；body_first／cycle_container／delivery；cleanup 不适用 |
+| `check-resume-value-load.py` | frame 与 direct 两个档位；body_first／cycle_container／delivery；cleanup 不适用 |
 | `check-call-result-load.py` | `.stack`／`.frame` 槽的 reader 分组与 no-reader `.stack` 槽 ABI pin；body_first／cycle_container／branch／delivery／per_reader／no_reader |
 | `check-block-param-load.py` | 物化块参数的 `block-param-placement` direct/frame 计数与字节、`block-param-load` 锚点与分组，以及 pre-opt IR 的 phi／spill store／槽 load 形状 |
 | `check-alloc-load.py` | 单 store 的 forwarding 与 preheader；区间拒绝；存活 load 的移动；IR 锁定 load 条数与使用者 |

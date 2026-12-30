@@ -21,7 +21,7 @@
    `.ret`/`.ret_safe`、两侧 UserRet 经 `TypeFacts.resolveInferredErrorSetUnion` 解析后精确相同、
    caller 有运行期隐藏结果位置。callee 自己的 `RetLocation` 决定保证结果指针写只发生在终态
    （`.direct`），或早写落在自己的 `ret_frame_slot` 槽并在终态 `ret_load` 复制（`.frame`）；callee
-   终态写 caller 的隐藏结果位置，caller 不建槽、不发射 load/store。它不是独立放置挡位。
+   终态写 caller 的隐藏结果位置，caller 不建槽、不发射 load/store。它不是独立放置档位。
 2. **`.stack`**：其余站点中，每个 reader 都留在产生结果的同一 segment 内，且 callee 按自己的
    `RetLocation` 契约在终态写结果指针时，站点取得指向函数唯一共享 entry-zone alloca 的 typed 指针。
 3. **`.frame`**：任一 reader 跨挂起时，callee 写 `locals` 槽；callee 自己的早写通过本函数

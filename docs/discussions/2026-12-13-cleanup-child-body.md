@@ -8,7 +8,7 @@
 - `TagSets.body_host = body_container ∪ {z_call}`。`body_container` 仍只含带普通 join 的容器，
   join 分配与 source-control 审计读它；body 走查、`InstLoc`、`EmissionOrder`、`Emitter` 的 body
   下降读 `body_host`。`z_call` 仍留在 `suspend_point` 与 `non_register`。
-- `InstView.childBodies` 直接解码 `z_call` 的 `ZCall.cleanup_off/len`：空范围返回 `none`，坏窗口
+- `InstView.childBodies` 直接解码 `z_call` 的 `ZCall.cleanup_off/len`：空范围返回 `none`，坏区间
   返回 `malformed`，与其它固定 body host 共用同一套软解码与 `air_table_cleanup` 审计。旧的
   `zCallCleanup` 软解码入口已删除。
 - `BodyTree.walkBody` 在正常 walk 中把 cleanup 登记为 `cleanup_body` child；`cleanup_sites`、

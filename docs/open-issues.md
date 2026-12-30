@@ -453,6 +453,35 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 **边界：** `DriveStatus` 已由 Sema 在任务类型派生或 zfn 机器返回类型推导时发布，`Head.resolve` 不再有可选的延迟校验；缓存只需处理 `resolveFields`/union 首次解析、`z_task_ty` 发布与多线程读锁，不能跳过校验或缓存失败结果。不要先于普通函数 z expansion 的第 1–3 项做。
 
+### PointerFlow 对 loop-switch 家族与 try_ptr 的保守逃逸（优化候选）
+
+**优先级：低（只减少保守的 `address_escape` 帧提升，不改语义；先测量形状命中）。**
+
+**现状：** `PointerFlow.useRole` 把 `loop_switch_br`、`switch_dispatch`、`try_ptr`、`try_ptr_cold`
+直接归为 `.escape`。loop-switch 的 runtime-bit 操作数经合成 head 块参数（`BlockParams` 的
+`.loop_switch`，`z_label(T)`）携带：初入边送 `loop_switch_br.operand`，每条 `switch_dispatch`
+回边送它的 `operand`，head 值成为 `z_switch_br` 的操作数；`PointerFlow` 没有把这个合成块参数建模为
+derive target。`try_ptr`/`try_ptr_cold` 的值消费者已由 `LoweredTry` 的 stand-in（`is_non_err_ptr`
+为 access、`unwrap_errunion_payload_ptr` 为 derive）承接，但原指令仍留在 body 中并归为 escape。
+Sema 为非 inline capture 建的 `operand_alloc` 是普通源 `alloc`，其 use 由常规 alloc/store/load
+路径处理，不在本条范围。
+
+**候选：**
+
+- `loop_switch_br` 的操作数观察按 `switch_br` 同等处理：整数 key 为 `observe`，union carrier 为
+  `carrier_field`。
+- 把 synthetic loop-switch head 块参数建模为 derive target：初入的 `loop_switch_br.operand` 与每条
+  `switch_dispatch.operand` 经 `BlockParams.labelOf(loop_switch_br)` 合并状态（与 `.br` 到源容器
+  join 同形）；`joinState` 冲突仍记 `address_escape`；跨挂起由 `SuspensionGraph` 的
+  `switch_dispatch` 回边检查覆盖。
+- `try_ptr`/`try_ptr_cold` 评估按正常指针派生处理（或确认 stand-in 已覆盖访问与派生后不再强制
+  escape），与 `struct_field_ptr`/`field_parent_ptr`/`unwrap_errunion_payload_ptr` 的 derive 同类；
+  需核对错误臂读取与 stand-in 的访问不会重复或漏记。
+
+**验收：** 增加只把这些值用于同段观察或普通派生的用例，确认相关 `alloc` 能留在 `.stack`；跨挂起
+观察、回边携带与状态冲突仍进帧；`alloc-placement`/`frame-bytes` 与现有 `run-tests`/`run-reject`/
+`run-unit`/`gates` 保持正确，未确认形状继续 fail-closed。
+
 ## 2. 当前测量基线（唯一基准）
 
 指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与 gate 测量值均来自该指纹的最近一次完整基线）。
