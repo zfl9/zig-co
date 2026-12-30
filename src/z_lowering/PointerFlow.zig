@@ -308,10 +308,11 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
 
         // Holders the closure cannot follow: a call (whose one borrow-shaped site `Flow.classify`
         // answers before this table is read), a return, an opaque asm block, the loop-switch
-        // family (its operand is delivered through a slot the closure does not prove drive-local),
-        // and a try pointer lowering left in place. A reader with no site information -- the
-        // post-emission assertion -- therefore reads the family's fail-closed answer straight out
-        // of this table, without a second predicate.
+        // family (its dispatch value travels through the synthetic head block parameter, which
+        // this closure does not model as a derive target), and a try pointer lowering left in
+        // place. A reader with no site information -- the post-emission assertion -- therefore
+        // reads the family's fail-closed answer straight out of this table, without a second
+        // predicate.
         .call,
         .call_always_tail,
         .call_never_tail,
