@@ -9623,8 +9623,8 @@ fn builtinCall(
             }
             return rvalue(gz, ri, result, node);
         },
-        // z-dialect coroutine primitives: emit standalone ZIR instructions only. Sema turns them into
-        // AIR pseudo-instructions and the z lowering stage expands those, so this layer records the
+        // z-dialect coroutine primitives: emit standalone ZIR instructions only. Sema turns them
+        // into z instructions and the z lowering stage expands those, so this layer records the
         // written shape and nothing else. The argument count is checked generically through
         // info.param_count.
         .yield => {

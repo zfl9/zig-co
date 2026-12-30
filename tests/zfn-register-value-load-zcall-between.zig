@@ -2,8 +2,8 @@
 // entry of its own, so a load hung on the first read would be skipped when the resumed drive enters
 // there; each read keeps its own load.
 //
-// The compiler forbids mixing `zcall` and `@yield` in one body, so the caller never parks itself: the
-// `zcall` is the suspension the value crosses.
+// The compiler forbids mixing `zcall` and `@yield` in one body, so the caller never parks
+// itself: the `zcall` is the suspension the value crosses.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

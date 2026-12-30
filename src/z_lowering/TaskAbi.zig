@@ -141,12 +141,12 @@ pub const Head = struct {
     }
 };
 
-/// Layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at
-/// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
-/// canceling }. The field indices are declaration indices, and `Head.resolve` below proves that
-/// each one still names its field and carries the type the emitted AIR assumes, so reordering or
-/// renaming the declaration in co.zig panics at the first lowered body instead of addressing the
-/// wrong field. tests/task-head-layout pins the head budget.
+/// Layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at the
+/// spawn site with the context type's own default value), entry, alloc_align, alloc_size,
+/// state, canceling }. The field indices are declaration indices, and `Head.resolve` below
+/// proves that each one still names its field and carries the type the emitted AIR assumes,
+/// so reordering or renaming the declaration in co.zig panics at the first lowered body
+/// instead of addressing the wrong field. tests/task-head-layout pins the head budget.
 ///
 /// The indices are `usize` because that is the type of the field tables they are looked up in
 /// (`Type.fieldType`, `structFieldCount`, union payload indices). Only the AIR side channel is
@@ -345,11 +345,11 @@ const TerminalSequence = struct {
     checks_canceling: bool,
 };
 
-/// Read the terminal hook Sema validated for the ctx type, emitting nothing. A function
-/// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction, so using
-/// the hook costs zero instructions: intern the published nav with its published pointer type and
-/// hand its ref to the emitter. Returns null when the validated tuple declares no hook (the emitter
-/// then inserts a placeholder, keeping one shape for both cases).
+/// Read the terminal hook Sema validated for the ctx type, emitting nothing. A function value
+/// in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction, so using
+/// the hook costs zero instructions: intern the published nav with its published pointer type
+/// and hand its ref to the emitter. Returns null when the validated tuple declares no hook
+/// (the emitter then inserts a placeholder, keeping one shape for both cases).
 ///
 /// The signature is not re-read here, and neither is the declaration looked up: `getZContract`
 /// discovers `on_finish` by name in the context namespace (requiring an accessible declaration)
@@ -387,9 +387,9 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     } })));
 }
 
-/// Insert the terminal hook call in a final-state arm, or a placeholder when the
-/// context type declares none (one emitted shape either way). The final tag is committed
-/// before this hook on every arm; the hook is the framework's last access to the task.
+/// Insert the terminal hook call in a final-state arm, or a placeholder when the context
+/// type declares none (one emitted shape either way). The final tag is committed before
+/// this hook on every arm; the hook is the framework's last access to the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
 /// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
 /// an instruction it never lowered.

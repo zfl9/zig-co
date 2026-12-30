@@ -1116,8 +1116,8 @@ pub const Inst = struct {
         /// Uses the `extended` union field.
         extended,
 
-        // z coroutine primitives (Sema emits only the AIR
-        // pseudo-instructions, the z lowering pass expands the semantics)
+        // z coroutine primitives (Sema emits only z instructions; the z lowering
+        // pass expands them)
         /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
         z_yield,
         /// `zcall callee(args)`: the in-frame zcall instruction, callee written directly.
@@ -3300,8 +3300,8 @@ pub const Inst = struct {
     /// Uses the `pl_node` union field.
     ///
     /// NOTE: shares its name with `Air.ZSpawn`, which is a different payload for a different
-    /// stage (the AIR-side pseudo-instruction carries the allocation chain and the inner zcall). This side
-    /// holds what the frontend saw: allocator, callee, args.
+    /// stage (the AIR-side `z_spawn` z instruction carries the allocation chain and the inner
+    /// zcall). This side holds what the frontend saw: allocator, callee, args.
     pub const ZSpawn = struct {
         allocator: Ref,
         callee: Ref,

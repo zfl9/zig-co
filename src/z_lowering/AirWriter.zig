@@ -271,8 +271,8 @@ pub fn appendOptionalPayload(
     } } });
 }
 
-// `z_label(T)` opens a flat basic block and defines its block parameter value; `ty` is
-// that parameter's type `T` (including void and zero-width types), and the instruction index is the
+// `z_label(T)` opens a flat basic block and defines its block parameter value; `ty` is that
+// parameter's type `T` (including void and zero-width types), and the instruction index is the
 // value ref. The label number lives in the ZLabel payload.
 pub fn appendZLabel(writer: *AirWriter, label: u32, ty: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     const payload = try writer.sema.addExtra(Air.ZLabel{ .id = label });
@@ -352,11 +352,11 @@ fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void 
     words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
 }
 
-// Append an upstream `switch_br` with inline case bodies. The z emitter no
-// longer calls this -- a user/loop switch and the entry dispatch go through `appendZSwitchBr`
-// over labels -- but `InstWriter.replaceSwitchArm`'s unit test uses it to build a source switch
-// whose arms can be rewritten; both paths share `appendSwitchPayload`, so the case header cannot
-// drift between the producer and the rewriter.
+// Append an upstream `switch_br` with inline case bodies. The z emitter no longer calls
+// this -- a user/loop switch and the entry dispatch go through `appendZSwitchBr` over labels --
+// but `InstWriter.replaceSwitchArm`'s unit test uses it to build a source switch whose arms
+// can be rewritten; both paths share `appendSwitchPayload`, so the case header cannot drift
+// between the producer and the rewriter.
 //
 // The caller builds every body before this call: emitting one appends to `air_extra`, and a
 // growing append inside the stretch below would land in the middle of this switch's cases
@@ -423,10 +423,10 @@ pub fn appendSwitchPayload(
     return payload;
 }
 
-// Append a `z_switch_br` whose cases name labels the emitter already opened. The
-// source's items, ranges and hints are copied unchanged, so the backend lays down the same dispatch
-// an ordinary function gets. `cases` must be non-empty: an empty case list is a `z_br` to the else
-// label, which the emitter builds directly.
+// Append a `z_switch_br` whose cases name labels the emitter already opened. The source's items,
+// ranges and hints are copied unchanged, so the backend lays down the same dispatch an ordinary
+// function gets. `cases` must be non-empty: an empty case list is a `z_br` to the else label,
+// which the emitter builds directly.
 pub fn appendZSwitchBr(
     writer: *AirWriter,
     operand: Air.Inst.Ref,
@@ -481,8 +481,8 @@ fn appendZSwitchPayload(
     return payload;
 }
 
-// Append `z_br(label, operand)` (static direct jump; operand is the branch argument and
-// must have the target label's exact type T; the label number lives in the ZBr payload).
+// Append `z_br(label, operand)` (static direct jump; operand is the branch argument and must
+// have the target label's exact type T; the label number lives in the ZBr payload).
 pub fn appendZBr(writer: *AirWriter, label: u32, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     const payload = try writer.sema.addExtra(Air.ZBr{ .id = label });
     return writer.appendInst(.{ .tag = .z_br, .data = .{ .pl_op = .{
@@ -491,9 +491,9 @@ pub fn appendZBr(writer: *AirWriter, label: u32, operand: Air.Inst.Ref) Zcu.Sema
     } } });
 }
 
-// Append z_cond_br (static conditional direct jump; operand = cond;
-// targets and prong hints carried by the ZCondBr payload). A jump that rewrites a source
-// branch passes that branch's hints; a synthesized edit states its own.
+// Append z_cond_br (static conditional direct jump; operand = cond; targets and prong hints
+// carried by the ZCondBr payload). A jump that rewrites a source branch passes that branch's hints;
+// a synthesized edit states its own.
 pub fn appendZCondBr(
     writer: *AirWriter,
     cond: Air.Inst.Ref,

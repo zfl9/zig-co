@@ -7,8 +7,8 @@ const Zcu = @import("../Zcu.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
-/// Hidden parameter count and roles, read from the producer's definition in AstGen so
-/// the compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and usize contexts,
+/// Hidden parameter count and roles, read from the producer's definition in AstGen so the
+/// compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and usize contexts,
 /// avoiding @as/@intCast.
 pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 pub const ZHiddenParam = std.zig.AstGen.ZHiddenParam;

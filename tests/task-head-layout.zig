@@ -15,9 +15,10 @@ const std = @import("std");
 // This is the smallest configuration: no payload bytes and a void resume argument. A
 // payload-bearing `Result` grows the head, because the state union carries it.
 //
-// The layout that *is* load-bearing is the declaration index of each reserved field, which the
-// constants in src/z_lowering.zig name. That half is guarded by the behavioral suite (spawn,
-// drive, cancel, reclaim) and by the shape checks the pass runs on the task type, not by this file.
+// The layout that *is* load-bearing is the declaration index of each reserved field, which
+// the constants in src/z_lowering.zig name. That half is guarded by the behavioral suite
+// (spawn, drive, cancel, reclaim) and by the shape checks the pass runs on the task type,
+// not by this file.
 pub const ZContext = struct {
     pub const Result = void;
     pub const ResumeArg = void;

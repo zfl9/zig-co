@@ -372,8 +372,8 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             ),
         }
     }
-    // Fold a later user load into an earlier one before the frame redirect rewrites the
-    // alloc's uses. The pass's own slot loads are placed below and never take this path.
+    // Fold a later user load into an earlier one before the frame redirect rewrites
+    // the alloc's uses. The pass's own slot loads are placed below and never take this path.
     try self.forwardAllocLoads(inst_count, entry_root);
     for (self.value_requests.allocInsts()) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to

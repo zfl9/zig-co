@@ -149,12 +149,12 @@ pub fn decode(
         error.AnalysisFail => return sink.fail(.decodeCallee("callee-analysis")),
         error.OutOfMemory => return error.OutOfMemory,
     };
-    // A callee with an inferred error set reports its union unresolved; the body
-    // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
-    // resolved union is not written back: `CallSite.callee_result_ty` is the z instruction's own type,
-    // the type identity every AIR use of the call site was built against, and the delivery
-    // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
-    // slot).
+    // A callee with an inferred error set reports its union unresolved; the body was
+    // just ensured above, so the resolved memo must exist (miss = refusal, not guess).
+    // The resolved union is not written back: `CallSite.callee_result_ty` is the z instruction's
+    // own type, the type identity every AIR use of the call site was built against, and the
+    // delivery placements keep the pre-resolution form (an inferred-error-set callee delivers
+    // through its slot).
     if (try TypeFacts.resolveInferredErrorSetUnion(pt, callee_result_ty) == null) {
         return sink.fail(.decodeCallee("callee-ies-unresolved"));
     }

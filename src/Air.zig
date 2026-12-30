@@ -924,8 +924,8 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive z instructions (Sema emits, the z lowering pass expands
-        // and rewrites, must never reach codegen) --
+        // -- z coroutine primitive z instructions (Sema emits, the z lowering pass
+        // expands and rewrites; they must never reach codegen) --
         // Declared by scope, matching the predicates below: the zfn-only constructs, then the ones
         // any body may carry, then the tags the pass inserts for codegen.
         /// `@yield()`: suspend z instruction. Uses the `ty_op` field (operand = void_value).

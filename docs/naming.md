@@ -165,7 +165,7 @@
 | 动词只描述动作，不说明通道 | 按失败通道选择动词（§5）；`verify*` 不引入新名称。 |
 | 按读者可见面选择命名依据 | 失败助手按返回的 `Failure` 类命名（`Failure.decodeAir` 对应 `internal.decode.air`）；拥有独立日志事件且只有一个 writer 的助手按事件命名（`spawnRefusal` 对应 `spawn-refusal: <origin>`）。`spawnRefusal` 同时处理 `shape.spawn`（`frame_too_large`／`alignment_too_large`）与 `internal.decode.spawn`：前者的分类条件是 head 字段装不下，两者属于同一个 class switch，因此不按 payload 拆分；出现非 head-field 上限的第二种 shape 原因时才按类拆分。 |
 | 后缀或角色不副实 | 名字中的类型与角色必须能从代码读回：`pc_load_inst`、`TaskSpawn.isExpansionInst`、`container_inst`。`_inst`、`_idx`、`_pos`、`_count`、`_len` 只在表达对应量时使用。 |
-| 角色名借用实现阶段 | 按角色命名：定位使用 `InstLoc`/`locateBody`，投递使用 `call_result_delegated`/`CallSites.isCallResultOnStack`；`pseudo` 与 `unlowered` 只描述未展开状态。 |
+| 角色名借用实现阶段 | 按角色命名：定位使用 `InstLoc`/`locateBody`，投递使用 `call_result_delegated`/`CallSites.isCallResultOnStack`；`unlowered` 只描述未展开状态。 |
 | 一个谓词覆盖多个 z tag 问题 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出）、`Air.isZInsertedTag`（pass 插入）；搜索待展开族使用 `needsExpansionTag`。 |
 | 局部量沿用旧词 | 局部量同样遵守“一个概念一个词”；改名要覆盖声明、字段、循环变量、错误串与注释，上游字段名保持原样。 |
 | 工具或测试名描述旧实现或 setup | 工具名写检查的属性，测试名写验证的断言。改名与断言不符时先改名称，不修改断言来迎合名称。 |
