@@ -1,51 +1,43 @@
 # 编译器构建指南（zig 0.15.2）
 
-> 产物：`build/stage3/bin/zig`（本仓编译器，用于开发与测试）。日常构建入口是 `work/build.sh`。
+> 产物：`build/stage3/bin/zig`。日常构建运行 `./work/build.sh`。
 > 本档只记录环境与构建配置。
 
 ## 1. 环境要求
 
 | 依赖 | 版本 | 用途 |
 |---|---|---|
-| zig | 0.15.2 | 引导编译器（自举链起点） |
 | cmake | ≥ 3.15（实测 3.28.3、4.4.2） | 构建驱动 |
-| gcc / g++ | 13.x（Ubuntu 24.04）、14.x 或 16.x（Arch） | 编译 `zig_llvm.cpp` 等 C++ 桥接 |
+| gcc / g++ | 13.x、14.x、16.x | 编译 wasm2c 生成的 C、`zig2.c` 与 `zig_llvm.cpp` 等 C++ 桥接 |
 | llvm-20-dev | 20.1.x | zig 与 LLVM major 20 绑定 |
 | clang-20 + libclang-20-dev | 20.1.x | clang 运行时与头文件 |
 | lld-20 + liblld-20-dev | 20.1.x | lld 运行时与头文件 |
 
+构建不依赖系统 `zig`：自举链从仓库内的 `stage1/zig1.wasm` 开始，由主机 C/C++ 工具链完成编译。
+
 Ubuntu 24.04 官方仓库只有 llvm-18，llvm-20 需 apt.llvm.org：
 
 ```bash
-wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
+# 安装构建依赖
+sudo apt install cmake make gcc g++
+
+# 安装 LLVM 20
+wget https://apt.llvm.org/llvm.sh
+chmod +x llvm.sh
 sudo ./llvm.sh 20
 rm llvm.sh
 /usr/lib/llvm-20/bin/llvm-config --version
-sudo apt install cmake gcc g++
 ```
 
-Arch 使用 extra 仓库：`sudo pacman -S llvm20 clang20 lld20`。LLVM 前缀不同：Ubuntu 是
-`/usr/lib/llvm-20`，Arch 是 `/usr/lib/llvm20`。
+Arch 使用 extra 仓库：`sudo pacman -S gcc cmake make llvm20 clang20 lld20`。
 
-### WSL2 注意事项
+LLVM 前缀不同：Ubuntu 是 `/usr/lib/llvm-20`，Arch 是 `/usr/lib/llvm20`。
 
-- 源码树必须放在 Linux 文件系统（如 `~/zig-co`），不要放在 `/mnt/c`（9p 性能与权限问题）。
-- 构建峰值约 6–8GB（`-j8`）；16GB 机器建议在 `.wslconfig` 设 `memory=12GB`、`processors=8`、
-  `swap=8GB`，然后 `wsl --shutdown`。内存不足时降低并发。
-- vhdx 动态增长；Debug 产物比 Release 大约翻倍，预留 8–16GB 空间。
+## 2. 构建选项与机制
 
-## 2. 构建配置
+环境就绪后在仓库根目录运行 `./work/build.sh` 即可；以下内容说明构建选项、自举机制与平台差异，按需查阅。
 
-### 手动 CMake（查参数或排障）
-
-```bash
-cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm-20 \
-      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=ReleaseSafe \
-      -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64 \
-      -DZIG_SHARED_LLVM=on -DZIG_USE_LLVM_CONFIG=on
-cmake --build build -j 8
-# 产物：build/stage3/bin/zig
-```
+### 构建选项
 
 | 选项 | 作用 |
 |---|---|
@@ -54,7 +46,7 @@ cmake --build build -j 8
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 的优化档（驱动进程，保持构建快） |
 | `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so`，只对 llvm-config 发现路径生效 |
 | `-DZIG_USE_LLVM_CONFIG=on` | 用 `llvm-config` 发现 LLVM；共享库安装必须开启 |
-| `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 glibc 符号集与 csu；Arch 必选，Ubuntu 推荐 |
+| `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 glibc 符号集与 csu；gcc 16+ 主机必选 |
 | `-DZIG_TARGET_MCPU=x86_64` | 显式 CPU 目标 |
 | `-DZIG_EXTRA_BUILD_ARGS` | 透传额外 zig build 参数；不要用它传 `-j`（分号会被 cmake 拆坏） |
 
@@ -66,7 +58,7 @@ ReleaseSafe 划入开发档；这些开关只影响编译器进程，不改变�
 
 ### 增量与 bootstrap 机制
 
-源码树使用两级自举：`zig1.wasm` → `build/zig2`（C++ 桥 + wasm2c）→ `build/stage3/bin/zig`。
+源码树使用两级自举：`stage1/zig1.wasm` 经 wasm2c 转成 C 并编译为 `zig1`，由 `zig1` 生成 `zig2.c`，再与 C++ 桥接一起编译链接为 `build/zig2`；最后用 `zig2` 编译当前源码得到 `build/stage3/bin/zig`。
 `work/build.sh` 默认用 `zig2 build` 直接构建 stage3（跳过 CMake 对 zig2.c 的依赖重生成）；只有
 bootstrap 链变化时才需要 `--full` 走完整 CMake。构建成功后根目录 `zig` 符号链接指向
 `build/stage3/bin/zig`。
@@ -88,7 +80,9 @@ bootstrap 链变化时才需要 `--full` 走完整 CMake。构建成功后根目
 | 追编译器缺陷 | `Release` | `Debug` | 可逐行单步；产物体积与编译时间更大 |
 | 发布/性能 | `Release` | `ReleaseFast` | strip 且关闭安全检查；崩溃定位能力下降 |
 
-## 3. 资源预算（2026-12-14 本机测量值，20 核 / `-j8`）
+## 3. 资源预算
+
+> 2026-12-14 本机测量值，20 核 / `-j8`。
 
 | 项 | 数值 |
 |---|---|
@@ -101,19 +95,12 @@ bootstrap 链变化时才需要 `--full` 走完整 CMake。构建成功后根目
 
 | 产物 | 说明 |
 |---|---|
+| `build/zig1.c` / `zig2.c` | wasm2c 中间产物，自动生成，勿手改 |
 | `build/zig2` | bootstrap 编译器（C++ 桥 + wasm2c 转换的 zig1） |
 | `build/stage3/bin/zig` | 最终编译器（zig2 编译当前源码得到） |
-| `build/zig1.c` / `zig2.c` | wasm2c 中间产物，自动生成，勿手改 |
+| `zig` | 指向 `build/stage3/bin/zig` 的符号链接 |
 
-## 5. 常见构建问题
-
-1. cmake 用系统安装包；PEP 668 下 pip 用户级安装被拒。
-2. `-DZIG_EXTRA_BUILD_ARGS` 传入 `"-j;8"` 会被 cmake 按分号拆分，导致 `unable to parse jobs count ''`；
-   不要把 `-j` 放进该变量。
-3. Ubuntu 24.04 没有官方 llvm-20 包；必须使用 apt.llvm.org 并确认路径是 `/usr/lib/llvm-20`。
-4. LLVM 版本不匹配会在 configure 或链接期失败；保持 major 20。
-
-## 6. 版本策略
+## 5. 版本策略
 
 **核心目标**：跟随上游 zig 版本，保持与现有 zig 代码库及项目兼容；本 fork 以最小侵入方式增加 z 语义扩展。
 
