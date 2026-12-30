@@ -107,6 +107,11 @@ file disagrees with a repository document, the repository document governs.
 
 ## 6. Agent Workflow Rules
 
+* **Clarify Before Acting:** When the goal or scope is unclear, the request admits
+  materially different interpretations, or a decision involves a significant tradeoff or
+  contract change, explain the ambiguity or tradeoff, propose a recommended course of
+  action, and confirm with the user before acting. Do not choose an interpretation or
+  tradeoff unilaterally.
 * **Keep Edits Surgical:** Limit changes to those required by the requested task. Do not modify
   unrelated code or reformat untouched files. When refactoring, check boundary conditions, ownership,
   lifetimes, and failure paths.
