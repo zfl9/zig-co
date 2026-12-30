@@ -4,7 +4,7 @@
 
 ## 1. 总则
 
-`z` 语义对上游 `zig 0.15.2` 保持最小侵入：变体逻辑收敛在 lowering pass（`src/z_lowering.zig` 与 `src/z_lowering/`），其他层只保留最小必要改动与 gate，使 `git diff --stat` 可以按层重放 `port` 到新版上游。
+本 fork 对上游 `zig 0.15.2` 保持最小侵入：z 语言扩展的 lowering 逻辑收敛在 lowering pass（`src/z_lowering.zig` 与 `src/z_lowering/`），其他层只保留最小必要改动与 gate，使 `git diff --stat` 可以按层重放 `port` 到新版上游。
 
 ## 2. 模块边界与文件组织
 
