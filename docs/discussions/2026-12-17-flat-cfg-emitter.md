@@ -195,6 +195,6 @@ flat body 不再具有结构化嵌套提供的隐式约束，因此以下验证�
 - `Emitter.assertSplicesLaid`：`LoadsBefore` 与 `StoreByDef` 登记的每条 splice 均在最终 flat
   body 发射，未命中的锚点不会被静默丢弃。
 
-结构化的 `Air.Liveness` 仅建模上游嵌套 body CFG，因此带协程指令 tag 的 flat zfn 不启用该分析；这是
+结构化的 `Air.Liveness` 仅建模上游嵌套 body CFG，因此带扩展指令 tag 的 flat zfn 不启用该分析；这是
 表示模型上的有意边界，而非遗漏。增加新的控制流 tag 时，必须同步更新 Emitter 的平铺映射、
 `EmissionOrder` 的成员链与边派生、`SuspensionGraph`、`Operands`/schema 以及对应的 flat 验证 gate。

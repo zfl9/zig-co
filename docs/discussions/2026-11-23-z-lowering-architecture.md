@@ -684,7 +684,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 
 **`AirChecks.zig`**
 - 职责：`checkLoweredAir`（main body 解码、可达 body 收集、未展开协程指令扫描、`checkEmitOrder`）、
-  `assertOrdinaryBodyClean`（普通函数展开出口检查插入的协程指令 tag 与 body 成员边界；无
+  `assertOrdinaryBodyClean`（普通函数展开出口检查 pass 插入的控制流 tag 与 body 成员边界；无
   前端协程指令 tag 的普通体在入口 fast path 返回，不经过该检查）与 `logViolation`。
 - 不做：发射体语义检查（`EmittedBody`）、回滚（`Session`）。
 - 第一处：`checkLoweredAir` 与 `assertOrdinaryBodyClean` 的 doc。

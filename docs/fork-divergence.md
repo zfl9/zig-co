@@ -105,20 +105,20 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/InternPool.zig` | +306/−11 | `is_zfn` 位、函数类型与 `func_return_override` 解耦、tuple 布局、`getFuncDeclIesMachineReturn` |
 | `src/Zcu.zig` | +405/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges`、`z_drive_status_ty`/`z_ctx_ty` |
 | `src/Air.zig` | +403/−13 | `z_` tag 族与四类谓词；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷；`dbg_param_ptr`；`SwitchBr.hintBagCount` |
-| `src/Air/print.zig` | +130/−2 | 协程指令与 `dbg_param_ptr` 的 AIR 打印 |
+| `src/Air/print.zig` | +130/−2 | 扩展指令与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +57/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
-| `src/Air/types_resolved.zig` | +71/−0 | 协程指令 tag 与 `dbg_param_ptr` 类型解析 |
+| `src/Air/types_resolved.zig` | +71/−0 | 扩展指令 tag 与 `dbg_param_ptr` 类型解析 |
 | `src/Zcu/PerThread.zig` | +45/−2 | `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness`；legalize 注释；`this` 导入解析（§2C） |
 | `src/Compilation/Config.zig` | +39/−0 | 强制 LLVM/LLD；`-ofmt=c` 以 `CBackendUnavailable` 拒绝 |
-| `src/Air/Legalize.zig` | +26/−2 | 协程指令 tag 与 `dbg_param_ptr` 合法化豁免；原位替换/追加子体注释 |
-| `src/Air/Liveness.zig` | +16/−0 | 协程指令 tag 与 `dbg_param_ptr` 的 `unreachable` |
+| `src/Air/Legalize.zig` | +26/−2 | 扩展指令 tag 与 `dbg_param_ptr` 合法化豁免；原位替换/追加子体注释 |
+| `src/Air/Liveness.zig` | +16/−0 | 扩展指令 tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +6/−0 | 同上 |
 
 **C. 后端（11 个，+1,172 / −133）**
 
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +1,092/−96 | 协程指令的平坦 CFG（`z_label`/`z_br`/`z_cond_br`/`z_switch_br`、块参数 phi、jump table、cold/coverage label）；隐藏参数属性；zfn 调试记录；`iterateParamTypes` 重构 |
+| `src/codegen/llvm.zig` | +1,092/−96 | 平坦 CFG 的 AIR 表示（`z_label`/`z_br`/`z_cond_br`/`z_switch_br`、块参数 phi、jump table、cold/coverage label）：与源 AIR 的嵌套 body 树同语义，main body 遍历无需递归 child body；隐藏参数属性；zfn 调试记录；`iterateParamTypes` 重构 |
 | `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记改用 callsite `cold` 属性；移除 `Instruction.Call.Info.has_op_bundle_cold`；保留但不再写 `ColdOperandBundle` abbrev |
 | `src/codegen/aarch64/Select.zig` | +15/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |
@@ -286,7 +286,7 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 | 1 | 词法 / 语法 / ZIR | `tokenizer`、`Parse`、`Ast`、`Ast/Render`、`ZonGen`、`Zir`、`BuiltinFn`、`AstRlAnnotate`、`parser_test`、`std.zig` | `Tag` u16 的空间与 `Data`/`FieldEnum` 锁步；for 三 tag 与 `type_query` 的载荷形状；`zfn`/`zfor`/`zcall` 的关键字入口是否成对；`zcall` 只吃一个后缀表达式 |
 | 2 | AstGen | `AstGen` | `ZFnScope` 栈与协程原语的生成；`for`/`zfor` 操作数按 `.rl = .none` 求值；`type_query` 只分析不求值（游标回退）；defer 克隆的范围 |
 | 3 | Sema | `Sema` | 5 处 MOD 改动（`wantSafetyByMode`、`zir_call` 的 `num_args`、`analyzeCall` 的 IES、`func_index`、`zirAsm` guard）；`getZContract` 的 zfn 签名校验；`zcall` 切块与 cleanup 范围；UserRet 的 func/nav 两把 key；任务头字段 guard；for 迭代器状态表与 `zfor` 的 callee 配对；`zirTypeQuery` 的 type-only 子块 |
-| 4 | AIR 面 | `Air`、`Air/print`、`Air/types_resolved`、`Air/Legalize`、`Air/Liveness`、`Air/Liveness/Verify`、`print_zir`、`codegen.zig` | 新 tag 只增、载荷只走 `extra`；四类协程指令谓词与 `mustLower` 的边界；`dbg_param_ptr` 的每个消费者；`SwitchBr.hintBagCount` 与上游 `branch_hints_start` 的位宽/袋数一致 |
+| 4 | AIR 面 | `Air`、`Air/print`、`Air/types_resolved`、`Air/Legalize`、`Air/Liveness`、`Air/Liveness/Verify`、`print_zir`、`codegen.zig` | 新 tag 只增、载荷只走 `extra`；四类扩展指令谓词与 `mustLower` 的边界；`dbg_param_ptr` 的每个消费者；`SwitchBr.hintBagCount` 与上游 `branch_hints_start` 的位宽/袋数一致 |
 | 5 | 类型与查询表 | `Type`、`InternPool`、`Zcu`、`Zcu/PerThread` | `is_zfn` 是否进入每个 canonical key（函数类型、声明 IES、实例）；UserRet 注册表的失效时机；`zFrameTypeOf`/`zHiddenAbiTypesOf` 的缓存与 key；`fn_ret_ty` 换 UserRet 后的 return/try 检查；lowering 挂点的调用时机 |
 | 6 | LLVM 后端 | `codegen/llvm`、`zig_llvm.cpp` | `z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的 CFG 与 terminator 处理（续行规则只认 zfn 的平坦主 body，显式终结符契约由 pass 与后端断言共同守住）；隐藏参数（前三个区间）的 `align`/extent 替换上游填写值；调试记录的类型/位置（stack 参数首驱值记录与 frame 形参源码序 `arg_no`）与 `DISubroutineType`；`iterateParamTypes` 重构保持参数顺序 |
 | 7 | 其余后端 | `codegen/aarch64/Select`、`arch/x86_64`、`arch/riscv64`、`arch/sparc64`、`arch/wasm`、`codegen/c.zig`、`codegen/spirv` | 每个 backstop 是否 fail-closed；`dbg_param_ptr` 是否与 `dbg_arg_inline` 同组（`info args`，`info locals` 另列） |

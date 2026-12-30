@@ -123,7 +123,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - `Air/print.zig` 同时打印 `id` 与类型（`z_br` 改到 `pl_op` 后不能复用旧的 `ty_pl` 打印路径）；
 - `Operands.DefinitionVisibility.contains` 删除当前 `def_tag == .z_label` 的特例：`z_label(T)`
   定义在块首且与普通定义一样可支配同块后续读者；void/零宽 label 若被引用也按类型规则处理；
-- `Air.isZInsertedTag` / `hasZTag` 不变；非 LLVM 后端与 `Air.Liveness` 仍将协程指令 tag 视为
+- `Air.isZInsertedTag` / `hasZTag` 不变；非 LLVM 后端与 `Air.Liveness` 仍将扩展指令 tag 视为
   `unreachable` / fail-loud；
 - `TagSets` 中 `isRegisterValue(.z_label)` 目前按补集为 true，但值是否属于普通寄存器值
   需要按 §4.3 的独立账目处理，不能仅靠这个补集决定事件口径。

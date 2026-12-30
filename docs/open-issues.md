@@ -418,7 +418,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 **定位：只优化普通函数的编译性能；lowering 安全网的强度与所有 always-on 自检的安全覆盖、失败语义保持不变。**
 
-**背景：** 无前端协程指令 tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含协程指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数协程指令展开出口的自检：无前端协程指令 tag 的普通体没有展开，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的插入协程指令 tag 与 body 成员偏移。
+**背景：** 无前端协程指令 tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含协程指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数协程指令展开出口的自检：无前端协程指令 tag 的普通体没有展开，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的 pass 插入的控制流 tag 与 body 成员偏移。
 
 **优化顺序：**
 

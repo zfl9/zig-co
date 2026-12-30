@@ -151,7 +151,7 @@
 | arity | 参数个数；只作代码规则名保留，注释、测试与报错用 `argument count`。 | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore 并丢弃已发布事实，孤儿不外泄。 | `AirSnapshot` / `dropPublication` |
 | live-fetch | append 会重分配 extra，借用切片不跨 append；按需现取或持有 owned copy。 | `tagOf` / `InstView.dataAs` |
-| deliveness | 含协程指令 tag 的 body 全量发射，由 LLVM DCE 清理；无协程指令 tag 的 body 走上游 liveness。 | `Air.hasZTag` |
+| deliveness | 含扩展指令 tag 的 body 全量发射，由 LLVM DCE 清理；无扩展指令 tag 的 body 走上游 liveness。 | `Air.hasZTag` |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写。 | `locateBody` / `spliceAtLoc` |
 | WritableWalker | def→use 引用遍历器（spill 边收集与纯读检查）。 | `WritableWalker` |
 | hidden args | 调用实参表末尾的隐藏实参区 `(task, frame, result, params)`。 | `AirWriter.appendCall` |
