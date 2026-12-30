@@ -149,14 +149,11 @@ The bridge turns Zig source into an index of spans and facts, exposed to Python 
 | `zig_source_ast.zig` | shared `Document`, `Span` and AST node-span helpers |
 | `zig_source_ast_index.zig` | declaration, container, function and control-flow facts |
 | `zig_source_ast_facts.zig` | expression and token-span facts |
-| `zig_source_ast_client.py` | Python loader and query helpers |
+| `zig_source_ast_client.py` | Python loader and query helpers (`load_file`, `load_files`, `SourceText`, `find_container`, `fields_for_container`, `members_for_container`, `declarations`) |
 | `air_facts.py` | read AIR tag documentation and extra-struct fields from AST facts |
 | `expression_facts.py` | query expression facts for one source file |
 | `run.sh` | builds and tests the bridge under the fork-version guard |
 | `testdata/` | baseline fixtures |
-
-`zig_source_ast_client.py` exposes `load_file`, `load_files`, `SourceText`,
-`find_container`, `fields_for_container`, `members_for_container` and `declarations`.
 
 ## instruments/
 
