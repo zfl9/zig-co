@@ -142,12 +142,21 @@ because they are imported by name.
 ## source-ast/
 
 The bridge turns Zig source into an index of spans and facts, exposed to Python as JSON records.
-`zig_source_ast_cli.zig` is the entry point; `zig_source_ast_index.zig`,
-`zig_source_ast_facts.zig` and `zig_source_ast.zig` build the index and facts;
-`zig_source_ast_client.py` is the Python loader (`load_file`, `load_files`, `SourceText`,
-`find_container`, `fields_for_container`, `members_for_container`, `declarations`);
-`air_facts.py` and `expression_facts.py` expose AIR payload and expression shapes;
-`run.sh` builds and tests the bridge; `testdata/` holds the baseline fixtures.
+
+| entry | role |
+|---|---|
+| `zig_source_ast_cli.zig` | CLI entry point; renders the JSON index |
+| `zig_source_ast.zig` | shared `Document`, `Span` and AST node-span helpers |
+| `zig_source_ast_index.zig` | declaration, container, function and control-flow facts |
+| `zig_source_ast_facts.zig` | expression and token-span facts |
+| `zig_source_ast_client.py` | Python loader and query helpers |
+| `air_facts.py` | read AIR tag documentation and extra-struct fields from AST facts |
+| `expression_facts.py` | query expression facts for one source file |
+| `run.sh` | builds and tests the bridge under the fork-version guard |
+| `testdata/` | baseline fixtures |
+
+`zig_source_ast_client.py` exposes `load_file`, `load_files`, `SourceText`,
+`find_container`, `fields_for_container`, `members_for_container` and `declarations`.
 
 ## instruments/
 
