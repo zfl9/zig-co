@@ -306,7 +306,7 @@ entry 是 fallback，不是默认最优：它可能在某个 drive 没人读参�
   `store_by_def` 会命名这条 load，删掉它就留下一条指向未发射指令的 store；
 - store 支配首 load（`anchorDominatesReader` + `anchorReachesInSegment`），首 load 支配后续 load；
 - `allocIntervalClean` 扫描 store 到末 load：第二条写该 alloc 的 store 拒绝；普通调用、inline asm、
-  z drive 原语、memset/memcpy/memmove、原子写与 RMW、vector store 等拒绝；写别的局部/帧字段
+  驱动原语、memset/memcpy/memmove、原子写与 RMW、vector store 等拒绝；写别的局部/帧字段
   允许，因为地址从未逃逸，不可能别名这块存储。
 
 preheader 形式（`allocPreheaderShape`）再加：每条 load 都在同一环内重复、同一个容器；store 在

@@ -172,7 +172,7 @@ gate `c-opt` 是这条路径的判别性证据：
 3. 四条 `build-exe -O<Mode>` 的 C 编译行分别是 `-O3` / `-O2` / `-Os` / `-O0`；
 4. `zig cc` 与 `build-exe -OReleaseFast` 两条路都能编译并运行出正确结果。
 
-这条路径必须有独立 gate：z 语料只编译 `.zig`，走不到 `addCCArgs`；C 文件用错级别仍然能链接、
+这条路径必须有独立 gate：协程语料只编译 `.zig`，走不到 `addCCArgs`；C 文件用错级别仍然能链接、
 能运行，`run-tests` / `run-probe` 的绿不构成证据。编译器源码改动该跑的 `run-unit` /
 `run-reject` 也不覆盖这条路径。
 

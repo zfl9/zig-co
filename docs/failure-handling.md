@@ -46,7 +46,7 @@ panic 时按本节规则归位。
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `internal` 的 `check`／`decode` 两个成员与 `Shape` 的成员只作为措辞和日志的 payload。
 `FailureSink.first` 是 `?Failure`，且只在空槽时写入：最早的那次拒绝就是终端报告读到的那个，未记录时为 `null`。
-`internal` 还有一个 `.unlowered_z_inst`：普通函数留下的 z instruction，不进 `first`，只在没有
+`internal` 还有一个 `.unlowered_z_inst`：普通函数留下的协程指令，不进 `first`，只在没有
 已记录失败时作为终端报告的 fallback。
 
 两个类各自的成员都只能装“本类能措辞”的东西：
@@ -56,7 +56,7 @@ panic 时按本节规则归位。
 | `shape` | `nesting_limit`／`spawn{frame_too_large\|alignment_too_large}` | 用户改源码就能避开的构造：嵌套上限、`@spawn` 分配体积/对齐装不进 head 的 u32 `alloc_size`/u16 `alloc_align` 字段 |
 | `internal` | `check{emitted_body\|lowered_air\|plan_audit\|body_tree_audit\|operand_walk}` | 对**自己产出**的验证及其结论；`operand_walk{tag}` 是走查自己的覆盖检查：每个 tag 都有 schema form，所以它只能被自检触发 |
 | `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
-| `internal` | `unlowered_z_inst{tag}` | 普通函数留下的 z instruction，只作终端报告的 fallback |
+| `internal` | `unlowered_z_inst{tag}` | 普通函数留下的协程指令，只作终端报告的 fallback |
 
 这条边界是可被编译器检查的：`reportShapeFailure`／`reportInternalFailure` 对各自的 union 穷尽 switch，
 所以一个“无法措辞”的成员加不进去；`spawnRefusal` 的类型也只留两条出路（带尺寸或对齐的
@@ -135,7 +135,7 @@ origin 拼写。`LoweredAirViolation` 的八个 token 与 `air-check:` 行**同�
 族前缀 + 不动量本名，包括 `lowered-z-inst-remaining`），所以 `grep lowered-z-inst-remaining` 同时命中日志行、
 ICE note 与 `unlowered:` 的 `failure_detail=`。八条都带 `lowered-` 是因为 `Failure.debugDetail()`／
 `failure_detail=` 只携带 token 本身，不带 check 成员名，去掉后日志 transcript 会丢失族别；该成员名
-`z_inst_remaining` 读作“lowered AIR 中仍有 z 指令残留”（在 `unlowered_z_inst` 上机械加前缀会读成
+`z_inst_remaining` 读作“lowered AIR 中仍有协程指令残留”（在 `unlowered_z_inst` 上机械加前缀会读成
 双重否定 `lowered-unlowered-z-inst`）。顶层 `Failure.Internal.unlowered_z_inst` 保持不变：它是失败
 类别与 fallback 证据，不属于 `LoweredAirViolation` 的 token；`debugDetail()` 返回具体 tag 名。
 
@@ -159,7 +159,7 @@ zfn 的体由 `Session.init` 在 `lowerZFnBody` 入口、drive 展开之前取 s
 drop publication 并写一行 `rollback:`，再由 body 边界报告 `sink.first`（`sink.absorb` 收下
 `error.ZLoweringFail` 或原样传播 transport 错误）。`AirChecks.checkLoweredAir` 是 `verify` 结束前
 的最后自检，失败后同样走 `errdefer` 回滚。普通函数不取 snapshot：展开是原位改写，失败就留下
-z instruction；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
+协程指令；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
 普通函数留下的未降指令就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
 ### 失败原点：日志与返回值出自同一个助手
@@ -174,7 +174,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
 | `Failure.decodeAir`（调用点 `.decodeAir(...)`） | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个 guard 共用 |
-| `Failure.decodeAirFmt`（调用点 `.decodeAirFmt(...)`） | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `Failure.decodeAirFmt`（调用点 `.decodeAirFmt(...)`） | 同上（日志带本原点的字段） | 需要协程指令 / body / instruction 细节的步骤 |
 | `Failure.decodeCallee`（调用点 `.decodeCallee(...)`） | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `Failure.operandWalk`（调用点 `.operandWalk(...)`） | `internal.check.operand_walk{tag}` | 原点能点名指令时，ICE note 用 tag；origin 只进日志 |
 | `Failure.decodeDrive`（调用点 `.decodeDrive(...)`） | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
@@ -287,7 +287,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   随即将快照还原（体回到降级前的形态）并 drop publication。拒绝、`OutOfMemory`／`AnalysisFail`、
   `AirChecks.checkLoweredAir` 与 `EmittedBody.check`／`EmittedBody.checkSlotAlign`／`Plan.checkPlan` 共用这一条路径，
   各步不另写回滚行。
-- `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— unlowered z 指令的条件行。它在
+- `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— 未展开协程指令的条件行。它在
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
   添一条编译器形状的行。干净那条分支不写这一行（它走 `Diagnostics.reportFailure` 的 ICE 诊断，用户必须看到），
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
@@ -306,8 +306,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `plan: func=... air_len=...` 与 `emit: func=... bodies=... suspend_points=...` —— 每个 zfn 体各一行，
   在过滤日志里把一个函数的 lowering 过程括起来。
 - `z-inst-counts: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_task=... z_spawn=... z_resume=... z_cancel=...`
-  —— 含 frontend z 指令的普通函数与所有 zfn 体各一行（无 frontend z 指令的普通函数在入口
-  扫描后直接返回，不打印）；残留 z 指令逃到后端时，这是第一刀。
+  —— 含前端协程指令的普通函数与所有 zfn 体各一行（无前端协程指令的普通函数在入口
+  扫描后直接返回，不打印）；残留协程指令逃到后端时，这是第一刀。
 - `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `frame-bytes: func=... pc= params= locals= child= total= align=...` —— 帧字节计数
@@ -458,7 +458,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `live-across-suspend: func=... kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
-  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`block_param`／`register_value`／`alloc`）。
+  （`z_value`＝一条协程指令的产出，即调用结果或 `@yield` resume 值／`block_param`／`register_value`／`alloc`）。
   它按放置路径归类，与 `FrameSlotSource` 的来源划分不同：调用结果与 resume 值共用 `z_value`，因为它们共用同一句 segment
   查询，而它们在帧里落两个不同的来源。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：

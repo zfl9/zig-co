@@ -12,7 +12,7 @@
 
 ## 0. 一句话模型
 
-`src/z_lowering` 把 **Sema 发出的、带 z 指令的 AIR 体**，就地改写成 **普通 AIR 体**：
+`src/z_lowering` 把 **Sema 发出的、带协程指令的 AIR 体**，就地改写成 **普通 AIR 体**：
 一个 zfn 变成一个使用 zfn ABI 的普通机器函数，一个含 `@spawn`／`@resume`／`@cancel` 的
 普通函数被就地展开。改写分五段，**一条 zfn 体走全部阶段，普通函数只展开 drive/spawn**：
 
@@ -683,9 +683,9 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 - 第一处：`runPipeline` 阶段表与 `prologue`。
 
 **`AirChecks.zig`**
-- 职责：`checkLoweredAir`（main body 解码、可达 body 收集、unlowered z 扫描、`checkEmitOrder`）、
-  `assertOrdinaryBodyClean`（普通函数 expansion 出口检查 inserted z tag 与 body 成员边界；无
-  frontend z tag 的普通体在入口 fast path 返回，不经过该检查）与 `logViolation`。
+- 职责：`checkLoweredAir`（main body 解码、可达 body 收集、未展开协程指令扫描、`checkEmitOrder`）、
+  `assertOrdinaryBodyClean`（普通函数展开出口检查插入的协程指令 tag 与 body 成员边界；无
+  前端协程指令 tag 的普通体在入口 fast path 返回，不经过该检查）与 `logViolation`。
 - 不做：发射体语义检查（`EmittedBody`）、回滚（`Session`）。
 - 第一处：`checkLoweredAir` 与 `assertOrdinaryBodyClean` 的 doc。
 
@@ -696,8 +696,8 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
 
 **`Pass.zig`**
 - 职责：pass 入口：计数、混合 z_yield/z_call 检查、zfn/普通分派、普通函数 drive/spawn 展开、
-  `exitVerdict`/最终报告、普通函数出口的 `AirChecks.assertOrdinaryBodyClean`；无 frontend z tag 的
-  普通函数在入口扫描后直接返回（无 expansion，无需经过出口检查）。
+  `exitVerdict`/最终报告、普通函数出口的 `AirChecks.assertOrdinaryBodyClean`；无前端协程指令 tag 的
+  普通函数在入口扫描后直接返回（无展开，无需经过出口检查）。
 - 不做：任何具体改写；`lowerFnBody` 的注释是把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
   写成契约的位置。
 

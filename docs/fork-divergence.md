@@ -81,14 +81,14 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 各表只记差异点与合并同步要点；完整语义、所有权与取舍见 `z-spec.md`、`docs/discussions/` 与对应源码注释。
 
-**A. 词法 / 语法 / ZIR（11 个，+1,431 / −94）** —— 语言面定义（z 方言；非 z 语言面见 §2A／§2B／§2C）
+**A. 词法 / 语法 / ZIR（11 个，+1,431 / −94）** —— 语言扩展定义（协程扩展；其他语言扩展与差异见 §2A／§2B／§2C）
 
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +903/−66 | zfn 作用域与 z 原语；`zcall` 站点内联形状判据（`ZFnScope`、`inline_candidate`、`zTailIntervalIsBookkeeping`）；`for`/`zfor`；`type_query`；`@spawn` 3/4 参形状 |
-| `lib/std/zig/Zir.zig` | +291/−6 | `Tag u8→u16`；z 指令载荷；`ZCall`/`ZFieldCall.inline_candidate`；`for_state`/`for_cond`/`for_capture`；`type_query`；`ZSpawn.ctx_init_args` |
-| `lib/std/zig/parser_test.zig` | +83/−8 | z 关键字与 `resume`/`suspend` 标识符格式化测试；`nosuspend` 恢复 |
-| `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与 z 原语注册 |
+| `lib/std/zig/AstGen.zig` | +903/−66 | zfn 作用域与协程原语；`zcall` 站点内联形状判据（`ZFnScope`、`inline_candidate`、`zTailIntervalIsBookkeeping`）；`for`/`zfor`；`type_query`；`@spawn` 3/4 参形状 |
+| `lib/std/zig/Zir.zig` | +291/−6 | `Tag u8→u16`；协程指令载荷；`ZCall`/`ZFieldCall.inline_candidate`；`for_state`/`for_cond`/`for_capture`；`type_query`；`ZSpawn.ctx_init_args` |
+| `lib/std/zig/parser_test.zig` | +83/−8 | `zfn`/`zcall`/`zfor` 与 `resume`/`suspend` 标识符格式化测试；`nosuspend` 恢复 |
+| `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与协程原语注册 |
 | `lib/std/zig/AstRlAnnotate.zig` | +37/−1 | 高亮 |
 | `lib/std/zig/Parse.zig` | +29/−11 | `zfn`/`zfor`/`zcall` 关键字入口；不新增 AST tag |
 | `lib/std/zig/tokenizer.zig` | +9/−2 | 三个 `z_` 关键字；移除 `resume`/`suspend` 关键字（§2C） |
@@ -101,24 +101,24 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
-| `src/Sema.zig` | +2,872/−86 | zfn 契约与 UserRet、`zcall` 切块/cleanup、站点内联、z 原语、任务头字段 guard、for/`zfor`、类型查询值操作数、主模块 `ZContext` 与 `std.co` 解析、`@spawn` 第 4 参；5 处 MOD 容纳 |
+| `src/Sema.zig` | +2,872/−86 | zfn 契约与 UserRet、`zcall` 切块/cleanup、站点内联、协程原语、任务头字段 guard、for/`zfor`、类型查询值操作数、主模块 `ZContext` 与 `std.co` 解析、`@spawn` 第 4 参；5 处 MOD 容纳 |
 | `src/InternPool.zig` | +306/−11 | `is_zfn` 位、函数类型与 `func_return_override` 解耦、tuple 布局、`getFuncDeclIesMachineReturn` |
 | `src/Zcu.zig` | +405/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges`、`z_drive_status_ty`/`z_ctx_ty` |
 | `src/Air.zig` | +403/−13 | `z_` tag 族与四类谓词；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷；`dbg_param_ptr`；`SwitchBr.hintBagCount` |
-| `src/Air/print.zig` | +130/−2 | z 指令与 `dbg_param_ptr` 的 AIR 打印 |
+| `src/Air/print.zig` | +130/−2 | 协程指令与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +57/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
-| `src/Air/types_resolved.zig` | +71/−0 | z tag 与 `dbg_param_ptr` 类型解析 |
+| `src/Air/types_resolved.zig` | +71/−0 | 协程指令 tag 与 `dbg_param_ptr` 类型解析 |
 | `src/Zcu/PerThread.zig` | +45/−2 | `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness`；legalize 注释；`this` 导入解析（§2C） |
 | `src/Compilation/Config.zig` | +39/−0 | 强制 LLVM/LLD；`-ofmt=c` 以 `CBackendUnavailable` 拒绝 |
-| `src/Air/Legalize.zig` | +26/−2 | z tag 与 `dbg_param_ptr` 合法化豁免；原位替换/追加子体注释 |
-| `src/Air/Liveness.zig` | +16/−0 | z tag 与 `dbg_param_ptr` 的 `unreachable` |
+| `src/Air/Legalize.zig` | +26/−2 | 协程指令 tag 与 `dbg_param_ptr` 合法化豁免；原位替换/追加子体注释 |
+| `src/Air/Liveness.zig` | +16/−0 | 协程指令 tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +6/−0 | 同上 |
 
 **C. 后端（11 个，+1,172 / −133）**
 
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +1,092/−96 | z 指令的平坦 CFG（`z_label`/`z_br`/`z_cond_br`/`z_switch_br`、块参数 phi、jump table、cold/coverage label）；隐藏参数属性；zfn 调试记录；`iterateParamTypes` 重构 |
+| `src/codegen/llvm.zig` | +1,092/−96 | 协程指令的平坦 CFG（`z_label`/`z_br`/`z_cond_br`/`z_switch_br`、块参数 phi、jump table、cold/coverage label）；隐藏参数属性；zfn 调试记录；`iterateParamTypes` 重构 |
 | `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记改用 callsite `cold` 属性；移除 `Instruction.Call.Info.has_op_bundle_cold`；保留但不再写 `ColdOperandBundle` abbrev |
 | `src/codegen/aarch64/Select.zig` | +15/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |
@@ -139,7 +139,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `CMakeLists.txt` | +130/−23 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` |
 | `build.zig` | +127/−58 | `sourceFingerprint`（`-Dprint-source-stamp`）、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
-| `src/print_zir.zig` | +97/−4 | z 指令、for 三 tag、`type_query` 的 ZIR 打印 |
+| `src/print_zir.zig` | +97/−4 | 协程指令、for 三 tag、`type_query` 的 ZIR 打印 |
 | `src/main.zig` | +32/−12 | `-fno-llvm`/`-fno-lld` 忽略；`CBackendUnavailable`；`-O1`/`-O2` 转发 Clang；ReleaseSafe 开发档；`--dep` 保留名（§2C） |
 | `lib/compiler/build_runner.zig` | +10/−6 | `zig build` 默认全量摘要（§4） |
 | `src/Compilation.zig` | +9/−8 | C/C++ 优化级别映射（§4） |
@@ -159,10 +159,10 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `test/cases/compile_errors/for.zig` | +4/−2 | not-indexable note 改为 iterator 措辞，附 receiver 形状说明（§2A） |
 | `test/cases/compile_errors/for_loop_error_union.zig` | +2/−1 | 同上 |
 
-## 2A. 非 z 的语言面差异：`for` 迭代器协议
+## 2A. 其他语言扩展：`for` 迭代器协议
 
-`for` 接受「类型（或一级指针目标）有可访问 `next` 方法」的迭代器（非 z 语言面），`zfor` 是驱动
-`zfn` 版 `next` 的 z 方言循环。完整语义、所有权与诊断见
+`for` 接受「类型（或一级指针目标）有可访问 `next` 方法」的迭代器，`zfor` 是驱动
+`zfn` 版 `next` 的可挂起迭代循环。完整语义、所有权与诊断见
 `docs/discussions/2026-11-16-iterator-protocol.md`。
 
 | 文件 | 改动面 |
@@ -182,7 +182,7 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 语料分域：`for` 在 `tests/iterator-*.zig` 与 `tests-reject/rej-for-*`，`zfor` 在 `tests/zfor-*.zig`、
 `tests-reject/rej-zfor-*.zig` 与 `tests-reject/rej-for-next-zfn.zig`。
 
-## 2B. 非 z 的语言面差异：类型查询 builtin 的值操作数
+## 2B. 其他语言扩展：类型查询 builtin 的值操作数
 
 十个纯查询 builtin（`@typeInfo`、`@sizeOf`、`@bitSizeOf`、`@alignOf`、`@typeName`、`@FieldType`、
 `@hasField`、`@hasDecl`、`@offsetOf`、`@bitOffsetOf`）的第一个操作数可以是类型或值：type 值保持原语义；
@@ -201,13 +201,13 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 | `src/print_zir.zig` | 新 tag 块打印 |
 | `doc/langref.html.in` | 十个签名加值形式与判词 |
 
-契约：与 `for` 迭代器同域（非 z 语言面），不登记 `z-spec.md`／`z-guide.md`；`test/cases/compile_errors`
+契约：与 `for` 迭代器同属其他语言扩展，不登记 `z-spec.md`／`z-guide.md`；`test/cases/compile_errors`
 没有“这些 builtin 的操作数必须是 type”的 fixture，未同步期望（`struct_init_passed_to_type_param.zig`
 针对普通 `comptime T: type` 形参，仍拒）。回归：`tests/type-query-value-operand.zig`、
 `tests-reject/rej-type-query-generic-poison.zig`；gate：`zir-lockstep`、`air-data`、`pub-visibility`、
 `unused-decls`、`test-scope`、`test-registration`。
 
-## 2C. 非 z 的语言面差异：保留导入名 `this` 与普通标识符 `resume`/`suspend`
+## 2C. 其他语言差异：保留导入名 `this` 与普通标识符 `resume`/`suspend`
 
 三件事都属于语言面；当前契约见 `docs/z-spec.md` §1.4 与 `docs/z-guide.md`。合并要点：
 `@import("this")`/`@embedFile("this")` 在依赖表之前解析当前 module；模块自身可用 `this` 命名，
@@ -251,7 +251,7 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 
 ## 4. 两处 fork 个性化默认值
 
-两处都是非 z 语义的上游侵入；上游修改对应行为时按 `docs/port-checklist.md` 处置，合并后只保留一份。
+两处都是与协程扩展无关的上游侵入；上游修改对应行为时按 `docs/port-checklist.md` 处置，合并后只保留一份。
 
 ### `lib/compiler/build_runner.zig`：`zig build` 的默认摘要
 
@@ -284,9 +284,9 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 | # | 批次 | 文件 | 审什么 |
 |---|---|---|---|
 | 1 | 词法 / 语法 / ZIR | `tokenizer`、`Parse`、`Ast`、`Ast/Render`、`ZonGen`、`Zir`、`BuiltinFn`、`AstRlAnnotate`、`parser_test`、`std.zig` | `Tag` u16 的空间与 `Data`/`FieldEnum` 锁步；for 三 tag 与 `type_query` 的载荷形状；`zfn`/`zfor`/`zcall` 的关键字入口是否成对；`zcall` 只吃一个后缀表达式 |
-| 2 | AstGen | `AstGen` | `ZFnScope` 栈与 z 原语的生成；`for`/`zfor` 操作数按 `.rl = .none` 求值；`type_query` 只分析不求值（游标回退）；defer 克隆的范围 |
+| 2 | AstGen | `AstGen` | `ZFnScope` 栈与协程原语的生成；`for`/`zfor` 操作数按 `.rl = .none` 求值；`type_query` 只分析不求值（游标回退）；defer 克隆的范围 |
 | 3 | Sema | `Sema` | 5 处 MOD 改动（`wantSafetyByMode`、`zir_call` 的 `num_args`、`analyzeCall` 的 IES、`func_index`、`zirAsm` guard）；`getZContract` 的 zfn 签名校验；`zcall` 切块与 cleanup 范围；UserRet 的 func/nav 两把 key；任务头字段 guard；for 迭代器状态表与 `zfor` 的 callee 配对；`zirTypeQuery` 的 type-only 子块 |
-| 4 | AIR 面 | `Air`、`Air/print`、`Air/types_resolved`、`Air/Legalize`、`Air/Liveness`、`Air/Liveness/Verify`、`print_zir`、`codegen.zig` | 新 tag 只增、载荷只走 `extra`；四类 z 谓词与 `mustLower` 的边界；`dbg_param_ptr` 的每个消费者；`SwitchBr.hintBagCount` 与上游 `branch_hints_start` 的位宽/袋数一致 |
+| 4 | AIR 面 | `Air`、`Air/print`、`Air/types_resolved`、`Air/Legalize`、`Air/Liveness`、`Air/Liveness/Verify`、`print_zir`、`codegen.zig` | 新 tag 只增、载荷只走 `extra`；四类协程指令谓词与 `mustLower` 的边界；`dbg_param_ptr` 的每个消费者；`SwitchBr.hintBagCount` 与上游 `branch_hints_start` 的位宽/袋数一致 |
 | 5 | 类型与查询表 | `Type`、`InternPool`、`Zcu`、`Zcu/PerThread` | `is_zfn` 是否进入每个 canonical key（函数类型、声明 IES、实例）；UserRet 注册表的失效时机；`zFrameTypeOf`/`zHiddenAbiTypesOf` 的缓存与 key；`fn_ret_ty` 换 UserRet 后的 return/try 检查；lowering 挂点的调用时机 |
 | 6 | LLVM 后端 | `codegen/llvm`、`zig_llvm.cpp` | `z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的 CFG 与 terminator 处理（续行规则只认 zfn 的平坦主 body，显式终结符契约由 pass 与后端断言共同守住）；隐藏参数（前三个区间）的 `align`/extent 替换上游填写值；调试记录的类型/位置（stack 参数首驱值记录与 frame 形参源码序 `arg_no`）与 `DISubroutineType`；`iterateParamTypes` 重构保持参数顺序 |
 | 7 | 其余后端 | `codegen/aarch64/Select`、`arch/x86_64`、`arch/riscv64`、`arch/sparc64`、`arch/wasm`、`codegen/c.zig`、`codegen/spirv` | 每个 backstop 是否 fail-closed；`dbg_param_ptr` 是否与 `dbg_arg_inline` 同组（`info args`，`info locals` 另列） |

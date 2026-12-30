@@ -8,7 +8,7 @@
 |---|---|---|
 | 语言扩展 | Zig 上新增的关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`lib/std/zig/AstGen.zig` z token 分派 |
 | `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §3／§4；`lowered zfn`／`frame`／`dispatch` 行 |
-| `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
+| `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发协程指令。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1.3／§2／§4.1；`Sema.getZTypes`；`TaskAbi.Head.resolve` |
 | `std.co` | 标准库侧承载部分 z coroutine ABI 的命名空间：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §2／§5；`Task.free` |
@@ -23,11 +23,11 @@
 | leaf / compositor | zfn 源码的两种形状：leaf 只含 `@yield`，compositor 含 `zcall` 或 `zfor`；分类只在 AstGen 声明检查中使用。 | `FnLoweringRecord.is_zfn_lowered` |
 | drive | 一次进入 lowered zfn 的调用：spawn 首驱、zcall callee、`@resume`／`@cancel`。 | `TaskDrive.emitSequence` / `TaskDrive.expand` |
 | drive primitive（驱动原语） | `z primitive` 子集：`z_spawn`／`z_resume`／`z_cancel`；在 caller 的同一次 segment 内执行，不产生挂起点。 | `expandSpawn` / `expandResume` / `expandCancel` |
-| driver | 执行一次 drive 的一侧；`z_spawn`／`z_resume`／`z_cancel` 是 driver z 指令。 | `lowerFnBody` / `lowerZFnBody` |
+| driver | 执行一次 drive 的一侧；`z_spawn`／`z_resume`／`z_cancel` 是 driver 侧的协程指令。 | `lowerFnBody` / `lowerZFnBody` |
 | 执行上下文（execution context） | 一次求值所在的线程上下文（TLS 实例、线程标识、栈地址）；跨挂起保存的只是值，恢复后不 replay 线程上下文。 | `runtime_nav_ptr` / `SpillAnalysis`；`docs/z-spec.md` §6 第 9 条 |
 | 求值点（evaluation point） | 承载表达式的 AIR 指令执行点；实参与地址表达式在该点求值，跨挂起保存为普通值。 | `appendUserParamStores` / `emitSpawnFrame` |
 | spawn | z_spawn 展开子阶段：计算 alloc size、写 entry store 并启动首驱。 | `expandSpawn` |
-| decode | 将 z instruction 的 packed payload 解包为 typed record；只读当前 body，可能触发 callee 分析。 | `decode` / `TaskDrive.decodeDriveInput` / `SpawnSite.decode` |
+| decode | 将协程指令的 packed payload 解包为 typed record；只读当前 body，可能触发 callee 分析。 | `decode` / `TaskDrive.decodeDriveInput` / `SpawnSite.decode` |
 
 ## 结构概念
 
@@ -44,9 +44,9 @@
 | ZFnParamFact.PassingMode | 每个声明运行期用户参数的传递模式：`none`、`stack`（经 `params` 传入的 tuple）或 `frame`（帧参数槽）。 | `Zcu.ZFnParamFact.PassingMode` / `zfn_param_facts` |
 | StackParams | 一个 callee 实例的 stack 参数 tuple 类型；字段序与类型同声明，无参数时为空元组。 | `CallSite.appendUserParamStores` / `Zcu.ZFnParamFact` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向。 | `zirZSpawn` |
-| z instruction（z 指令） | 前端为 z primitive 发出的 AIR 指令；frontend z tag 集合由 `Air.isZFrontendTag` 判定。 | `needsExpansionTag` / `Air.isZFrontendTag` |
+| z instruction（z 指令） | 前端为 z primitive 发出的 AIR 指令；前端协程指令 tag 集合由 `Air.isZFrontendTag` 判定。 | `needsExpansionTag` / `Air.isZFrontendTag` |
 | body tree（体树） | 对 Sema 原始体的纯读扫描结果：body 归属与挂起点表。 | `BodyTree` |
-| insert / inserted | pass 插入的 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`；与 frontend z tag 相对。 | `Air.isZInsertedTag` |
+| insert / inserted | pass 插入的 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`；与前端协程指令 tag 相对。 | `Air.isZInsertedTag` |
 | block param / branch arg（块参数 / 分支实参） | `z_label(T)` 定义块参数值；`z_br(label, arg)` 携带与目标 `T` 精确相等的分支实参。 | `Air.ZLabel` / `AirWriter.appendZLabel` / `BlockParams` |
 | segment（段） | 发射序 CFG 上不穿任何挂起点的一段执行；读与定义同 segment 指每条 def→read 路径都不穿挂起点。 | `SuspensionGraph.classifyCrossing` / `SuspendCrossing.none` |
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyInfo` / `BodyKind` |
@@ -144,14 +144,14 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | gate | 形状校验；结构 gate 由 `./work/gates.sh` 声明，数量以 `--list` 为准。 | `./work/gates.sh` |
-| 首个失败 | 多个嵌套步骤拒绝时只保留第一个 `Failure`；unlowered z 指令只在无首因时作为 fallback。 | `FailureSink` / `fail` |
+| 首个失败 | 多个嵌套步骤拒绝时只保留第一个 `Failure`；未展开协程指令只在无首因时作为 fallback。 | `FailureSink` / `fail` |
 | Failure / FailureSink.first | 失败分 `shape`（用户能改）与 `internal`（编译器自检）；`FailureSink.first` 是 body 边界唯一的 `?Failure` 槽。 | `Failure` / `FailureSink` / `absorb` |
 | 拒绝通道 | 步骤返回 `error.ZLoweringFail`，原因经 `sink.fail` 记入 `first`；`OutOfMemory`／`AnalysisFail` 原样传播。 | `FailureChannel` / `FailureSink` / `absorb` |
 | assert* / check* / require* | `assert*` 经 `abortCompilation` 报不变量破坏；`check*` 返回判定或经 `sink.fail` 拒绝；`requirePresent` 解包必中的 optional。 | `alwaysAssert` / `requirePresent` / `abortCompilation` |
 | arity | 参数个数；只作代码规则名保留，注释、测试与报错用 `argument count`。 | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore 并丢弃已发布事实，孤儿不外泄。 | `AirSnapshot` / `dropPublication` |
 | live-fetch | append 会重分配 extra，借用切片不跨 append；按需现取或持有 owned copy。 | `tagOf` / `InstView.dataAs` |
-| deliveness | 含 z tag 的 body 全量发射，由 LLVM DCE 清理；无 z tag 的 body 走上游 liveness。 | `Air.hasZTag` |
+| deliveness | 含协程指令 tag 的 body 全量发射，由 LLVM DCE 清理；无协程指令 tag 的 body 走上游 liveness。 | `Air.hasZTag` |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写。 | `locateBody` / `spliceAtLoc` |
 | WritableWalker | def→use 引用遍历器（spill 边收集与纯读检查）。 | `WritableWalker` |
 | hidden args | 调用实参表末尾的隐藏实参区 `(task, frame, result, params)`。 | `AirWriter.appendCall` |

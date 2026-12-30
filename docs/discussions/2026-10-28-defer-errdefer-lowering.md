@@ -1,6 +1,6 @@
 # defer 与 errdefer 的 lowering：站点选择、展开形态与运行时开销
 
-> **性质**：只读调研，参考材料，不作判据。对象是本仓 fork 的 AstGen、Sema 与 z 降级路径；
+> **性质**：只读调研，参考材料，不作判据。对象是本仓 fork 的 AstGen、Sema 与 lowering 路径；
 > 调研期间未改编译器源码。
 >
 > **口径**：x86_64-linux，`./zig build-obj -OReleaseFast`（LLVM 后端）。测量值采集于 2026-11-05，

@@ -35,16 +35,16 @@
    总数不可直接相减。
 3. **运行期出现一项需要留意的退化**：`bench-resume` ReleaseFast 同进程配对由 **1.299 ns 升到
    1.614–1.648 ns/resume（约 +25%）**，同批手写状态机对照仍为 1.70–1.71 ns（旧 1.76 ns），
-   ReleaseSafe z 仍为 **1.276–1.287 ns**（旧 1.293 ns）；三轮重复稳定复现，Debug 反而由
+   ReleaseSafe 协程版仍为 **1.276–1.287 ns**（旧 1.293 ns）；三轮重复稳定复现，Debug 反而由
    7.44 ns 降到 6.64–6.89 ns。同机父子提交 A/B 定位到 `4af0ce24`（参数 load 按同 drive 环与容器
    preheader 放置），worker 热路径因此多出一条无条件 `jmp`；机制见 §3.1.1。
 4. **其余运行期面基本持平**：
    - `chain-depth` 1→16 的每层斜率仍约 **0.20 ns/层**（旧档同斜率）；depth 1 略高（1.55–1.59 ns，
      旧 1.45），depth 4 约 1.79 ns（旧 1.98），depth 16 约 4.51 ns（旧 4.50）。
-   - wide-dispatch z 约 **2.10–2.13 ns/resume**（旧 2.13）；round-robin 100→100k 任务约
+   - wide-dispatch 协程版约 **2.10–2.13 ns/resume**（旧 2.13）；round-robin 100→100k 任务约
      2.79/2.89/3.16/3.94 ns（旧 2.81/2.98/2.89/3.91），工作集约 +1 ns 的台阶保持。
-   - 新增的 loop-switch 探针：z 2.32 ns/dispatch 对 head 2.05 ns（约 +13%），旧 2026-10-28 档无此探针。
-   - `bench-spawn` 的 libc/smp 行 z 与裸分配/free 同步漂移，差值仍约 2 ns；GPA Debug 25.4 µs/任务是
+   - 新增的 loop-switch 探针：协程版 2.32 ns/dispatch 对 head 2.05 ns（约 +13%），旧 2026-10-28 档无此探针。
+   - `bench-spawn` 的 libc/smp 行的协程版与裸分配/free 同步漂移，差值仍约 2 ns；GPA Debug 25.4 µs/任务是
      分配器主导测量值，不作为协程驱动成本回归判据。
 5. **迟读形参的形状仍正确**：`bench-late-param` 的 ReleaseFast 优化后 IR 中，`late_value` 的 load
    只出现在最终块 `ZLabel12`，入口块只保留 `field_ptr` 的 GEP，循环/恢复路径不读它；
@@ -76,14 +76,14 @@ IR 形状核对用单步取证命令落到 `work/tmp/`，不改变编译器源�
 
 ### 3.1 `bench-resume` 同进程配对（ps/resume）
 
-| 构建 | 旧基线 1853d5ab（z / native） | 本次 d32025f6（z / native） | 变化（z） |
+| 构建 | 旧基线 1853d5ab（协程 / native） | 本次 d32025f6（协程 / native） | 变化（协程） |
 |---|---:|---:|---:|
-| ReleaseFast | 1,299 / 1,760 | **1,614 / 1,695**（三轮 z 1,614–1,648，native 1,695–1,708） | **+24% 左右** |
-| ReleaseSafe | 1,293 / 1,029 | **1,276 / 1,020**（z 1,276–1,287） | −1% 左右，持平 |
-| Debug | 7,439 / 2,387 | **6,637 / 2,296**（z 6,637–6,889） | −8%～−11% |
+| ReleaseFast | 1,299 / 1,760 | **1,614 / 1,695**（三轮协程 1,614–1,648，native 1,695–1,708） | **+24% 左右** |
+| ReleaseSafe | 1,293 / 1,029 | **1,276 / 1,020**（协程 1,276–1,287） | −1% 左右，持平 |
+| Debug | 7,439 / 2,387 | **6,637 / 2,296**（协程 6,637–6,889） | −8%～−11% |
 
-ReleaseFast z 的升高与同批 native 的持平同时出现，且三轮稳定，不是整机频率漂移；
-ReleaseSafe 与 Debug 的 z 都没有同等退化。旧档 ReleaseFast/ReleaseSafe 的 z 基本相等（1.30/1.29），
+ReleaseFast 协程版的升高与同批 native 的持平同时出现，且三轮稳定，不是整机频率漂移；
+ReleaseSafe 与 Debug 的协程版都没有同等退化。旧档 ReleaseFast/ReleaseSafe 的协程版基本相等（1.30/1.29），
 当前 ReleaseFast 反而比 ReleaseSafe 慢约 26%。
 
 #### 3.1.1 退化的提交定位与 IR/汇编机制
@@ -92,14 +92,14 @@ ReleaseSafe 与 Debug 的 z 都没有同等退化。旧档 ReleaseFast/ReleaseSa
 `4af0ce24` 的父提交，已含 u16 任务头与早期 reader 放置）与 `4af0ce24`
 （0.15.2+ztask.56785bdc）分别构建并跑同一个 `bench-resume`：
 
-| 源码基线 | ReleaseFast z / native（ps/resume） | ReleaseSafe z | Debug z |
+| 源码基线 | ReleaseFast 协程 / native（ps/resume） | ReleaseSafe 协程 | Debug 协程 |
 |---|---:|---:|---:|
 | `6aa9028d`（1853d5ab） | **1,278 / 1,787** | 1,284 | 7,461 |
 | `f03d70f8`（ea9abd26，父提交） | **1,283 / 1,794** | 1,285 | 7,199 |
 | `4af0ce24`（56785bdc，参数放置改动） | **1,903 / 1,785** | 1,283 | 7,475 |
 | 当前 HEAD（d32025f6） | 1,614 / 1,695 | 1,276 | 6,637 |
 
-`f03d70f8` → `4af0ce24` 这一步把 ReleaseFast z 从 **1.283 升到 1.903 ns（约 +48%）**，同批 native
+`f03d70f8` → `4af0ce24` 这一步把 ReleaseFast 协程版从 **1.283 升到 1.903 ns（约 +48%）**，同批 native
 对照反而 1.794→1.785 ns 不变；后续提交把测量值拉回约 1.61 ns，但仍比旧基线高约 25%。这一步的
 代码改动是 `4af0ce24` 用同 drive 的 CFG 环判定替换旧的词法 `readerInLoop`（该函数现名
 `SuspensionGraph.inCycle`，本次修复改为纯结构环）：当时的实现还在 DFS 里对 `@yield` 切断
@@ -137,13 +137,13 @@ ReleaseSafe 与 Debug 的 z 都没有同等退化。旧档 ReleaseFast/ReleaseSa
 新基线 stage3 `0.15.2+co.3710c61bf16fff5386a9dcfea495716119dc3ea47a1b3829f6d95f3e285da12b` 上
 三轮 `./work/run-coroutine-cost.sh bench-resume`：
 
-| 构建 | 修复后 z（ps/resume） | native（ps/resume） | 修复前 d320 |
+| 构建 | 修复后协程（ps/resume） | native（ps/resume） | 修复前 d320 |
 |---|---:|---:|---:|
 | ReleaseFast | **1,342–1,355**（三轮 1,342 / 1,342 / 1,355） | 1,699–1,712 | 1,614–1,648 |
 | ReleaseSafe | **1,282–1,294** | 1,020–1,024 | 1,276–1,287 |
 | Debug | 7,467–7,513 | 2,362–2,555 | 6,637（旧基线 7,461） |
 
-ReleaseFast z 回到 1.3 ns 量级，相对修复前约 −17%，native 对照持平，较旧基线 1.299 仍高约 3%–4%
+ReleaseFast 协程版回到 1.3 ns 量级，相对修复前约 −17%，native 对照持平，较旧基线 1.299 仍高约 3%–4%
 （该微基准对布局敏感，旧同批为 1.278）；ReleaseSafe 维持约 1.28 ns 不退化；Debug 回到旧基线
 7.46 ns 附近，比 d320 测量值高约 13%，是本次策略取舍的代价。新增
 `tests/zfn-param-yield-condition.zig` 后语料矩阵 **834/834 PASS**；`run-reject` **150/150 REJECT**、
@@ -153,7 +153,7 @@ ReleaseFast z 回到 1.3 ns 量级，相对修复前约 −17%，native 对照�
 
 ### 3.2 `bench-late-param`
 
-| 构建 | 本次 z | 本次 native |
+| 构建 | 本次协程 | 本次 native |
 |---|---:|---:|
 | ReleaseFast | 1,786 ps | 976 ps |
 | Debug | 6,155 ps | 2,300 ps |
@@ -176,26 +176,26 @@ ReleaseFast resume 的测量值一致，depth 8 的旧测量值本身偏离线�
 
 | 探针 | 旧基线 | 本次 |
 |---|---:|---:|
-| `bench-wide-dispatch` z（64 个顺序挂起点） | 2,130 ps/resume | **2,100–2,125**（native 2,406–2,689；旧 2,350） |
+| `bench-wide-dispatch` 协程（64 个顺序挂起点） | 2,130 ps/resume | **2,100–2,125**（native 2,406–2,689；旧 2,350） |
 | `bench-round-robin` 10 任务 | — | 2,804–2,915 ps/resume |
 | 100 任务 | 2,810 ps/resume | **2,788–2,815** |
 | 1,000 任务 | 2,980 ps/resume | **2,889–3,433** |
 | 10,000 任务 | 2,890 ps/resume | **3,161–3,396** |
 | 100,000 任务 | 3,910 ps/resume | **3,894–3,940**（单次 5,198 为离群） |
-| `bench-loop-switch-dispatch` z / head | 旧档无此探针 | **2,322–2,501 / 2,050–2,288 ps/dispatch**（+13%～+22%） |
+| `bench-loop-switch-dispatch` 协程 / head | 旧档无此探针 | **2,322–2,501 / 2,050–2,288 ps/dispatch**（+13%～+22%） |
 
 宽派发与轮转工作集都在同量级；10k 档略高（旧 2.89 ns，本轮 3.16–3.40 ns），单点波动不足以判回归，
-但应记入下一轮同批复测。loop-switch 的 z/head 差距与 2026-12-15 档在 i7 上观察到的约 17% 一致。
+但应记入下一轮同批复测。loop-switch 的协程/head 差距与 2026-12-15 档在 i7 上观察到的约 17% 一致。
 
 ### 3.5 任务生命周期（`bench-spawn`）
 
-| 分配器/构建 | 旧基线（z / 裸 alloc/free） | 本次（z / 裸 alloc/free） |
+| 分配器/构建 | 旧基线（协程 / 裸 alloc/free） | 本次（协程 / 裸 alloc/free） |
 |---|---:|---:|
 | libc / ReleaseFast | 7 / 6 ns | **9 / 7 ns** |
-| `smp_allocator` / ReleaseFast | 27–28 / 26 ns | **28 / 26 ns**（z 28–31，raw 26–27） |
+| `smp_allocator` / ReleaseFast | 27–28 / 26 ns | **28 / 26 ns**（协程 28–31，raw 26–27） |
 | `DebugAllocator` / Debug | 21.9 µs / 27.8 µs | **25.4 µs**（本轮未重测 Debug raw） |
 
-libc 行 z 与裸分配同步 +1～2 ns，z−raw 差值仍约 2 ns；smp 行 z−raw 约 2–5 ns，与旧档同量级。
+libc 行协程与裸分配同步 +1～2 ns，协程与 raw 的差值仍约 2 ns；smp 行协程与 raw 的差值约 2–5 ns，与旧档同量级。
 DebugAllocator 的 25.4 µs/任务由 `free` 逐页归还与 6 帧栈回溯主导，旧档同位置 21.9 µs，波动范围
 不足以单独归因于协程运行时；旧档 Debug 下 libc/smp 行不在当前套件的 fast/slow 表内，本轮未重跑。
 
@@ -291,7 +291,7 @@ operands、spilled values）共 **11,722** 项，其中进帧 1,234（10.5%）�
 - **load 共享、zcall 的 pc 写移到 yielded 边与纯尾 cancel guard 省略**：depth 4/8 与单层较快场景有改善，但
   `4af0ce24` 的 same-drive 参数放置改动触发了 ReleaseFast `bench-resume` 的块布局退化（worker 热路径
   多一条 `jmp`，测量值由 1.28 升到 1.61–1.90 ns），定位与机制见 §3.1.1。
-- **loop-switch 操作数进 entry-zone stack 与单 switch 派发**：探针测得 z 对 head 约 +13%～+22%，
+- **loop-switch 操作数进 entry-zone stack 与单 switch 派发**：探针测得协程版对 head 约 +13%～+22%，
   与 2026-12-15 档 i7 上约 17% 的差距一致，说明该候选仍有可量化余量。
 
 ---

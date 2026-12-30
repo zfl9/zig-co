@@ -12,8 +12,8 @@
 | 词 | 指什么 |
 |---|---|
 | 纯尾 `zcall` | 站点是所在 body 最终 `ret` 的操作数（站点与 `ret` 之间没有值操作、分支、容器） |
-| 挂起类 z 元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel` 是驱动原语，`@task` 是 zfn 内的 task 指针占位：四者都不产生挂起点 |
-| 纯尾体 | 唯一**挂起类** z 元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
+| 挂起类协程元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel` 是驱动原语，`@task` 是 zfn 内的 task 指针占位：四者都不产生挂起点 |
+| 纯尾体 | 唯一**挂起类**协程元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
 | 站点内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
 | `inline_candidate` | AstGen 的**站点级形状判决**：当前形状成立时，写进该站点 `ZCall`／`ZFieldCall` payload；Sema 再叠加 callee/类型条件。它不等于最终是否内联 |
 | `z_inline_possible` | Sema 在 `analyzeCall` 内合成的站点可行性：`inline_candidate` ∧ callee/声明边界条件 ∧ caller 无活跃 IES；仍是局部量 |
@@ -71,8 +71,8 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 
 | 边界 | 现行判据 | 内联为什么不动它 |
 |---|---|---|
-| z 指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 内联只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；内联不改变谁的 body 是 zfn |
-| 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类 z 元素是被**替换**掉的站点 ⇒ 内联体的挂起类 z 元素集合就是 callee 的全部挂起类 z 元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
+| 协程指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 内联只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；内联不改变谁的 body 是 zfn |
+| 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据下 caller 无 `@yield` 且唯一挂起类协程元素是被**替换**掉的站点 ⇒ 内联体的挂起类协程元素集合就是 callee 的全部挂起类协程元素（前缀的驱动原语不是挂起元素），而 callee 已通过 §1.1 ⇒ 不混；caller 的类变成 callee 的类 |
 | 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被内联站点的 guard 本来就在 `CallSites.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），切断与不切断可观察等价 |
 | cleanup body 是**站点处 scope 链**的快照 | AstGen `cloneZDefers` 的范围写进站点 payload（`len == 0` 写 `(0, 0)`）→ Sema `zCallCleanupBody` → `expandZCall`／`attachZCallCleanup`；`CallSites.collectCallTails` 对 cleanup body 含运行期指令的站点保留 guard（只含无运行期记录的 cleanup 不 veto） | 判据要求**站点处** live plain defer 与 live errdefer 都为空 ⇒ cleanup 无运行期成员（无 cleanup child 或只有空/无运行期记录）⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
 | 结果位置是 last-write 值 | `z-spec.md` §5.5「取消路径上的结果位置语义」 | 判据下站点投递形状恒为 `.result`（或 zero-width），两侧写**同一位置同一值**（§5） |
@@ -98,7 +98,7 @@ inline_eligible(site) :=
 
 `site.inline_candidate` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
 
-1. body 内**挂起类** z 元素恰好一个，且是一条源码 `zcall`（无 `zfor`、无 `@yield`）；`zfor` 的隐式
+1. body 内**挂起类**协程元素恰好一个，且是一条源码 `zcall`（无 `zfor`、无 `@yield`）；`zfor` 的隐式
    `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数，且一个 `zfor` 会发多条站点；
 2. 该站点是 body 最终 `ret` 的操作数；
 3. **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描，见 §4.2）；
@@ -113,16 +113,16 @@ inline_eligible(site) :=
 “coercion 是恒等”，是因为前者不靠对 coercion 纯度的判断就能拿下；代价是推断错误集与集合变宽形状不
 内联（那两条本来也不在“每层参数副本”的收益面上）。
 
-**callee 形状不限**（leaf、compositor，站点数也不限）。判据 ① 保证 caller 无 `@yield` 且唯一挂起类 z 元素
-就是被内联的站点，而站点是被**替换**而不是与 callee 并存：内联体的挂起类 z 元素集合就是 callee 的全部
-挂起类 z 元素，而 callee 自己早已通过 §1.1 的分类约束 ⇒ 不可能出现混用，**caller 的类变成 callee 的类**。
+**callee 形状不限**（leaf、compositor，站点数也不限）。判据 ① 保证 caller 无 `@yield` 且唯一挂起类协程元素
+就是被内联的站点，而站点是被**替换**而不是与 callee 并存：内联体的挂起类协程元素集合就是 callee 的全部
+挂起类协程元素，而 callee 自己早已通过 §1.1 的分类约束 ⇒ 不可能出现混用，**caller 的类变成 callee 的类**。
 内联对 callee 完全透明：callee 的 body、帧类型与调用约定都不变，被改写的是 caller 的 body（把 callee 的
 body 拼到站点位置）；callee 自己的 lowered body 照旧发布，仍可作 `@spawn` 目标或被别的站点调用。两类
 callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` 槽）整个消失；compositor 消失的是它
 自己的 `pc`/`params`/`locals`，它的 children 并进 caller 的 child union（union 宽度不变）。
 
-**拼接不变量：** 判据 ① 与 ③ 合起来说的是“caller 在站点处不提供任何挂起类 z 元素，也不提供任何 defer
-逻辑”，所以内联是一个纯拼接：内联体的**挂起类** z 元素（`z_yield`／`z_call`）**种类与数量与 callee 完全
+**拼接不变量：** 判据 ① 与 ③ 合起来说的是“caller 在站点处不提供任何挂起类协程元素，也不提供任何 defer
+逻辑”，所以内联是一个纯拼接：内联体的**挂起类**协程元素（`z_yield`／`z_call`）**种类与数量与 callee 完全
 相同**（caller 贡献 0，被替换的站点也不留）；同步前缀里的 `z_spawn`／`z_resume`／`z_cancel`／`z_task`
 不属于这条不变量，它们在内联体里照常各算一条。两者只在帧与结果落地上不同。这把“语义无变化”化简成
 一句可检验的话：*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的
@@ -143,11 +143,11 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
   本来就是 `(0, 0)`）；callee 自己的 `ret` 变成“把值交给 caller 的 `ret`”，而那正是 `.result`
   投递今天已经在做的事。
 
-由此三条可检验的不变量，比单纯的 z 普查更完整：
+由此三条可检验的不变量，比单纯的协程指令普查更完整：
 
 | 不变量 | 为什么成立 | 怎么测 |
 |---|---|---|
-| 挂起类 z 元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 另算 |
+| 挂起类协程元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 另算 |
 | 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.label_tables.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
 | 切断目标重合 | 无后缀 ⇒ “切到内联体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径锁定用例 |
 
@@ -327,7 +327,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
   `cleanup_len == 0` 时写；`expandZCall` 对“内联站点却带 cleanup”panic 是 fallback。live errdefer 现在会
   产生 cleanup child（body 有运行期成员时），但仍被 `inline_site_clean` 的 errdefer 半边拒绝——
   所以“没有 cleanup body”并不完全等价于“第一条满足”。
-- **“只允许一个 z 元素只是为了类别”**：类别保持是必要条件，但不是全部。替换唯一的挂起类元素后，
+- **“只允许一个协程元素只是为了类别”**：类别保持是必要条件，但不是全部。替换唯一的挂起类元素后，
   合并体的挂起类集合就是 callee 的；caller 若另有 `zcall`/`zfor`/`@yield`，合并体是 caller 的剩余
   元素与 callee 元素的并集：leaf callee + caller 的 compositor 元素会直接混用；同类的多站点则要
   升级成“所有站点同一全局决定”，帧局部量、cleanup 集合与取消证明都不再是单站点局部的。`zfor` 的
@@ -394,8 +394,8 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
 10. **不需要“内联体不混用”自检**：不混由构造保证（caller 无 `@yield`、站点被替换、callee 自身已过 §1.1），
    在 Sema 再加一道只是重复 AstGen 的源码扫描。
 11. **拼接不变量的可选自检**：内联时对 `child_block.instructions`（callee body 在这次 inline 分析里发出的
-   指令）做一次 z tag 普查，再与内联后 caller 的新增指令对账——两者必须逐 tag 相等。它把 §4 的拼接
-   不变量从“描述”变成“检查”，也抽得到 inline 路径将来多插或少插一条 z 指令的情况（O(body) 一次，与
+   指令）做一次协程指令 tag 普查，再与内联后 caller 的新增指令对账——两者必须逐 tag 相等。它把 §4 的拼接
+   不变量从“描述”变成“检查”，也抽得到 inline 路径将来多插或少插一条协程指令的情况（O(body) 一次，与
    内联次数同阶）。
 
 ## 8. 本次不做（边界与后续放宽）
@@ -426,7 +426,7 @@ drive 命中内部 guard 的 compositor，或把结果直通转发的 wrapper。
   槽消失、`Req` 的 48 B 进 caller 的 locals），`session` 128 → 约 88。compositor callee 的测量值构成不同：
   消失的是 callee 自己的 `pc`/`params`/`locals`，`child` 组的宽度（union）不变——两种形态各取一份。
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
-- z 普查（§4 拼接不变量）：内联后的 `read` 与 `request` 的**挂起类** tag（`z_yield`／`z_call`）逐 tag
+- 协程指令普查（§4 拼接不变量）：内联后的 `read` 与 `request` 的**挂起类** tag（`z_yield`／`z_call`）逐 tag
   相等；前缀自带的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 按自己的条数另计（内联体 = 前缀的这几项
   + callee 的挂起类 tag）。挂起类数量不同就是 inline 路径出了问题，而两个 body 的帧测量值都会正常、看不出
   异常。
@@ -540,10 +540,10 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 
 ### 10.5 没有实现的拼接自检
 
-§7 第 11 条的可选自检（对 `child_block.instructions` 与内联后新增指令做逐 z tag 对账）没有落地。
+§7 第 11 条的可选自检（对 `child_block.instructions` 与内联后新增指令做逐协程指令 tag 对账）没有落地。
 原因不是成本，而是**对账对象不可靠**：`resolveAnalyzedBlock` 在需要运行时 block 时把子 body 放进
 `air_extra` 的 `Air.Block`/`Air.DbgInlineBlock` 载荷，父 `block.instructions` 只多一条容器指令；只数
-父列表会把“子体在载荷里”误报成“inline 丢了 z tag”。要做对，需要沿 body tree 走嵌套体，那是
+父列表会把“子体在载荷里”误报成“inline 丢了协程指令 tag”。要做对，需要沿 body tree 走嵌套体，那是
 `BodyTree`/`factors` 已有的能力，但会把这次改动扩到 pass 的审计面。当前证据链是：
 
 - `tests/zfn-inline*.zig` 的值、错误、取消与 defer 断言；
@@ -551,7 +551,7 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 - gate `zcall-tail-cancel` 仍覆盖 pass 的 `delegated_direct_return` 省列（identity `@as` 留下的站点）；
 - `frame-bytes` 测量值显示内联体没有 child 槽、拒绝形状仍有 child 槽。
 
-重开判据：出现一次 inline 路径多插/少插 z 指令而上述测试全部通过的形状；那时把自检做成沿 body tree
+重开判据：出现一次 inline 路径多插/少插协程指令而上述测试全部通过的形状；那时把自检做成沿 body tree
 的普查，而不是数顶层列表。
 
 ### 10.6 旧锁定用例的调整
@@ -597,9 +597,9 @@ source return。
 
 ### 10.9 判定位置：AstGen 的形状 vs Sema 的类型
 
-形状判定放在 AstGen，不是把整个内联决定放在那里。它回答的是**源码 body 的形状**：挂起类 z
+形状判定放在 AstGen，不是把整个内联决定放在那里。它回答的是**源码 body 的形状**：挂起类协程
 元素只有一条 `zcall`、没有 `@yield`/`zfor`、站点是最终 `ret` 的操作数、站点处没有 live defer。
-这些事实在 `fnDeclInner` 收尾时已经全部可得：z 元素扫描（`has_yield`/`zfor`/`zcall_count`）、
+这些事实在 `fnDeclInner` 收尾时已经全部可得：协程元素扫描（`has_yield`/`zfor`/`zcall_count`）、
 每个 `ret` 的操作数 ref、以及 body 顶层最后一条指令是否为 noreturn。Sema 看不到这些源码事实：
 它拿到的是 `if`/`try`/`defer`/`@as` 展开后的 AIR，在站点处也不知道后面还会不会出现另一条
 `ret`；而且 identity `@as` 已被折成直接 return（§10.2），按 AIR 形状判会得到与判据不同的结论。

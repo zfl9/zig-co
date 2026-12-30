@@ -123,7 +123,7 @@ Sema 给 zfn 的仍是结构化 AIR。运行期产生值的 `if`/`switch`/`while
 - `Air/print.zig` 同时打印 `id` 与类型（`z_br` 改到 `pl_op` 后不能复用旧的 `ty_pl` 打印路径）；
 - `Operands.DefinitionVisibility.contains` 删除当前 `def_tag == .z_label` 的特例：`z_label(T)`
   定义在块首且与普通定义一样可支配同块后续读者；void/零宽 label 若被引用也按类型规则处理；
-- `Air.isZInsertedTag` / `hasZTag` 不变；非 LLVM 后端与 `Air.Liveness` 仍将 z tag 视为
+- `Air.isZInsertedTag` / `hasZTag` 不变；非 LLVM 后端与 `Air.Liveness` 仍将协程指令 tag 视为
   `unreachable` / fail-loud；
 - `TagSets` 中 `isRegisterValue(.z_label)` 目前按补集为 true，但值是否属于普通寄存器值
   需要按 §4.3 的独立账目处理，不能仅靠这个补集决定事件口径。
@@ -437,7 +437,7 @@ LLVM `br`（同一 LLVM 基本块不会发两个 terminator）。若未来把带
 - 在 `genBody` 完成、调用 `fg.wip.finish()` **之前**，统一对每个 `has_value` label 调
   `WipPhi.finish(vals, blocks, &fg.wip)`，并断言 incoming 数与预扫计数相同；
 - 保留 `WipFunction.finish` 的 `incoming == branches` 断言作为最终防空（失败是 lowering
-  契约破裂，沿用 `std.debug.panic` 的 z contract violation 风格或转为显式检查）。
+  契约破裂，沿用 `std.debug.panic` 的 lowering 契约破裂风格或转为显式检查）。
 
 无需修改 `lib/std/zig/llvm/Builder.zig`；如果后续发现预留 extra 的偏移在更多 append 后
 需要封装，可以在 Builder 增加显式 `phiReserve/phiFinish` API，但当前 `phi` + 延迟
@@ -490,7 +490,7 @@ AIR 层先校验，LLVM verifier 只作最后防线：
    `internal.check.emitted_body`（可带回的 `check*` 失败）报告；若 pass 物化阶段发现
    Sema 给的结构化 AIR 自身不满足（例如值容器无 break 边），按既有 decode/check 分桶
    选择 `internal.decode.air` 或 `internal.check`，并补单测固定。LLVM 后端的防御断言
-   只用于“lowering 已违约仍到达后端”的不可带回路径，沿用现有 z contract violation 风格。
+   只用于“lowering 已违约仍到达后端”的不可带回路径，沿用现有 lowering 契约破裂风格。
 
 建议为校验器增加合成 AIR/发射体单测（不必全部依赖源码构造），覆盖：缺目标、重复 label、
 void label 收到非 `.void_value`、零宽 label 收到错误类型常量、运行期位 label 缺少 operand、
@@ -671,7 +671,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   删除 `fallthrough_block` 参数，块跑完没有 terminator 时直接 ICE；`checkVisibility` 与
   `assertGraphEdges` 的块边只来自显式转移。
 - **后端断言。** `airZLabel` 不再在未终止块上补 `incoming += 1` 与 `br`，改为要求当前 LLVM 块已
-  terminated，否则 panic 报 z lowering 契约破裂；所有 label 入边计数都只来自显式的
+  terminated，否则 panic 报 lowering 契约破裂；所有 label 入边计数都只来自显式的
   `z_br`/`z_cond_br`/`z_switch_br`。
 - **`genBody` 的续行规则。** 退役 `hasZLabelFollower` 及其 follower panic；12 个 no-return 臂改为
   `if (self.isFlatMainBody(body)) continue; return;`（`isFlatMainBody` 的定义同时检查 `is_zfn` 与

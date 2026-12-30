@@ -3,7 +3,7 @@
 > 本文是**语言提案记录**，不作判据。
 >
 > 决策归属（用户裁定）：`zfor` 作为可挂起迭代的循环形式、普通 `for` 语义不变、`deinit` 不进协议、
-> 操作数按值/指针二分类，均为 2026-11-17；普通 `for` 的迭代器验收语料不并入 z 语料为 2026-11-16。
+> 操作数按值/指针二分类，均为 2026-11-17；普通 `for` 的迭代器验收语料不并入协程语料为 2026-11-16。
 
 ---
 
@@ -235,7 +235,7 @@ label: zfor (operand) |capture| { ... }
 | `next` 的声明形式 | `fn` | `zfn` |
 | 条件处的调用 | 普通调用 | `zcall`，可能挂起 |
 | 用户形参数 | 声明的全部形参 | 声明的形参去掉隐藏的 task/frame/result/params 四参；必须恰好 1 个 |
-| 返回值类型 | `fn` 的返回类型 | 声明的**用户返回类型**（z 侧登记，机器返回类型是 `DriveStatus`） |
+| 返回值类型 | `fn` 的返回类型 | 声明的**用户返回类型**（协程返回类型表登记，机器返回类型是 `DriveStatus`） |
 | 取消清理 | 无（没有挂起点） | 站点携带循环头处仍然存活的 plain `defer` 与 `errdefer`（错误退出 cleanup 集合） |
 | 所在函数 | 任意 | compositor（`zfor` 与 `zcall` 一样置 `has_call`） |
 
@@ -350,7 +350,7 @@ plain `defer` 与 `errdefer`）各跑一次，终态是 `.canceled`；`errdefer 
 operand = resolveInst
 ty      = typeOf(operand)
 
-if is_zfor and block.isComptime(): 拒（同其它 z 原语，走 failIfComptime）
+if is_zfor and block.isComptime(): 拒（同其它协程原语，走 failIfComptime）
 if ty.isIndexable():  zfor 拒绝；for 记 .indexable 并原样返回
 if ty 是一级指针且目标有 next:  指针操作数，iterator_ty = 目标，iterator_ptr = operand
 else if ty 自身有 next:          值操作数，iterator_ty = ty
@@ -374,7 +374,7 @@ payload_slot = allocLocal(?payload_ty)
 - **配对检查排在复制与接收者诊断之前。** 循环形式与 callee 形式是整个循环的属性，先如实报告它，
   否则用户会拿到一条关于「复制/接收者」的诊断，而真正要改的是关键字。
 - **`inline` 拒绝排在可访问性检查之前。** 该形式永远不会发出调用，私有的 `next` 不该掩盖它。
-- **泛型检查排在读用户返回类型之前**（`zfor`）：z 侧的表按实例登记，泛型 zfn 还没有登记项，先读
+- **泛型检查排在读用户返回类型之前**（`zfor`）：协程返回类型表按实例登记，泛型 zfn 还没有登记项，先读
   会报成「尚未注册」而不是真原因。
 
 `zfor` 读签名时，用户形参数是 `Type.zAbiHiddenStart(true, param_types.len)`（去掉隐藏的
@@ -506,9 +506,9 @@ compositor，不需要放宽任何分类 gate。
 | 语料 | 内容 | 入口 | 绿集 |
 |---|---|---|---|
 | `tests/iterator-*.zig`、`tests-reject/rej-for-*.zig` | 普通 `for` 的 `next` 协议与编译期拒绝 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
-| `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` | `zfor` 与普通 `for` 的 z 侧交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
+| `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` | `zfor` 与普通 `for` 的交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
 
-普通 `for` 的用例不依赖 z 协程原语，但测的是本 fork 的语言面，因此按与 z 语料相同的规则转正：正例
+普通 `for` 的用例不依赖协程原语，但测的是本 fork 的语言扩展，因此按与协程语料相同的规则转正：正例
 必须带严格断言，反例必须优雅拒绝。批量根按 `ZContext` 契约分单元；没有 `ZContext` 的普通循环
 用例共享默认单元，而每例仍在自己的进程里运行，语义不变（域规则见 `docs/workflow.md` §4）。
 
@@ -561,14 +561,14 @@ Release* 才现形」的危险类，改动它们时随改动补一次 ReleaseFas
 | 完整存储位置判据（把「是不是 place」变成操作数分类） | 不做：分类只看 `typeOf`，不追踪来源 | 需要举证一个只有来源追踪才能表达、而值/指针二分类表达不了的语义 |
 | 操作数的推断结果位置（入口零拷贝） | 不做（§3.3） | 先实现 call 的 result location 与有类型操作数；或上游前端停止「整体构造 + store」的回退 |
 
-## 8. 与其它 z 原语共有的约束
+## 8. 与其它协程原语共有的约束
 
 - **`lib/std` 与 `src/` 不使用这两个语法面。** `stage1/zig1.wasm` 是 stock 0.15.2，构建链的第一步
   由它完成；`for (iterator)` 与 `zfor` 都是它不认识的语法，和 `zfn`／`zcall` 一样，出现即 parse
-  error。这条约束与本 fork 的其它 z 面同源、同一条规则：**新语法只出现在 `tests/` 与
+  error。这条约束与本 fork 的其它协程扩展同源、同一条规则：**新语法只出现在 `tests/` 与
   `tests-reject/` 的用户代码里**，编译器自身与标准库用旧语法写。让它们能用新语法需要重建
   `zig1.wasm`，那不是本协议的验收项，也不改变协议本身。
-- **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于「z 方言循环」；两者的用例命名、套件
+- **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于可挂起迭代循环；两者的用例命名、套件
   入口与 gate 都按这个域划分（`docs/workflow.md` §4）。
 - **命名。** `value_operand`／`pointer_operand`／`iterator_slot`／`iterator_ptr`／`payload_slot`／
   `receiver` 是本协议的词表，`for` 与 `zfor` 共用，不引入第二套。

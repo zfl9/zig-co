@@ -3,7 +3,7 @@
 > **性质**：知识库条目（调研记录，不作判据）。内容只描述 Zig 0.15.2 的安装树形状、
 > `lib/zig` 查找、交叉编译的材料来源，以及自包含（静态链接 LLVM）发布构建的可行路径与约束。
 >
-> **基线**：上游 0.15.2 的安装与链接行为。本 fork 的差异集中在 z 原语，不改 `lib/zig` 查找、
+> **基线**：上游 0.15.2 的安装与链接行为。本 fork 的差异集中在协程原语，不改 `lib/zig` 查找、
 > libc 选择与 LLVM/LLD 链接逻辑，因此本文结论对两者同样成立。
 >
 > **测量值**：2026-10-28 采集，2026-11-05 按当前树复核。路径、尺寸、包版本随工具链漂移，
@@ -379,7 +379,7 @@ CMAKE_BUILD_PARALLEL_LEVEL=8 \
 
 ```text
 out/x86_64-linux-musl-baseline/       # 静态 LLVM / Clang / LLD + zlib / zstd 前缀
-out/zig-x86_64-linux-musl-baseline/   # 上游 0.15.2 Zig（不含 z 原语，可作 bootstrap 与对照）
+out/zig-x86_64-linux-musl-baseline/   # 上游 0.15.2 Zig（不含协程原语，可作 bootstrap 与对照）
 out/host/                             # host 工具链
 ```
 

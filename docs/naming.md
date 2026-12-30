@@ -20,8 +20,8 @@
 |---|---|---|
 | 识别期记录 | `site` | 运行期挂起位置使用 `suspend point`、`suspend_ordinal`、`resume` |
 | 块参数 | `block_param`、`BlockParams`、`z_label(T)`、`z_br(label, arg)` | 覆盖 label 定义与分支实参 |
-| z 指令 | `z instruction`；局部量 `z_inst` | |
-| 未展开 z 指令 | 集合 `frontend z tag`；实例 `unlowered z instruction` | `inserted` 指 pass 插入的 z tag，不归入未展开族 |
+| 协程指令 | 局部量 `z_inst` | |
+| 未展开协程指令 | 集合称前端协程指令 tag；实例称未展开协程指令 | `inserted` 指 pass 插入的协程指令 tag，不归入未展开族 |
 | `.alloc` 指令 | `alloc` | 帧内局部存储组使用 `locals` |
 | `alloc` 局部提升进帧 | `promotion` | 与值级 `spill` 区分 |
 | 跨挂起值经帧槽保存 | `spill` | 表示值与帧槽的关系，不属于 `placement` 档位 |
@@ -54,7 +54,7 @@
 | 未提交输出体 | `emitted_body` | |
 | 提交后 AIR | `lowered_air` | |
 
-`Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出）、`Air.isZInsertedTag`（pass 插入）与 `needsExpansionTag`（待展开族）各回答一个问题，不合并。跨结构复用概念时保持同名：`user_args` 是调用侧实参记录，callee 的 `.arg` 序列叫 `user_param_insts`；`UserArg.param_ty`／`CallArg.param_ty` 是 callee 声明类型，`CallArg.ref` 是发射时从 live AIR 取得的值引用。只有角色确实不同才使用不同名称。
+`Air.hasZTag`（任意协程指令 tag）、`Air.isZFrontendTag`（前端发出）、`Air.isZInsertedTag`（pass 插入）与 `needsExpansionTag`（待展开族）各回答一个问题，不合并。跨结构复用概念时保持同名：`user_args` 是调用侧实参记录，callee 的 `.arg` 序列叫 `user_param_insts`；`UserArg.param_ty`／`CallArg.param_ty` 是 callee 声明类型，`CallArg.ref` 是发射时从 live AIR 取得的值引用。只有角色确实不同才使用不同名称。
 
 **同一个量只有一个名字**：同一值不得有两种拼法；save/restore 使用 `prev_<field>`（如 `prev_z_defer_depth`）；token 局部量按关键字命名（如 `zcall_token`）。
 
@@ -63,7 +63,7 @@
 按类型、动作与角色三类事实核对：
 
 - **类型**：`_ty` 表示 `Type`，`_ty_ref` 表示承载类型的 `Ref`，`_ref` 表示值 `Ref`，`_inst` 表示 `Air.Inst.Index`，`_pos` 表示列表位置，`_count` 表示计数，`_len` 表示长度。索引槽使用表示索引的后缀；过去分词形态（如 `z_ctx_validated`）表示布尔，索引槽不使用该形态。布尔使用 `is_` 或 `_failed` 形式。
-- **动作**：`find*` 只查找，`locate*` 返回 `InstLoc`（body 加位置），`emit*` 追加 AIR，`expand*` 将 z 指令展开为普通 AIR，`rewrite*`／`redirect*` 原地修改操作数；`arm` 只用于 CFG 分支臂（`emitCondBrArm`／`emitTryArm`），控制流路径的注释使用 `path`。定位族服务任意 AIR 指令（spawn 的 alloc、inner `.call`、用户实参也通过 `locateBody`），因此 `InstLoc`／`locateBody`／`spliceAtLoc` 不带 z 前缀；只有确实只接收 z 指令的参数与局部量才使用 `z_inst`。动词必须与动作一致，避免读者在错误位置查找实现。
+- **动作**：`find*` 只查找，`locate*` 返回 `InstLoc`（body 加位置），`emit*` 追加 AIR，`expand*` 将协程指令展开为普通 AIR，`rewrite*`／`redirect*` 原地修改操作数；`arm` 只用于 CFG 分支臂（`emitCondBrArm`／`emitTryArm`），控制流路径的注释使用 `path`。定位族服务任意 AIR 指令（spawn 的 alloc、inner `.call`、用户实参也通过 `locateBody`），因此 `InstLoc`／`locateBody`／`spliceAtLoc` 不带 z 前缀；只有确实只接收协程指令的参数与局部量才使用 `z_inst`。动词必须与动作一致，避免读者在错误位置查找实现。
 - **角色**：名词与代码中的实际角色一致。判断方法是将名字读回代码：仅凭名字能否选对字段、类型与分支。
 
 新代码遵守以下规则：
@@ -121,7 +121,7 @@
 失败通道、fail-fast 原语、构建模式与返回类型约定的完整规则见 `docs/failure-handling.md`。命名上的补充规则：
 
 - `verify*` 不引入新名称：后置验证若 panic 使用 `assert*`，若返回判定使用 `check*`。
-- `fail*` 用于函数已确定要失败的站点，原因由该函数写出；`failIf*` 表示条件由函数内部检查。调用点已判定 z 指令未降时使用 `failZUnlowered`。
+- `fail*` 用于函数已确定要失败的站点，原因由该函数写出；`failIf*` 表示条件由函数内部检查。调用点已判定协程指令未降时使用 `failZUnlowered`。
 - `assert*` 不用于用户可触发的拒绝；合法程序不得以编译器 panic 结束。
 
 ## 6. 谓词
@@ -166,7 +166,7 @@
 | 按读者可见面选择命名依据 | 失败助手按返回的 `Failure` 类命名（`Failure.decodeAir` 对应 `internal.decode.air`）；拥有独立日志事件且只有一个 writer 的助手按事件命名（`spawnRefusal` 对应 `spawn-refusal: <origin>`）。`spawnRefusal` 同时处理 `shape.spawn`（`frame_too_large`／`alignment_too_large`）与 `internal.decode.spawn`：前者的分类条件是 head 字段装不下，两者属于同一个 class switch，因此不按 payload 拆分；出现非 head-field 上限的第二种 shape 原因时才按类拆分。 |
 | 后缀或角色不副实 | 名字中的类型与角色必须能从代码读回：`pc_load_inst`、`TaskSpawn.isExpansionInst`、`container_inst`。`_inst`、`_idx`、`_pos`、`_count`、`_len` 只在表达对应量时使用。 |
 | 角色名借用实现阶段 | 按角色命名：定位使用 `InstLoc`/`locateBody`，投递使用 `call_result_delegated`/`CallSites.isCallResultOnStack`；`unlowered` 只描述未展开状态。 |
-| 一个谓词覆盖多个 z tag 问题 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出）、`Air.isZInsertedTag`（pass 插入）；搜索待展开族使用 `needsExpansionTag`。 |
+| 一个谓词覆盖多个协程指令 tag 问题 | 分开 `Air.hasZTag`（任意协程指令 tag）、`Air.isZFrontendTag`（前端发出）、`Air.isZInsertedTag`（pass 插入）；搜索待展开族使用 `needsExpansionTag`。 |
 | 局部量沿用旧词 | 局部量同样遵守“一个概念一个词”；改名要覆盖声明、字段、循环变量、错误串与注释，上游字段名保持原样。 |
 | 工具或测试名描述旧实现或 setup | 工具名写检查的属性，测试名写验证的断言。改名与断言不符时先改名称，不修改断言来迎合名称。 |
 | 边界词滞后于代码 | 代码、日志 key、gate/工具、测试名、现行文档与 `docs/discussions/**` 同批更新。 |
@@ -181,7 +181,7 @@
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment`，以及编译器规则名里的 `arity`，先查 glossary 与上游用法；能给出定义就保留，不仅因为“更直白”而全量替换。
 - **上下文已限定角色时不加限定词**：`TaskAbi.Head.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的所有者已说明角色，不合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，因此 `appendPcSlot`、`appendParamSlot`、`appendLocalSlot`、`appendChildSlot` 整族带 `Slot`，用于消除“append 的是 slot 还是 frame/body”的角色歧义。除此之外仍按“限定词只用于消除歧义”处理，不机械扩散。
-- **公开名称与上游名称不内改**：公开 z 语法、`std.co` ABI、上游已有标识符以及 ZIR/AIR tag 的拼法，不因内部风格偏好改变；`zcall` 与 `z_call` 是分层示例。
+- **公开名称与上游名称不内改**：公开的扩展语法、`std.co` ABI、上游已有标识符以及 ZIR/AIR tag 的拼法，不因内部风格偏好改变；`zcall` 与 `z_call` 是分层示例。
 - **测试名按断言修改**：`arity` 从测试名与注释退场（文件名使用既有的 `arg-count` token，用户报文使用 `argument count`），不意味着可以把 `rej-spawn-arity` 机械改为 `...arg-count`。测试名必须描述断言；断言与名称冲突时先停下判断。
 - **测量值不随改名重写**：讨论档中的测量值保留各自测得的基线；改名只改变名称、路径与机制描述，不把旧测量值替换成今天复测的数字（需要复测时整段替换并标明新基线）。以改名为主题的审查档可以保留 old→new 映射，`--verify-sweep` 用精确文件前缀 `--except`，不整目录豁免。
 
@@ -242,7 +242,7 @@ const LoweredAirViolation = Failure.Internal.Check.LoweredAirViolation;
 
 - **`z` 是限定词**，挂在被限定的名词上，动词保持在最前：`getZContract`、`recordZUserRetType`、`recordZCallEdge`、`noteZYield`、`expandZCall`、`TaskAbi.publishedType`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、`z_label_blocks`。
-- **z 构造的主题带标记**：主题是 z 构造的带标记（`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`），与 z 语义无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件中的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），因此 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
+- **协程扩展构造带标记**：主题是协程扩展的构造时，名称带 `z` 标记（`writeZSpawn`、`cloneZDefers`、`airZCondBr`、`zAbiHiddenStart`）；与协程扩展无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件中的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），因此 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
 - **tag handler 采用上游 1:1 拼法**：`zir<Tag>`、`air<Tag>`、`write<Tag>`，`Z` 只出现在 tag 名词的位置（`zirZYield`、`airZCondBr`、`writeZSpawn`）。非 tag handler 的 helper 不套用这套拼法，以免读者与工具误以为存在同名 tag。tag 名中的 `ty`（`z_task_ty`）让对应的 handler 保留 `Ty` 拼法（`zirZTaskTy`），不受 §4 函数名写全 `Type` 的规则约束：1:1 拼法优先，保留 handler 名称即保留“有同名 tag”的线索。
 - **源级与 tag 分层**：关键字为 `zfn`、`zcall`、`zfor`；AST/ZIR/AIR tag 使用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。只有 tag 及其数据字段使用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图使用 `zcall_edges`。
 - **tag 声明按作用域分组**：`z_spawn`、`z_resume`、`z_cancel`（`Air.isZAnyBodyTag`，适用于任意 body）与 `z_yield`、`z_call`、`z_field_call`、`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一组，组间顺序不承载语义；ZIR 辅助类型随后（`z_task_ty`、`z_resume_arg_ty`、`z_ctx_init_args_ty`）；pass 生成的 `z_label`、`z_br`、`z_cond_br`、`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放入所属组内部，不插入其他组中间；按 payload 或打印器分组的 switch 臂保持组内顺序。

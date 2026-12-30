@@ -165,8 +165,8 @@ return，resume 是按保存状态继续执行。任何在挂起前求值/保存
     ReleaseFast opt 38 条指令、2 alloca、7 load、7 store（其中 switch head/dispatch 的槽
     读写是独立于结果槽的操作数槽）。
 - **`bench-resume`**（`./work/run-coroutine-cost.sh bench-resume`，5,000,000 rounds，pair）：
-  ReleaseFast z **1,141 ps**（native 1,511；z/native 75%），ReleaseSafe z **1,080 ps**
-  （native 861；125%），Debug z **6,622 ps**（native 2,111；313%）。上一基线 539fe897 的
+  ReleaseFast 协程 **1,141 ps**（native 1,511；协程/native 75%），ReleaseSafe 协程 **1,080 ps**
+  （native 861；125%），Debug 协程 **6,622 ps**（native 2,111；313%）。上一基线 539fe897 的
   记录是 ReleaseFast 1,358 / ReleaseSafe 1,282 / Debug 7,297 ps；本次测量值在同一台机器上
   复查，不构成跨机比较，也不以单次 probe 推断全语料收益。
 - **未跑**：全量 ReleaseSafe/ReleaseFast/ReleaseSmall 测试矩阵、`run-bug.sh` 全量、

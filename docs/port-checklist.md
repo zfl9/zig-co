@@ -16,10 +16,10 @@
 4. **resolveValue 语义**：diff `Sema.zig resolveValue` 系——七处 `sema_mut`
    调用依赖其"失败可转拒绝"语义；上游若改其错误发射/缓存行为，重估三处
    const-shadow 例外。
-5. **命名与 z 元素**：拉取 diff 中的 z 新增、跨模块 z 符号与 lowering facade API 需符合
+5. **命名与扩展元素**：拉取 diff 中的新增扩展代码、跨模块符号与 lowering facade API 需符合
    `docs/naming.md` §14；机械重命名走 `work/rename-identifiers.py` 并按 `docs/naming.md` §11 验证。
 6. **上游零删除复核**：`git diff <old> <new> -- src/ lib/std/` 逐 hunk 看——本仓只允许新增；
-   出现删除行时必须能证明那是上游吸收了我们先前的 z 改动，否则视为移植风险。
+   出现删除行时必须能证明那是上游吸收了我们先前的扩展改动，否则视为移植风险。
    配套在册核对：`tokenizer.zig` 关键字表、`BuiltinFn.zig` 的 `@frame`/`@Frame`/
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。

@@ -157,9 +157,9 @@ CFG = f(EmissionOrder.order, BodyTree, plan.label_tables.body_label_of / join_la
 | cleanup body | 单独入口域，从拥有它的 zcall 站点进入，出口是 `ret` |
 
 挂起点集合是现成的：`EmissionOrder.suspend_points`。环判定**不能**复用上游设施：
-`Air.Liveness` 把每个 z tag 当 `unreachable`，而本 pass 自己建发射序图：segment 与 drive-root 查询
+`Air.Liveness` 把每个协程指令 tag 当 `unreachable`，而本 pass 自己建发射序图：segment 与 drive-root 查询
 把 `z_yield`／`z_call` 当挂起点，结构环查询 `inCycle` 则展开所有边（两种挂起点的 continuation
-都算边）；`src/codegen.zig` 的 `wantsLiveness` 因此对带 z tag 的 body 直接跳过上游 liveness。
+都算边）；`src/codegen.zig` 的 `wantsLiveness` 因此对带协程指令 tag 的 body 直接跳过上游 liveness。
 本 pass 的 AIR 又没有 `label`/`br` 循环结构（全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的
 支配树，图与环判定都得自建。`BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随
 旧形参判据退役；现行环判定由 `SuspensionGraph.inCycle`（结构 CFG 环）／`driveRootsAtOrBefore`
@@ -259,10 +259,10 @@ classifyCrossing(d, u).crossing =
 | 站点 | 定义 | 读 | 备注 |
 |---|---|---|---|
 | 值级 spill（`SpillAnalysis.analyze` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
-| z 指令槽（`SuspensionGraph.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读（`EmissionOrder.readersOf`） | z 指令本身是挂起点，可用点是 continuation |
+| 协程指令槽（`SuspensionGraph.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读（`EmissionOrder.readersOf`） | 协程指令本身是挂起点，可用点是 continuation |
 | 块参数 spill（`SpillAnalysis.analyze` / `emitSpills` 的 `z_label` 分支） | 物化 `z_label(T)` 定义 | 跨挂起读者 | 单写点：label 处 store，读者按组 load |
 | alloc 局部（`PointerFlow.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
-| resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
+| resume 值 | `@yield` | 直接操作数里的读 | 与协程指令槽同一个函数 |
 
 块参数的定义点是物化的 `z_label(T)`，与普通 single-write 定义走同一套 `crossesSuspend` 判定；
 它不依赖旧的投递面锚点规则。
@@ -602,7 +602,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
   dispatch 表，以及回边形状的测试。
 - 新增 body container / control-flow tag：`TagSets.body_container`、`InstView.childBodies`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步 gate 与终止符 gate。
-- 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
+- 新增协程原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
   users 索引，`EmissionOrder.SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`
   布局锁步、AIR gate 与正反锁定用例。
 - 新增 access / derive tag：`classify` 的显式分类、正反锁定用例；读不懂时保持 `escape`。

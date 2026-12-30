@@ -73,7 +73,7 @@ extra: std.ArrayListUnmanaged(u32),
 - 不证明 Sema/上游 writer 写出的每条指令都合法。投影只解码并在不合法时拒绝；writer 侧的正确性
   仍由上游与现有自检负责。
 - 不以“盲扫整个 extra”为审计手段；不引入每指令复制、arena 或长期持有的切片。
-- 不改变 z 语义、frame layout、放置判据或现有日志语义；只改变 pass 内部的读取方式。
+- 不改变协程语义、frame layout、放置判据或现有日志语义；只改变 pass 内部的读取方式。
 
 ## 3. 设计形状
 
@@ -357,7 +357,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 
 因此单点是“一个可信表 + 一个解码器”，不是“零约定”。单点必须配 schema 对账：
 `check-air-data-lockstep.py` 的 `schema_agreement` 与 `check-walk-lockstep.py` 的
-`schema_payload_agreement` 把表与 `Air.zig` 文档/struct、`Air/Liveness.zig`、fork z tag 的行一起对账。
+`schema_payload_agreement` 把表与 `Air.zig` 文档/struct、`Air/Liveness.zig`、本 fork 协程指令 tag 的行一起对账。
 表是手写的，所以对账靠 gate 与 doctored 行的用例，不存在“生成文件 freshness”这一层。
 
 ### 4.4 boundary 纪律
@@ -481,7 +481,7 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状，`Air.Inst.Ref` slice 与 `Window.get` anchor 在同一套规则里 |
 | 两套区间口径漂移 | Data 区间与 extra 半边都从 schema 推导，没有第二套路径 |
 | 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，用例用 doctored 行 |
-| 只覆盖 Upstream tag，漏 fork z tag | z tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约由 gate 维护 |
+| 只覆盖 Upstream tag，漏本 fork 协程指令 tag | 协程指令 tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约由 gate 维护 |
 | appender 收到指向 `air_extra` 的切片 | `appendCall`/`appendCondBr`/`appendSwitchBr` 都先 reserve 再读切片；`assertOwned` 在任何 append 前拒绝落在表内的切片（`replaceSwitchArm` 先把 case 区间拷成自有列表） |
 | switch 编解码各写一份 | 编码只在 `AirWriter.appendSwitchPayload`；解码只在 `InstView.Switch`；gate 对账 case/hint/else 的顺序与 `Air.SwitchBr` 常量 |
 | `appendInst` 字面量的 tag/member 写错 | `air-data` 检查字面量 `.tag` 与 `.data` 成员等于 `dataForm(tag)`；非字面量数据走 typed 构造 |

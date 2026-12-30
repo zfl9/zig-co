@@ -272,19 +272,19 @@ python3 work/instruments/corpus-footprint.py
 
 ### 5.1 单次 resume
 
-单任务、5M 次 resume。为消掉跨进程的频率漂移，这里给**同进程配对**测量值：同一进程里 z 与手写状态机各测
+单任务、5M 次 resume。为消掉跨进程的频率漂移，这里给**同进程配对**测量值：同一进程里协程运行时与手写状态机各测
 5 次取最小值：
 
-| 构建 | z（ns/resume） | 手写状态机（`noinline` drive） | 备注 |
+| 构建 | 协程（ns/resume） | 手写状态机（`noinline` drive） | 备注 |
 |---|---|---|---|
-| ReleaseFast | **1.299** | 1.760 | z 的 `@resume` 内联展开，只付一次擦除签名的入口调用 |
+| ReleaseFast | **1.299** | 1.760 | 协程版的 `@resume` 内联展开，只付一次擦除签名的入口调用 |
 | ReleaseSafe | 1.293 | 1.029 | 有 `.yielded` guard；panic 路径在冷端 |
 | Debug | **7.439** | 2.387 | 未优化 ＋ safety，**不要用它测吞吐** |
 
 口径警告：
 
-* 两边“驱动形状”不同（z 内联展开，对照是 `noinline` 的 drive），所以**比值不是“框架额外开销”的精确
-  值**；可稳定复现的是 z 的绝对成本量级（本机 ~1.3 ns）与 Debug 的 5–6× 差距。
+* 两边“驱动形状”不同（协程版内联展开，对照是 `noinline` 的 drive），所以**比值不是“框架额外开销”的精确
+  值**；可稳定复现的是协程版的绝对成本量级（本机 ~1.3 ns）与 Debug 的 5–6× 差距。
 * 同一二进制的单模式重复运行会在 ±10–20% 内漂（虚拟机频率/热状态）；配对测量值才可比，跨机测量值不可比。
 * 结论：协程驱动（guard ＋ tag/payload 写 ＋ 帧基址派生 ＋ 入口间接调用 ＋ `pc` 派发）在优化构建里是
   **1 ns 量级**的固定成本；Debug 的差距来自未优化代码与安全检查，不是设计缺陷。
@@ -335,14 +335,14 @@ goto 同类。
 
 一次一个的 spawn→首驱→resume 到 done→free（best-of-3）：
 
-| 分配器（构建） | z（ns/任务） | 同尺寸裸 alloc/free（ns） |
+| 分配器（构建） | 协程（ns/任务） | 同尺寸裸 alloc/free（ns） |
 |---|---|---|
 | libc（ReleaseFast） | **7** | 6 |
 | `smp_allocator`（ReleaseFast） | **27–28** | 26 |
 | GPA（`DebugAllocator`，ReleaseFast） | **10,318–10,384** | 9,919 |
 | GPA（`DebugAllocator`，Debug） | **21,853** | 27,778 |
 
-Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129 ns。
+Debug 下同一形状（100k 次）：libc 协程 45 / 裸 66 ns、smp 协程 99 / 裸 129 ns。
 
 机制（源码核对）：`DebugAllocator.free` 在 bucket 的最后一个槽释放后、`never_unmap=false` 时把整页
 `rawFree` 还给 backing allocator（`lib/std/heap/debug_allocator.zig` 的 `freed_count == allocated_count`
@@ -490,7 +490,7 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 * **语料测得，不是证明**：帧与占用覆盖当前语料；墙钟与 RSS 还只覆盖这台机器。跨语料不可直接比较。
 * **跨机不可比**：墙钟与 RSS 的绝对值只在本机同一批测量值内可比（本文只报本机 2026-11-05 的一批）。
   同一二进制的 run-to-run 漂移在 ±10–20%（虚拟机频率/热状态）；文中给的是 best-of-N，不是分布。
-* **配对测量值的边界**：`bench-resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。绝对成本
+* **配对测量值的边界**：`bench-resume` 的配对是协程版先跑、状态机后跑；同轮内频率也会小幅变化。绝对成本
   的重复性好于比值。
 * **折算误差**：§2.3 的“头”按 `Result` 类型推导，`ctx` 非空与结构体载荷会低估；误差约 ±2 B。
 * **RSS 粒度**：页级，含分配器元数据与页打包；`/proc/self/statm` 不含未触碰页的细账。

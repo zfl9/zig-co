@@ -29,8 +29,8 @@
      `i386` 对 `Intel 80386`、aarch64 的 `ARM64` 对 `Aarch64`），实际 PE 产物正确；
      不是编译器或代码生成失败，详见 §8。
 2. **单次 resume 成本仍约 1.3–1.6 ns（ReleaseFast），安全档 1.1–1.2 ns**：
-   同进程配对 `bench-resume` 本轮 ReleaseFast z 1.349 ns / 手写 `noinline` 状态机 1.503 ns，
-   ReleaseSafe z 1.095 / 本机 0.868 ns，Debug z 6.366 / 1.947 ns。驱动固定形状仍是
+   同进程配对 `bench-resume` 本轮 ReleaseFast 协程版 1.349 ns / 手写 `noinline` 状态机 1.503 ns，
+   ReleaseSafe 协程版 1.095 / 本机 0.868 ns，Debug 协程版 6.366 / 1.947 ns。驱动固定形状仍是
    “状态 guard、resume 载荷写、`alloc_align` 派生帧地址、间接 call、pc dispatch”，优化后 IR 的
    非末次 resume 约 5 load＋3 store＋1 间接分支；运行时成本没有新的结构性浪费可挖。
 3. **内存大头仍是头＋size-class，而不是帧**：语料 1,513 帧均帧 14.9 B，但折算头与分配器取整后
@@ -54,7 +54,7 @@
      有多个站点。这是最大的未覆盖优化面，但放宽需要处理取消切断与多站点联合决定，不是当前
      纯尾判据的局部改动。
    - loop-switch 的直接 re-dispatch（`open-issues.md` 候选）仍未实现；语料 24 个 zfn、26 个
-     非零宽操作数使用 entry-zone stack 槽，`bench-loop-switch-dispatch` 本轮 z 2.138 ns /
+     非零宽操作数使用 entry-zone stack 槽，`bench-loop-switch-dispatch` 本轮协程版 2.138 ns /
      head 1.817 ns（约 17.6% 差距，同批内可比）。
    - 帧 padding 在普通语料里重排上界仍只有 894 B（占全部 22,526 B 的 4.0%）；但深层对齐帧会
      放大重复的 pc 对齐 padding：`chain-depth-16` 的 align-8 嵌套帧为 160 B，其中 41 B 内容、
@@ -113,7 +113,7 @@
 
 ### 3.1 Sema 站点内联：判据、覆盖与上限
 
-实现位置：`lib/std/zig/AstGen.zig` 的 `inline_candidate` 形状判定（纯尾、唯一挂起类 z 元素、
+实现位置：`lib/std/zig/AstGen.zig` 的 `inline_candidate` 形状判定（纯尾、唯一挂起类协程元素、
 站点处无 live plain defer/errdefer、最终 ret 操作数/区间检查），`src/Sema.zig` 的
 `z_inline_possible`/`z_inline`（直接 callee、非 `noinline`、非变参、非推断错误集、callee 与 caller
 UserRet `.eql`）；内联复用现有 `inline fn` 的 `analyzeCall` 路径，不发射站点 `z_call`，不建 child
@@ -343,16 +343,16 @@ frame 参数在环体的 fallback（每 drive 一次优于每迭代一次），�
 
 | 探针（ReleaseFast unless noted） | 本轮测量值 | 读法 |
 |---|---:|---|
-| `bench-resume` ReleaseFast 配对 | z 1,349 ps / native 1,503 ps | z/手写 89%；绝对值与本机同批可比 |
-| `bench-resume` ReleaseSafe 配对 | z 1,095 ps / native 868 ps | 126% |
-| `bench-resume` Debug 配对 | z 6,366 ps / native 1,947 ps | 326%，未优化＋safety |
-| `bench-late-param` ReleaseFast | z 1,617 ps / native 836 ps | 差值含驱动形状；优化 IR 已把 late load 放终态块 |
-| `bench-late-param` Debug | z 5,993 ps / native 1,938 ps | — |
-| `bench-spawn` ReleaseFast libc | z 10 ns/任务 / 裸 alloc/free 8 ns | 额外成本主要在分配器 |
-| `bench-spawn` ReleaseFast `smp_allocator` | z 25 ns/任务 / 裸 24 ns | 同上 |
+| `bench-resume` ReleaseFast 配对 | 协程 1,349 ps / native 1,503 ps | 协程/手写 89%；绝对值与本机同批可比 |
+| `bench-resume` ReleaseSafe 配对 | 协程 1,095 ps / native 868 ps | 126% |
+| `bench-resume` Debug 配对 | 协程 6,366 ps / native 1,947 ps | 326%，未优化＋safety |
+| `bench-late-param` ReleaseFast | 协程 1,617 ps / native 836 ps | 差值含驱动形状；优化 IR 已把 late load 放终态块 |
+| `bench-late-param` Debug | 协程 5,993 ps / native 1,938 ps | — |
+| `bench-spawn` ReleaseFast libc | 协程 10 ns/任务 / 裸 alloc/free 8 ns | 额外成本主要在分配器 |
+| `bench-spawn` ReleaseFast `smp_allocator` | 协程 25 ns/任务 / 裸 24 ns | 同上 |
 | `bench-round-robin` 10/100/1k/10k/100k | 2.919/2.526/2.601/2.511/3.475 ns/resume | 100k 任务比热态约 +1 ns；批次间波动 ±20% |
-| `bench-wide-dispatch` | z 1.864 ns / native 2.203 ns | 64 顺序挂起点，jump table |
-| `bench-loop-switch-dispatch` | z 2.138 ns/dispatch / head 1.817 ns | z 约慢 17.6%；直接 re-dispatch 候选的量化差 |
+| `bench-wide-dispatch` | 协程 1.864 ns / native 2.203 ns | 64 顺序挂起点，jump table |
+| `bench-loop-switch-dispatch` | 协程 2.138 ns/dispatch / head 1.817 ns | 协程约慢 17.6%；直接 re-dispatch 候选的量化差 |
 | `chain-depth` 1/2/4/8/16 | 1.441/1.492/1.629/2.008/3.841 ns | 斜率约 0.16–0.17 ns/层 |
 | `mem-shapes` 二次幂类 minimal/medium/big | 32 / 64 / 2,048 B/任务 | 请求 25/36/1,049 B；size-class 放大幅度 1.4–2× |
 | `mem-shapes` glibc minimal/medium/big | 47 / 47 / 1,071 B/任务 | — |

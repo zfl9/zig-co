@@ -136,7 +136,7 @@ zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr
 重新引入 IR 级 `blockaddress`/`indirectbr`；是否受益须按内联损失与机器码形态另行测量。
 
 因此最终 LLVM IR 是原生 basic block 与 `br`/`brCond`/`switch` 等标准终结指令，LLVM 优化器看到
-的不是专门的 z 控制流语义。该映射并非完全无附加标记：后端会在标签基本块入口实现两项由 lowering
+的不是专门的协程控制流语义。该映射并非完全无附加标记：后端会在标签基本块入口实现两项由 lowering
 传递的元数据与一项 ABI 约定：
 
 - **cold 提示**：`z_cond_br`/`z_switch_br` 的 cold prong 在目标 label 上记录标记；`airZLabel`
@@ -147,7 +147,7 @@ zfn 的 pre-opt IR 在非 `-ffuzz` 构建中保持零 `blockaddress`/`indirectbr
   一致，不携带覆盖点。
 - **显式终结符约定**：Emitter 为每个原先直落的入口补显式 `z_br`，每个 flat block 以 terminator 结束、
   非末尾 terminator 后紧跟同一 body 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止
-  块的 cursor，未终止直接报 z lowering 契约破裂，不再隐式补发 `br`。`genBody` 的 no-return 臂只在
+  块的 cursor，未终止直接报 lowering 契约破裂，不再隐式补发 `br`。`genBody` 的 no-return 臂只在
   `isFlatMainBody(body)`（定义内含 `is_zfn` guard）时继续扫描下一 block；`Air.Legalize` 后续追加的普通嵌套 body
   不适用该约定，仍按上游“终结指令结束 body”规则处理。
 
@@ -186,15 +186,15 @@ flat body 不再具有结构化嵌套提供的隐式约束，因此以下验证�
 - `EmittedBody.check`：成员不重复、`z_label` id 唯一、操作数有定义，且定义的执行顺序/支配关系
   先于使用，结构引用与 CFG 边完整；
 - `EmittedBody.assertZFnFlatControl`：最终 body 只含扁平控制流标签/分支，不含源结构化容器或
-  未降级 z 指令；
+  未降级协程指令；
 - `EmittedBody.assertGraphEdges`：`SuspensionGraph` 派生的 CFG 边与 Emitter 实际发射的
   控制转移一一对应；
 - `EmittedBody.assertAllocPlacements` / `assertHiddenRegionsStayTyped`：放置表与最终 body、
   隐藏参数区间不变量一致；
-- `AirChecks.checkLoweredAir`：最终 body 不含未降级 frontend z tag，无悬空 index 或乱序使用；
+- `AirChecks.checkLoweredAir`：最终 body 不含未降级前端协程指令 tag，无悬空 index 或乱序使用；
 - `Emitter.assertSplicesLaid`：`LoadsBefore` 与 `StoreByDef` 登记的每条 splice 均在最终 flat
   body 发射，未命中的锚点不会被静默丢弃。
 
-结构化的 `Air.Liveness` 仅建模上游嵌套 body CFG，因此带 z tag 的 flat zfn 不启用该分析；这是
+结构化的 `Air.Liveness` 仅建模上游嵌套 body CFG，因此带协程指令 tag 的 flat zfn 不启用该分析；这是
 表示模型上的有意边界，而非遗漏。增加新的控制流 tag 时，必须同步更新 Emitter 的平铺映射、
 `EmissionOrder` 的成员链与边派生、`SuspensionGraph`、`Operands`/schema 以及对应的 flat 验证 gate。

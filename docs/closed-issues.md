@@ -192,7 +192,7 @@ union，使错配字段无法访问。
 当前没有跨 kind 误读：payload 本身按 tag 类型安全，不同 tag 分别经 `unwrapSwitch`／`unwrapZSwitch`
 与 `payloadAs` 的解码入口取得对应视图；共享的 dispatch 逻辑只读两种 kind 共有的 items／ranges，
 不读取 `body` 与 `label`；`InstView.Switch.elseBody`／`elseLabel` 在 kind 不符时 abort。`InstView`
-单测双向 pin 了 kind 与另一字段为空（body 载荷 `label == 0`、z 载荷 `body.len == 0`），
+单测双向 pin 了 kind 与另一字段为空（body kind 载荷 `label == 0`、label kind 载荷 `body.len == 0`），
 `Air.UnwrappedSwitch` 的同一契约写在它的文档注释里。代价则落在上游 `Air.zig`：`UnwrappedSwitch`
 与 `Case` 是上游类型，读 `case.body` 的各后端 switch 臂与打印器要逐个改成带标签的读法，
 `fork-divergence.md` 的 backstop 行随之扩大，上游合并时这段冲突也不再是机械重放。

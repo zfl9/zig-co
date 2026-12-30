@@ -33,7 +33,7 @@ continuation 后的 store 会读到未执行的定义。LLVM 本就把 AIR alloc
 
 目标：把一个 `.alloc` 局部是否进帧，从“有没有一条 use 看起来像在发布地址”改成
 “沿可追踪地址派生收集到的真实存储访问，是否跨了挂起点或逃出了闭包”。判据只影响放置，
-不改变 z 的语义：多给帧槽只是多几个字节，漏给才是静默错值。
+不改变协程语义：多给帧槽只是多几个字节，漏给才是静默错值。
 
 具体要覆盖：
 
@@ -140,7 +140,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawn`
-用 `locateBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `TaskSpawn.expand`
+用 `locateBody` 定位它，要求 `alloc` 在 first call 之前、两者都在协程指令之前），且放置发生在 `TaskSpawn.expand`
 之前，所以它的实参就是索引边。`EmissionOrder.SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
 实参归为 borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走

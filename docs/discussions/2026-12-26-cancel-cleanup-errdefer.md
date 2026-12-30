@@ -11,7 +11,7 @@
   （`cleanup_index`／`cleanup_len`）。`errdefer` 被 `.normal_only` 明确排除。
 - Sema 在 `expandZCall` 里用 `zCallCleanupBody` 解码 range，再由 `attachZCallCleanup` 把这份
   body 分析进一个 side sub-block，成员记入 `air_extra`，range 写回 `Air.ZCall` 的 payload。
-  它不进入正常 block 流，不产生任何 z 指令。
+  它不进入正常 block 流，不产生任何协程指令。
 - lowering 把该 cleanup 当作 `z_call` 的普通 child body（`BodyKind.cleanup_body`）：
   `SuspensionGraph` 有 `z_call -> cleanup entry` 的 cancel edge，`Emitter.emitZCall` 在站点
   done 路铺 cancel guard；`task.canceling` 为真时跳 cleanup，清理后到 `done_label`，不执行站点

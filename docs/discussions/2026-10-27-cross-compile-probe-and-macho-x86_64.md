@@ -13,7 +13,7 @@
 ## 1. 结论
 
 1. **LLVM 后端的交叉编译主路径正常**：Linux 十个架构 × `gnu`/`musl` × 四个优化档，
-   共 **80/80** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `zfn` + `@spawn`/`@yield`/`@resume`）
+   共 **80/80** 构建并用 qemu-static 运行通过；协程探针（普通 `fn` + `zfn` + `@spawn`/`@yield`/`@resume`）
    没有出现目标相关的语义偏差。
 2. **wasm32-wasi 正常**：ordinary 与 zprobe 各四个优化档，共 **8/8** 构建并在 Node `node:wasi`
    下运行通过；`wasm32-freestanding` 的 ordinary/zprobe 也 **8/8** 构建通过。
@@ -22,7 +22,7 @@
 4. **macOS aarch64 正常构建**：四个优化档的 zprobe 加 ReleaseSafe ordinary，共 **5/5** 构建通过；
    产物有 `LC_MAIN`，arm64 产物带 ad-hoc `LC_CODE_SIGNATURE`。
 5. **唯一确认的回归是 x86_64-macos，已修复**：`Debug`/`ReleaseSafe` 链接阶段编译器 abort，
-   `ReleaseFast`/`ReleaseSmall` 正常；上游 0.15.2 同目标四个档都正常。根因不是 z lowering，
+   `ReleaseFast`/`ReleaseSmall` 正常；上游 0.15.2 同目标四个档都正常。根因不是 lowering pass，
    而是 **MachO 链接器保留了，但它的 x86_64 TLV/GOT relaxation 仍然依赖被 `llvm_only` 裁掉的
    `.x86_64_backend` feature**。普通空程序也复现。修复把两处 `dev.check` 重分类为
    `.macho_linker`，见 §4；修复后该目标 **8/8** 构建通过。
@@ -40,7 +40,7 @@
 |---|---|
 | `ordinary.zig` | 普通函数、循环、导出函数；`main` 返回 `u8`，结果不对返回非 0 |
 | `zprobe.zig` | 普通函数 `sum_ordinary` + `zfn worker`；`main` 用 `@spawn` 启动，循环 `@resume` 直到终态，校验 `state.done` 的 payload |
-| `zprobe_bpf.zig` | 同一 z 逻辑的 `export fn probe` 包装，供 `build-obj` 保留 z 代码 |
+| `zprobe_bpf.zig` | 同一协程逻辑的 `export fn probe` 包装，供 `build-obj` 保留协程代码 |
 | `macho_got.zig` + `macho_got.c` | Zig 导出的全局加一个 C 读取者，强制产生 `X86_64_RELOC_GOT_LOAD`，只有 GOT relaxation 正常时才能链接 |
 | `run-wasi.js` | Node `node:wasi` 运行器，返回 wasm 程序的真实退出码 |
 
@@ -102,7 +102,7 @@ riscv64-linux-musl       riscv64-linux-gnu
 - glibc 与 musl 两条 libc 路径；
 - Debug 与三个 Release 档。
 
-z 任务语义在以上目标上没有出现字节序、指针宽度或 ABI 差异。
+协程任务语义在以上目标上没有出现字节序、指针宽度或 ABI 差异。
 
 `arm-linux-*eabihf` 的默认 CPU 是 Zig 的 ARMv6KZ 基线（VFP），不是 ARMv7；矩阵只测
 目标默认 CPU，不扫 `-mcpu` 变体。
@@ -133,10 +133,10 @@ PE 头分别为 AMD64、I386、ARM64，Subsystem 为 console。未做运行验�
 - `build-exe`：失败，报 `LLVM ERROR: unable to allocate function return #1`；上游 0.15.2 同样失败。
   带 `-fno-compiler-rt` 时进一步落到 `ld.lld: unsupported e_machine value: 247`。
 - `build-obj`：ordinary 与 z-export 探针在 `ReleaseFast`/`ReleaseSmall` 都能生成 ELF64 eBPF 对象；
-  z 探针能看到 `worker` 与 `probe` 符号及 `@yield` 展开的状态机。
-- `Debug`/`ReleaseSafe` 的 z object 会报 `aggregate returns are not supported`，
+  协程探针能看到 `worker` 与 `probe` 符号及 `@yield` 展开的状态机。
+- `Debug`/`ReleaseSafe` 的协程目标文件会报 `aggregate returns are not supported`，
   来自 `std.heap.FixedBufferAllocator` / `Allocator` 的聚合返回；这是 LLVM BPF 后端的限制，
-  不是 z lowering 的问题。上游 ordinary `Debug` 也会因 `abort` builtin 失败。
+  不是 lowering pass 的问题。上游 ordinary `Debug` 也会因 `abort` builtin 失败。
 
 ## 4. x86_64-macos 回归
 
@@ -201,7 +201,7 @@ Debug/ReleaseSafe 会引用 panic 路径，因此 `panic_stage` 的 threadlocal 
 产生 `X86_64_RELOC_TLV`，走到 `relaxTlv`。ReleaseFast/ReleaseSmall 不引用这条 panic 路径，
 没有 TLV relocation，所以不触发。`-fsingle-threaded` 把 threadlocal 降成非 TLV 形态，也绕开。
 
-这不是“z 代码才有”的问题；`pub fn main() void {}` 同样复现。
+这不是“协程代码才有”的问题；`pub fn main() void {}` 同样复现。
 
 ### 4.4 上游对照
 

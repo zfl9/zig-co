@@ -35,11 +35,11 @@ zfn name(params) T { body }
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
   Result 一致；解不出的集明确拒绝，不进 codegen。设计细节见 `Sema` 的 inferred UserRet shadow
   注册路径与 `Zcu.zfn_user_ret_types`／`zfn_user_ret_types_by_nav` 的注释。
-- 分类约束（z 元素间；`leaf`／`compositor` 只是 AstGen 的源码形状术语，Sema 与 lowering 不读取它）：
+- 分类约束（协程元素间；`leaf`／`compositor` 只是 AstGen 的源码形状术语，Sema 与 lowering 不读取它）：
   - **compositor**：含 `zcall` 或 `zfor`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `zcall`/`zfor`）
   - **混用 zcall/zfor 与 @yield → 编译错**
-  - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
+  - **完全无协程元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
   - 分类与混用判定都读**源码形状**（AstGen 的 ZIR 扫描），Sema 的 comptime 裁剪在其后：
     `if (false) @yield();` 仍通过 leaf 判定（`zcall`／`zfor` 同理通过 compositor 判定），但进入
     lowering 的 AIR 可以没有任何挂起点；这样的 body 仍按 zfn 布局并正常驱动（`pc` 槽只写入 0、
@@ -47,7 +47,7 @@ zfn name(params) T { body }
     也仍然算混用。
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
-- **`zcall` 的站点内联（现行形状判据为纯尾；这是准入条件）**：body 的挂起类 z 元素恰好一条源码
+- **`zcall` 的站点内联（现行形状判据为纯尾；这是准入条件）**：body 的挂起类协程元素恰好一条源码
   `zcall`、该站点是 body 最终 `ret` 的操作数本身、且**站点处**没有 live plain defer 与 live errdefer
   时，该站点在编译期把 callee 的 body 内联进本函数，替换掉站点：没有子帧、没有参数副本、没有那次 call
   （展开规则与边界见 §5.2）。AstGen 把当前形状判决写进站点 payload 的 `inline_candidate`；Sema 在站点
@@ -66,7 +66,7 @@ zfn name(params) T { body }
 > `blockaddress`，所以带覆盖点的 zfn 与带覆盖点的普通函数同受 LLVM 的永不内联规则约束；无覆盖点的
 > zfn 仍可内联（`z_switch_br` 与上游 `switch_br` 一样不携带覆盖点）。user switch 与
 > loop switch 的 head 都走 `z_switch_br`，上游普通 fn 的同一指令仍由后端按原生 case block ＋
-> jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
+> jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个协程元素，且只有普通 fn 保留 direct-threading。用
 > `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联）。
 
 ### 1.2 原语（全部独立 ZIR tag）
@@ -116,7 +116,7 @@ pub const ZContext = struct {
 
 #### 1.3.1 编译器按名发现的声明
 
-一个编译只有一个生效的上下文，且只认**主模块（`main_mod`）根源文件**里的 `ZContext`；被 `@import` 的依赖模块中的同名声明不参与契约。普通 `build-exe`/`run` 与 `--test` 下 `main_mod` 就是编译根（`root_mod`）；标准 `zig test` 下 `main_mod` 是被测试的项目模块，`root_mod` 才是 test_runner；build runner 编译下 `main_mod` 是用户的 `build.zig`。`std_options`、`panic`、`@import("root")` 等 std/编译器 root 约定仍指向 `root_mod`。`main_mod` 没有根源文件时按缺省回退 `DefaultContext`，不回退到 `root_mod`。`ZContext` 声明在主模块根源文件里，而读它的 z 站点可以出现在任意文件：`Sema` 在每个 z 站点读取，并把推导出的 context 与两个载荷类型一起交给 `std.co.Task` 实例化。所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在主模块根源文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——否则主模块根源文件里的 z 站点看得见、被 import 文件里的 z 站点看不见，同一份程序能否编译会取决于站点位置。缺少名字才按下表取缺省。实例化出的 `@Task()` 结构体把两个类型导出为 `Result`／`ResumeArg`，库代码可据此做编译期自检。
+一个编译只有一个生效的上下文，且只认**主模块（`main_mod`）根源文件**里的 `ZContext`；被 `@import` 的依赖模块中的同名声明不参与契约。普通 `build-exe`/`run` 与 `--test` 下 `main_mod` 就是编译根（`root_mod`）；标准 `zig test` 下 `main_mod` 是被测试的项目模块，`root_mod` 才是 test_runner；build runner 编译下 `main_mod` 是用户的 `build.zig`。`std_options`、`panic`、`@import("root")` 等 std/编译器 root 约定仍指向 `root_mod`。`main_mod` 没有根源文件时按缺省回退 `DefaultContext`，不回退到 `root_mod`。`ZContext` 声明在主模块根源文件里，而使用协程原语的站点可以出现在任意文件：`Sema` 在每个这样的站点读取它，并把推导出的 context 与两个载荷类型一起交给 `std.co.Task` 实例化。所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在主模块根源文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——否则主模块根源文件里的站点看得见、被 import 文件里的站点看不见，同一份程序能否编译会取决于站点位置。缺少名字才按下表取缺省。实例化出的 `@Task()` 结构体把两个类型导出为 `Result`／`ResumeArg`，库代码可据此做编译期自检。
 
 | 名字 | 缺省 | 编译器要求的形态 | 发现者 / 消费者 |
 |---|---|---|---|
@@ -132,7 +132,7 @@ pub const ZContext = struct {
 读回，所以两者都必须**能持有值**，zfn 自身的 user 返回值同理。两类拒绝，机理各一句话：
 
 - **comptime-only**（`type`／`comptime_int` 之类）没有运行期表示，写不成跨帧的值；zfn 是运行时无栈
-  协程，comptime-only 的结果还会让整个体现在编译期（这也正是 comptime block 里禁用 z 原语的理由）。
+  协程，comptime-only 的结果还会让整个体现在编译期（这也正是 comptime block 里禁用协程原语的理由）。
   `void`、`u0`、单变体 enum 这类**零位但可表示**的类型照常接受。
 - **没有值**（`noreturn`、`error{}`；用户裁定，2026-11-06）：两者都不可被值实例化，`undefined` 也不是值。判据就是编译器自己
   回答“读这个类型的值永远不会返回”的那个谓词（`Type.isNoReturn`），因此 `error{}` 不指名任何错误，
@@ -243,8 +243,8 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   两种形状都由同一份源码生成。`@spawn` 写入、pass 侧 drive 读取，用户禁写；读放行只用于观察（例如比较
   函数指针）。**`entry` 不是用户调用通道**：`t.entry(task, frame, result, params)` 即使能通过源码
   类型检查，也绕过 drive 状态机、resume 协议与取消 guard，调用属 UB；编译器不为 pass/drive 之外的调用
-  提供任何保证。源码级 `@TypeOf` 看见四个 z hidden；trace 是 `auto` 调用约定按构建配置补的前导
-  参数，`zAbiHiddenStart` 只数 z hidden，不数 trace。
+  提供任何保证。源码级 `@TypeOf` 看见四个 zfn 隐藏参数；trace 是 `auto` 调用约定按构建配置补的前导
+  参数，`zAbiHiddenStart` 只数 zfn 隐藏参数，不数 trace。
 
 **分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
 `Allocator` 的 **raw 层**：`std.co.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
@@ -396,7 +396,7 @@ entry-zone 槽，并由 `block-param-placement` 的 `direct` 档计数；其 `fr
   函数（普通函数与 zfn 同规则）不被 LLVM 内联。
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   guard 合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
-  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）；
+  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：协程指令未载 safety 位，真需时再加）；
   行为面由 `tests/resume-after-done-panics.zig` 与 `tests/resume-after-done-set-runtime-safety.zig` 验证：
   前者验证按 optimize mode 决定 panic 还是 UB，后者验证在 `@setRuntimeSafety(false)` 下仍会 panic。后端无 `panic_fn` 时退 `.trap`
   （与 `Sema.safetyPanic` 同路：必 abort，不是 UB）
@@ -607,7 +607,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
    dispatch/label/cancel/children-union 逐字同构。）
 
 **大结果写法建议（性能指导，非语义规则）：** `zcall` 结果在 AIR 仍是值引用，lowering 按 §4.2 的
-结果位置由 callee 终态 store、caller 读者 load/复制；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 隐藏 `result`
+结果位置由 callee 终态 store、caller 读者 load/复制；LLVM 的 sret 临时槽折叠只是普通函数后端在可证明安全时的优化，zfn 的隐藏 `result`
 参数没有 LLVM `sret`／`noalias` 语义、yielded drive 不写结果、取消 guard 位于源 store 之前，因此
 不能依赖后端消除结果槽或目的地拷贝。通常 `UserRet` 是小标量，继续按值返回即可；超过约 32–64
 字节（按目标 ABI 与实测决定，无语言硬门槛）的聚合/error union 结果，推荐改写成显式 out 指针
@@ -622,7 +622,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
 **站点的内联（现行形状判据：纯尾）**：上表的 `return zcall f()` 站点在满足 §1.1 的形状判据时，
 **不发射 AIR `z_call`**，而是把 callee 的 body 就地内联进 caller、替换该站点。判据分两半：
 
-- **形状（AstGen，源码级）**：① body 的挂起类 z 元素恰好一条源码 `zcall`——无 `@yield`、无 `zfor`
+- **形状（AstGen，源码级）**：① body 的挂起类协程元素恰好一条源码 `zcall`——无 `@yield`、无 `zfor`
   （`zfor` 的条件发隐式站点，且这些站点不是最终 `ret` 的操作数）；② 该站点是 body 最终 `ret` 的
   **操作数本身**：站点与 `ret` 之间没有 coercion、`try`、块/容器或结果位置 store；identity 的 `@as`
   也在此列（即使 Sema 后来把它折成恒等，源码形状仍不满足）；③ **站点处**的 live plain defer 与
@@ -652,7 +652,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
   ZIR 是共享的，Sema 不回写 payload。
 
 内联后的 body 是“caller 的同步前缀 + callee 的 body 原样”：callee 的 `ret` 变成内联块的值，caller
-的 `ret` 把同一值写到同一结果位置。**挂起类 z 元素的种类与数量 = callee 的**（caller 贡献 0，站点被
+的 `ret` 把同一值写到同一结果位置。**挂起类协程元素的种类与数量 = callee 的**（caller 贡献 0，站点被
 替换），所以 caller 的类变成 callee 的类；callee 自己的 lowered body 与帧定义不变，有消费者
 （`@spawn` 目标或别的未内联站点）时照旧发布。判据保证：**若这个站点不内联**，它本来就在
 `collectCallTails` 的 `cancel_guard_elided` 里（continuation 是纯 return、无 cleanup child）。
@@ -833,7 +833,7 @@ caller 的尾巴”变成“内联体的 `ret` + 内联体的尾巴”。
 
 ## 7. 语义层与 lowering pass 分工
 
-`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task`；入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写为 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4）。`frame` 布局、`spill`、`dispatch` 与 `driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）内闭环；`Sema` 不展开控制流、不定 frame layout。
+`Sema` 只发类型正确的 `AIR` 协程指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task`；入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写为 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，dispatch 与非 `-ffuzz` 构建的 LLVM 层不产生 `blockaddress`/`indirectbr`，`-ffuzz` 覆盖点例外见 §4）。`frame` 布局、`spill`、`dispatch` 与 `driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）内闭环；`Sema` 不展开控制流、不定 frame layout。
 
 ---
 
@@ -891,7 +891,7 @@ guard 覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）：它
 
 **为什么 deliveness**：LLVM 后端自带 DCE/GVN；`Air.Liveness` 只服务两件事——跳过“结果未被使用”的纯指令（`fgIsUnused`）与 load 消冗余/重算（`canElideLoad`），都属于 IR 卫生，正确性不依赖它们（无 liveness 时 `canElideLoad` 保守 `return false`）。故 pass 生成的 body 采用 **deliveness**：全量发射，交给 LLVM 清理。
 
-**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`）。lowered zfn 必带 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope），这是“不实现按 label 的数据流分析”的有意取舍。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留 z 指令的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**刻意的显式失败**（z 指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
+**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无协程指令 tag** 时开 liveness（`!air.hasZTag()`）。lowered zfn 必带 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope），这是“不实现按 label 的数据流分析”的有意取舍。普通函数、以及经 pass 展开但无协程指令 tag 的普通函数，都走上游 liveness；分析已失败而残留协程指令的 body 也跳过。`Air/Liveness.zig` 对全部协程指令 tag 标 `unreachable` 是**刻意的显式失败**（协程指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
 
 **平坦控制是 pass 边界**：`Air.Legalize` 在 codegen 阶段、pass 之后运行，它的 `expand_*` feature 会把一条指令改写成嵌套 source body（LLVM 后端只开 `int_from_float_safe` 两条；别的后端开别的 `expand_*` 时同一规则适用），所以 codegen 收到的 AIR 可以带 source container。`EmittedBody.assertZFnFlatControl` 只对 pass 输出成立。平坦主 body 满足显式终结符契约：每个 block 以 terminator 结束，非末尾 terminator 后紧跟下一 block 的 `z_label`，label 前必是 terminator；`airZLabel` 只切换已终止块的 cursor，未终止即契约破裂。codegen 侧的续行规则以 `isFlatMainBody(body)`（`is_zfn` 加该函数 `Air.getMainBody()` 的 body 身份）为界，普通函数与 legalize 造的嵌套 body 走上游 return。legalize 的 `cond_br` 由 `CondBr.finish` 放在子 body 末尾，所以现行形状不触发续行检查；这是上游性质，本仓不依赖它为不变量。
 
@@ -902,4 +902,4 @@ guard 覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）：它
 - `airArg`（user arg 给 undef）
 - `airErrReturnTrace`（**不需 0 路**）：断言不因 deliveness 而响——Sema 只在函数确有 trace 时发射 `.err_return_trace`（`cc == .auto` 由调用方 param，`cc != .auto` 由 `setupErrorReturnTrace` 插入的 `set_err_return_trace` 序曲；后者是 `mustLower`，deliveness 也照发），故断言处 `err_ret_trace` 恒非 `.none`。`.c` 函数含 `@errorReturnTrace()` 的 AIR 里 `set_err_return_trace` 先于 `err_return_trace`。
 
-**残留 z 指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留 z 指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归 gate：`work/gates/check-z-unlowered.sh`（reject transcript 里出现后端 backstop 文案即失败）。
+**残留协程指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留协程指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归 gate：`work/gates/check-z-unlowered.sh`（reject transcript 里出现后端 backstop 文案即失败）。
