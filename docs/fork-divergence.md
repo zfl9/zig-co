@@ -45,7 +45,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **46 个上游文件，+7,583 / −477** |
+| **代码面** | **46 个上游文件，+7,584 / −477** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -54,18 +54,18 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **48**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 65 行、`src/z_lowering/` 46 个文件 27,656 行） |
-| 上游侵入 | **+7,583 / −477** |
-| 新增总量 | 27,888 + 7,583 = **35,471 行** |
-| lowering 占比 | (65 + 27,656) / 35,471 = **78.2%** |
-| 改写强度 | 477 / (7,583 + 477) = **5.9%** |
+| 新增文件 | **48**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 65 行、`src/z_lowering/` 46 个文件 27,657 行） |
+| 上游侵入 | **+7,584 / −477** |
+| 新增总量 | 27,889 + 7,584 = **35,473 行** |
+| lowering 占比 | (65 + 27,657) / 35,473 = **78.2%** |
+| 改写强度 | 477 / (7,584 + 477) = **5.9%** |
 
 lowering pass 是 facade 加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取 gate 通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
 有删除的文件 **34** 个，删除总计 477 行；其余 **12** 个文件是**纯加法**。
 
-测量时点：2026-12-28，上游 pin `e4cbd752`，工作树（排除 `docs/`），树指纹 `65255c16c6c0596e4d80af1be1a970d2575e5e377c02e5da088ecfdef3233383`。
+测量时点：2026-12-30，上游 pin `e4cbd752`，工作树（排除 `docs/`），树指纹 `8e58811be296dac93f152d8efde1f98bddeb6ef1fb7bc2c694aa5baff03e3dc8`。
 命令（`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -132,11 +132,11 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 `dbg_param_ptr` 在后端按既有调试记录同一路透传（非 LLVM 后端无需实现新语义）；C 组带 backstop 的文件同时也带这一条。新增 tag 是 AIR 面差异，上游合并按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
-**D. 驱动 / 构建 / 工具（7 个，+464 / −107）**
+**D. 驱动 / 构建 / 工具（7 个，+469 / −111）**
 
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
-| `CMakeLists.txt` | +130/−23 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` |
+| `CMakeLists.txt` | +131/−23 | 版本推导、编译单元、stage3 目标；`ZIG_STAGE3_OPTIMIZE` 与 `ZIG_STAGE3_DEV_DIAGNOSTICS` |
 | `build.zig` | +127/−58 | `sourceFingerprint`（`-Dprint-source-stamp`）、`dev` 默认、LLVM 默认 |
 | `src/dev.zig` | +63/−0 | `.llvm_only` 枚举值与分类断言 |
 | `src/print_zir.zig` | +97/−4 | 协程指令、for 三 tag、`type_query` 的 ZIR 打印 |
