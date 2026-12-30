@@ -21,7 +21,7 @@
 | 识别期记录 | `site` | 运行期挂起位置使用 `suspend point`、`suspend_ordinal`、`resume` |
 | 块参数 | `block_param`、`BlockParams`、`z_label(T)`、`z_br(label, arg)` | 覆盖 label 定义与分支实参 |
 | 协程指令 | 局部量 `z_inst` | |
-| 未展开协程指令 | 集合称前端协程指令 tag；实例称未展开协程指令 | `inserted` 指 pass 插入的平坦 CFG 指令 tag，不归入未展开族 |
+| 未展开协程指令 | 集合称协程指令 tag；实例称未展开协程指令 | `inserted` 指 pass 插入的平坦 CFG 指令 tag，不归入未展开族 |
 | `.alloc` 指令 | `alloc` | 帧内局部存储组使用 `locals` |
 | `alloc` 局部提升进帧 | `promotion` | 与值级 `spill` 区分 |
 | 跨挂起值经帧槽保存 | `spill` | 表示值与帧槽的关系，不属于 `placement` 档位 |
@@ -54,7 +54,7 @@
 | 未提交输出体 | `emitted_body` | |
 | 提交后 AIR | `lowered_air` | |
 
-`Air.hasZTag`（任意扩展指令 tag）、`Air.isZFrontendTag`（前端发出）、`Air.isZInsertedTag`（pass 插入）与 `needsExpansionTag`（待展开族）各回答一个问题，不合并。跨结构复用概念时保持同名：`user_args` 是调用侧实参记录，callee 的 `.arg` 序列叫 `user_param_insts`；`UserArg.param_ty`／`CallArg.param_ty` 是 callee 声明类型，`CallArg.ref` 是发射时从 live AIR 取得的值引用。只有角色确实不同才使用不同名称。
+`Air.hasZTag`（任意扩展指令 tag）、`Air.isZFrontendTag`（协程指令 tag）、`Air.isZInsertedTag`（平坦 CFG 指令 tag）与 `needsExpansionTag`（待展开族）各回答一个问题，不合并。跨结构复用概念时保持同名：`user_args` 是调用侧实参记录，callee 的 `.arg` 序列叫 `user_param_insts`；`UserArg.param_ty`／`CallArg.param_ty` 是 callee 声明类型，`CallArg.ref` 是发射时从 live AIR 取得的值引用。只有角色确实不同才使用不同名称。
 
 **同一个量只有一个名字**：同一值不得有两种拼法；save/restore 使用 `prev_<field>`（如 `prev_z_defer_depth`）；token 局部量按关键字命名（如 `zcall_token`）。
 
@@ -166,7 +166,7 @@
 | 按读者可见面选择命名依据 | 失败助手按返回的 `Failure` 类命名（`Failure.decodeAir` 对应 `internal.decode.air`）；拥有独立日志事件且只有一个 writer 的助手按事件命名（`spawnRefusal` 对应 `spawn-refusal: <origin>`）。`spawnRefusal` 同时处理 `shape.spawn`（`frame_too_large`／`alignment_too_large`）与 `internal.decode.spawn`：前者的分类条件是 head 字段装不下，两者属于同一个 class switch，因此不按 payload 拆分；出现非 head-field 上限的第二种 shape 原因时才按类拆分。 |
 | 后缀或角色不副实 | 名字中的类型与角色必须能从代码读回：`pc_load_inst`、`TaskSpawn.isExpansionInst`、`container_inst`。`_inst`、`_idx`、`_pos`、`_count`、`_len` 只在表达对应量时使用。 |
 | 角色名借用实现阶段 | 按角色命名：定位使用 `InstLoc`/`locateBody`，投递使用 `call_result_delegated`/`CallSites.isCallResultOnStack`；`unlowered` 只描述未展开状态。 |
-| 一个谓词覆盖多个扩展指令 tag 问题 | 分开 `Air.hasZTag`（任意扩展指令 tag）、`Air.isZFrontendTag`（前端发出）、`Air.isZInsertedTag`（pass 插入）；搜索待展开族使用 `needsExpansionTag`。 |
+| 一个谓词覆盖多个扩展指令 tag 问题 | 分开 `Air.hasZTag`（任意扩展指令 tag）、`Air.isZFrontendTag`（协程指令 tag）、`Air.isZInsertedTag`（平坦 CFG 指令 tag）；搜索待展开族使用 `needsExpansionTag`。 |
 | 局部量沿用旧词 | 局部量同样遵守“一个概念一个词”；改名要覆盖声明、字段、循环变量、错误串与注释，上游字段名保持原样。 |
 | 工具或测试名描述旧实现或 setup | 工具名写检查的属性，测试名写验证的断言。改名与断言不符时先改名称，不修改断言来迎合名称。 |
 | 边界词滞后于代码 | 代码、日志 key、gate/工具、测试名、现行文档与 `docs/discussions/**` 同批更新。 |

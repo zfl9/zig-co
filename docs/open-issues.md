@@ -418,7 +418,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 
 **定位：只优化普通函数的编译性能；lowering 安全网的强度与所有 always-on 自检的安全覆盖、失败语义保持不变。**
 
-**背景：** 无前端协程指令 tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含协程指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数协程指令展开出口的自检：无前端协程指令 tag 的普通体没有展开，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的 pass 插入的平坦 CFG 指令 tag 与 body 成员偏移。
+**背景：** 无协程指令 tag 的普通函数已在入口扫描后直接返回（`Pass.lowerFnBody` fast path）；剩余开销集中在含协程指令的普通函数：`TaskDrive.expand` 与 `TaskSpawn.expand` 的定位、解码、发射、自检，以及退出扫描。Sema 产出的 AIR 指令表与容器形状合法是前提，因此可以去除对 Sema 输入的重复查找/重复验证；但 lowering 自身产出的自检（`assertSpawnHeadFieldsWritten`、`FrameLayout.assertPrologueSlotsWritten`、`AirChecks.assertOrdinaryBodyClean`、`Diagnostics.scanUnlowered`、`checkLoweredAir` 以及 `alwaysAssert`/`abortCompilation`）仍须保留，不能以性能为由静默关闭或按构建模式屏蔽。下列每一步都可能引入正确性问题，实施时按小步改动并补齐针对性回归。`assertOrdinaryBodyClean` 是普通函数协程指令展开出口的自检：无协程指令 tag 的普通体没有展开，在入口 fast path 直接返回，不经过它；它检查的是发生改写后可能出现的 pass 插入的平坦 CFG 指令 tag 与 body 成员偏移。
 
 **优化顺序：**
 
@@ -441,7 +441,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
    现状：`InstLoc.spliceAtLoc`/`writeBodyAt` 与 `TaskSpawn.expandSpawn` 的 `new_body` 每个 site 重建所属 body；cond arm 会重写两臂、switch arm 会重序列化整个 switch payload，同 body 多 site 时重复复制。
    评估：批处理需按 body/owner 收集所有 site 的编辑后统一重建，处理位置偏移与锚点重合、拒绝 site 保留、部分失败/OOM 原子性（普通函数没有 Session snapshot）、跨 append 的 extra/handle 失效、嵌套 body/共享 owner payload 更新；复杂度和正确性风险高。除非后续 profiling 证明 body 重写是普通函数协程指令展开的主要热点且收益足以覆盖风险，否则保持现状，暂不实施。
 
-**正确性约束（实施前必读）：** 不改变无前端协程指令普通函数的 fast path 和 zfn 的 Session 路径；保留 `Diagnostics.scanUnlowered` 的独立全表检查（它覆盖 `locateNextExpansion` 漏掉的 body 类型，与 Sema 输入合法性无关），也保留普通函数退出自检与所有 lowering 输出自检。失败一律走既有 `FailureSink`/诊断路径，内部不可能状态使用 `abortCompilation`/`alwaysAssert`/`requirePresent`，不要在 lowering 引入 `unreachable`/`.?`。重写 body 时不得跨 append 持有借用切片，保持位置/顺序契约（alloc < first_call < z_inst、`task_init_pos` 为同 body user arg 最大位置、拒绝 site 留在原地）；每一步补单测和精确 IR/诊断回归，最后再跑相关测试、结构 gate 与 Release 定向验证。
+**正确性约束（实施前必读）：** 不改变无协程指令普通函数的 fast path 和 zfn 的 Session 路径；保留 `Diagnostics.scanUnlowered` 的独立全表检查（它覆盖 `locateNextExpansion` 漏掉的 body 类型，与 Sema 输入合法性无关），也保留普通函数退出自检与所有 lowering 输出自检。失败一律走既有 `FailureSink`/诊断路径，内部不可能状态使用 `abortCompilation`/`alwaysAssert`/`requirePresent`，不要在 lowering 引入 `unreachable`/`.?`。重写 body 时不得跨 append 持有借用切片，保持位置/顺序契约（alloc < first_call < z_inst、`task_init_pos` 为同 body user arg 最大位置、拒绝 site 留在原地）；每一步补单测和精确 IR/诊断回归，最后再跑相关测试、结构 gate 与 Release 定向验证。
 
 ### `TaskAbi.Head.resolve` 结果缓存（低优先级，测量后评估）
 

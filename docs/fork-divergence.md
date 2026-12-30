@@ -104,7 +104,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Sema.zig` | +2,872/−86 | zfn 契约与 UserRet、`zcall` 切块/cleanup、站点内联、协程原语、任务头字段 guard、for/`zfor`、类型查询值操作数、主模块 `ZContext` 与 `std.co` 解析、`@spawn` 第 4 参；5 处 MOD 容纳 |
 | `src/InternPool.zig` | +306/−11 | `is_zfn` 位、函数类型与 `func_return_override` 解耦、tuple 布局、`getFuncDeclIesMachineReturn` |
 | `src/Zcu.zig` | +405/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zTaskType`、`ZHiddenAbiTypes`、UserRet 注册表、`zcall_edges`、`z_drive_status_ty`/`z_ctx_ty` |
-| `src/Air.zig` | +403/−13 | `z_` tag 族与四类谓词；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷；`dbg_param_ptr`；`SwitchBr.hintBagCount` |
+| `src/Air.zig` | +403/−13 | 扩展指令 tag 族（`z_*`）与四类谓词；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZSwitchBr` 载荷；`dbg_param_ptr`；`SwitchBr.hintBagCount` |
 | `src/Air/print.zig` | +130/−2 | 扩展指令与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +57/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
 | `src/Air/types_resolved.zig` | +71/−0 | 扩展指令 tag 与 `dbg_param_ptr` 类型解析 |

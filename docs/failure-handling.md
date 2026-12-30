@@ -306,7 +306,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `plan: func=... air_len=...` 与 `emit: func=... bodies=... suspend_points=...` —— 每个 zfn 体各一行，
   在过滤日志里把一个函数的 lowering 过程括起来。
 - `z-inst-counts: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_task=... z_spawn=... z_resume=... z_cancel=...`
-  —— 含前端协程指令的普通函数与所有 zfn 体各一行（无前端协程指令的普通函数在入口
+  —— 含协程指令的普通函数与所有 zfn 体各一行（无协程指令的普通函数在入口
   扫描后直接返回，不打印）；残留协程指令逃到后端时，这是第一刀。
 - `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。

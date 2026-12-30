@@ -8,7 +8,7 @@
 |---|---|---|
 | 语言扩展 | Zig 上新增的关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`lib/std/zig/AstGen.zig` z token 分派 |
 | `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §3／§4；`lowered zfn`／`frame`／`dispatch` 行 |
-| `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发协程指令。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
+| `z primitive` | 模型对用户暴露的关键字与 builtin 集合（正文称协程原语）；前端据此发协程指令。 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1.3／§2／§4.1；`Sema.getZTypes`；`TaskAbi.Head.resolve` |
 | `std.co` | 标准库侧承载部分 z coroutine ABI 的命名空间：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §2／§5；`Task.free` |
@@ -44,9 +44,10 @@
 | ZFnParamFact.PassingMode | 每个声明运行期用户参数的传递模式：`none`、`stack`（经 `params` 传入的 tuple）或 `frame`（帧参数槽）。 | `Zcu.ZFnParamFact.PassingMode` / `zfn_param_facts` |
 | StackParams | 一个 callee 实例的 stack 参数 tuple 类型；字段序与类型同声明，无参数时为空元组。 | `CallSite.appendUserParamStores` / `Zcu.ZFnParamFact` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向。 | `zirZSpawn` |
-| z instruction（z 指令） | 前端为 z primitive 发出的 AIR 指令；前端协程指令 tag 集合由 `Air.isZFrontendTag` 判定。 | `needsExpansionTag` / `Air.isZFrontendTag` |
+| 扩展指令 tag | 本 fork 新增的 AIR 指令 tag 总称，由 `Air.hasZTag` 判定：协程指令（`z_spawn`／`z_resume`／`z_cancel`／`z_yield`／`z_call`／`z_task`）与平坦 CFG 控制流指令（`z_label`／`z_br`／`z_cond_br`／`z_switch_br`）。 | `Air.hasZTag` / `Air.isZFrontendTag` / `Air.isZInsertedTag` |
+| z instruction（z 指令） | 前端为 z primitive 发出的 AIR 指令，即协程指令；tag 集合由 `Air.isZFrontendTag` 判定。 | `needsExpansionTag` / `Air.isZFrontendTag` |
 | body tree（体树） | 对 Sema 原始体的纯读扫描结果：body 归属与挂起点表。 | `BodyTree` |
-| insert / inserted（平坦 CFG 指令） | lowering 把源 AIR 的嵌套 body 树改写为平坦 CFG 时插入的通用控制流指令：`z_label`／`z_br`／`z_cond_br`／`z_switch_br`；`Air.isZInsertedTag` 判定的就是这个集合。它们与上游 `block`／`br`／`cond_br`／`switch_br` 在能力与语义上基本等价，差别只在 AIR 表示层：主 body 内直接以标签表达控制流，遍历无需递归 child body。 | `Air.isZInsertedTag` / `BlockParams` |
+| insert / inserted（平坦 CFG 指令） | lowering 把源 AIR 的嵌套 body 树改写为平坦 CFG 时插入的通用控制流指令，属于扩展指令 tag 的平坦 CFG 子集：`z_label`／`z_br`／`z_cond_br`／`z_switch_br`；`Air.isZInsertedTag` 判定的就是这个集合。它们与上游 `block`／`br`／`cond_br`／`switch_br` 在能力与语义上基本等价，差别只在 AIR 表示层：主 body 内直接以标签表达控制流，遍历无需递归 child body。 | `Air.isZInsertedTag` / `BlockParams` |
 | block param / branch arg（块参数 / 分支实参） | `z_label(T)` 定义块参数值；`z_br(label, arg)` 携带与目标 `T` 精确相等的分支实参。 | `Air.ZLabel` / `AirWriter.appendZLabel` / `BlockParams` |
 | segment（段） | 发射序 CFG 上不穿任何挂起点的一段执行；读与定义同 segment 指每条 def→read 路径都不穿挂起点。 | `SuspensionGraph.classifyCrossing` / `SuspendCrossing.none` |
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyInfo` / `BodyKind` |
