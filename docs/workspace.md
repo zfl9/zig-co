@@ -31,7 +31,7 @@
 2. **例外**：根 `.gitignore` 不能让位，因为 git 只读取它。它是上游 18 条根条目中唯一发生内容追加的：上游原有 22 行逐字保留，其后追加 fork 段。
 3. **派生副本**：上游基线克隆 `.git-upstream/` 是本地派生目录，与 `.git` 同级并加入 gitignore。
 
-`work/gates/check-repo-layout.py` 检查这些约束：每个 `*-upstream` 副本与基线逐字节、逐模式相等；不存在无法对应上游的孤儿副本；`.gitignore` 以上游字节为前缀；`work/zig-src/` 下没有受版本控制的文件；基线缺失时返回 rc=2（fail-closed）。上游已有条目的就地修改属于 `docs/fork-divergence.md` 的职责。
+`work/gates/check-repo-layout.py` 检查这些约束：每个 `*-upstream` 副本与基线逐字节、逐模式相等；不存在无法对应上游的孤儿副本；`.gitignore` 以上游字节为前缀；基线缺失时返回 rc=2（fail-closed）。上游已有条目的就地修改属于 `docs/fork-divergence.md` 的职责。
 
 - 编译用例的缓存使用项目内路径：缓存变量由 `work/lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §2 与 §5）；`femit-bin` 落在 `work/tmp` 或本次运行目录。
 - `work/build.sh` 与 `run-*.sh` 的 `TMPDIR` 统一为 `work/tmp/transient/`，2 小时老化只作用于该子目录。

@@ -60,7 +60,7 @@ acceptance verdict.
 | `z-unlowered` | `check-z-unlowered.sh` | no unlowered z instruction reaches the backend |
 | `guard` | `check-guard-coverage.py` | every user-facing guard is pinned by a reject case or an allowlist entry with a checked pin |
 | `zon` | `check-zon-z-keywords.sh` | ZON rejects z keywords with diagnostics, no panic |
-| `layout` | `check-repo-layout.py` | upstream entries match their baseline copies; no retired `work/zig-src/` is tracked |
+| `layout` | `check-repo-layout.py` | upstream entries match their baseline copies |
 | `work-tree` | `check-work-tree-hygiene.sh` | `work/log`, `work/tmp`, `work/cache` and source hygiene match their contracts and budgets |
 | `case-batches` | `check-case-batches.py` | batch plan covers every case once; no generated root is tracked |
 | `cache-isolation` | `check-cache-isolation.sh` | compiles use project caches and never write the host cache |

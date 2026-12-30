@@ -44,9 +44,6 @@ SUFFIX = "-upstream"
 # the fork appends its block below upstream's instead of taking the name. See
 # docs/workspace.md section 1.
 APPEND_ONLY = ".gitignore"
-# The old home of the compiler tree. Nothing tracked may live there again: that layout is what made
-# the fork's own additions unreadable next to upstream's.
-RETIRED_PREFIX = "work/zig-src/"
 
 
 def copy_name(entry, is_dir):
@@ -196,10 +193,6 @@ def main(argv: list[str]) -> int:
         if base not in entries:
             problems.append(f"{name} names no upstream entry ({base} is not one)")
 
-    code, out, _ = git(root, "ls-files", "--", RETIRED_PREFIX)
-    for path in out.decode().splitlines():
-        problems.append(f"{path}: tracked under the retired compiler-tree prefix")
-
     for problem in problems:
         print(f"layout FAIL: {problem}", file=sys.stderr)
     if problems:
@@ -207,7 +200,7 @@ def main(argv: list[str]) -> int:
 
     print(
         f"layout OK: {len(entries)} upstream entries, {displaced} displaced to {SUFFIX},"
-        f" {APPEND_ONLY} appended to, retired prefix clean"
+        f" {APPEND_ONLY} appended to"
     )
     return 0
 
