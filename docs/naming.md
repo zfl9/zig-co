@@ -14,7 +14,7 @@
 
 ## 2. 概念用词
 
-定义见 `docs/glossary.md`；本节规定实现中的统一用词。
+本节规定实现中的统一用词。
 
 | 概念 | 用词 | 说明 |
 |---|---|---|
@@ -114,7 +114,7 @@
 | `settle*` | 在发射表就绪后一次定稿 owner 的放置或策略表（`ValueRequests.settle`、`CallSites.settle`） | 不写用户诊断；判决进入 owner 表；失败只传播分析错误或 OOM |
 | `serve<reader>Reads` | 将每个 reader 接到应读取的值上：插入 load，或对 zero-width 值指向类型唯一值 | 不写诊断；`insertSlotLoads` 是共享插入，不产生 load 的回退也使用该动词 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不修改状态；用户可见诊断与度量报告使用 `report*`。可原样返回它记录的值（如 `AirChecks.logViolation`），让调用点在一行内完成日志与结论，不得用返回值计算新结论 |
-| 失败助手（`Failure.decodeAir` 等） | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。规则见 `docs/failure-handling.md`；`Failure` 命名空间下的声明按 §12 使用 decl literal |
+| 失败助手（`Failure.decodeAir` 等） | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。`Failure` 命名空间下的声明按 §12 使用 decl literal |
 
 `report*` 与 `log*` 的区分依据是读者：`report*` 产出人或工具作为证据读取的内容（诊断 note、gate 与仪器解析的度量行、统计报告）；`log*` 只写调试 transcript（如 `air-check`），删除它不影响任何消费者。`note*` 改变后续决策：观察进入判定状态，但不产出诊断，也不修改 AIR。
 
@@ -182,7 +182,7 @@
 - **上下文已限定角色时不加限定词**：`TaskAbi.Head.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的所有者已说明角色，不合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，因此 `appendPcSlot`、`appendParamSlot`、`appendLocalSlot`、`appendChildSlot` 整族带 `Slot`，用于消除“append 的是 slot 还是 frame/body”的角色歧义。除此之外仍按“限定词只用于消除歧义”处理，不机械扩散。
 - **公开名称与上游名称不内改**：公开的扩展语法、`std.co` ABI、上游已有标识符以及 ZIR/AIR tag 的拼法，不因内部风格偏好改变；`zcall` 与 `z_call` 是分层示例。
-- **测试名按断言修改**：`arity` 从测试名与注释退场（文件名使用既有的 `arg-count` token，用户报文使用 `argument count`），不意味着可以把 `rej-spawn-arity` 机械改为 `...arg-count`。测试名必须描述断言；断言与名称冲突时先停下判断。
+- **测试名按断言修改**：测试名描述断言；文件名沿用既有的 `arg-count`、`arg-type`、`arg-missing` 连字符 token，注释与用户报文使用 `argument count` / `parameter count`。给既有用例换名时按断言重新命名，不按旧词机械替换；断言与名称冲突时先停下判断。
 - **测量值不随改名重写**：讨论档中的测量值保留各自测得的基线；改名只改变名称、路径与机制描述，不把旧测量值替换成今天复测的数字（需要复测时整段替换并标明新基线）。以改名为主题的审查档可以保留 old→new 映射，`--verify-sweep` 用精确文件前缀 `--except`，不整目录豁免。
 
 ## 11. 命名审查流程

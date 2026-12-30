@@ -91,11 +91,11 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` 与协程原语注册 |
 | `lib/std/zig/AstRlAnnotate.zig` | +37/−1 | 高亮 |
 | `lib/std/zig/Parse.zig` | +29/−11 | `zfn`/`zfor`/`zcall` 关键字入口；不新增 AST tag |
-| `lib/std/zig/tokenizer.zig` | +9/−2 | 三个 `z_` 关键字；移除 `resume`/`suspend` 关键字（§2C） |
+| `lib/std/zig/tokenizer.zig` | +9/−2 | 三个 `z_` 关键字；`resume`/`suspend` 是普通标识符（§2C） |
 | `lib/std/zig/Ast.zig` | +8/−0 | 节点枚举 |
 | `lib/std/zig/ZonGen.zig` | +6/−0 | keyword 表；ZON 中 `zcall` 诊断拒绝 |
 | `lib/std/std.zig` | +5/−0 | `pub const co` |
-| `lib/std/zig/Ast/Render.zig` | +7/−0 | 打印；已引号 `@"resume"`/`@"suspend"` 保持引号（§2C） |
+| `lib/std/zig/Ast/Render.zig` | +7/−0 | 打印；`@"resume"`/`@"suspend"` 保持引号（§2C） |
 
 **B. 语义 / IR（12 个，+4,376 / −122）**
 
@@ -108,7 +108,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Air/print.zig` | +130/−2 | 扩展指令与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +57/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
 | `src/Air/types_resolved.zig` | +71/−0 | 扩展指令 tag 与 `dbg_param_ptr` 类型解析 |
-| `src/Zcu/PerThread.zig` | +45/−2 | `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness`；legalize 注释；`this` 导入解析（§2C） |
+| `src/Zcu/PerThread.zig` | +45/−2 | `fn_ret_ty` 用 UserRet、lowering 挂点、`wantsLiveness`；legalize 注释；`this` 导入解析（§2C） |
 | `src/Compilation/Config.zig` | +39/−0 | 强制 LLVM/LLD；`-ofmt=c` 以 `CBackendUnavailable` 拒绝 |
 | `src/Air/Legalize.zig` | +26/−2 | 扩展指令 tag 与 `dbg_param_ptr` 合法化豁免；原位替换/追加子体注释 |
 | `src/Air/Liveness.zig` | +16/−0 | 扩展指令 tag 与 `dbg_param_ptr` 的 `unreachable` |
@@ -119,7 +119,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
 | `src/codegen/llvm.zig` | +1,092/−96 | 平坦 CFG 的 AIR 表示（`z_label`/`z_br`/`z_cond_br`/`z_switch_br`、块参数 phi、jump table、cold/coverage label）：与源 AIR 的嵌套 body 树同语义，main body 遍历无需递归 child body；隐藏参数属性；zfn 调试记录；`iterateParamTypes` 重构 |
-| `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记改用 callsite `cold` 属性；移除 `Instruction.Call.Info.has_op_bundle_cold`；保留但不再写 `ColdOperandBundle` abbrev |
+| `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记用 callsite `cold` 属性；`Instruction.Call.Info` 不含 `has_op_bundle_cold`；`ir.zig` 保留 `ColdOperandBundle` abbrev 定义，`Builder.zig` 不写它 |
 | `src/codegen/aarch64/Select.zig` | +15/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |
 | `src/arch/riscv64/CodeGen.zig` | +8/−1 | backstop ＋ `dbg_param_ptr` |
@@ -156,7 +156,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 文件 | ± | 差异点与同步要点 |
 |---|---|---|
 | `doc/langref.html.in` | +121/−10 | 十个类型查询 builtin 的值操作数签名与判词（§2B） |
-| `test/cases/compile_errors/for.zig` | +4/−2 | not-indexable note 改为 iterator 措辞，附 receiver 形状说明（§2A） |
+| `test/cases/compile_errors/for.zig` | +4/−2 | not-indexable note 用 iterator 措辞，附 receiver 形状说明（§2A） |
 | `test/cases/compile_errors/for_loop_error_union.zig` | +2/−1 | 同上 |
 
 ## 2A. 其他语言扩展：`for` 迭代器协议
@@ -174,7 +174,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Sema.zig` | 三 handler、`for_loop_states` 状态表、`allocLocal`/`optionalPayloadValue`；按操作数类型选迭代器物化；`zfor` 循环/callee 配对、`next` 签名、`zirForCond` 的 zcall 路径、`attachZCallCleanup`；切换 `sema.code` 时同步状态表 |
 | `src/print_zir.zig` | 三个 tag 的打印（含 `for_cond` 的 cleanup 范围） |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 `zfor` 的往返 |
-| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 加入 iterator 措辞并新增一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
+| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 含 iterator 措辞与一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
 
 合并要点：indexable/range 操作数保持既有值语义；迭代器操作数按值复制（`for (it)` 快照）或指针借用
 （`for (&it)`）分类；迭代器 AIR 只用既有指令，`zfor` 条件复用 `.z_call` 站点（`ForCond` 载荷带
@@ -211,15 +211,15 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 
 三件事都属于语言面；当前契约见 `docs/z-spec.md` §1.4 与 `docs/z-guide.md`。合并要点：
 `@import("this")`/`@embedFile("this")` 在依赖表之前解析当前 module；模块自身可用 `this` 命名，
-但 `--dep` 不能把 `this`、`root`、`builtin` 或非自映射的 `std` 作为导入别名；`resume`/`suspend` 移出
-关键字表成为普通标识符，`nosuspend` 与 `@resume` 不变，编译器与 std 源码保留 `@"resume"`/
-`@"suspend"` 引号以兼容 stage1/zig1.wasm。
+但 `--dep` 不能把 `this`、`root`、`builtin` 或非自映射的 `std` 作为导入别名；`resume`/`suspend`
+是普通标识符，`nosuspend` 与 `@resume` 不变，编译器与 std 源码保留 `@"resume"`/`@"suspend"`
+引号以兼容 stage1/zig1.wasm。
 
 | 文件 | 差异点与同步要点 |
 |---|---|
 | `src/Zcu/PerThread.zig` | `doImport`/`embedFile` 的 `this` 分支在依赖表之前解析当前 module |
 | `src/main.zig` | `--dep` 拒绝保留名 `std`（非自映射）、`root`、`builtin`、`this`；`-M` 模块名允许 `this`；帮助文本列出保留名 |
-| `lib/std/zig/tokenizer.zig` | 移除 `resume`/`suspend` 关键字，保留 `nosuspend`；`Token.Tag` 保留旧 tag 以缩小 diff |
+| `lib/std/zig/tokenizer.zig` | `resume`/`suspend` 是普通标识符，保留 `nosuspend`；`Token.Tag` 保留旧 tag 以缩小 diff |
 | `lib/std/zig/Ast/Render.zig` | 对 `@"resume"`/`@"suspend"` 保持引号 |
 | `lib/std/zig/parser_test.zig` | `resume`/`suspend` 裸标识符与引号形式格式化测试；`nosuspend` 恢复测试 |
 
@@ -237,7 +237,7 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 2. `src/Sema.zig`（22 行）：`wantSafetyByMode` 提取、`.zir_call` 的 `num_args`、`analyzeCall` 的
    `inferred_error_set` 分支、`func_index` 参数化
 3. `src/codegen/llvm.zig`（28 行）：`iterateParamTypes` 重构
-4. `src/InternPool.zig`（14 行）：zfn 的 `func_return_override` 不再让函数类型嵌入推断 error union，payload 传播与 `TypeTuple` 布局跟着改
+4. `src/InternPool.zig`（14 行）：zfn 的 `func_return_override` 不让函数类型嵌入推断 error union，payload 传播与 `TypeTuple` 布局相应调整
 5. `src/Type.zig`（6 行）：`fn (`/`zfn (` 的打印；tuple 的逐字段声明对齐进入
    `abiAlignmentInner`／`fieldAlignmentInner`／`structFieldOffset` 三处布局计算（零位字段也要算，
    否则与 `lowerType` 的跳过顺序不一致）
@@ -245,8 +245,8 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
    类型输出；裸函数体值改走 `&f`）。这是上游 0.15.2 的崩溃缺口（`airAssembly` → `lowerValue`），
    配套 codegen backstop；覆盖用例：`tests-reject/rej-asm-*`、`tests/asm-function-pointer.zig`、
    `tests/asm-one-value-runtime-bits.zig`。
-7. `lib/std/zig/tokenizer.zig`（删除 2 行）：从关键字表移除 `resume`/`suspend`，恢复为普通标识符；
-   `Ast/Render.zig` 保留已引号形式以维持 stage1 自举，`nosuspend`/`@resume` 不变；覆盖用例
+7. `lib/std/zig/tokenizer.zig`（删除 2 行）：`resume`/`suspend` 是普通标识符；`Ast/Render.zig`
+   对引号形式保持引号以维持 stage1 自举，`nosuspend`/`@resume` 不变；覆盖用例
    `tests/resume-suspend-identifiers.zig` 与 `parser_test.zig`。
 
 ## 4. 两处 fork 个性化默认值
@@ -258,9 +258,9 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 | 项 | 值 |
 |---|---|
 | 文件 | `lib/compiler/build_runner.zig`（+10/−6） |
-| 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
+| 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释与行为一致 |
 | 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；选择依据见 `docs/discussions/2026-10-26-zig-build-summary-default.md` |
-| 验证方式 | gate `work/gates/check-build-summary-default.sh`（读三种调用的行为；变异验证读安装副本那一行即 FAIL） |
+| 验证方式 | gate `build-summary`（`work/gates/check-build-summary-default.sh`；读三种调用的行为，变异验证读安装副本那一行即 FAIL） |
 | 上游同步要点 | 上游修改默认值或帮助文本时 `check-build-summary-default.sh` 先变红；合并时按 `docs/port-checklist.md` 处置，只保留一份默认 |
 
 ### `src/Compilation.zig` ＋ `src/main.zig`：C/C++ 优化级别映射
@@ -268,8 +268,8 @@ cleanup 范围），不新增 AIR tag，`src/z_lowering/` 不感知。语义、�
 | 项 | 值 |
 |---|---|
 | 文件 | `src/Compilation.zig`（+9/−8）、`src/main.zig`（本处 +9/−0）；两者都在 §2 的 D 组 |
-| 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
-| 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
+| 内容 | `addCCArgs` 的 `.ReleaseFast` 发 `-O3`（上游为 `-O2`）；`.ReleaseSafe` 的交叉引用注释自足；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
+| 为什么保留 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 会折成同一级，连 C 对象缓存键都相同；该映射让级别既到达 Clang 也进入缓存键 |
 | 覆盖关系 | `Compilation.addCCArgs` 的默认 `-O` 先写入，C 源的 `extra_flags` 随后追加；因此 `src/libs/wasi_libc.zig` 自带的 `-O3`/`-Os` 仍覆盖默认值 |
 | 验证方式 | gate `c-opt`（`work/gates/check-c-opt-flags.sh`）：参数表、模块模式映射与两条路径端到端执行 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给出 UB 论证）。合并上游时若它仍写 `-O2`，这是本仓保留的差异；合并后运行默认全量时 `c-opt` 会先红，按 `docs/port-checklist.md` 处置 |

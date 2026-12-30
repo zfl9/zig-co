@@ -118,7 +118,7 @@ zfn session(ctx: *Ctx) u32 {
 ```
 
 - 操作数是值或一级指针；目标类型的 `next` 必须是 `zfn`、非泛型、返回 `?T`（也接受 `?E!T`）。
-  值操作数复制进内部 `iterator_slot`（源不前进），指针操作数借用原对象（`zfor (&it)` 推进原对象）。
+  值操作数复制进循环自有的 mutable 局部（源不前进），指针操作数借用原对象（`zfor (&it)` 推进原对象）。
 - 索引可用无界 range（`zfor (&it, 0..) |i,x|`），不能与有界 range 混用；`else`/`break`/标签同 `for`。
 - `deinit` 不在协议里：用块作用域加 `defer`/`errdefer`；取消清理会执行循环头作用域链上 live 的清理。
 - `next` 挂起期间收到取消，循环体与 `else` 不执行，也不再调用 `next`。

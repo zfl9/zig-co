@@ -10,7 +10,7 @@
 
 | 位置 | 性质 | 版本控制 |
 |---|---|---|
-| `docs/` | 文档；索引与权威层级见 `docs/README.md` | ✅ git |
+| `docs/` | 文档 | ✅ git |
 | `tests/` | 转正正例，必须带严格断言（结果不符用 `@panic` 或返回错误）；`tests/lib/` 只放用例共享的 import 模块（批量根 `batch.zig`、泄露检查堆 `Heap.zig`、任务清理 `task.zig`、断言 `assert.zig`、跨文件 helper `counter.zig`） | ✅ git |
 | `tests-reject/` | 期望编译期拒绝的用例，必须优雅拒绝且不得崩溃；`tests-reject/lib/` 只放 helper | ✅ git |
 | `tests-bug/` | 在账 bug 的最小复现；`run-tests.sh` 不扫描，修复后转正并移除 | ✅ git |
@@ -141,7 +141,7 @@
 - **逻辑复杂的工具使用 `.py`**：解析、对账、清点、状态机、allowlist/pin 校验，以及任何超出“执行几条命令并比较退出码”的逻辑。这些逻辑依赖结构化数据（AST 事实、JSON、行号与字节偏移）；`awk`/`sed` 在这类数据上会静默截断（例如 `"[^"]+"` 无法处理转义引号、`sed -E` 无法提取跨行拼接的消息、`grep -c` 不能判断某条消息是否存在）。
 - **`.sh` 负责环境与入口**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source "$SCRIPT_DIR/lib/dir.sh"` 的缓存／锁／`TMPDIR` 保护，以及“启动一个进程并判断退出码”的薄检查脚本（如 `check-c-opt-flags.sh`）。这些脚本的复杂度在于环境正确，不在数据处理。
 - 判据：**需要遍历数据结构的写 `.py`，需要准备运行环境的写 `.sh`**。`.sh` 中出现 `awk` 状态机或多层嵌套 `while read` 校验循环时需要迁移为 `.py`。迁移语言时判定标准保持不变，测量值必须可逐条对账（说明集合增减及原因）；仅数量相同不能证明迁移正确。
-- **手写白名单是待偿债务，能从规则推导的不要枚举。** 白名单少一项会让测量值少几条而 gate 仍通过。例如 `check-guard-coverage.py` 的 `FORWARDING_HELPERS` 由签名形状推导（函数把自己的 `[]const u8` 形参放进失败 helper 的消息位置即视为转发），`EXPECTED_FORWARDING_HELPERS` 仅是当前推导结果的快照，多一个或少一个都按名称报错。白名单应作为推导结果的断言快照。
+- **手写白名单是待偿债务，能从规则推导的不要枚举。** 白名单少一项会让测量值少几条而 gate 仍通过。例如 `check-guard-coverage.py` 的 `forwarding_helpers` 由签名形状推导（函数把自己的 `[]const u8` 形参放进失败 helper 的消息位置即视为转发），`EXPECTED_FORWARDING_HELPERS` 仅是当前推导结果的快照，多一个或少一个都按名称报错。白名单应作为推导结果的断言快照。
 
 ## 6. `ZIG_CO_*` 环境变量
 
@@ -182,7 +182,7 @@
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设置 | 薄壳到引擎的契约：语料目录（`tests`、`tests-reject` 等）与模式（`forward`/`reverse`） |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独运行；未设置时不使用批量 plan，按一文件一用例编译运行 |
 | `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器输出逐例 plan（unit=case），不做批量分组；用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障 |
-| `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位数（`-jN` 同样修改它）；每个编译自身会开线程，默认不再占满核心 |
+| `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位数（`-jN` 同样修改它）；每个编译自身会开线程，默认并发限制在 2..16 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可包含多个 case）的实际耗时上限，单位为秒；默认值由 `work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单个 case 的运行上限，单位为秒；协程成本探针使用 300 |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |

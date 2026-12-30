@@ -152,7 +152,7 @@ deep-nesting 同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派
    站点没有这样的值。保持语义需要无 store 的退出原语（新的前端 tag 或等价物），特化仍然存在。
 2. **cleanup 是图外入口**：现行 lowering 把 cleanup 当普通 child body：`SuspensionGraph` 有
    `z_call -> cleanup entry` 的 cancel edge，`fillCutRows`／`closeResumeReachable` 从挂起点的全部
-   successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。前移到 Sema 会
+   successor 播种，`SlotLoads` 对所有 reader 使用普通锚点，不设 cleanup 专用域。前移到 Sema 会
    重新引入专用入口域。
 3. **guard 省略会分叉**：`CallSites.collectCallTails` 的 `cancel_guard_elided` 只对无运行期 cleanup
    的纯尾站点生效；cleanup 站点移到 Sema 后，lowering 仍要为含运行期 cleanup 的站点保留 guard，

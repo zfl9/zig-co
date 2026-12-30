@@ -14,8 +14,8 @@
 
 - 外部只经 `src/z_lowering.zig` 这个 facade 导入；新增 `src/z_lowering/` 内部文件时在 facade 的 `test` 块
   登记 `@import`，否则 inline test 不进 `test-unit`。gate：`import-boundaries`、`test-registration`。
-- `AirView`／`InstView`／`AirWriter`／`InstWriter` 四模块的依赖方向由 `air-data` gate 的
-  `module_dependencies` 对账，不得引入反向 import 或模块环；`FailureChannel` 不得反向依赖 pass 模块。
+- `AirView`／`InstView`／`AirWriter`／`InstWriter` 四模块的依赖方向由 `air-data` gate 对账，
+  不得引入反向 import 或模块环；`FailureChannel` 不得反向依赖 pass 模块。
 
 ### 1.1 通用不变式
 
@@ -99,7 +99,7 @@
 
 - `PointerFlow.PromotionReason`、`log-schema` 的 `PROMOTION_REASONS`、`alloc-promotion` 事件格式、
   相关读日志工具与 `failure-handling.md` 的诊断清单同批改。
-- 新日志 helper 若自拼 `fmt`，同步 `check-log-schema.py` 的 `FMT_HELPERS`／`FMT_FIRST_HELPERS`；
+- 新日志 helper 若自拼 `fmt`，同步 `check-log-schema.py` 的 `FMT_HELPERS` 与参数位置 `FMT_ARGUMENT`；
   事件或字段改名先改 gate 与解析器，再改生产代码。`log-schema` 反向检查词表仍有生产者且文档清单相等。
 - 验证：先跑 `log-schema` 与 `live-across-suspend-reach`，再跑受影响矩阵。
 
@@ -144,7 +144,7 @@
 ## 2. zfn 调试记录变更面
 
 触发：改 zfn 参数／局部调试信息、`dbg_param_ptr`、`airDbgVarPtr`／`airDbgVarVal`、
-`lowerDebugType` 的 zfn 分支，或调试 gate `check-zfn-debug-info.py`。
+`lowerDebugType` 的 zfn 分支，或调试 gate `zfn-debug-info`（`work/gates/check-zfn-debug-info.py`）。
 
 ### 2.1 硬约束
 

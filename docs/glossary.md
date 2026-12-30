@@ -14,7 +14,7 @@
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §2／§5；`Task.free` |
 | `z task handle` | 指向任务分配基址的 `*@Task()` 指针；整块释放所需的尺寸与对齐保存在任务头中。 | `docs/z-spec.md` §2；`tests/task-pointer.zig` |
 | `Result` / `ResumeArg` | `ZContext` 的两个契约类型名，缺省回退 `void`；分别进入 `.done` 与 `.resuming` 载荷。 | `Sema.getZTypes`；`lib/std/co.zig` |
-| `ZContext hooks (init / on_finish)` | `init` 在分配后、首驱前初始化 `ctx`；`on_finish` 在终态 tag 提交后调用一次。 | `docs/z-spec.md` §1.3.1／§5.1；`Task.free` |
+| `ZContext hooks (init / on_finish)` | `init` 在分配后、首驱前初始化 `ctx`；`on_finish` 在终态 tag 提交后调用一次。 | `docs/z-spec.md` §1.3.1／§5.1；`Sema.getZContract`；`TaskAbi.emitTerminalSequence` |
 
 ## 流水线划分（两相 ＋ 两族展开）
 

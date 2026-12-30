@@ -1,13 +1,12 @@
 # 上游同步检查清单
 
-> 每次 pull/rebase 上游 tag 时执行。本档记录拉取流程、上游静默假设与人工检查项；逐文件差异、
-> 改动面与精读顺序见 `docs/fork-divergence.md`。
+> 每次 pull/rebase 上游 tag 时执行。本档记录拉取流程、上游静默假设与人工检查项。
 
 1. **新增 Air tag**：`git diff <old> <new> -- src/Air.zig` 看 Tag 枚举增量→逐一对
    `grep -rn "else =>" src/z_lowering` 定级：fail-closed（reject/false/null/ok=false）
    通过；fail-open（空体跳过且下游没有 gate 检查）必须改为显式 reject。
 2. **Data/extra 布局**：diff `Air.Inst.Data` 联合＋各 `extraData` 结构→复核 walker
-   `visit/extra` 分支、`bodyOf`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
+   `visit/extra` 分支、`Air.getMainBody`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
    comptime 断言会先报错，但仍需人工确认新布局语义。
 3. **emit 侧的 else-drop**：`grep -rn "else => {}," src/z_lowering` 的每处命中逐一定级 ——
    fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游没有 gate 检查）
@@ -19,7 +18,7 @@
 5. **命名与扩展元素**：拉取 diff 中的新增扩展代码、跨模块符号与 lowering facade API 需符合
    `docs/naming.md` §14；机械重命名走 `work/rename-identifiers.py` 并按 `docs/naming.md` §11 验证。
 6. **上游零删除复核**：`git diff <old> <new> -- src/ lib/std/` 逐 hunk 看——本仓只允许新增；
-   出现删除行时必须能证明那是上游吸收了我们先前的扩展改动，否则视为移植风险。
+   出现删除行时必须能证明那是上游吸收了本仓的扩展改动，否则视为移植风险。
    配套在册核对：`tokenizer.zig` 关键字表、`BuiltinFn.zig` 的 `@frame`/`@Frame`/
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
@@ -56,7 +55,7 @@
   链接与新文件；重点逐行审 §3 的七处行为改写与 §4 的两处默认值，合并上游行为差异时只保留一份。
 - **新增原语/ABI 面**：新 ZIR 指令或原语会触及 `Zir.zig`／`AstGen.zig`／`BuiltinFn.zig`／`Sema.zig`／
   `print_zir.zig`；帧与 ABI 收敛会触及 `Type.zig`／`InternPool.zig`／`codegen/llvm.zig` 与 lowering pass。
-  逐文件改动面与对应验证用例以 `fork-divergence.md` §2 为准。
+  逐文件改动面与对应验证用例以 `docs/fork-divergence.md` §2 为准。
 - **跨 LLVM 代际复测 cold 标记**（不在 gate 上）：cold 标记依赖该代 LLVM 消费 `llvm.assume` 的 `"cold"`
   operand bundle（LLVM 20 的 BPI/BFI 不读它，症状是冷块频率与父块同频）。换 LLVM 代际时用
   `--verbose-llvm-ir` 编 `tests/zfn-branch-hint.zig` 取 pre-opt IR，用系统 `opt`（与 stage3 同代，如

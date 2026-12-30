@@ -225,7 +225,7 @@ doc comment 写明前提以及什么使该值可变。参考实现 `Task.from_ct
 而 `get`/`put` 不检查来源，结果是静默错误答案或覆盖。
 同域转换优先使用类型自己的 helper（如 `toOptional()`）；确需同域原始运算（前驱、位运算、
 payload 解码）时，把它收进具名 helper，helper 注释写明不变量，并在该行写 `// enum-cast: <原因>`；
-调用点不再写链式强转。gate `enum-casts` 扫描相对 `.git-upstream` 基线新增的 fork 行，未标注即失败；
+调用点不写链式强转。gate `enum-casts` 扫描相对 `.git-upstream` 基线新增的 fork 行，未标注即失败；
 上游已有的强转不受本规则约束。
 
 ## 7. 分类与分派
@@ -481,7 +481,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 - 所在函数可能 append 时，
   指令表通过 `AirView.tagOf`/`tagNameOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower`/`InstView.dataAs`
   每次现读，不绑定 `.items(.tag)` 或 `.items(.data)` 切片。`addExtra` 搬移 `air_extra`，
-  `writer.` 追加搬移 `air_instructions`（通常同时搬移 `air_extra`）。两个切片原语（`bodyOf`、
+  `writer.` 追加搬移 `air_instructions`（通常同时搬移 `air_extra`）。两个切片原语（`Air.getMainBody`、
   `BodyRef.get`）只许立即使用。
 - **跨调用不借**：`sema.resolveValue`、
   `pt.ensureFuncBodyUpToDate`（及经它到达的 `PerThread.analyzeFnBodyInner`）会重入 Sema；

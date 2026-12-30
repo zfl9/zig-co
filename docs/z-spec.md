@@ -81,9 +81,9 @@ zfn name(params) T { body }
 | @task | `@task() -> *@Task()` | **任意 zfn 内** | 拿当前 task 指针（取当前 lowered zfn 的 task 参数，pass 映射） |
 
 - `zfor` 的操作数与接收者正交：值操作数（非指针的迭代器值，含 `zfor (it)`、`zfor (make())`、
-  `zfor (make().it)`、`zfor (getArray()[0])`、`zfor (p.*)`、`zfor (@field(...))`）复制进 mutable
-  `iterator_slot`，`iterator_ptr = &slot`；指针操作数（`*It`/`*const It`，含 `&place`、`p`、返回
-  指针的 call）借用 pointee，`iterator_ptr = operand`。`zfor (it)` 是快照，`zfor (&it)` 推进原对象。
+  `zfor (make().it)`、`zfor (getArray()[0])`、`zfor (p.*)`、`zfor (@field(...))`）复制进循环自有的
+  mutable 局部（由 `allocLocal` 建立，`iterator_ptr` 指向它）；指针操作数（`*It`/`*const It`，含
+  `&place`、`p`、返回指针的 call）借用 pointee，`iterator_ptr = operand`。`zfor (it)` 是快照，`zfor (&it)` 推进原对象。
   `Self` 从 `iterator_ptr` load copy，`*Self`/`*const Self` 传 `iterator_ptr`；`*const` 指针配
   `*Self` 报 mutable receiver，值操作数复制后是 mutable 副本。详见
   `docs/discussions/2026-11-16-iterator-protocol.md` §2.2。
@@ -223,7 +223,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   **帧起始偏移 = `alignForward(S, A)`**（`@spawn` 分配总 size = `alignForward(S, A) + frame_size(f)`）
 - **帧对齐不变式**（两个条件必须同时成立，缺一即错位）：① 分配基址对齐 `A`；
   ② 帧偏移 = `alignForward(S, A)`，是 `A` 的整数倍（因 `S` 已是 `@alignOf(@Task())` 的倍数，而它整除 `A`）
-  ⇒ 帧首地址天然对齐 ⇒ 帧内槽位（按类型布局排布）随之对齐，用户对帧内局部量取址拿到的指针不再过声称
+  ⇒ 帧首地址天然对齐 ⇒ 帧内槽位（按类型布局排布）随之对齐，用户对帧内局部量取址拿到的指针不会过声称
 - **头存 `alloc_align`**：帧偏移是 `A` 与**编译期常量** `S` 的纯函数，可派生，不占头空间；
   `A` 不可派生（同签名的不同 zfn **共用 `@Task()` 类型、但不共用帧对齐** ⇒ 逐 task 不同）
   ⇒ 头只存原始事实 `A`，偏移在使用处现算。`alignForward(S, frame_align(f))` 与 `alignForward(S, A)` 恒等：
@@ -553,7 +553,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
   Sema 严格校验：非泛型、无 `comptime` 形参、返回 `void`、形参类型精确匹配、**不得声明为 `zfn`**
   （钩子被 pass 直接调用，而 `zfn` 的机器签名会追加四个隐藏形参、返回 `DriveStatus`）。
 - **命名分工（已裁决）**：`init` **不改名** —— 它承担**构造**语义（自引用构造的唯一通道），
-  与 `on_xxx` 系列的**可选通知钩子**有根本区别；钩子家族统一 `on_` 前缀，构造钩子不入会。
+  与 `on_*` 前缀的**可选通知钩子**有根本区别；构造钩子不入该家族。
 - **覆盖**：**一切进入终态的路径都调用钩子** —— `@spawn` 首次驱动、`@resume`、`@cancel`，
   以及取消回卷（它对驱动者就是一个返回 `.done` 的常规结果，终局翻译为 `.canceled`）；
   `zcall` 子帧回卷**不产生** task 终态（终态只在 root lowered zfn 结束时发生）。此为**框架义务**，
@@ -569,7 +569,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
     `z_Ref` 无法直接移植，故框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
     而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
-    **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`；
+    **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零；
     `tests/task-ctx-reference-count.zig` 覆盖持有式与 launch 式）。
     **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；

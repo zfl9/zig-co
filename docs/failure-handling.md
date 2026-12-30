@@ -189,8 +189,7 @@ ICE 报文不属于 log schema：`abortCompilation` 的调用点是崩溃现场�
   token 点名坏的是哪条不变量（`lowered-z-inst-remaining`、
   `lowered-dangling-or-out-of-order-use` 等），不把几种可能并列给读者猜。
 - `check.plan_audit`：note 为 `the plan audit could not account for this body: <reason>`。
-  审计的结论本身就是一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表
-  （见 `docs/naming.md` §10）。
+  审计的结论本身就是一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表。
 - `check.operand_walk`：note 为 `the operand walk could not model`，后接反引号括起的 `<tag>`。
 - `decode.*`：note 为 `could not read <subject>`，后接括号中的反引号 `<token>`；
   subject 由成员给出
@@ -590,7 +589,7 @@ placement、frame 与 load 等逐函数事件都把 `func=` 紧跟事件头，�
   `@yield` resume 值／`block_param`／`register_value`／`alloc`）。它按放置路径归类，与
   `FrameSlotSource` 的来源划分不同：调用结果与 resume 值共用 `z_value`，因为它们共用同一句
   segment 查询，而它们在帧里落两个不同的来源。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，
-  所以 `suspend` 就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在发射序
+  所以 `suspend` 就是准确的词。这行只在发射序
   看不出的那一种上打：读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置
   本身就能读出，不必再记一行；锚点根本到不了的读（cleanup 体由 cancel arm 进入）也不打这一行，
   它需要帧槽的理由不同（它在 cancel drive 里跑，不经环回跨过挂起），不在这条计数里。判定用

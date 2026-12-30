@@ -1,6 +1,6 @@
 # 文档索引
 
-> 文档冲突时，优先级为 `z-spec.md` > `open-issues.md` / `closed-issues.md` > 工作规范文档（`workspace.md`、`workflow.md`、`code-rules.md`、`naming.md`、`writing.md`）。
+> 文档冲突时，优先级为 `z-spec.md` > `open-issues.md` / `closed-issues.md` > 其余文档。
 
 本目录收录 zig-co 的语言规范、使用指南、开发与维护文档。
 

@@ -6,10 +6,10 @@
 
 ### 内联体的尾 `zcall` 穿过 inline merge 省略 cancel guard
 
-**判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `2026-12-08-zcall-site-inline.md` §5.2；本条只是
-lowering 的保守漏省，不改变源码判据。**
+**判据与取消语义见 `z-spec.md` §5.2／§5.5 及 `docs/discussions/2026-12-08-zcall-site-inline.md` §5.2；
+本条只是 lowering 的保守漏省，不改变源码判据。**
 
-**优先级：低（纯 lowering 的漏省；块参数落地后按新形状重评）。**
+**优先级：低（纯 lowering 的漏省；按现行块参数形状重评）。**
 
 **当前状态：** 外层站点内联一个 callee 后，callee body 里若还留下一个未内联的尾 `zcall`，这个内层
 站点的 cancel guard 仍然是保守保留的。临时探针（指纹 `55c6184e`）使用
@@ -218,7 +218,7 @@ pass 内正例。
 **背景：** `zig test` 的编译根 `root_mod` 固定为 test_runner（内置 `compiler/test_runner.zig` 或 `--test-runner`），
 被测试的源文件只是 `main_mod`。对于把编译根当作单一事实来源的项目，这会同时劫持/替换 root 上的契约：
 
-- `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 已按 `main_mod` 查找，不再被 test_runner 替换；
+- `ZContext`/`Result`/`ResumeArg`/`init`/`on_finish` 按 `main_mod` 查找，不受 test_runner 替换；
 - `std_options`、`panic` 与业务里的 `@import("root")` 都解析到 test_runner，不指向项目自己的 root（例如 chinadns-ng 的 `src/main.zig`）；
 - `std.start` 调用 test_runner 的 `main()`，项目 `main()` 的应用初始化（分配器、事件循环、module_init 等）不会执行。
 
@@ -484,7 +484,7 @@ Sema 为非 inline capture 建的 `operand_alloc` 是普通源 `alloc`，其 use
 
 ## 2. 当前测量基线（唯一基准）
 
-指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与 gate 测量值均来自该指纹的最近一次完整基线）。
+指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与 gate 测量值均来自该指纹的完整基线）。
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（dev diagnostics 开启）。
 - Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
