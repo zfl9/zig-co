@@ -17,7 +17,7 @@
   done 路铺 cancel guard；`task.canceling` 为真时跳 cleanup，清理后到 `done_label`，不执行站点
   之后的 caller tail，也不执行本帧自己的 `ret` 投递。`lowered zfn` 只返回 `.yielded`／`.done`，
   取消不沿调用链传播错误值；root drive tail 把 `canceling` 下的 `.done` 翻成 `.canceled`。
-- 改造前取消只跑站点处 live 的 plain defer；`errdefer` 在取消路径上被忽略——这正是本设计要修复的
+- 改造前取消只跑站点处 live 的 `defer`；`errdefer` 在取消路径上被忽略——这正是本设计要修复的
   缺口（§1.2）。
 
 ### 1.2 问题：errdefer 的所有权模式在取消路径上漏掉
@@ -34,9 +34,9 @@ return res;
 
 取消发生在 `zcall` 挂起期间时，caller 的 cancel guard 在站点 done 路切断 tail，`transferred = true`
 与 `return res` 都不会执行，资源仍然归本帧所有——这正是 `errdefer` 存在的场景。若 cleanup 只跑
-plain defer，这类代码必须额外改写：
+`defer`，这类代码必须额外改写：
 
-- 所有跨挂起资源都不能用 `errdefer`，改用 plain `defer` + 手工所有权标志/分支；
+- 所有跨挂起资源都不能用 `errdefer`，改用 `defer` + 手工所有权标志/分支；
 - 或在每个可能挂起点前手动判断 `@task().canceling` 并复制取消清理逻辑；
 - 或在每个 `errdefer` 旁边再写一份取消专用清理。
 
@@ -47,12 +47,12 @@ plain defer，这类代码必须额外改写：
 项目心智模型是：**zfn 与普通 fn 一样，唯一的超能力是内部可以挂起和恢复**（`@yield` 挂起，
 `zcall` 因 callee 挂起而级联挂起，`@resume` 从上次 yield continuation 继续）。普通 fn 只有两种出口：
 
-- 正常返回：结果交付，跑 plain `defer`；
-- 错误返回：结果失败，跑 plain `defer` + `errdefer`，释放尚未转移的所有权。
+- 正常返回：结果交付，跑 `defer`；
+- 错误返回：结果失败，跑 `defer` + `errdefer`，释放尚未转移的所有权。
 
 zfn 的 `zcall` 站点还多一种情况：取消切断了 tail，结果被丢弃、没有正常交付。从当前帧的资源
 拓扑看，它与错误退出同构：后面的转移／交付代码没有执行，资源仍在本帧手里。把 cancel cleanup
-的集合定为错误退出集合（plain `defer` + `errdefer`），用户就能继续使用同一套所有权规则，不需要
+的集合定为错误退出集合（`defer` + `errdefer`），用户就能继续使用同一套所有权规则，不需要
 第三种清理原语，也不需要把 zfn 与 fn 的失败路径分开理解。
 
 ## 2. 决定
@@ -63,7 +63,7 @@ zfn 的 `zcall` 站点还多一种情况：取消切断了 tail，结果被丢�
 具体语义：
 
 1. **站点 cleanup 集合 = 错误退出集合**：`zcall` 站点 cancel guard 在 done 路感知 `canceling`
-   后，执行的 cleanup body 包含站点作用域链上 live 的 plain `defer` 与 `errdefer`，顺序与普通
+   后，执行的 cleanup body 包含站点作用域链上 live 的 `defer` 与 `errdefer`，顺序与普通
    错误退出完全一致（内层先，同层逆声明序）。
 2. **不传播错误值**：cancel cleanup 不写结果位置、不向 caller 传播错误；`DriveStatus` 仍只有
    `.yielded`／`.done`；各层 guard 跑完 cleanup 后走 `done_label`，root drive tail 负责把
@@ -78,7 +78,7 @@ zfn 的 `zcall` 站点还多一种情况：取消切断了 tail，结果被丢�
 5. **leaf 完全协作式，不为取消返回错误**：leaf（只含 `@yield`、不含 `zcall`/`zfor`）没有 zcall
    guard，取消只表现为 `canceling` 置位 + resume。leaf 按业务契约等 callback 完成（例如拿到
    request canceled），然后返回一个合法的哨兵 `Result`；caller 的 guard 在读取结果前已切断，
-   运行时不会观察该结果。leaf 正常返回时 plain `defer` 照常执行；它自己的 `errdefer` 只在真实
+   运行时不会观察该结果。leaf 正常返回时 `defer` 照常执行；它自己的 `errdefer` 只在真实
    错误返回路径触发。**leaf 不应为了触发 errdefer 而 `return error.ZTaskCanceled`**——那会把
    一个运行时永远死掉的错误强行塞进 leaf 的 UserRet error set，并迫使 caller 的静态错误处理
    面对死分支。实现不给 leaf 返回路径增加 canceling 检查。
@@ -151,8 +151,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 
 - `cloneZDefers`（`lib/std/zig/AstGen.zig`）改为 cancel cleanup 模式：先 `countDefers` 判断站点
   作用域链上是否有 live defer/errdefer 以及是否至少有一个带 `|err|` 捕获的 errdefer；有则沿同一
-  scope 链克隆 live plain `defer` 与 `errdefer`，保持与普通错误退出相同的遍历顺序。
-  - plain defer 与无捕获 errdefer：走 `.both_sans_err`（每条都 `addDefer`）；
+  scope 链克隆 live `defer` 与 `errdefer`，保持与普通错误退出相同的遍历顺序。
+  - `defer` 与无捕获 `errdefer`：走 `.both_sans_err`（每条都 `addDefer`）；
   - 存在带 `|err|` 捕获的 errdefer 时：先在 cleanup body 发一条合成 `.error_value("ZTaskCanceled")`
     指令，把该 ref 作为 `.both` 的 `err_code` 交给 `genDefers`；带捕获条目以其发
     `.defer_err_code`，placeholder 映射到该常量，body 仍是同一份 errdefer body。
@@ -167,7 +167,7 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   （`ForCond` 的 cleanup range）共用同一 helper，因此 `zfor` 条件站点的 cleanup 自动纳入
   header 作用域链上的 live errdefer；无需分别实现。
 - `inline_site_clean = cleanup.len == 0 and !defer_counts.have_err` 保持不变：站点处有 live
-  plain defer 或 live errdefer 都拒绝站点内联；纳入 errdefer 后，live errdefer 的站点 cleanup
+  `defer` 或 live `errdefer` 都拒绝站点内联；纳入 errdefer 后，live errdefer 的站点 cleanup
   body 也真实携带可执行成员，内联禁令与取消清理语义一致。
 - 空 body 的 errdefer／defer 保持无害：clone body 仍走现有逻辑，Sema 分析后无 AIR 成员时
   `attachZCallCleanup` 跳过；无运行期指令的 cleanup 不 veto guard 省略，无运行期可观察差异。
@@ -205,8 +205,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 1. **不要把 `error.ZTaskCanceled` 变成返回错误**：不得进入任何 UserRet、推断/声明错误集或
    普通错误退出站点的捕获；leaf 也不应返回它。否则会产生运行时永远不可观察的静态错误 case
    与 type 检查债务。cleanup 内它是合成站点常量，body 又不能 return/try，天然隔离。
-2. **leaf 的边界**：leaf 取消时正常返回哨兵，只有 plain defer 执行；若 leaf 需要取消清理，
-   应使用 plain defer 或显式协作代码，不能依赖 leaf errdefer（除非真实错误返回）。文档里要
+2. **leaf 的边界**：leaf 取消时正常返回哨兵，只有 `defer` 执行；若 leaf 需要取消清理，
+   应使用 `defer` 或显式协作代码，不能依赖 leaf `errdefer`（除非真实错误返回）。文档里要
    写清楚。
 3. **行为变化**：已有 `errdefer` 会在取消时执行。带副作用（错误计数、错误响应、断言）的
    errdefer 现在可能由取消触发；需要区分时使用 `errdefer |err|` 捕获并比较
@@ -219,8 +219,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 5. **之前是死代码的 errdefer body 现在会被分析**：非 error union 返回或没有入口错误退出的 zfn
    中，errdefer body 可能从未进入 Sema；纳入 cleanup 后，live 于 zcall 站点的 errdefer 会被
    `attachZCallCleanup` 分析，潜在类型/语义错误会暴露。这是正确的可见化，需在变更说明中记录。
-6. **代码尺寸／展开成本**：errdefer body 与 plain defer 一样按站点 clone 进 cleanup，每个 live
-   站点一份；errdefer body 通常大于 plain defer，站点多时 AIR／代码体积会增长。只有站点处
+6. **代码尺寸／展开成本**：errdefer body 与 `defer` 一样按站点 clone 进 cleanup，每个 live
+   站点一份；errdefer body 通常大于 `defer`，站点多时 AIR／代码体积会增长。只有站点处
    live 的 errdefer 才被 clone；不存在全函数共享清理例程。
 7. **`zfor` 条件站点**：cleanup 在循环头取一次快照（现有性质），纳入 errdefer 后同样包含
    header 作用域链上的 live errdefer，而不是循环体内部的 errdefer（后者在体内站点自己的
@@ -242,8 +242,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
 12. **文档与测试同步**：`docs/z-spec.md` §5.3／§5.5／§6、`docs/glossary.md` 的 cancel cleanup、
     `docs/z-guide.md`、`docs/discussions/2026-10-28-defer-errdefer-lowering.md` §2/§3/§6/§7、
     `docs/discussions/2026-12-08-zcall-site-inline.md` §3/§4.2/§5/§7/§9、
-    `docs/discussions/2026-11-16-iterator-protocol.md` 已更新为“取消 cleanup 含 plain defer 与
-    errdefer、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
+    `docs/discussions/2026-11-16-iterator-protocol.md` 已更新为“取消 cleanup 含 `defer` 与
+    `errdefer`、捕获 `error.ZTaskCanceled`”；`tests/zfn-inline-cancel.zig` 的取消期望已翻转为
     errdefer 必须运行，新增 `tests/cancel-cleanup-errdefer.zig`、
     `tests/cancel-cleanup-errdefer-error-union.zig` 与
     `tests-reject/rej-zcall-errdefer-{switch-case,error-cast}.zig`。`tests/zcall-tail-cleanup-noop.zig`
@@ -257,8 +257,8 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   所有权转移；取消路径 errdefer 恰好跑一次并释放；cleanup 读到的局部仍是调用前最后一次写入。
   锁定用例：`tests/cancel-cleanup-errdefer.zig`。
 - **嵌套链**：outer -> middle -> leaf；取消时每层 compositor 的 live errdefer 各跑一次，顺序与
-  plain defer 混合仍按作用域链逆序；leaf 按协作式等 callback 返回哨兵，leaf 的 errdefer 不跑、
-  plain defer 跑；任务终态 `.canceled`，tail 与结果不可观察。锁定用例：同文件的 `order_*`。
+  `defer` 混合仍按作用域链逆序；leaf 按协作式等 callback 返回哨兵，leaf 的 errdefer 不跑、
+  `defer` 跑；任务终态 `.canceled`，tail 与结果不可观察。锁定用例：同文件的 `order_*`。
 - **捕获观察**：cleanup 展开里 `err == error.ZTaskCanceled` 为 true、`err == error.Foo` 为
   false；普通错误退出展开里相反；`@errorName(err)`、`@TypeOf(err) == error{ZTaskCanceled}`；
   `switch (err)` 带 `error.ZTaskCanceled` 的合法形状、以及带集合外 case 的编译拒绝/需改写；
@@ -268,7 +268,7 @@ AstGen 已经强制 defer/errdefer 内不能 `return`（`ret` 的 `any_defer_nod
   运行；捕获类型为 `error{ZTaskCanceled}`；普通返回路径不跑。锁定用例在 `cancel-cleanup-errdefer.zig`。
 - **`zfor` 条件站点**：循环头 live errdefer 在条件站点取消时运行；循环体内的 errdefer 归体内
   站点。锁定用例在 `cancel-cleanup-errdefer.zig` 的 `zfor_worker`。
-- **guard／内联锁定用例**：只有 live errdefer（无 plain defer）的站点取消 guard 仍存在，cleanup
+- **guard／内联锁定用例**：只有 live errdefer（无 `defer`）的站点取消 guard 仍存在，cleanup
   child 被发射；站点内联仍被拒绝；无运行期成员的 cleanup 不破坏现有省略判定。锁定用例：
   `tests/zcall-tail-cancel-cleanup.zig`、`tests/zcall-tail-cleanup-noop.zig` 与 gate
   `check-zcall-tail-cancel.py`；内联锁定在 `tests/zfn-inline.zig`／`tests/zfn-inline-cancel.zig`。

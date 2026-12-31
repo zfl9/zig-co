@@ -48,7 +48,7 @@ zfn name(params) T { body }
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
 - **`zcall` 的站点内联（现行形状判据为纯尾；这是准入条件）**：body 的挂起类协程元素恰好一条源码
-  `zcall`、该站点是 body 最终 `ret` 的操作数本身、且**站点处**没有 live plain defer 与 live errdefer
+  `zcall`、该站点是 body 最终 `ret` 的操作数本身、且**站点处**没有 live `defer` 与 live `errdefer`
   时，该站点在编译期把 callee 的 body 内联进本函数，替换掉站点：没有子帧、没有参数副本、没有那次 call
   （展开规则与边界见 §5.2）。AstGen 把当前形状判决写进站点 payload 的 `inline_candidate`；Sema 在站点
   再叠加 callee 与类型条件后决定是否内联。机制名是站点内联；纯尾是现行判据。
@@ -599,7 +599,7 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
    与 §5.4 第 2 步矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
 4. **站点结果与清理**：callee 的结果按 §4.2 的结果位置投递；取消时源目的地保持调用前最后一次
    写入，站点取消 cleanup 集合与 `errdefer` 绑定见 §5.5。子帧无合成析构：回卷即逐级
-   `return .done`，每级执行该站点 cleanup 集合中的 live plain `defer` 与 `errdefer`——
+   `return .done`，每级执行该站点 cleanup 集合中的 live `defer` 与 `errdefer`——
    **用户的 `defer` 与 `errdefer` 就是子帧析构机制**；**leaf 的 cancel 分支不得返回需析构的 result**。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5 的 done-case 检查）]；差异仅两项语言层：
@@ -625,8 +625,8 @@ spawn/resume/cancel 只在终态写一次：root 的 `state.done` payload 不会
 - **形状（AstGen，源码级）**：① body 的挂起类协程元素恰好一条源码 `zcall`——无 `@yield`、无 `zfor`
   （`zfor` 的条件发隐式站点，且这些站点不是最终 `ret` 的操作数）；② 该站点是 body 最终 `ret` 的
   **操作数本身**：站点与 `ret` 之间没有 coercion、`try`、块/容器或结果位置 store；identity 的 `@as`
-  也在此列（即使 Sema 后来把它折成恒等，源码形状仍不满足）；③ **站点处**的 live plain defer 与
-  live errdefer 均为空（按作用域链判，站点之前**已退出块**里的 defer 不算）；④ 站点之前的同步前缀
+  也在此列（即使 Sema 后来把它折成恒等，源码形状仍不满足）；③ **站点处**的 live `defer` 与
+  live `errdefer` 均为空（按作用域链判，站点之前**已退出块**里的 defer 不算）；④ 站点之前的同步前缀
   不受限，可以含 `@spawn`／`@resume`／`@cancel`／`@task`（它们不是挂起类元素）。AstGen 在
   `fnDeclInner` 收尾时算出这组形状事实，并把“本站点是 inline 候选”写进站点的 `ZCall`／`ZFieldCall`
   payload 字段 `inline_candidate`；这里没有函数级 bit。检测仍需要整个 body，落点仍是站点。
@@ -708,7 +708,7 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
 4. **回卷**：zcall 的 `.done` case 切断可观察尾巴（边界见下），按 §4.2 不执行被切断的投递；
-   有 live plain `defer`/`errdefer` 时先执行 cleanup 集合，之后逐级 `return .done`。检查是实现手段：
+   有 live `defer`/`errdefer` 时先执行 cleanup 集合，之后逐级 `return .done`。检查是实现手段：
    当 done 路只剩纯 return（cleanup body 无运行期指令、结果经 caller-result 委托直写隐藏结果位置
    而本帧不读它，或站点结果零宽且返回不产生 store、`.ret_load` 仅限 caller ret location 为 `.none`）
    时，省略 canceling 检查可观察等价，终态翻译仍由 drive tail 完成（canceling 置位时的 `.done` →
@@ -719,7 +719,7 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
 
 #### 取消清理语义
 
-- **cleanup 集合与顺序**：站点处 live 的 plain `defer` 与 `errdefer` 都进入 cancel cleanup，顺序同普通
+- **cleanup 集合与顺序**：站点处 live 的 `defer` 与 `errdefer` 都进入 cancel cleanup，顺序同普通
   错误退出（内层先、同层逆声明序）；复用上游 `genDefers` 的 scope 链遍历，不引入第三种清理原语或
   cleanup 专用排序。`live set` 的边界是语句在 zcall 站点的哪一侧：写在调用之前的已在作用域链上，
   执行；写在调用之后尚未注册，不执行。用例：`tests/cancel-defer-unwind.zig`（调用前 `d1` 执行、
@@ -737,8 +737,8 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
   只要 live 于 zcall 站点，就因 cleanup 展开而接受类型检查。
 - **leaf**：没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 通过 `canceling` 或
   `ResumeArg` 感知取消，等待底层操作/回调完成后正常返回合法哨兵 `Result`（被 caller guard 丢弃），
-  plain `defer` 照常执行，`errdefer` 只在真实错误返回路径执行。leaf 不返回 `error.ZTaskCanceled` 触发
-  errdefer，避免向 UserRet/错误集注入不可观察的静态错误；leaf 取消清理用 plain `defer` 或显式协作代码。
+  `defer` 照常执行，`errdefer` 只在真实错误返回路径执行。leaf 不返回 `error.ZTaskCanceled` 触发
+  errdefer，避免向 UserRet/错误集注入不可观察的静态错误；leaf 取消清理用 `defer` 或显式协作代码。
 - **资源所有权**：返回什么值本身就是协作式的——契约是取消驱动的结果会被丢弃，callee 必须知道
   这一点。被丢弃结果若拥有资源（fd、已分配内存、句柄等），资源由 callee 负责：在 return 前查
   `canceling` 决定返回值，或按取消/所有权条件化释放。defer 链在正常返回路照常执行；取消回卷只切

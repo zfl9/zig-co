@@ -53,13 +53,13 @@
 | segment（段） | 发射序 CFG 上不穿任何挂起点的一段执行；读与定义同 segment 指每条 def→read 路径都不穿挂起点。 | `SuspensionGraph.classifySuspendCrossing` / `SuspensionGraph.isSameSegment` |
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyKind` / `BodyTree.bodyInfos` |
 | suspend point | `z_yield`／`z_call` 挂起点；唯一集合为 `TagSets.suspend_point`。 | `TagSets.suspend_point` / `LabelTables.suspend_points` |
-| cancel cleanup（取消清理） | `@cancel` 时执行的站点清理体：站点作用域链上 live 的 plain `defer` 与 `errdefer`，是普通 child body。 | `Air.ZCall` / `attachZCallCleanup` / `TagSets.body_host` |
+| cancel cleanup（取消清理） | `@cancel` 时执行的 `zcall` 站点清理体：站点作用域链上 live 的 `defer` 与 `errdefer`，是普通 child body。 | `Air.ZCall` / `attachZCallCleanup` / `TagSets.body_host` |
 | cancel guard | zcall done 路上读取 `task.canceling` 并切断站点 tail 的分支；纯尾返回站点可省略。 | `emitCancelGuard` / `collectCallTails` |
 | cancel arm（取消臂） | cancel guard 的取消目标，落到 cleanup label（无 cleanup 时为 done label）。 | `emitCancelGuard` / `emitChildCall` / `done_label` |
 | call tail（调用点尾巴） | `zcall` 站点之后到函数出口之间由 caller 执行的代码；取消时被切断。 | `CallSites.CallTailShape` / `callContinuationIsPureReturn` |
 | site inline（站点内联） | Sema 把 callee body 并入 caller 替换 `zcall` 站点，不发射 AIR `z_call`、child frame 或该次调用。 | `Sema.analyzeCall` / `expandZCall` |
 | inline candidate（内联候选） | AstGen 写入站点 payload 的源码形状判决，只表示允许 Sema 继续检查。 | `Zir.Inst.ZCall.inline_candidate` / `Zir.Inst.ZFieldCall.inline_candidate` / `AstGen.fnDeclInner` |
-| pure-tail shape（纯尾形状） | 当前站点内联准入的源码形状：body 仅有一条挂起类 `zcall`，站点是最终 `ret` 的操作数，站点处无 live plain `defer`／`errdefer`，且站点到 `ret` 之间无 caller-authored 指令。 | `docs/z-spec.md` §5.2；`AstGen.zTailIntervalIsBookkeeping` |
+| pure-tail shape（纯尾形状） | 当前站点内联准入的源码形状：body 仅有一条挂起类 `zcall`，站点是最终 `ret` 的操作数，站点处无 live `defer`／`errdefer`，且站点到 `ret` 之间无 caller-authored 指令。 | `docs/z-spec.md` §5.2；`AstGen.zTailIntervalIsBookkeeping` |
 | caller-authored 指令 | 源码中 caller 自己写的操作所生成的 ZIR 指令；纯尾区间只允许 compiler-generated 指令。 | `AstGen.zTailIntervalIsBookkeeping`；`docs/z-spec.md` §5.2 |
 | compiler-generated 指令 | AstGen 为 debug、error trace 与 `validate_const` 生成的记录或指令；纯尾区间由 `isZTailBookkeeping` 枚举。 | `AstGen.isZTailBookkeeping`；`docs/z-spec.md` §5.2 |
 | 前端结果位置（frontend result location，RL） | AstGen 为表达式计算的 `ResultInfo.Loc` 标签，决定结果写到哪；由 `AstRlAnnotate` 控制转发。 | `AstGen.ResultInfo.Loc` / `AstRlAnnotate.nodes_need_rl` |

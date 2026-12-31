@@ -85,7 +85,7 @@ pub const ZContext = struct {
 补充：
 - `zcall` 站点在 `return zcall ...` 且满足纯尾形状时可把 callee body 内联进 caller，省去 child frame
   与参数副本；这是优化，不改变调用写法。
-- 取消清理：`zcall` 站点的 cancel cleanup 包含站点处 live 的 plain `defer` 与 `errdefer`（错误退出
+- 取消清理：`zcall` 站点的 cancel cleanup 包含站点处 live 的 `defer` 与 `errdefer`（错误退出
   cleanup 顺序）；`errdefer |err|` 在取消时捕获 `error.ZTaskCanceled`，不进入 zfn 的返回错误集。需要区分
   取消时可在 `errdefer` 中判断该错误。
 - leaf 没有 `zcall` cancel guard，不会自动被打断：在挂起点检查 `@task().canceling` 或按 `ResumeArg` 约定

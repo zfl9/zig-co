@@ -85,7 +85,7 @@ Sema 知道”不影响 errdefer 的正确性——AstGen 发的是保守检查�
  errdefer 混在同一序列里按同一规则执行——`errdefer A; defer B;` 出错时先 B 后 A。
 
 本仓的 `zcall` 站点 cancel cleanup 走同一次 `genDefers` 遍历，但它是独立的**合成错误退出站点**：
-站点处 live 的 plain `defer` 与 `errdefer` 都进入 clone body；有捕获的 errdefer 使用 `.both`，其
+站点处 live 的 `defer` 与 `errdefer` 都进入 clone body；有捕获的 errdefer 使用 `.both`，其
 `err_code` 是 clone body 里先发的一条 `.error_value("ZTaskCanceled")`，捕获类型为该站点的单元素错误集
 `error{ZTaskCanceled}`（§7）。这份 clone 不是普通函数 `ret`，不改变 `return f()` 的退出核算。
 
@@ -296,7 +296,7 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
 - **`z_defer_depth`**：defer/errdefer 体内禁 `@yield` 与 `zcall`，`noteZYield` / `noteZCall`
   直接报错。理由是清理代码内联在退出路径上，在其中挂起会劫持返回路径（`docs/z-spec.md` §11.1、§6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
   声明的新函数体不受外层限制。
-- **站点 payload 里的取消清理 range**：每个有活 plain defer 或 errdefer 的 `zcall` 站点额外克隆一份
+- **站点 payload 里的取消清理 range**：每个有活 `defer` 或 `errdefer` 的 `zcall` 站点额外克隆一份
   错误退出 cleanup 序列（内层先、同层逆声明序）。无捕获条目走 `.@"defer"`；有 `|err|` 捕获的
   errdefer 先在 clone body 发一条 `.error_value("ZTaskCanceled")`，再以 `.both` 的 `err_code` 参数
   发 `.defer_err_code`，使 cleanup 展开绑定单元素错误集 `error{ZTaskCanceled}`；该名字只存在于此

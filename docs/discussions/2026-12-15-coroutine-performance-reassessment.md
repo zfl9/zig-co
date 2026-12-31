@@ -113,7 +113,7 @@
 ### 3.1 Sema 站点内联：判据、覆盖与上限
 
 实现位置：`lib/std/zig/AstGen.zig` 的 `inline_candidate` 形状判定（纯尾、唯一挂起类协程元素、
-站点处无 live plain defer/errdefer、最终 ret 操作数/区间检查），`src/Sema.zig` 的
+站点处无 live `defer`/`errdefer`、最终 ret 操作数/区间检查），`src/Sema.zig` 的
 `z_inline_possible`/`z_inline`（直接 callee、非 `noinline`、非变参、非推断错误集、callee 与 caller
 UserRet `.eql`）；内联复用现有 `inline fn` 的 `analyzeCall` 路径，不发射站点 `z_call`，不建 child
 frame。
