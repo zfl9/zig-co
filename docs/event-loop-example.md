@@ -370,8 +370,11 @@ watchdog 任务                victim 任务 / leaf request          Loop
 
 取消涉及两层独立语义：
 
-- **任务取消**（业务）：`@cancel` 设置取消标志并 drive 一次；
-  对挂起任务调用后，该任务的终态是 `.canceled`。
+- **任务取消**（业务）：`@cancel` 对目标任务置位 `canceling` 并 drive 一次；
+  目标任务从 `@yield` 点醒来处理取消请求（如取消此前已提交的 `Req`），
+  此次 drive 可能让任务到达终态，也可能继续挂起。
+  `canceling` 已置位后，任务到达终态时记为 `.canceled`；
+  若 `canceling` 已置位或任务已到达终态，则 `@cancel` 调用为空操作（nop）。
 - **请求取消**（库）：`Req.cancel()` 尽力让当前请求尽快产出 `Result`；
   自然完成的请求保持 `.ok` 状态，迟到的取消不改写结果。
 
