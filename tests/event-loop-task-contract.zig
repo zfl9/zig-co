@@ -62,26 +62,26 @@ comptime {
 /// library request; the flow suspends inside it and continues after the loop callback resumes
 /// it with that request's completion.
 zfn session(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 7, 2);
-    const sent = zcall EventLoop.write(loop, conn, 40, 1);
-    const got = zcall EventLoop.read(loop, conn, 64, 3);
+    const sock = zcall EventLoop.Socket.connect(loop, 7, 2);
+    const sent = zcall sock.write(40, 1);
+    const got = zcall sock.read(64, 3);
     return sent + got;
 }
 
-/// Business flow B: its own connection and two reads, with a different final computation. It
+/// Business flow B: its own socket and two reads, with a different final computation. It
 /// shares the loop with flow A but keeps its own request chain, task pointer and expected value.
 zfn probe(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 9, 1);
-    const first = zcall EventLoop.read(loop, conn, 16, 2);
-    const second = zcall EventLoop.read(loop, conn, 16, 1);
-    return first + second + conn.id;
+    const sock = zcall EventLoop.Socket.connect(loop, 9, 1);
+    const first = zcall sock.read(16, 2);
+    const second = zcall sock.read(16, 1);
+    return first + second + sock.id;
 }
 
 /// The flow that must be canceled while its read is outstanding. It connects, then waits for a
 /// response the driver never delivers; the cancellation arrives from its watchdog.
 zfn victim(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 11, 1);
-    const got = zcall EventLoop.read(loop, conn, 999, 100);
+    const sock = zcall EventLoop.Socket.connect(loop, 11, 1);
+    const got = zcall sock.read(999, 100);
     return got;
 }
 

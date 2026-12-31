@@ -16,8 +16,9 @@
 //!   `@cancel` notice. The main module adopts this type as `ZContext.ResumeArg`; the library owns the
 //!   chain from callback to resume, and nothing else about the task.
 //!
-//! `connect`, `write`, `read` and `sleep` are the API surface a business flow sees. They wrap
-//! `request`, the one yielding zfn: submit with `@task()` as the user data, then keep yielding
+//! The `Socket` methods `connect`, `write` and `read`, plus the library-level `sleep`, are the
+//! API surface a business flow sees. They wrap `request`, the one yielding zfn: submit with
+//! `@task()` as the user data, then keep yielding
 //! until the request's Result arrives. A cancellation does not fabricate a result; it only asks
 //! the loop to finish the request, and the callback still delivers the request's one Result.
 //! `onComplete` recovers the task from the user data and resumes it with `.req_done`, so
@@ -28,28 +29,21 @@
 //! `comptime` block below reads the compiled head and fails the compilation when a main-module context
 //! disagrees.
 
-/// What a pending request is doing; echoed in the result so an API rejects a foreign completion.
-pub const Op = enum {
-    connect,
-    read,
+/// The operation and its API parameter, returned unchanged through the completion callback.
+pub const Op = union(enum) {
+    connect: u32,
+    read: u32,
+    write: u32,
     sleep,
-    write,
 };
 
 /// The one execution result of a submitted `Req`, delivered through its callback exactly once.
 pub const Result = struct {
-    /// The execution outcome of one request. Failure is delivered as a result too, so callers
-    /// never need an error channel beside the callback.
-    pub const Status = enum {
-        ok,
-        canceled,
-        failed,
-    };
-
-    status: Status,
-    op: Op,
-    key: u32,
-    bytes: u32,
+    status: enum { ok, canceled },
+    u: union(enum) {
+        none,
+        int: u32,
+    },
 };
 
 /// The resume value the task sees. `.req_done` comes from the request's completion callback;
@@ -60,10 +54,29 @@ pub const ResumeArg = union(enum) {
     req_done: Result,
 };
 
-/// A connection handle: business code passes it to `read` and `write` without knowing the loop's
-/// request machinery.
-pub const Connection = struct {
+/// A socket handle bound to the loop that created it: business code passes it to `read`
+/// and `write` without knowing the loop's request machinery.
+pub const Socket = struct {
+    loop: *Loop,
     id: u32,
+
+    /// Open a socket. The mock completes after `ticks` with `addr + 1` as the socket id.
+    pub zfn connect(loop: *Loop, addr: u32, ticks: u32) Socket {
+        const result = zcall request(.{ .connect = addr + 1 }, loop, ticks);
+        return .{ .loop = loop, .id = result.u.int };
+    }
+
+    /// Read up to `want` bytes. The mock completes after `ticks` with exactly that count.
+    pub zfn read(sock: Socket, want: u32, ticks: u32) u32 {
+        const result = zcall request(.{ .read = want }, sock.loop, ticks);
+        return result.u.int;
+    }
+
+    /// Write `bytes`. The mock completes after `ticks` with the same count.
+    pub zfn write(sock: Socket, bytes: u32, ticks: u32) u32 {
+        const result = zcall request(.{ .write = bytes }, sock.loop, ticks);
+        return result.u.int;
+    }
 };
 
 /// Notified once the request's Result is final. `ud` is whatever the submitter registered, here
@@ -74,14 +87,10 @@ pub const Callback = *const fn (ud: *anyopaque, result: Result) void;
 /// keeps it in its frame across the suspension.
 pub const Req = struct {
     op: Op,
-    /// Request identity, echoed in the result.
-    key: u32,
-    /// The payload this request produces on completion.
-    bytes: u32,
-    /// Ticks the loop still has to advance before the work is done. Zero means done.
-    ticks_left: u32,
     callback: Callback,
     ud: *anyopaque,
+    /// Ticks the loop still has to advance before the work is done. Zero means done.
+    ticks_left: u32,
     next: ?*Req = null,
     /// The cancellation won the race: the loop must report `.canceled` instead of `.ok`. A
     /// request that was already done when `cancel()` arrived keeps this false.
@@ -90,14 +99,12 @@ pub const Req = struct {
     /// next one, so a callback can append to the queue without the loop walking new entries.
     submitted_pass: u64 = 0,
 
-    pub fn init(op: Op, key: u32, bytes: u32, ticks: u32, callback: Callback, ud: *anyopaque) Req {
+    pub fn init(op: Op, callback: Callback, ud: *anyopaque, ticks: u32) Req {
         return .{
             .op = op,
-            .key = key,
-            .bytes = bytes,
-            .ticks_left = ticks,
             .callback = callback,
             .ud = ud,
+            .ticks_left = ticks,
         };
     }
 
@@ -115,9 +122,12 @@ pub const Req = struct {
     pub fn result(self: *const Req) Result {
         return .{
             .status = if (self.canceled) .canceled else .ok,
-            .op = self.op,
-            .key = self.key,
-            .bytes = self.bytes,
+            .u = switch (self.op) {
+                .connect => |id| .{ .int = id },
+                .read => |want| .{ .int = want },
+                .write => |bytes| .{ .int = bytes },
+                .sleep => .none,
+            },
         };
     }
 };
@@ -211,8 +221,8 @@ fn onComplete(ud: *anyopaque, result: Result) void {
 /// immediately when the canceling flag is already set), and `Req.cancel()` is itself idempotent
 /// (an already-done request keeps its result). The task state machine and the request's one
 /// Result are therefore safe even if either guard is exercised twice.
-zfn request(op: Op, loop: *Loop, key: u32, produced: u32, ticks: u32) Result {
-    var req = Req.init(op, key, produced, ticks, onComplete, @ptrCast(@task()));
+zfn request(op: Op, loop: *Loop, ticks: u32) Result {
+    var req = Req.init(op, onComplete, @ptrCast(@task()), ticks);
     loop.submit(&req);
     while (true) switch (@yield()) {
         // Task-side latch and request-side idempotence both make a repeated cancel a no-op.
@@ -221,26 +231,8 @@ zfn request(op: Op, loop: *Loop, key: u32, produced: u32, ticks: u32) Result {
     };
 }
 
-/// Open a connection. The mock completes after `ticks` with `addr + 1` as the connection id.
-pub zfn connect(loop: *Loop, addr: u32, ticks: u32) Connection {
-    const result = zcall request(.connect, loop, addr, addr + 1, ticks);
-    return .{ .id = result.bytes };
-}
-
-/// Write `bytes` to the connection. The mock completes after `ticks` with the same count.
-pub zfn write(loop: *Loop, conn: Connection, bytes: u32, ticks: u32) u32 {
-    const result = zcall request(.write, loop, conn.id, bytes, ticks);
-    return result.bytes;
-}
-
-/// Read up to `want` bytes. The mock completes after `ticks` with exactly that count.
-pub zfn read(loop: *Loop, conn: Connection, want: u32, ticks: u32) u32 {
-    const result = zcall request(.read, loop, conn.id, want, ticks);
-    return result.bytes;
-}
-
 /// Wait `ticks` of loop time. The mock completes with no payload; business code uses it for
 /// deadlines and timeouts.
 pub zfn sleep(loop: *Loop, ticks: u32) void {
-    _ = zcall request(.sleep, loop, ticks, 0, ticks);
+    _ = zcall request(.sleep, loop, ticks);
 }
