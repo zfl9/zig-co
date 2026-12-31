@@ -8,7 +8,7 @@
 
 - `zfn`：可挂起函数，帧是值类型，不依赖栈保存；
 - `@yield`：挂起点，把控制权交回驱动；
-- `zcall`：同栈调用另一个 `zfn`，子帧内联在父帧里；
+- `zcall`：调用另一个 `zfn`，子帧内联在父帧里；
 - `zfor`：驱动 `next` 是 `zfn` 的迭代器；
 - `@spawn` / `@resume` / `@cancel` / `@Task` / `@task`：任务化与事件驱动。
 
@@ -77,7 +77,7 @@ pub const ZContext = struct {
 | `@resume(t, arg)` | 任意代码 | 驱动 `.yielded` 任务；重复驱动终态是 UB |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次；对已取消或终态任务为 no-op；不能取消自己 |
 | `@yield()` | `zfn` 内非 comptime | 挂起并把控制交回驱动；恢复后返回 `ResumeArg` |
-| `zcall f(args)` | `zfn` 内非 comptime | 同栈调用 `zfn`；实参是普通表达式；结果可跨挂起使用 |
+| `zcall f(args)` | `zfn` 内非 comptime | 调用 `zfn`；实参是普通表达式；结果可跨挂起使用 |
 | `zfor (it) \|x\| { ... }` | `zfn` 内非 comptime | 驱动 `next` 是 `zfn` 的迭代器；每轮条件处可能挂起 |
 | `@task()` | `zfn` 内 | 取当前任务的 `*@Task()` |
 | `@Task()` | 任意代码 | 任务头类型，可读状态字段与调用 `free`/`from_ctx` |
@@ -102,7 +102,9 @@ const MsgIter = struct {
     buf: [4096]u8 = undefined,
     end: usize = 0,
 
-    zfn next(self: *MsgIter) ?Msg { /* ... */ },
+    zfn next(self: *MsgIter) ?Msg {
+        // ...
+    },
 };
 
 zfn session(ctx: *Ctx) u32 {
