@@ -7,7 +7,11 @@
 
 本 fork 对上游 `zig 0.15.2` 保持最小侵入。
 协程 lowering 逻辑收敛在 lowering pass（`src/z_lowering.zig` 与 `src/z_lowering/`），
-其他层只保留最小必要改动与 gate。这样 `git diff --stat` 可以按层重放，便于把 fork 移植到新版上游。
+其他层（AstGen、ZIR、Sema、AIR、CodeGen）只保留最小必要改动与 gate。
+这样 `git diff --stat` 可以按层重放，便于把 fork 移植到新版上游。
+
+**根因修复**：修复问题以根除成因为准，保持架构正确、整洁，不引入魔术值或临时补丁，
+并考虑移植到新版 zig 的难度。
 
 ## 2. 模块边界与文件组织
 
@@ -23,34 +27,42 @@ Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本
 
 ### 2.2 文件与类型组织
 
-- 文件名表达导出面，使用导出类型或 namespace 的名称，不含序号或层名。
-  文件以 struct 或大驼峰 namespace 为主角时，文件名与类型名逐字相同（含大小写）。示例：
-  `src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig`。
-- 文件以该类型为顶层：用 `const Foo = @This();` 自引用，字段与声明直接写在顶层，
-  省去 `pub const Foo = struct { ... };` 包装。import 方写 `const Foo = @import("Foo.zig");`，
-  不取同名成员。该自引用是文件内部名称，不写 `pub`：外部 `@import("Foo.zig")` 已经取得同一类型，
-  `pub` 只会多出同名导出。它在 AST 桥中是文件根声明（不作为容器）；
-  `pub-visibility` gate 按根声明 span 单独检查。
-- 文件根声明按以下顺序排列：最前是 import 块与由 import 派生的 const 别名块；
-  随后是 `const T = @This();` 及其字段块（文件存在自引用时）；最后是其他声明。
-  纯 namespace 文件没有自引用与字段块。字段类型与字段索引常量放在字段块之后，
-  不夹在自引用与字段块之间，也不位于自引用之前。`zig-tidy.py` 为自引用与字段块之间补空行，
-  并在 `--check` 中检查上述顺序：命名容器按全部直接声明（成员、直接方法、嵌套容器）检查，
-  夹在自引用与字段块之间的声明也会报告。它只报告错误并退出，不自动重排，位置由人工决定。
-- 同名类型紧跟 import 与别名，位于其他声明之前。文件头的类型块只保留跨函数共享的词汇；
-  只服务一个函数及其私有 helper 的支持类型放在该函数上方，避免被推到文件远处。只被另一个文件调用、
-  又不操作本文件主题类型、也不属于本文件主题命名空间的自由函数属于放错位置：应移到调用方，
-  或成为主题类型的命名构造器、主题命名空间的入口（如 `CallSites.childSlotSummary`、
-  `PlacementAudit.report`）。
-- fork 新增或改写的文件在类型位置直接写 `@This()`；`Self` 别名只保留于上游文件。
-  嵌套类型需要外层类型时，将 helper 收回外层容器或使用显式类型名。
-- 纯过程集合也使用 PascalCase 命名，文件本身就是该 namespace：`FailureChannel.zig`、`AirView.zig`、
-  `TaskDrive.zig`、`Session.zig` 直接写顶层函数，省去 `pub const TaskDrive = struct { ... };` 包装。
-  `const TaskDrive = @This();` 只用于以 struct 为主角的文件；纯 namespace 不需要自引用。
-- union 与 enum 不能成为 `.zig` 顶层类型，因为文件顶层天然是匿名 struct。
-  这种文件保留 `pub const Foo = ...;` 包装，或将其收入某个 struct namespace，
-  不为同名强行改造类型形式。只服务一个 owner 的小类型留在 owner 文件内，成为 `Owner.Child`；
-  被多个文件独立引用的类型才单独成文件。
+**命名与形态**：`.zig` 文件使用 PascalCase 命名，文件名与导出的类型或 namespace 名称逐字相同（含大小写），
+不含序号或层名。文件主体分两类：`struct` 本身（如 `src/Air/Liveness.zig`、`src/Compilation/Config.zig`、
+`src/Zcu/PerThread.zig`），或纯 namespace（如纯过程集合 `FailureChannel.zig`、`AirView.zig`、
+`TaskDrive.zig`、`TaskSpawn.zig`）。两类文件都不套 `pub const Foo = struct { ... };` 包装；
+纯 namespace 文件直接写顶层函数，不声明根类型别名。
+
+**文件根类型**：以 `struct` 为主体的文件用 `const Foo = @This();` 声明根类型别名，
+字段与声明直接写在顶层。import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。
+根类型别名只在文件内使用，不写 `pub`：外部 `@import("Foo.zig")` 已经取得同一类型，
+`pub` 只会多出同名导出。AST 桥将其记为文件根声明（不作为容器）；
+`pub-visibility` gate 按根声明 span 单独检查。
+
+**文件结构**：文件按以下顺序组织：模块说明（`//!`，可选）、import 块（含 import 别名块）、
+根类型（`struct` 文件的根类型别名，或 `union`/`enum` 文件的同名包装）、`struct` 字段、`init`、`deinit`、
+其他声明、`test` 声明（最后）；缺少某段时跳过。只有与文件主题强相关的类型放在文件开头；
+支持类型（含单个函数的私有 helper 类型）放在主要使用者的上方，不受上述分段限制。
+字段类型声明与字段索引常量放在字段块之后。
+`zig-tidy.py` 在根类型别名与字段块之间补一个空行，并由 `--check` 检查机械顺序：
+import 块与 import 别名块在开头、根类型别名紧邻字段块、`test` 声明在最后；
+命名容器按全部直接声明（成员、直接方法、嵌套容器）检查，
+夹在根类型别名与字段块之间或字段块中间的声明也会报告。它只报告错误并退出，不自动重排，
+位置由人工决定。
+
+**自由函数归属**：只被另一个文件调用、既不操作本文件主题类型也不属于本文件主题 namespace 的自由函数
+放错了位置：应移到调用方，或成为主题类型的命名构造器、主题 namespace 的入口
+（如 `CallSites.childSlotSummary`、`PlacementAudit.report`）。
+
+**匿名与嵌套类型**：匿名容器与嵌套类型（如函数返回的 `struct { ... }`，见 `Operands.zig` 的 `OperandWalker`）
+在方法签名中直接用 `@This()` 引用自身类型，不另建 `const Self = @This();` 别名。嵌套作用域里同名 `Self`
+别名会遮蔽外层，无法从名字判断它指哪一层容器；`@This()` 始终指向最内层的容器类型。fork 新增或改写的
+代码不新建 `Self` 别名，上游已有文件中的 `Self` 保持原样。嵌套类型需要引用外层类型时，将 helper 收回
+外层容器或写出显式类型名，不靠别名穿透作用域。
+
+**顶层类型限制**：`union` 与 `enum` 不能成为 `.zig` 顶层类型，因为文件顶层天然是匿名 `struct`。
+这类文件保留 `pub const Foo = ...;` 包装，或收入某个 `struct` namespace，不为同名强行改变类型形式。
+只服务一个 owner 的小类型留在该 owner 文件内，成为 `Owner.Child`；被多个文件独立引用的类型才单独成文件。
 
 ## 3. Import 与调用风格
 
@@ -97,127 +109,98 @@ receiver 参数名不要求叫 `self`。
 owner 是持有可变状态、容器或表、阶段结果或内存所有权，并维护其不变量的对象，
 例如 `Session` 的各域子对象、`Plan` 的规划子 owner，以及 `FrameLayout`、`FlatBody`、`SpillRecord`、
 `ParamFact`、`CallSites`、`ValueRequests`。字段能否直接访问按字段本身与调用方式判断，
-不按字段数量或点号数量机械判断；也不要求每个字段配 getter/setter。
+不按字段数量或点号数量机械判断；也不要求每个字段配 getter/setter。调用点使用接口，
+不负责补全目标模块的内部形状。
 
-### 5.1 owner 字段访问
+**公开字段与直接访问**
 
-1. **公开字段与直接访问**：字段作为 owner 的公开 API 面，有两种形态：
-   可直接消费的最终数据或数据记录字段，以及独立子 owner 或对象引用。调用方取得后者后，
-   只继续调用该子对象自己的 API，不需要了解 owner 的内部表示或组合其他状态。这类字段直接读写，
-   不生成只执行 `return self.x`／`self.x = v` 的形式化访问器。组合根字段（`session.plan`、
-   `plan.body_tree`、`plan.spill_record`、
-   `session.flat_body`）与纯数据记录字段（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、
-   `ResultPointer.insts`、`ParamFact.entries`）属于此类。
-   视图 facade（如 `Storage`）只将查询方法作为公开 API，
-   其内部借用的 owner 指针不作为可直接取用的字段。字段公开不意味着任意用法都可以直接读取：
-   调用方需要查询字段内部、对多个字段派生或组合，或执行带时序、容量、所有权约束的动作时，
-   应调用 owner 的方法。
-2. **由使用方判定是否提供 API**：直接字段访问只适用于调用方不需要了解 owner 内部布局也能写对的场景：
-   读取最终数据值，或将子对象、只读数据记录交给下一步 API。调用方需要知道容器键类型、
-   空值或越界约定、并行列关系、写入时机或生命周期，或者需要对字段做二次查询、转换、派生、校验、
-   合并、失效处理时，该能力属于 owner。owner 应提供直接表达调用意图和最终结果的方法：
-   查询返回最终值、`bool`、`?T` 或只读切片；动作负责不变量和失败路径。
-   内部容器或中间状态不作为跨模块接口。同一字段路径或推导在第二个调用点出现时，收归 owner。
-   接口示例：`CallSites.siteOf`/`hasSite`、`Storage.callResultFrameSlot`、`SpillRecord.putSlot`、
-   `FrameLayout.appendLocalSlot`、`LabelTables.continuationLabel`；
-   跨文件直接操作 `spill_record.defs`、`flat_body.alloc_forwarded_loads`、
-   `label_tables.join_label_of` 属于缺口。
-3. **叶子 owner 内部状态不配形式化访问器**：owner 自己持有的容器（list、map、索引表）、阶段结果、
-   跨阶段写入的内部槽或句柄，以及带跨字段不变量、容量、所有权或借用约定的字段，
-   其他文件只能通过 owner 方法访问。
-   不要为它们生成只做 `return self.x`／`self.x = v` 的逐字段 getter/setter，
-   因为这类方法既不隐藏内部表示，也不表达操作语义。方法按调用者的能力命名（`bodyCount`、
-   `nextInBody`、`markAllocLoadForwarded`、`addDefinition`、`putSlot` 等），在 owner 内完成遍历、
-   不变量、容量、所有权与失败处理。稳定且可直接消费的数据面按第 1 条作为公开 API。
-4. **对象图深度有限**：`Session`/`Plan` 这类组合容器只承载一层子 owner，
-   最多两层对象引用（如 `session -> plan -> body_tree`），字段导航止于子对象。
-   读取子对象自身的字段可以直读；继续向下读取叶子 owner 的内部容器或状态字段属于
-   第 2、3 条的能力访问。需要三层以上 owner 字段链或穿透多个内部结构时，
-   通常说明对象图分层过深或缺少 owner API：将能力放回对应 owner 或调整所有权，
-   不新增转发 getter 隐藏深度。本条层数只统计对象或数据字段嵌套，不限制调用方法或读取方法返回值。
-5. **API 归真正拥有状态的叶子 owner**：跨文件消费者需要的能力加在持有该状态的 owner 上，
-   不在父对象（`Session`/`Plan`）转发子 owner 已有能力；
-   父对象只保留自身拥有的跨 owner 组合动作或对账入口（如 `CallSites.childSlotSummary`、
-   `PlacementAudit.report`）。只有另一个文件确实需要显式调用或命名的方法才写 `pub`；
-   仅在本文件使用的 helper 与辅助函数保持普通 `fn`，不为测试或布局方便添加 `pub` helper。
-   调用方已持有目标 owner 时直接调用该 owner 的接口；
-   只有不持有该 owner 或问题跨多个 owner 需要合成时，才走 `Storage` 的最终存储事实查询；
-   同一文件不混用两种入口。
-6. **短访问器允许 `pub inline fn`**：单字段读写、返回切片、布尔或指针的简单 getter、
-   简单 setter 或纯转发可以写成 `pub inline fn`。这是可选形式。
-   不为了风格批量将现有普通 getter 转成 `inline`；包含循环、解码、分配、失败处理、
-   遍历或多个状态判断的方法保持普通 `pub fn` 或 `fn`。
+字段作为 owner 的公开 API 面时只有两种形态：可直接消费的最终数据或数据记录字段，
+以及独立子 owner／对象引用。组合根字段（`session.plan`、`plan.body_tree`、`plan.spill_record`、
+`session.flat_body`）与纯数据记录、上下文或身份字段（`CallSite.frame_ty`、
+`FrameAccess.frame_ptr_inst`、`ResultPointer.insts`、`ParamFact.entries`、`SpillRecord.Def.def`、
+`param_insts.task`、`pt.zcu`、`sema.gpa`）直接读写；调用方取得子 owner 后只调用该子对象的 API，
+不读取其内部状态或组合其他状态。typed 解码层按公开契约返回记录后的单次字段读取
+（`InstView.dataAs(...).field`）与 owner 自身文件内对自身字段的读写同样合法。任何字段都不生成只执行
+`return self.x`／`self.x = v` 的形式化访问器，因为这类方法既不隐藏内部表示，也不表达操作语义。
+视图 facade（如 `Storage`）只将查询方法作为公开 API，其内部借用的 owner 指针不作为可直接取用的字段。
+字段公开不意味着任意用法都可以直接读取：调用方需要查询字段内部、对多个字段派生或组合，
+需要对字段做转换、校验、合并或失效处理，或执行带时序、容量、所有权约束的动作时，应调用 owner 的方法。
 
-### 5.2 接口归口与链式访问
+**接口缺口与 owner API**
 
-调用点使用接口，不负责补全目标模块的内部形状。出现以下任一形态时，判定为接口缺口，
-必须将能力收进拥有该状态或事实的模块：
+接口缺口的判据是调用点被迫知道只有拥有者才知道的事实：中间步骤暴露内部表示（容器布局、
+键类型、空值或越界约定、阶段状态、借用生命周期），或连续两步以上转换的中间类型没有独立语义。
+出现以下任一形态时，必须将能力收进拥有该状态或事实的 owner：
 
-1. **穿透容器状态**：
-   经另一个模块或类型的字段操作其内部容器来回答语义问题（`owner.map.get`/`contains`/`put`，
+1. **穿透内部状态**：经另一个模块或类型的字段操作其内部容器、阶段结果、跨阶段槽或句柄，
+   或访问带跨字段不变量、容量、所有权、借用约定的字段（`owner.map.get`/`contains`/`put`，
    在 `owner.list.items` 上查询、追加或判断；集合、索引表、阶段状态表同理）。
-   拥有者提供具名查询或动作接口（如 `CallSites.siteOf`/`hasSite`、`Storage.callResultFrameSlot`、
-   `LabelTables.continuationLabel`），调用点不需要知道键类型、空值约定、成员存在性或写入时机。
-   遍历本身就是能力时（按发射序遍历、整表对账、批量登记），由拥有者在内部完成，
-   或提供明确的只读迭代入口；底层容器形态不作为跨模块接口。
+   其他文件只能通过 owner 方法访问这些内部状态。owner 提供具名查询或动作接口
+   （如 `CallSites.siteOf`/`hasSite`、`Storage.callResultFrameSlot`、`SpillRecord.putSlot`、
+   `FrameLayout.appendLocalSlot`、`LabelTables.continuationLabel`），调用点不需要知道键类型、
+   空值或越界约定、并行列关系、成员存在性、写入时机或生命周期；跨文件直接操作 `spill_record.defs`、
+   `flat_body.alloc_forwarded_loads`、`label_tables.join_label_of` 属于这类缺口。
+   遍历本身就是能力时（按发射序遍历、整表对账、批量登记），由 owner 在内部完成或提供明确的
+   只读迭代入口；底层容器形态不作为跨模块接口。整表作为算法参数传递
+   （如 `&emission_order.pos_of`）是合法用法，按 key 查询、遍历或修改内部表仍按 owner API 收口。
 2. **转换链**：同一个表达式或动作连续完成两步以上派生或转换（索引 → 类型 → intern → 引用；
    解码结果 → 字段 → 类型转换；构造 → 转换 → 消费），而中间值没有独立语义。
-   掌握第一步事实的模块提供返回最终消费值的 helper（如 `TypeFacts.naturalPtrRef`/`ptrTypeRef`/`nullValueRef`、
-   `AirView.typeOfIndex`）；调用点不重复 `.toIntern()`/`.toType()`/`internedToRef(...)`、
-   空值回退或边界包装。上游已有的直接入口（如 `pt.intRef`）优先复用。
-3. **暴露临时视图或句柄**：查询需要从 live 表建立视图、偏移句柄或解码对象时，
+   掌握第一步事实的模块提供返回最终消费值的 helper（如 `TypeFacts.naturalPtrRef`/`ptrTypeRef`/
+   `nullValueRef`、`AirView.typeOfIndex`）；调用点不重复 `.toIntern()`/`.toType()`/
+   `internedToRef(...)`、空值回退或边界包装，优先复用上游已有的直接入口（如 `pt.intRef`）。
+3. **临时视图或句柄**：查询需要从 live 表建立视图、偏移句柄或解码对象时，
    构造器留在拥有该表的模块内，公开面只提供“构造 + 查询”的一步包装（`AirView` 的 `airOf` 私有，
    外部只调用 `tagOf`/`typeOf`/`typeOfIndex`/`valueOf`/`mustLower` 等）。
-   外部不先取得视图或句柄再链式调用其方法，也不接收跨增长使用的裸切片或中间对象。返回值承载借用时，
-   由类型或句柄写明生命周期约束。
+   外部不先取得视图或句柄再链式调用其方法，也不接收跨增长使用的裸切片或中间对象；
+   返回值承载借用时，由类型或句柄写明生命周期约束。子 owner 通过公开 API 返回的只读切片或句柄
+   同样受该约束，调用点取得返回值后不获得直写 owner 内部字段的许可。
 
-**判定顺序**以“调用点是否被迫知道只有拥有者才知道的事实”为准：
+owner 的方法按调用者的能力命名（`bodyCount`、`nextInBody`、`markAllocLoadForwarded`、
+`addDefinition`、`putSlot` 等），直接表达调用意图和最终结果：查询返回最终值、`bool`、`?T`、
+最终引用或句柄、只读切片；动作在 owner 内完成，负责维护不变量并处理遍历、容量、所有权与失败路径。
+接口不返回内部表、中间类型或未决 optional 让消费者二次组合。同一字段路径或转换序列在第二个调用点
+出现时，必须收进 owner 并由所有调用点共用；仅为本文件内缩短重复路径、不存在跨所有权边界的局部别名除外。
+不为缩短调用点在消费者侧增加无所有权的转发包装，也不因工具看不见某形状而改变真实契约要求的导出面、
+字段可见性或控制流来绕行（工具盲区的处理见 §12）；修改接口的同一提交更新所有调用点、
+检查该形状的 gate 与相关文档。
 
-1. 中间步骤是否暴露内部表示（容器布局、键类型、空值或越界约定、阶段状态、
-   借用生命周期）或两步以上转换的中间类型。任一为是即属拥有者接口缺口：
-   补接口并删除消费端的穿透写法。
-2. 同一字段路径或转换序列在第二个调用点出现时，必须收进拥有者并由所有调用点共用；
-   不靠复制局部别名扩散。
-3. 中间步骤可由拥有者直接命名并保证不变量时，接口返回消费者实际使用的最终形态（`bool`、`?T`、
-   最终引用或句柄、只读切片），不返回内部表、中间类型或未决 optional 让消费者二次组合。
-4. 不为缩短调用点在消费者侧增加无所有权的转发包装。不因工具看不见某形状而改变真实契约要求的导出面、
-   字段可见性或控制流来绕行（工具盲区的处理见 §12）。修改接口的同一提交更新所有调用点、
-   检查该形状的 gate 与相关文档。
+**接口归属与对象图**
 
-以下形态不属于接口缺口：
+跨文件消费者需要的能力加在持有该状态的叶子 owner 上，不在父对象（`Session`/`Plan`）转发子 owner
+已有能力；父对象只保留自身拥有的跨 owner 组合动作或对账入口（如 `CallSites.childSlotSummary`、
+`PlacementAudit.report`）。`Session`/`Plan` 这类组合容器只承载一层子 owner，最多两层对象引用
+（如 `session -> plan -> body_tree`），字段导航止于子对象；组合根或父对象读取直接子 owner 的对象字段
+并交给该子 owner 的方法属于对象图导航，子 owner 的内部状态仍按其 API 访问。
+需要三层以上 owner 字段链或穿透多个内部结构时，通常说明对象图分层过深或缺少 owner API：
+将能力放回对应 owner 或调整所有权，不新增转发 getter 隐藏深度。层数只统计对象或数据字段嵌套，
+不限制调用方法或读取方法返回值。
 
-- 直接读取纯数据记录字段或上下文、身份字段（`CallSite.frame_ty`、`FrameAccess.frame_ptr_inst`、
-  `SpillRecord.Def.def`、`param_insts.task`、`pt.zcu`、`sema.gpa`）：字段本身是值数据，
-  不发生容器查询、派生或生命周期中转。
-- 组合根或父对象读取直接子 owner 的对象字段并交给该子 owner 的方法（`session.plan`、
-  `plan.body_tree`、`plan.spill_record`、`session.flat_body`）：这是对象图导航。
-  子 owner 的内部状态仍按 owner 规则经其 API 访问，不作为共享数据契约。
-- typed 解码层按公开契约返回记录后的单次字段读取（`InstView.dataAs(...).field`），
-  以及拥有者自身文件内对自身字段的读写。
-- 作为算法参数整体传递的只读索引表（如 `&emission_order.pos_of`）：整表交给分析函数属于合法用法；
-  按 key 查询、遍历或修改内部表不合法，出现后仍按 owner API 收口。
-- 仅为缩短本文件内重复路径、不存在跨所有权边界的局部别名。
-- 子 owner 通过公开 API 返回的只读切片或句柄：借用约束由该接口声明，
-  调用点取得返回值后不获得直写 owner 内部字段的许可。
+调用方已持有目标 owner 时直接调用该 owner 的接口；只有不持有该 owner 或问题跨多个 owner 需要合成时，
+才走 `Storage` 的最终存储事实查询，同一文件不混用两种入口。只有另一个文件确实需要显式调用或命名的方法
+才写 `pub`；仅在本文件使用的 helper 与辅助函数保持普通 `fn`，不为测试或布局方便添加 `pub` helper。
+单字段读写、返回切片、布尔或指针的简单 getter、简单 setter 或纯转发可以写成 `pub inline fn`；
+这是可选形式，不为了风格批量将现有普通 getter 转成 `inline`，包含循环、解码、分配、失败处理、
+遍历或多个状态判断的方法保持普通 `pub fn` 或 `fn`。
 
-## 6. 类型转换与补丁规范
+## 6. 类型转换
 
-**禁止魔术值与补丁式修复**：修复问题以根除成因为准，保持架构正确、整洁，
-并考虑移植到新版 zig 的难度。不引入魔术值或临时补丁。逻辑收敛到 lowering pass 内部，AstGen、ZIR、
-Sema、AIR、CodeGen 只做最小必要改动。
-
-**禁用 `@constCast` 与契约式回收**：fork 新增或改写的代码禁止 `@constCast`；
+**`const` 限定**：fork 新增或改写的代码禁止 `@constCast`；
 `@fieldParentPtr` 与 `@ptrCast` 也不得用于丢弃 `const`。
-`const` 限定是编译器无法在 cast 处验证的承诺，绕过它会把 bug 变成未定义行为。
-唯一允许的是契约式回收：值确实属于某个可变外层对象，
-这一成员关系是执行 cast 的 API 的文档化前提（C `container_of` 的形态）。这种 cast 只出现一处，
-doc comment 写明前提以及什么使该值可变。参考实现 `Task.from_ctx`：
-入参必须是 live task 的 `ctx` 字段，该 head 由 `@spawn` 分配。
-其他位置一律使用 `*const` 参数与 `*const` 结果。字段偏移在 comptime 已知且可能非零，
-使用 `@alignCast(@fieldParentPtr(...))`；
-`@alignCast(@ptrCast(...))` 会把指针指向错误字节却仍通过编译。上游已有文件保持原写法。
+`const` 限定表达“不通过该指针写入”的承诺；编译器无法在 cast 处验证目标存储是否真的可写，
+丢弃限定后写入会绕过检查，目标实际不可写时就是未定义行为。
 
-**禁链式枚举强转**：不直接写 `@enumFromInt(@intFromEnum(x))`。
+**`@fieldParentPtr` 反推外层对象**：从字段指针反推外层对象（C `container_of` 的形态）时，
+若多个使用点重复同一模式，应收进一个具名 helper，把字段名、`@fieldParentPtr` 与必要的 `@alignCast`
+一起封装。每个使用点重复展开是噪音，既降低可读性，也容易漏掉对齐或契约说明。
+字段在父对象中的偏移由编译器计算且可能非零。用 `@fieldParentPtr(...)` 取回外层对象指针，它会扣除
+该偏移；字段指针对齐低于外层类型要求的对齐时，在结果外加 `@alignCast`，标准写法是
+`@alignCast(@fieldParentPtr(...))`。不要改成 `@alignCast(@ptrCast(...))`：`@ptrCast` 不调整地址，
+字段偏移非零时会直接把字段地址当成外层对象指针，指向错误字节却仍能通过编译。
+若入参是 `*const` 字段指针而外层对象可写，只在该 helper 内使用一次 `@constCast`，
+并在 doc comment 写明前提：入参确实来自存活、可写外层对象的该字段。
+上游已有文件保持原写法。
+
+**枚举值转换**：不直接写 `@enumFromInt(@intFromEnum(x))`。
 单独的 `@intFromEnum` 或 `@enumFromInt` 只说明读值或构造的一侧；
 串联两者会把一个 enum 的数值直接当作另一个 enum（或同一 enum 的另一值）的构造参数，
 类型系统不检查源与目标是否属于同一域。`InternPool.Index`、`InternPool.Nav.Index`、`Air.Inst.Ref`、
@@ -460,7 +443,7 @@ table.putAssumeCapacityNoClobber(key, record);
 if (needs_index) index.appendAssumeCapacity(key);
 ```
 
-无法预留或拆出不可失败接口时，让可失败的发布调用成为该 `errdefer` 作用域的最后一步并立即正常离开，
+无法预留或无法拆出不可失败接口时，让可失败的发布调用成为该 `errdefer` 作用域的最后一步并立即正常离开，
 由负责清理已发布容器的外层 owner 承担后续可失败步骤；或者在发布前登记精确的补偿回滚，
 使失败时先撤销发布再释放局部资源，且两者不重复清理同一资源。
 
@@ -468,14 +451,14 @@ if (needs_index) index.appendAssumeCapacity(key);
 
 `Sema.air_extra` 是 lowering 既读又增的单条数组，Zig 没有借用检查。
 在数组增长前取得的切片在增长后指向已释放内存，Release 下不检查，会静默留下残值。
-本 pass 边读 AIR 表边修改它，表增长时会重新分配，因此 append 前借出的体切片同样悬垂。
+本 pass 边读 AIR 表边修改它，表增长时会重新分配，因此 append 前借出的 body 切片同样悬垂。
 
 **写法**：
 
 - body 一律经 `BodyRef`（偏移句柄，`get()` 每次从 live 表重算基址）或 `BodyCursor`（循环形态，
-  `next()` 每步重算）持有；不得把体切片绑过可能 append 的代码。句柄活过回滚时，
+  `next()` 每步重算）持有；不得让 body 切片跨过可能 append 的代码。句柄活过回滚时，
   `abortCompilation("stale body handle")` 在所有构建模式下都会触发。
-  从走查交出体的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`。
+  走查函数把 body 交给调用方时，返回 `BodyRef`，不得返回 `[]const Air.Inst.Index` 切片。
 - 写出 `air_extra` 时先计算容量，一次性 `ensureUnusedCapacity`，再借用，全程使用 `Assume*`；
   此后不再出现可增长的 `addExtra`/`append`。
 - 所在函数可能 append 时，
@@ -491,7 +474,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 **gate**：`work/gates/check-borrow-lifetimes.py`（gate `borrows`）的具名规则都是强制检查。
 `slice_return` 要求切片返回函数的每个 `return` 都经 source-ast 证明为所属容器或文件根类型自身拥有的 `.items` getter；
 `wrapper_slice` 拒绝把借用包在别名或结构体字段中；其余规则拒绝未证明返回与 append 后的旧视图。
-修改体遍历后重跑 lowering pass 与 gate。
+修改 body 遍历后重跑 lowering pass 与 gate。
 
 ## 12. 外围派生记录与工具边界
 
