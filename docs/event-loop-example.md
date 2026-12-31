@@ -1,6 +1,6 @@
 # 完整范例：事件循环库与应用
 
-本范例以事件循环库和业务应用展示协程原语的使用方式，覆盖 `zfn`、`zcall`、`@yield`、
+本范例以事件循环库和业务应用展示协程原语的使用方式，覆盖 `zfn`、`zcall`、`@yield`、`@resume`、
 `@spawn`、`@cancel`、`ZContext`、`Result` 与 `ResumeArg` 契约链、取消幂等和 `on_finish` 收尾。
 
 完整代码与注释位于下列源文件；本文说明结构与契约：
@@ -34,14 +34,14 @@
                 │ @resume / @cancel 注入          │ @yield() 挂起
 ┌───────────────┴────────────────────────────────▼───────────────────┐
 │ zig-co 编译器 / 运行时                                               │
-│   zfn / zcall / @yield / @spawn / @cancel / 任务头状态              │
+│   zfn / zcall / @yield / @resume / @spawn / @cancel / 任务头状态    │
 │   canceling 时切断 zcall 的 done 路径，只执行调用方的取消清理       │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
 - 应用定义业务流：每个任务是一条业务流，业务返回类型由 `ZContext.Result` 决定。
 - 事件循环库负责挂起与恢复：它维护等待中的请求，并决定何时恢复、注入哪个 `ResumeArg`。
-- 编译器与运行时提供 `zfn`、`zcall`、`@yield`、`@spawn`、`@cancel` 与任务头状态机，
+- 编译器与运行时提供 `zfn`、`zcall`、`@yield`、`@resume`、`@spawn`、`@cancel` 与任务头状态机，
   不参与业务流与取消决策。
 - 任务取消时，编译器切断 `zcall` 的 done 路径，只执行调用点的取消清理。
 
@@ -65,7 +65,7 @@
 应用侧另有一条返回类型约束：
 
 ```text
-zfn 返回类型 == ZContext.Result == task.state.done 的载荷
+由 @spawn 启动的 zfn 的返回类型 == ZContext.Result == task.state.done 的载荷
 ```
 
 `Result` 是 `Req` 的执行结果，也是 callback 的参数。每个 `Req` 只产生一个 `Result`，
@@ -78,38 +78,38 @@ zfn 返回类型 == ZContext.Result == task.state.done 的载荷
 | 类型或 API | 归属 | 职责 |
 |---|---|---|
 | `@Task()`、`task.state` | 编译器与运行时 | 任务头类型与任务状态（`.done`、`.canceled` 等） |
+| `task.free` | 应用（`on_finish` 内） | 释放整块任务分配 |
 | `ZContext` | 应用（主模块 `main_mod`） | 业务上下文载体；每个编译中声明一次，每个任务一个值 |
 | `ZContext.Result` | 应用 | 业务流返回类型与 `.done` 载荷类型 |
-| `ZContext.ResumeArg` | 库导出、应用采纳 | 挂起恢复值类型 |
-| `init` | 应用 | 构造业务上下文并接收 `@spawn` 第 4 参 |
-| `on_finish` | 应用 | 校验任务终态并释放任务 |
-| `@spawn` | 应用 | 创建任务 |
+| `ZContext.ResumeArg` | 库导出、应用采纳 | `@yield()` 的返回类型、`@resume`／`@cancel` 的实参类型与 `.resuming` 载荷类型 |
+| `ZContext.init` | 应用 | 构造业务上下文并接收 `@spawn` 第 4 参 |
+| `ZContext.on_finish` | 应用 | 校验任务终态并释放任务 |
+| `@spawn` | 应用 | 创建并启动新任务 |
 | `@cancel` | 应用 | 向目标任务发出取消 |
-| `Loop`、`Req` | 库 | 事件循环与请求 |
-| `Result`、`Result.Status`、`ResumeArg` | 库 | 执行结果、结果状态与恢复值类型 |
-| `Connection`、`Callback`、`Op` | 库 | 连接句柄、callback 类型与操作类型 |
-| `Loop.submit` | 库内部 | 将请求加入队列 |
 | `Loop.run` | 库公开，应用调用 | 循环的公开驱动入口 |
-| `connect`、`write`、`read`、`sleep` | 库公开 zfn 接口 | 业务调用的同步风格接口 |
+| `Socket.{connect,read,write}`、`sleep` | 库公开 zfn 接口 | 业务调用的同步风格接口 |
+| `zcall` | 应用业务流；库 API 包装 | 调用 `zfn`，业务代码保持同步写法 |
 | `@yield` | 库（`request` 内） | 库中唯一的挂起点 |
 | `@resume` | 库（`onComplete` 内） | 注入 `.req_done` 并恢复任务 |
-| `zcall` | 应用业务流；库 API 包装 | 同栈调用 `zfn`，业务代码保持同步写法 |
-| `task.free` | 应用（`on_finish` 内） | 释放整块任务分配 |
 
 ## 4. 库侧
 
 ### 4.1 核心类型
 
 ```zig
-pub const Op = enum { connect, read, sleep, write };
+pub const Op = union(enum) {
+    connect: u32,
+    read: u32,
+    write: u32,
+    sleep,
+};
 
 pub const Result = struct {
-    pub const Status = enum { ok, canceled, failed };
-
-    status: Status,
-    op: Op,
-    key: u32,
-    bytes: u32,
+    status: enum { ok, canceled },
+    u: union(enum) {
+        none,
+        int: u32,
+    },
 };
 
 pub const ResumeArg = union(enum) {
@@ -117,15 +117,16 @@ pub const ResumeArg = union(enum) {
     req_done: Result,
 };
 
-pub const Connection = struct {
+pub const Socket = struct {
+    loop: *Loop,
     id: u32,
 };
 
 pub const Callback = *const fn (ud: *anyopaque, result: Result) void;
 ```
 
-`Result` 是 callback 的参数，`Result.Status` 包含 `.ok`、`.canceled`、`.failed`。
-失败也通过 `Result` 交付。
+`Result` 是 callback 的参数，`Result.status` 取 `.ok` 或 `.canceled`。
+`Result.u` 是类型擦除载体，保存完成时的多态值（`none`／`int`），`status` 单独记录结果状态。
 `ResumeArg` 是 `@yield()` 的返回类型，也是 `@resume` 与 `@cancel` 的注入类型。
 
 ### 4.2 `Req`：请求生命周期与结果
@@ -133,11 +134,9 @@ pub const Callback = *const fn (ud: *anyopaque, result: Result) void;
 ```zig
 pub const Req = struct {
     op: Op,
-    key: u32,
-    bytes: u32,
-    ticks_left: u32,        // 0 表示已完成
     callback: Callback,
     ud: *anyopaque,         // 提交时注册；本范例中是 *@Task()
+    ticks_left: u32,        // 0 表示已完成
     next: ?*Req,
     canceled: bool,         // 完成前收到取消请求时置位；已完成请求保持原值
     submitted_pass: u64,    // 提交所在 pass；本 pass 提交的请求在下一 pass 才处理
@@ -151,9 +150,12 @@ pub const Req = struct {
     pub fn result(self: *const Req) Result {
         return .{
             .status = if (self.canceled) .canceled else .ok,
-            .op = self.op,
-            .key = self.key,
-            .bytes = self.bytes,
+            .u = switch (self.op) {
+                .connect => |id| .{ .int = id },
+                .read => |want| .{ .int = want },
+                .write => |bytes| .{ .int = bytes },
+                .sleep => .none,
+            },
         };
     }
 };
@@ -163,16 +165,16 @@ pub const Req = struct {
 
 1. 每个经 `submit` 入队的 `Req` 只产生一个 `Result`。
 2. 该 `Result` 恰好经 `callback` 交付一次，
-   无论状态是 `.ok`、`.canceled` 还是 `.failed`。
+   无论状态是 `.ok` 还是 `.canceled`。
 3. `cancel()` 是尽力而为的异步取消：已有结果的请求保持现有结果；
    未完成的请求清零 `ticks_left` 并置位 `canceled`，结果记为 `.canceled`。
-4. `Req.result()` 决定结果的内容与状态；`Loop` 只决定交付时机。
+4. `Req.result()` 将 `op` 中保存的 API 参数原样映射为 `Result.u` 并写入状态；`Loop` 只决定交付时机。
 
 ### 4.3 `request`：库侧挂起与取消
 
 ```zig
-zfn request(op: Op, loop: *Loop, key: u32, produced: u32, ticks: u32) Result {
-    var req = Req.init(op, key, produced, ticks, onComplete, @ptrCast(@task()));
+zfn request(op: Op, loop: *Loop, ticks: u32) Result {
+    var req = Req.init(op, onComplete, @ptrCast(@task()), ticks);
     loop.submit(&req);
 
     while (true) switch (@yield()) {
@@ -185,7 +187,7 @@ zfn request(op: Op, loop: *Loop, key: u32, produced: u32, ticks: u32) Result {
 
 - `request` 是 leaf zfn，只有一处 `@yield()`，循环让该挂起点反复生效。
 - `.task_cancel` 不创建新请求；它只对当前 `Req` 调用 `cancel()`，然后继续等待。
-- `.req_done` 分支返回 `Result`；状态为 `.ok`、`.canceled` 或 `.failed` 时都走同一返回路径。
+- `.req_done` 分支返回 `Result`；状态为 `.ok` 或 `.canceled` 时都走同一返回路径。
 
 ### 4.4 `Loop`：pass、advance 与 deliver
 
@@ -218,16 +220,24 @@ fn onComplete(ud: *anyopaque, result: Result) void {
     @resume(task, .{ .req_done = result });
 }
 
-pub zfn read(loop: *Loop, conn: Connection, want: u32, ticks: u32) u32 {
-    const result = zcall request(.read, loop, conn.id, want, ticks);
-    return result.bytes;
+// Socket 的构造器
+pub zfn connect(loop: *Loop, addr: u32, ticks: u32) Socket {
+    const result = zcall request(.{ .connect = addr + 1 }, loop, ticks);
+    return .{ .loop = loop, .id = result.u.int };
+}
+
+// Socket 的公开 zfn 方法
+pub zfn read(sock: Socket, want: u32, ticks: u32) u32 {
+    const result = zcall request(.{ .read = want }, sock.loop, ticks);
+    return result.u.int;
 }
 ```
 
 `onComplete` 把 `ud` 还原为 `*@Task()`，并通过 `@resume` 注入 `.req_done`。
-`connect`、`write`、`read`、`sleep` 都是 `request` 的库 API 包装；
-它们把参数转换为 `Op`、`key`、`bytes` 与 `ticks`，再把请求的 `Result` 映射为各自的返回类型。
-业务代码只调用这些包装，不写 `@yield` 或 `@resume`。
+`connect` 是 `Socket` 的构造器，`read`、`write` 是 `Socket` 的公开 zfn 方法；`sleep` 是库命名空间的公开 zfn 接口，显式接收 `loop`。
+`Socket` 保存创建它的 `*Loop`，因此 `read` 与 `write` 的调用点不再重复传 loop。
+这些接口把 API 参数放进 `Op` 交给 `request`，`Req.result()` 原样带回其中的载荷，接口再从 `Result.u` 取回。
+业务代码只调用这些接口，不写 `@yield` 或 `@resume`。
 
 ## 5. 应用侧
 
@@ -248,8 +258,12 @@ pub const ZContext = struct {
 
     pub fn on_finish(self: *@This(), task: *@Task()) void {
         switch (task.state) {
-            .done => |value| { /* 要求 expected 非空且等于 value */ },
-            .canceled => { /* 要求 expected 为空 */ },
+            .done => |value| {
+                // 要求 expected 非空且等于 value
+            },
+            .canceled => {
+                // 要求 expected 为空
+            },
             else => @panic("task settled outside .done/.canceled"),
         }
         task.free(self.alloc);
@@ -267,22 +281,22 @@ pub const ZContext = struct {
 
 ```zig
 zfn session(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 7, 2);
-    const sent = zcall EventLoop.write(loop, conn, 40, 1);
-    const got = zcall EventLoop.read(loop, conn, 64, 3);
+    const sock = zcall EventLoop.Socket.connect(loop, 7, 2);
+    const sent = zcall sock.write(40, 1);
+    const got = zcall sock.read(64, 3);
     return sent + got;
 }
 
 zfn probe(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 9, 1);
-    const first = zcall EventLoop.read(loop, conn, 16, 2);
-    const second = zcall EventLoop.read(loop, conn, 16, 1);
-    return first + second + conn.id;
+    const sock = zcall EventLoop.Socket.connect(loop, 9, 1);
+    const first = zcall sock.read(16, 2);
+    const second = zcall sock.read(16, 1);
+    return first + second + sock.id;
 }
 
 zfn victim(loop: *EventLoop.Loop) u32 {
-    const conn = zcall EventLoop.connect(loop, 11, 1);
-    const got = zcall EventLoop.read(loop, conn, 999, 100);
+    const sock = zcall EventLoop.Socket.connect(loop, 11, 1);
+    const got = zcall sock.read(999, 100);
     return got;
 }
 
@@ -359,9 +373,9 @@ watchdog 任务                victim 任务 / leaf request          Loop
 - **任务取消**（业务）：`@cancel` 设置取消标志并 drive 一次；
   对挂起任务调用后，该任务的终态是 `.canceled`。
 - **请求取消**（库）：`Req.cancel()` 尽力让当前请求尽快产出 `Result`；
-  自然完成的请求保留 `.ok`，迟到的取消不改写结果。
+  自然完成的请求保持 `.ok` 状态，迟到的取消不改写结果。
 
-取消到达较晚时，请求可能已经完成且 `Result` 为 `.ok`，但任务已经置位 `canceling`。
+取消到达较晚时，请求可能已经完成且 `Result.status` 为 `.ok`，但任务已经置位 `canceling`。
 随后 `zcall` 的 done 路径被切断，任务终态仍是 `.canceled`。
 `on_finish` 校验的是 `task.state`（`.done` 或 `.canceled`）；
 `task.state` 与单个 `Req` 的 `Result` 状态分别记录。
@@ -375,7 +389,7 @@ watchdog 任务                victim 任务 / leaf request          Loop
 | `@resume` | 库 `onComplete` | 注入 `.req_done` 并恢复任务 |
 | `@cancel` | 应用 `watchdog` | 置取消标志并注入 `.task_cancel` |
 | `@spawn` | 应用 `main` | 创建任务；第 4 参传给 `ZContext.init` |
-| `zcall` | 应用业务流；库 API 包装 | 同栈调用 `zfn`，业务代码保持同步写法 |
+| `zcall` | 应用业务流；库 API 包装 | 调用 `zfn`，业务代码保持同步写法 |
 | `@task()` | 库 `request` | 取当前任务指针，作为 `ud` 注册给 `Req` |
 | `@Task()` | 库 `onComplete`；应用 `on_finish` 与编译期检查 | 任务头类型 |
 | `task.free` | 应用 `on_finish` | 释放整块任务分配 |
@@ -388,7 +402,7 @@ watchdog 任务                victim 任务 / leaf request          Loop
 - 应用代码通过 `@spawn` 启动任务，并在需要时通过 `@cancel` 取消指定任务；
   库只响应当前请求的取消信号。
 - 应用代码用 `zcall` 调用库 API；
-  库的 `connect`、`write`、`read`、`sleep` 包装也用 `zcall` 调用 `request`。
+  库的 `Socket.{connect,read,write}` 与 `sleep` 也用 `zcall` 调用 `request`。
 - `request` 通过 `@task()` 取得当前任务指针并作为 `ud` 注册给 `Req`；
   `onComplete` 在 callback 中把 `ud` 还原为 `*@Task()`。
 
