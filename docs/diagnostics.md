@@ -478,8 +478,8 @@ placement 事件共享两件事：`func` 是所属 zfn 的 `InternPool.Index`，
 `register-value` 与 `block-param` 没有 `stack`），各放置计数之和等于 `total`。
 
 发射条件：六个逐类事件与 `locals` 都只在覆盖至少一个值时发；行缺席就是零，聚合工具的分母因此是“带该事件的体”。每个 body 的打印顺序固定为
-`alloc` → `call-result` → `ret-location` → `resume-value` → `block-param` →
-`register-value` → `locals` → `frame-bytes` → `frame-padding`；这是
+`alloc` → `call-result` → `resume-value` → `block-param` → `register-value` →
+`ret-location` → `locals` → `frame-bytes` → `frame-padding`；这是
 `PlacementAudit.report` 的打印顺序（入口先输出 placement 计数与聚合，再输出帧字节分解），不由 `FrameSlotSource`
 的成员序推导，`locals` 是聚合，排在所有成员事件之后。
 

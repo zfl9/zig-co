@@ -579,10 +579,10 @@ const Placements = struct {
         }{
             .{ .name = "alloc", .source = .alloc, .placement = try PlacementCounts.alloc(input.pt, input.sema, input.func_index, input.value_requests) },
             .{ .name = "call-result", .source = .call_result, .placement = try PlacementCounts.callResult(input.pt, input.sema, input.func_index, input.call_sites, input.flat_body) },
-            .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(input.pt, input.func_index, input.value_requests) },
             .{ .name = "resume-value", .source = .resume_value, .placement = try PlacementCounts.resumeValue(input.pt, input.sema, input.func_index, input.value_requests) },
             .{ .name = "block-param", .source = .block_param, .placement = try PlacementCounts.blockParam(input.pt, input.func_index, input.spill_record) },
             .{ .name = "register-value", .source = .register_value, .placement = try PlacementCounts.registerValue(input.pt, input.func_index, input.spill_record) },
+            .{ .name = "ret-location", .source = .ret_slot, .placement = try PlacementCounts.retLocation(input.pt, input.func_index, input.value_requests) },
         };
 
         var locals_placement: PlacementCounts = .{};
