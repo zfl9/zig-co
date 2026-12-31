@@ -484,7 +484,7 @@ Sema 为非 inline capture 建的 `operand_alloc` 是普通源 `alloc`，其 use
 
 ## 2. 当前测量基线（唯一基准）
 
-指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`，取自二进制 `zig version` 的 `+co.` 之后；`build.zig` 的 `sourceFingerprint` 现算，内容指纹，跨机可比；下方构建、矩阵与 gate 测量值均来自该指纹的完整基线）。
+指纹 `78a7f9bd37a394d32aa7a36858ae5c49fd4e47132d7696bb6db7a172235527bc`（`build/stage3/.source-stamp`；下方测量值均来自该指纹的完整基线）。
 
 - 编译器：`./work/build.sh` **BUILD OK**，stage3 **ReleaseSafe**、`0.15.2+co.78a7f9bd...`（dev diagnostics 开启）。
 - Debug 全量：`./work/run-tests.sh` **888/888 PASS**；`./work/run-reject.sh` **154/154 REJECT**；`./work/run-unit.sh` **163/163 PASS**。
