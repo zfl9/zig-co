@@ -316,7 +316,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
   `requirePresent`、`log` scope、六个 `Failure` 解码声明（`.decodeAir`/`.decodeAirFmt`/`.decodeCallee`/
   `.operandWalk`/`.decodeDrive`/`.emittedBody`）。
 - 不做：诊断成文（`Diagnostics`）、AIR 回滚（`Session`）、分类决策。
-- 牵动：`failure-origins`、`log-schema`、`failure-handling.md`。
+- 牵动：`failure-origins`、`log-schema`、`diagnostics.md`。
 - 第一处：`Failure` 的 doc 与 `FailureSink.first`。
 
 **`AirView.zig`**
@@ -718,7 +718,7 @@ inline `test` 块只锁定纯逻辑与边界形状（`SuspensionGraph` 的四态
    `call-result-placement`/`ret-location-placement`/`resume-value-placement`/`block-param-placement`/
    `register-value-placement`）＋ `locals-placement`；load 事件（`param-load`/`alloc-load`/
    `register-value-load`/`block-param-load`/`resume-value-load`/`call-result-load`）与锚点闭集
-   `anchor_kind`。改事件名要同步 `check-log-schema.py`、`failure-handling.md` 与探针。
+   `anchor_kind`。改事件名要同步 `check-log-schema.py`、`diagnostics.md` 与探针。
 5. **上限值**：`max_body_nesting = 1024`、`TagSets.count = 223`、`z_hidden_param_count` 来自
    `std.zig.AstGen` 的 `ZHiddenParam` 长度；`alloc_size: u32`/`alloc_align: u16` 是 spawn refusal 的
    shape 档，不是实现限制。

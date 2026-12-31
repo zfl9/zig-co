@@ -292,7 +292,7 @@ def log_schema_emitted_body_fmt(ctx: Fixtures):
 
 @case
 def log_schema_doc(ctx: Fixtures):
-    path = ctx.copy_repo("docs/failure-handling.md")
+    path = ctx.copy_repo("docs/diagnostics.md")
     ctx.replace_once(path, "`z-inst-counts: func=", "`z-inst-countz: func=")
     return ExpectRed("in EVENTS but not documented", ctx.gate("check-log-schema.py", "--doc", path))
 

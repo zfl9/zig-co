@@ -3,11 +3,11 @@
 
 Checks every `log.debug` format string through AST call facts: known event names, subject form,
 snake_case fields from the declared sets, consistent promotion reasons, no `getenv`/`ZIG_CO_*`
-switches, and exact agreement with `docs/failure-handling.md`'s log table.
+switches, and exact agreement with `docs/diagnostics.md`'s log table.
 
 Usage:
     python3 work/gates/check-log-schema.py [--file src/z_lowering.zig]
-        [--doc docs/failure-handling.md]
+        [--doc docs/diagnostics.md]
 """
 
 import argparse
@@ -424,7 +424,7 @@ def check_doc_table(path, problems):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--file", default=str(REPO_ROOT / "src" / "z_lowering.zig"))
-    parser.add_argument("--doc", default=str(REPO_ROOT / "docs" / "failure-handling.md"))
+    parser.add_argument("--doc", default=str(REPO_ROOT / "docs" / "diagnostics.md"))
     args = parser.parse_args()
 
     path = Path(args.file)

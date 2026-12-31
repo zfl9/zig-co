@@ -394,7 +394,7 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `BodyPrologue` | 读侧共用 `payloadAs` 的区间视图；写侧“解码旧载荷再重写”走 `InstWriter`，新建走 `AirWriter` |
 | `AirWriter` / `InstWriter` | `AirWriter` 保留构造面与 storage 原语（预留位回填按函数锁定）；`InstWriter` 提供 `setData`、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、`setZCallCleanup`；switch 编码只有 `appendSwitchPayload` |
 | `TagSets` | 语义集合 + `count` pin；与无 `else` 的 `InstView` form switch 并存，各管一层 |
-| `failure-handling.md` / `log-schema` | missed-ref 失败记录带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
+| `diagnostics.md` / `log-schema` | missed-ref 失败记录带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 收 `payload_kind`，读取入口变化不改日志契约 |
 | `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `InstSchema`/`InstView` 与 lockstep gate |
 
 注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `PointerFlow.useRole`
@@ -461,7 +461,7 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 - `PayloadLocation` 是 `{ source: data|extra, offset: u32 }`；`findRefPayloadOffset` 与
   `findPayloadRefIn` 返回它（后者在 `PayloadHit.location`），调用方把 target/location 写进
   missed-ref 的 failure 记录。
-- `failure-handling.md` 与 `check-log-schema.py` 的 `FIELD_KEYS` 收 `payload_kind`。
+- `diagnostics.md` 与 `check-log-schema.py` 的 `FIELD_KEYS` 收 `payload_kind`。
 - `non_operand_ref`（switch items/ranges）只做 schema 标注完整性检查，不报 miss；角色在
   `InstView.AuditWindow` 上区分，不用一个字段兼表两种问题。
 
@@ -571,5 +571,5 @@ walker 报告；`index`/`scalar`/`mask` 不按 Ref 扫。这样能抓住固定�
 - `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `Storage.zig` / `InstLoc.zig`：
   读侧走 `InstView`，重写走 `InstWriter`，构造走 `AirWriter`。
 - `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
-  `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 missed-ref failure 字段；
+  `source-ast`／`source-set-rebase`；`docs/diagnostics.md` 的 missed-ref failure 字段；
   `docs/code-rules.md` §11；`docs/maintenance.md` §1.0/§1.2.3/§1.2.4。

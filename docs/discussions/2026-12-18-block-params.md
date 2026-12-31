@@ -365,7 +365,7 @@ Emitter：
 块参数值直接走 `z_label(T)`／`z_br(label, arg)`、`SpillAnalysis`、`SlotLoads` 与
 `FrameSlotSource.block_param`；`check-block-param-load.py`、`check-placement-reach.py`、
 `check-log-schema.py` 与 `work/gates-tests/cases_ir_pins.py` 锁定现行账目与 IR 形状。
-`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md` 记录现行机制。
+`docs/maintenance.md`、`docs/glossary.md`、`docs/diagnostics.md` 记录现行机制。
 
 ## 5. LLVM 后端方案
 
@@ -536,7 +536,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `check-live-across-suspend-reach.py`、`check-register-value-load.py`、
   `check-block-param-load.py`、`work/gates-tests/` 用例与 `case-names.txt`、
   `work/gates.sh`；
-- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/failure-handling.md`、
+- 活跃文档：`docs/maintenance.md`、`docs/glossary.md`、`docs/diagnostics.md`、
   `docs/z-spec.md` 中涉及 z_label/z_br 工程表示与日志的段落；
 - `tests-probe`/`tests-reject` 不需要新增用户可见拒绝（这是编译器内部表示能力，不改变
   语言语义），但内部校验单测要覆盖非法 AIR/发射形状。
@@ -685,7 +685,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
 
 1. **形状违规的失败通道**：`assertFlatBlockShape` 与 `emitLabel` 断言保持 `abortCompilation`（编译器
    内部不变量），不新增可回滚的 `emittedBody` violation/token。若希望这类形状也能以带 token 的
-   `Failure` 回报并回滚，需要新增 violation 成员并同步 `failure-handling.md` 与 schema gate。
+   `Failure` 回报并回滚，需要新增 violation 成员并同步 `diagnostics.md` 与 schema gate。
 2. **容器入口归因**：接受 `.block`/`.loop`/`.dbg_inline_block` 在边检查中由“无 run 的压缩节点”变为
    “有入口 `z_br` run 的节点”吗？这保持图边与发射转移一一对应；替代方案是在 `assertGraphEdges`
    为无 run 容器的子体入口写专用见证，复杂且放松“用真实转移证明图边”的判据。
@@ -940,7 +940,7 @@ operand 不支配 branch。源码层同时保留现有的正向/反向集成用�
   `switch`；`check-call-result-load.py` 允许回边 load 的值出现在文本序更早的 head `phi` incoming
   中（它是前驱 branch 处的消费，不是发射在 load 前的 reader）。
 - `check-live-across-suspend-reach.py`、`check-placement-reach.py` 的 case 名同步；`docs/z-spec.md`、
-  `docs/maintenance.md`、`docs/failure-handling.md`、`docs/glossary.md`、`docs/workspace.md`、
+  `docs/maintenance.md`、`docs/diagnostics.md`、`docs/glossary.md`、`docs/workspace.md`、
   `docs/workflow.md`、`docs/code-rules.md`、`docs/naming.md`、`docs/writing.md`、`docs/open-issues.md` 与 placement/architecture 讨论档同步删除 loop-switch 槽表述。
 
 ### 15.2 实施取舍与待过目点
@@ -1002,7 +1002,7 @@ Debug 全量 `run-tests.sh` **863/863 PASS**、`run-reject.sh` **150/150 REJECT*
 - gate/脚本/文档同步：`check-log-schema.py` 不含独立 loop-switch 事件；
   `check-placement-reach.py` 把 `block-param-placement` 作为唯一账目（`total=1 direct=1 frame=0
   direct_bytes=4 frame_bytes=0`），
-  保留 pre-opt IR 的 head phi/无 alloca 检查；`docs/failure-handling.md`、`docs/z-spec.md`、
+  保留 pre-opt IR 的 head phi/无 alloca 检查；`docs/diagnostics.md`、`docs/z-spec.md`、
   `docs/glossary.md`、`docs/workspace.md`、`docs/workflow.md`、`docs/code-rules.md`、`docs/naming.md`、
   `docs/writing.md`、`docs/maintenance.md`、`work/README.md` 与 placement
   讨论档同步；新增 `tests/zfn-loop-switch-capture.zig` 锁定带 union payload capture 的 loop switch。

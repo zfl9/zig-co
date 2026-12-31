@@ -67,7 +67,7 @@
 | 结构 gate 全量运行 | `./work/gates.sh [logdir]`（缺少 reject transcript 时以 2 退出并标记 SKIP；`--list` 查看全部） |
 | guard 覆盖清点 | `./work/gates/check-guard-coverage.py [-v]` |
 | 拒绝注解与实际首错对账 | `./work/gates/check-reject-annotations.py [-v] [logdir]`（由 `gates.sh` 自动调用；transcript 中的用例已不存在时报告 `NOFILE` 并失败） |
-| 失败原点的日志与返回值同源 | `./work/gates/check-failure-origins.py`（gate `failure-origins`；规则见 `docs/failure-handling.md`） |
+| 失败原点的日志与返回值同源 | `./work/gates/check-failure-origins.py`（gate `failure-origins`；规则见 `docs/diagnostics.md`） |
 | 日志事件与字段 schema | `./work/gates/check-log-schema.py`（gate `log-schema`：事件名 kebab-case、字段 snake_case、失败记录使用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） |
 | 缓存组锁 | `./work/gates/check-cache-lock.sh`（gate `cache-lock`；规则见 `docs/workspace.md` §2） |
 | `tests-probe/` 探针矩阵 | `./work/run-probe.sh [kw...]` |

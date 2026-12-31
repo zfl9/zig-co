@@ -19,7 +19,7 @@
 | `z-guide.md` | **协程使用指南**：最小例子、原语用法、编译期拒绝与常见陷阱 |
 | `build-guide.md` | **构建指南**：环境要求、构建选项与 bootstrap、构建产物与版本策略 |
 | `glossary.md` | **术语表**：语言扩展、原语、ABI、帧等术语 |
-| `failure-handling.md` | **失败处理**：机制选择与错误归属、fail-fast 原语与构建模式、诊断行清单、返回约定 |
+| `diagnostics.md` | **失败处理与诊断日志**：失败分类、拒绝通道、fail-fast 原语、返回约定与诊断日志契约 |
 | `maintenance.md` | **维护指南**：改动 lowering pass 或 zfn 调试记录时的跨文件同步清单（触发条件、同步面、验证方式） |
 | `port-checklist.md` | **上游同步清单**：拉取与 rebase 上游的流程、静默假设、人工核对与复测项 |
 | `fork-divergence.md` | **fork 差异记录**：上游基线、逐文件差异、其他语言扩展与差异、行为改写点、个性化默认值与精读顺序 |

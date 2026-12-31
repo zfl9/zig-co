@@ -374,7 +374,7 @@ zfn 返回后读取不是合法 Zig 生命周期，不因提升到帧获得语�
 - 在 `PointerFlow.Flow.decide()` 的 `address_escape` 分支加 `has_suspend_points` 条件（由 `Flow` 从
   emission order/graph 取得），或把 flag 收进 `FlowInput`，保持单一判定点；不要在 alloc、ret_ptr
   两个调用方各写一份。
-- 同步更新 `docs/failure-handling.md`、`docs/maintenance.md`、`docs/glossary.md`、`docs/discussions/`
+- 同步更新 `docs/diagnostics.md`、`docs/maintenance.md`、`docs/glossary.md`、`docs/discussions/`
   中关于 `address_escape` 进帧的表述与 `check-alloc-placement-reach.py` 相关说明。
 - `tests/zfn-pruned-frame.zig` 的预期帧布局、注释与相关精确计数断言需按新规则更新（`cell` 留栈，
   `params=0 child=0`，`locals` 不再为 `cell` 留槽）；新增一个无挂起点 `address_escape` 的反例用例，

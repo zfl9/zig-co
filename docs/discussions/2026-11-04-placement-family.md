@@ -424,7 +424,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 
 测量值时还要注意事件发射条件：六个逐类 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
 聚合工具的分母因此是“带该事件的体”而不是“所有体”。逐例日志归属与字段顺序见
-`docs/failure-handling.md`。
+`docs/diagnostics.md`。
 
 ## 10. 零宽值边界
 

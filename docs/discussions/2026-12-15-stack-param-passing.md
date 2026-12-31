@@ -135,7 +135,7 @@ param-crossing: func={d} def={d} crossing={s} passing={s}
 `crossing` 取 `none`／`crossed`（任一路径跨挂起即为 `crossed`）；`passing` 取 `stack`／`frame`。
 新增计数 gate（如 `check-param-crossing.py`）锁定：`crossing=none ⇔ passing=stack`，`crossing=crossed
 ⇔ passing=frame`；语料中两类都必须出现；`passing=none` 没有行、也没有 `.arg`。事件名与字段进
-`check-log-schema.py` 和 `failure-handling.md` 的日志表。
+`check-log-schema.py` 和 `diagnostics.md` 的日志表。
 
 ## 4. 统一四参机器签名
 
@@ -499,7 +499,7 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
 **gate 与仪器更新：**
 
 - `check-param-crossing.py`（新）：断言决策事件关系与两类均出现；加入 `gates.sh`、`work/README.md`、
-  `check-log-schema.py`、`failure-handling.md`。
+  `check-log-schema.py`、`diagnostics.md`。
 - `check-param-load.py`：按 `param-crossing` 区分 frame／stack 参数；frame 仍按现有落点规则锁定，
   stack 改按 tuple 字段 load 的布局与共享规则锁定（并断言无 entry 锚点）；更新旧 `zfn-param-*`
   语料中因判据自然转为 stack 的用例，并补足仍覆盖 frame 落点的跨挂起用例；不把旧 gate 期望改成
@@ -529,7 +529,7 @@ entry 回退；debug 仍用指向帧槽的 `dbg_param_ptr`。槽位置只数 `fr
   四个无名隐藏参数、spawn／zcall／resume／cancel 的首驱／续体传参条文。
 - `docs/maintenance.md`：形参 load 插入条目的 stack 分支（无 entry、锚点前置片段、param-crossing
   观测）与调试记录条目（stack formal 位置与 arg_no 规则）。
-- `docs/failure-handling.md`：`param-load` 口径与新增 `param-crossing` 事件／字段。
+- `docs/diagnostics.md`：`param-load` 口径与新增 `param-crossing` 事件／字段。
 - `docs/glossary.md`：`ZFnParamFact.PassingMode`／`StackParams`／`params`／zfn ABI 隐藏参数尾／隐藏区间与
   `params` 的区别。
 - `docs/z-guide.md`、`docs/port-checklist.md`、`docs/fork-divergence.md`：隐藏四参的反射／

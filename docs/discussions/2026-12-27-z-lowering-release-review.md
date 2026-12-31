@@ -49,7 +49,7 @@
   通道）；`replace` 只接受 `WritableWalker`，只读 walker 在类型上不能请求写。删除 `.collect`/`.find`/
   可写 `.replace` 调用点的不可达 `!ok` 分支，以及 `replace-on-read-only-walker`、`rewrite-unmodeled`、
   `walk-unmodeled`、`spill-rewrite` 日志/失败路径与 `SlotLoads` 的旧拒绝 hook；同步
-  `docs/failure-handling.md`/`docs/maintenance.md`/工作规范文档/架构讨论档与 `log-schema`/`walk-lockstep` gate。
+  `docs/diagnostics.md`/`docs/maintenance.md`/工作规范文档/架构讨论档与 `log-schema`/`walk-lockstep` gate。
 - **状态**：已落地（`aa2f879c refactor(z_lowering): split operand walk results by mode`，类型修正
   `6d225dd0`），已通过本轮 build/unit/tests/reject/gates-tests（见头部测量值）。
 - **备注**：不建议只删个别分支，否则 `Failure`/origin 封闭集合仍留死名字。
@@ -58,7 +58,7 @@
 
 - **位置**：`src/z_lowering/EmittedBody.zig` `verify` / `checkFlatBranchArgs` / `buildBlocks`。
 - **状态**：已修（`7635a0a3 fix(z_lowering): report duplicate label ids through the failure channel`），已通过 build/unit/tests/reject/gates-tests（同上）。
-- **现象**：`verify` 先调用 `checkFlatBranchArgs`，其中遇到重复 `z_label` id 直接 `abortCompilation`；它在 `buildBlocks` 的 `emittedBody(.label_id_duplicate, ...)` 失败通道之前就终止了进程，导致 `Failure.Internal.Check.EmittedBodyViolation.label_id_duplicate` 这个 commit-gate 判词永远不可达（`failure-handling.md` 明确把它列为六项裁决之一）。
+- **现象**：`verify` 先调用 `checkFlatBranchArgs`，其中遇到重复 `z_label` id 直接 `abortCompilation`；它在 `buildBlocks` 的 `emittedBody(.label_id_duplicate, ...)` 失败通道之前就终止了进程，导致 `Failure.Internal.Check.EmittedBodyViolation.label_id_duplicate` 这个 commit-gate 判词永远不可达（`diagnostics.md` 明确把它列为六项裁决之一）。
 - **修复**：把 `buildBlocks`（以及 `buildDefinitions`）挪到 `checkFlatBranchArgs` 之前，使重复 label id 通过 `failure_sink.fail(.emittedBody(.label_id_duplicate, ...))` 返回并由 `Session` 回滚报告；`checkFlatBranchArgs` 内不可能到达的重复 id `abortCompilation` 已删除；无重复时后续检查照旧。
 - **验证**：build + `run-unit` + `run-tests`/`run-reject`/`gates`/`gates-tests` 全绿（见头部测量值）；该项只改变错误通道而不改变合法体发射。
 
@@ -71,7 +71,7 @@
 - **决定（用户裁定，2026-12-28）**：取消该无挂起点早退。`block-param-placement` 与
   `register-value-placement` 两个 spill 放置分母在所有体上按定义完整统计（无挂起点体全部为
   `direct`、`frame=0`，但仍打印事件）；`SpillAnalysis` 仍只在 `needs_slot` 为真时写 spill 记录。
-  `SuspensionGraph` 的 no-crossing 快路径暂不引入；`failure-handling.md`、`maintenance.md`、
+  `SuspensionGraph` 的 no-crossing 快路径暂不引入；`diagnostics.md`、`maintenance.md`、
   `glossary.md`、`z-spec.md` 与 placement 家族档保持“分母覆盖全部有运行期位定义”的口径。
 
 ### 2.2 frame 槽 call-result 指针在 prologue 与 call-site 各派生一次（观察，已记录到 open-issues）

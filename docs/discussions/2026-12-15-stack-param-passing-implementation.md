@@ -147,7 +147,7 @@
 gate 与仪器：
 
 - 新增 `work/gates/check-param-crossing.py`：锁定 `none ⇔ stack`、`crossed ⇔ frame` 与两类都出现，
-  并接入 `check-log-schema.py`、`docs/failure-handling.md`、`work/README.md`、`work/gates.sh`。
+  并接入 `check-log-schema.py`、`docs/diagnostics.md`、`work/README.md`、`work/gates.sh`。
 - 新增 `work/gates/check-param-stack.py`：pre-opt 锁定共享 `[24 x i8] align 16` 存储、1 个指针
   slot、每站点 tuple 指针 store／null store／单 merged call、空 tuple 不分配，以及 zfn 宿主
   spawn 站点的 per-site tuple alloca 与逐字段写入；opt 锁定

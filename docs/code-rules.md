@@ -483,7 +483,7 @@ if (needs_index) index.appendAssumeCapacity(key);
 更统一的表示或更清晰的结构要求这些外围同步修改时，同步修改就是该次改动的完成条件。
 
 - **同批同步**：日志事件名与字段名、`work/gates/check-log-schema.py` 的 allowlist、
-  `docs/failure-handling.md` 的日志表，以及引用该符号的脚本、探针、测试与文档，
+  `docs/diagnostics.md` 的日志表，以及引用该符号的脚本、探针、测试与文档，
   必须与源码标识符在同一批改完。不得先改代码而让外围保留旧名，也不得保留旧日志键以避免修改 schema；
   旧名留在工具或文档中会形成看似有效、实际已不匹配的锚点，读者或脚本执行时才会发现失效。
 - **改名验证**：改名的完成证明是双向的：源码内使用 `work/rename-identifiers.py`，

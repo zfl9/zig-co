@@ -25,7 +25,7 @@ from zig_source_ast_client import SourceAstError, container_path, innermost_cont
 
 # Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident. The family text is the one
-# `docs/failure-handling.md` documents: a helper's return is what decides who is told to act.
+# `docs/diagnostics.md` documents: a helper's return is what decides who is told to act.
 FAILURE_HELPERS = {
     "decodeAir": "internal.decode.air, a read of the body did not hold",
     "decodeAirFmt": "internal.decode.air, log carries fields of this origin",

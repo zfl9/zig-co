@@ -98,7 +98,7 @@
 #### 1.2.7 修改 reason 或日志
 
 - `PointerFlow.PromotionReason`、`log-schema` 的 `PROMOTION_REASONS`、`alloc-promotion` 事件格式、
-  相关读日志工具与 `failure-handling.md` 的诊断清单同批改。
+  相关读日志工具与 `diagnostics.md` 的诊断清单同批改。
 - 新日志 helper 若自拼 `fmt`，同步 `check-log-schema.py` 的 `FMT_HELPERS` 与参数位置 `FMT_ARGUMENT`；
   事件或字段改名先改 gate 与解析器，再改生产代码。`log-schema` 反向检查词表仍有生产者且文档清单相等。
 - 验证：先跑 `log-schema` 与 `live-across-suspend-reach`，再跑受影响矩阵。
@@ -115,7 +115,7 @@
   不做 entry 回退；`@spawn` 的每站点栈 `.alloc` 归 `SpawnAllocs`，`FrameSignature` 只放行已登记项。
 - 同步 gate 与测试：`param-load`（`anchor_kind` 闭集）、`param-crossing`、`param-stack`；形参 cleanup
   形状由 `zfn-param-cleanup-*` 与 `check-param-load.py` 覆盖；日志事件 `param-load` 改字段时同步
-  `log-schema` 与 `failure-handling.md`。
+  `log-schema` 与 `diagnostics.md`。
 
 #### 1.2.9 改帧槽 load 插入
 
@@ -135,7 +135,7 @@
 - alloc：`forwardAllocLoads` 只做同段单 store 转发或环 preheader 提升，证据不足退回 per-load；
   `alloc_forwarded_loads` 记录被丢的 load，`check-alloc-load.py` 检查正反例与 preheader 位置。
 - 日志契约：`register-value-load`／`resume-value-load`／`call-result-load`／`block-param-load`／
-  `alloc-load` 与 `anchor_kind` 闭集同 `check-log-schema.py`、`failure-handling.md` 同步；改发射
+  `alloc-load` 与 `anchor_kind` 闭集同 `check-log-schema.py`、`diagnostics.md` 同步；改发射
   条件时同步 gate 与文档清单。
 - 验证：对应 gate `register-value-load`、`resume-value-load`、`call-result-load`、`block-param-load`、
   `alloc-load` 与 `alloc-placement-reach`／`live-across-suspend-reach`；各来源保留正反成对用例，改

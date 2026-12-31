@@ -118,7 +118,7 @@
 
 `report*` 与 `log*` 的区分依据是读者：`report*` 产出人或工具作为证据读取的内容（诊断 note、gate 与仪器解析的度量行、统计报告）；`log*` 只写调试 transcript（如 `air-check`），删除它不影响任何消费者。`note*` 改变后续决策：观察进入判定状态，但不产出诊断，也不修改 AIR。
 
-失败通道、fail-fast 原语、构建模式与返回类型约定的完整规则见 `docs/failure-handling.md`。命名上的补充规则：
+失败通道、fail-fast 原语、构建模式与返回类型约定的完整规则见 `docs/diagnostics.md`。命名上的补充规则：
 
 - `verify*` 不引入新名称：后置验证若 panic 使用 `assert*`，若返回判定使用 `check*`。
 - `fail*` 用于函数已确定要失败的站点，原因由该函数写出；`failIf*` 表示条件由函数内部检查。调用点已判定协程指令未降时使用 `failZUnlowered`。
