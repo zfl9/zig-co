@@ -7,7 +7,7 @@
 ```bash
 ./work/build.sh                   # 构建 stage3；自动判断全量或增量
 ./work/build.sh --full            # 强制完整 CMake 构建（bootstrap 链变化时）
-./work/run-tests.sh [kw...]       # tests/ 全量矩阵（始终使用 LLVM；默认并发为半核，限制在 2..16）
+./work/run-tests.sh [kw...]       # tests/ 全量矩阵（始终使用 LLVM；默认并行 nproc/2 且限制在 2..16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝矩阵（reverse 模式）
 ./work/gates.sh                   # 运行结构 gate（默认并行 nproc/4 且限制在 2..4）
 ./work/gates.sh --list            # 列出全部 gate 名（按声明顺序）
@@ -16,11 +16,10 @@
 ./work/gates.sh --only layout,zir-lockstep   # 只运行指定 gate
 ./work/gates-tests.sh             # 运行 gate 测试（验证每个 gate 能失败且边界不误报）
 ./work/gates-tests.sh --only enum_cast_unmarked
-./work/run-tests.sh anytype       # 按用例名子串过滤
 ```
 
 - **编辑后先自审再构建**：阅读 `git diff` 确认代码逻辑，再运行 `./work/build.sh`。build 先执行 `./work/gates.sh --preflight`（格式化、语法与其他源码 gate），失败时直接停止，不会输出 `BUILD OK`。不要在 build 前手工运行 `./zig fmt --check` 或 `./zig ast-check`：它们已由 preflight 中的 `format` 与 `ast` 覆盖，重复运行不产生新证据；`ast-check` 只用于 §3 列出的单步取证场景。首次构建尚无 stage3，或现有 stage3 来自更早的 fork 代时，preflight 会跳过：此时源码 gate 会卡在 AST 桥的版本校验上，拒绝构建也会阻止产生可用编译器。构建完成后仍需运行全量 gate。需要跳过时使用 `./work/build.sh --no-preflight` 或 `ZIG_CO_NO_PREFLIGHT=1`；全量 gate 不受影响，其中 `format` 与 `ast` 仍会运行。批量标识符重命名使用 `work/rename-identifiers.py`，见 `docs/naming.md`。
-- **`work/run-<suite>.sh` 是套件入口**，证据写入 `work/log/run-<suite>-<stamp>/`；文件名约定不依赖底层引擎。`run.sh` 是引擎本身，直接调用会报错退出。`run-tests` 在 exec 引擎前调用 Python 生成批量根与 plan；`run-reject`、`run-probe`、`run-bug` 是声明套件与模式的薄壳；`run-shape` 在引擎前后分别执行 `gen`（生成语料）与 `report`（读取结论）；`run-unit` 不经过引擎，直接运行 `zig build test-unit`，参数为 `[filter]`，没有 `-jN` 与 keyword 过滤，只共享运行目录、锁、缓存与裁剪。五个经引擎运行的入口共享 CLI（`[-jN] [keyword...]`）、verdict 词表与 summary 格式；引擎依赖单向，不反向依赖任何薄壳。读取矩阵产物作判断的逻辑不放进薄壳：注解对账、重复诊断与协程指令残留三个 gate 随 `gates.sh` 运行，共同读取 `work/log/run-reject` 的 transcript，因此 `run-*.sh` 只回答“这套语料是否通过”。默认并发为半核（2..16），因为每个 stage3 编译自身已开线程；非必要不使用 `-jN`，默认并发已足够。
+- **`work/run-<suite>.sh` 是套件入口**，证据写入 `work/log/run-<suite>-<stamp>/`；文件名约定不依赖底层引擎。`run.sh` 是引擎本身，直接调用会报错退出。`run-tests` 在 exec 引擎前调用 Python 生成批量根与 plan；`run-reject`、`run-probe`、`run-bug` 是声明套件与模式的薄壳；`run-shape` 在引擎前后分别执行 `gen`（生成语料）与 `report`（读取结论）；`run-unit` 不经过引擎，直接运行 `zig build test-unit`，参数为 `[filter]`，没有 `-jN` 与 keyword 过滤，只共享运行目录、锁、缓存与裁剪。五个经引擎运行的入口共享 CLI（`[-jN] [keyword...]`）、verdict 词表与 summary 格式；引擎依赖单向，不反向依赖任何薄壳。读取矩阵产物作判断的逻辑不放进薄壳：注解对账、重复诊断与协程指令残留三个 gate 随 `gates.sh` 运行，共同读取 `work/log/run-reject` 的 transcript，因此 `run-*.sh` 只回答“这套语料是否通过”。默认并发为 `nproc/2` 且限制在 2..16，因为每个 stage3 编译自身已开线程；非必要不使用 `-jN`，默认并发已足够。
 - **gate 与矩阵是两个入口，判定体系独立**：`gates.sh` 并行运行（默认 `nproc/4` 且限制在 2..4，各 gate 自己的编译也可并行），每个 gate 输出一行 `pass/red <名字> <耗时>`，失败的 gate 附带完整输出，日志写入 `work/log/run-gates-<stamp>/gate-<name>.log`。该默认值来自实测：12 核用 `-j3`、20 核用 `-j4` 能保持吞吐且不丢失判定，更高并发只会增加相互拖慢。减少运行范围只有三种显式选项：`--only` 运行指定 gate，`--quick` 运行固定的低成本子集，`--preflight` 运行编译前的反馈子集；默认全量仍是收口判据。
 - **成败只看脚本摘要**：脚本自行写入 `work/log/`，退出时输出摘要（`BUILD OK`，或 `==== <suite> summary ====` 的六词 verdict）。不要用 `| grep`、`> file` 手工重定向，也不要截取 `head` 或 `grep` 片段作为结论，因为会丢失摘要行。输出较长时（`run-tests`、`run-reject`、`run-probe`、`run-bug`、`run-unit`、`gates-tests.sh`）可以用 `| tail -N` 收窄上下文，但 `N` 必须覆盖完整摘要块（至少 8 行）。管道会改变退出码：`$?` 是最后一个命令（通常是 `tail`）的状态，`cmd | tail -3; echo $?` 返回 0，与被判定命令的退出码无关；需要取被判定命令的退出码时使用 `${PIPESTATUS[0]}`，或在没有管道的命令中读取。失败细节从 `work/log/` 的逐例证据读取。`tail` 是唯一允许的输出收窄方式。`gates-tests.sh` 同样输出固定摘要：`gates-tests: pass=... fail=... skip=... (total=...)`，失败时输出 `GATES-TESTS FAILED: <用例名...>` 与 `gates-tests log: <路径>`；逐例输出写入同目录的 `case-<name>.log`，无需因查找失败用例而重跑整轮。
 - **一次 bash 调用只执行一种任务**：`build`、`run-*`、`ast-check`、`git` 与文件操作不得串联或并联在同一条命令中。不同动作的判定标准不同（构建看 rc 与 `BUILD OK`，矩阵看六词 verdict，检查看自身输出），混在一起无法逐项判读；而且管道会改变退出码，`&&` 后面的 guard 会静默失效。`tail` 只用于收窄输出，不能把多个任务串成一条命令，判定也不依赖 `tail` 的退出码。
@@ -29,10 +28,10 @@
 - **判定语义**（统一六个词，通过集合随 MODE 变化）：`PASS` 编译并运行成功；`REJECT` 编译期优雅拒绝；`COMPILED` reverse 模式下本应拒绝却编译通过；`RUNFAIL` 运行失败、运行超时或无 verdict；`TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，包含 OOM killer 的 SIGKILL；零容忍）。forward（tests/probe/bug）的通过判定是 `PASS`，reverse（tests-reject）的通过判定是 `REJECT`。收尾校验各桶之和等于 total 且 `other == 0`，否则输出 `SUITE-ACCOUNTING-ERROR` 并以 1 退出。
 - **结构 gate 的判定**（`./work/gates.sh`）：`pass` 表示已运行并接受当前树；`red` 表示已运行并拒绝（各 gate 自己输出原因，汇总行后列出名称）；`skip` 表示无法运行（只有读取 reject transcript 的 `annot`、`dup`、`z-unlowered` 会因缺少 transcript 被跳过）。退出码为 0（全部通过）、1（存在 red）或 2（无 red 但存在 skip，无法认证）。汇总行为 `pass=N red=N skip=N (total=N)`；校验每个 `gate` 行要么运行要么被 skip，不满足时输出 `GATES-ACCOUNTING-ERROR`。矩阵退出码 0 与 gate 退出码 0 含义不同，汇报基线时必须分别说明。`./work/gates.sh --quick` 运行低成本的源码形状档（成员见 `--list --quick`，汇总多一行 `profile: quick`），用于同一主题的迭代反馈。`./work/gates.sh --preflight` 运行为源码改动提供反馈、且修改后需要重新 build 的 gate（成员见 `--list --preflight`，汇总多一行 `profile: preflight`），由 `build.sh` 在编译前调用；测试语料覆盖、AST 桥自身与工作树 gate 仍留在默认全量中。默认全量是收口与里程碑判据：修改 gate 自身、profile 成员、核心 lowering 或合并上游时，收口必须运行默认全量，两个 profile 不能替代。
 - **矩阵规模按改动面选择**：只改注释或单个用例（包括新增、修改用例文件）时，使用 keyword 过滤子集（如 `./work/run-tests.sh <kw>`）。全量矩阵只用于编译器源码（`src/`、`lib/std/`）改动的收口或里程碑；不要为了获得新的总数而重跑全量；报数规则为“全量基线 + 当次 keyword 子集”。
-- **批量 unit 以 unit 为编译单位**：`run-tests.sh` 将共享同一 `ZContext` 契约的用例编译为一个 unit；keyword 只筛选运行用例，不改变编译面，同一 unit 中任一 case 编译失败都会报告给被选中的 case。需要逐例编译或隔离排障时使用 `ZIG_CO_NO_BATCH=1`，生成器会输出逐例 plan（unit=case），分类与 mode-scope 规则不变。该变量只用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障；全量矩阵只运行批量一遍（用户裁定，2026-11-09），plan 与批量加速使全量只支付一次编译。编译预算按 unit 计（`ZIG_CO_RUN_COMPILE_TIMEOUT`，Debug 默认 60 秒，三档 Release 默认 120 秒），运行预算按 case 计。
+- **批量 unit 以 unit 为编译单位**：`run-tests.sh` 将共享同一 `ZContext` 契约的用例编译为一个 unit；keyword 只筛选运行用例，不改变编译面，同一 unit 中任一 case 编译失败都会报告给被选中的 case。需要逐例编译或隔离排障时使用 `ZIG_CO_NO_BATCH=1`，生成器会输出逐例 plan（unit=case），分类与 mode-scope 规则不变。该变量只用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障；全量矩阵只运行批量一遍，plan 与批量加速使全量只支付一次编译。编译预算按 unit 计（`ZIG_CO_RUN_COMPILE_TIMEOUT`，Debug 默认 60 秒，三档 Release 默认 120 秒），运行预算按 case 计。
 - **迭代中抽样，收口时一次全量**：同一主题的多步修改（即使涉及 `src/`）不必每一步都运行全量；中间状态不会被引用，全量用于测量基线。按受影响的关键词族抽样（例如修改失败分类运行 `run-tests.sh zcall spawn`，修改 resume 路径运行 `run-tests.sh resume`），并在主题收口、交接或阶段判据处运行一次全量，用该次测量值汇报基线。需要确认抽样覆盖当前改动：若改动落在抽样覆盖不到的语料面，抽样通过不足以证明正确。
 - **运行模式**：日常验证只运行 Debug；`-OReleaseFast` 与 `-OReleaseSmall` 只在里程碑运行（并入主干、大切片落地、最终评估前）。例外是改动触及只在 Release* 下出现的危险类（悬垂指针、生命周期、未定义行为、类型解析延迟、`Air.Inst.Data` 读写面）时，随改动补跑对应模式，因为 Debug 下这些问题不可见，集中到里程碑会提高定位成本。汇报基线时必须写明运行的优化模式；未运行的模式不表示通过。
-- **纯标识符改名的验证**：`git diff` 自审、`work/build.sh` 以及按改动面选择 keyword 的抽样测试即可，不运行单测、四套矩阵与 `gates.sh`（用户裁定，2026-11-20）。该规则只适用于纯改名；改名同时修改语义、发射序或诊断文本时，按常规基线执行。
+- **纯标识符改名的验证**：`git diff` 自审、`work/build.sh` 以及按改动面选择 keyword 的抽样测试即可，不运行单测、四套矩阵与 `gates.sh`。该规则只适用于纯改名；改名同时修改语义、发射序或诊断文本时，按常规基线执行。
 
 ## 2. 编译源码单测
 
@@ -99,7 +98,7 @@
 ## 4. 测试用例纪律
 
 - **严格断言**：结果不符时直接 `@panic` 或返回错误。只打印而不判定会导致用例在 run-all 中假通过，因为套件只看退出码。
-- **用例回收自己持有的内存**：堆使用 `tests/lib/Heap.zig`，其 `deinit` 将仍存活的分配判为失败。`std.testing.allocator` 的泄露检查依赖 test runner，而矩阵通过 `build-exe` 加运行二进制，触及不到它；`Heap` 底层使用同一个 `DebugAllocator`，因此用例可以自行检查。task 用 `defer task.free(alloc)`（`free` 要求任务已达 `.done` 或 `.canceled`）；没有用户驱动循环、需要清理停在 `.yielded` 的句柄时，使用 `tests/lib/task.zig` 的 `settle_and_free`，它先取消并驱动到终态再释放。带语义化 resume 值的用例保留自己的驱动序列。存量语料的回收情况见 `docs/open-issues.md`。
+- **用例回收自己持有的内存**：堆使用 `tests/lib/Heap.zig`，其 `deinit` 将仍存活的分配判为失败。`std.testing.allocator` 的泄露检查依赖 test runner，而矩阵通过 `build-exe` 加运行二进制，触及不到它；`Heap` 底层使用同一个 `DebugAllocator`，因此用例可以自行检查。task 用 `defer task.free(alloc)`（`free` 要求任务已达 `.done` 或 `.canceled`）；没有用户驱动循环、需要清理停在 `.yielded` 的句柄时，使用 `tests/lib/task.zig` 的 `settle_and_free`，它先取消并驱动到终态再释放。带语义化 resume 值的用例保留自己的驱动序列。
 - **spawn 返回值称为任务句柄**：`@spawn` 返回 `task = [task_head, root_frame]` 的句柄，变量名使用 `task` 族（`task`、`t`、`t1`/`t2`、`t_a`/`t_b`、`task_a`/`task_b`），不使用 `root` 或 `rt`；`root` 只指 root zfn 与 root zfn frame。注释与打印串中的句柄名随变量同步更新。
 - 转正模板见 `tests/zfn-generic-anytype-cross.zig`（文件头注释说明场景语义与覆盖点，main 内断言期望值）。
 - **探针分拣**：结果为 ok 且值正确时转正到 `tests/`；优雅拒绝转正到 `tests-reject/`；错值或崩溃归入 `tests-bug/` 并记录根因与修复路线；废弃探针直接删除，不保留无断言文件。探针与用例统一放在 `tests-probe/`（由 git 跟踪），不得先放 `work/tmp/` 再手拼命令行循环；`work/tmp` 中的 scratch 不随 git 保留，任何需要复现或转正的形状在创建时即写入 `tests-probe/`（即使暂时未加断言或尚未 staged）。

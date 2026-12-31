@@ -182,7 +182,7 @@
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设置 | 薄壳到引擎的契约：语料目录（`tests`、`tests-reject` 等）与模式（`forward`/`reverse`） |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独运行；未设置时不使用批量 plan，按一文件一用例编译运行 |
 | `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器输出逐例 plan（unit=case），不做批量分组；用于逐例日志仪器（frame-bytes、corpus-footprint、loop-census）与 keyword 隔离排障 |
-| `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位数（`-jN` 同样修改它）；每个编译自身会开线程，默认并发限制在 2..16 |
+| `ZIG_CO_RUN_JOBS` | `nproc/2`，2..16 | 并发槽位数（`-jN` 同样修改它）；每个编译自身会开线程，默认并发限制在 2..16 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可包含多个 case）的实际耗时上限，单位为秒；默认值由 `work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单个 case 的运行上限，单位为秒；协程成本探针使用 300 |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
