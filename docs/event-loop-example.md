@@ -388,7 +388,7 @@ watchdog 任务                victim 任务 / leaf request          Loop
 | 原语 | 使用位置 | 作用 |
 |---|---|---|
 | `zfn` | 库 `request`、`connect`、`write`、`read`、`sleep`；应用四条业务流 | 定义可挂起函数 |
-| `@yield` | 库 `request` | 挂起点；返回 `ResumeArg` |
+| `@yield` | 库 `request` | 挂起点；恢复执行时，表达式结果是 `ResumeArg` |
 | `@resume` | 库 `onComplete` | 注入 `.req_done` 并恢复任务 |
 | `@cancel` | 应用 `watchdog` | 置取消标志并注入 `.task_cancel` |
 | `@spawn` | 应用 `main` | 创建任务；第 4 参传给 `ZContext.init` |
