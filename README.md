@@ -47,7 +47,7 @@
 ## 更多文档
 
 - `docs/event-loop-example.md`：事件循环库与业务应用的完整示例。
-- `docs/z-guide.md`：协程使用指南，覆盖语法、原语与拒绝清单。
+- `docs/z-guide.md`：协程使用指南，覆盖语法、原语与编译期拒绝。
 - `docs/z-spec.md`：协程规范与 ABI 定义。
 - `docs/build-guide.md`：构建环境说明。
 - `docs/README.md`：全部文档与索引。
