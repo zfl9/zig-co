@@ -198,5 +198,5 @@ zfn session(conn: *Conn) u32 {
 实现细节不是稳定契约：任务头与帧的布局/偏移、局部最终放栈还是放帧、生成的
 IR/机器码形状、诊断文案与日志格式、编译期 liveness/deliveness 策略、跨版本 ABI，均不保证。
 
-`@typeOf(f)`/`@typeInfo(f)` 看到的 `zfn` 类型是机器签名（含隐藏参数并返回 `DriveStatus`）；用户返回
-类型不在该类型中，也不能手写 `zfn (...) T` 类型表达式。`Task.entry` 可读但不可调用。
+反射结果属于实现细节：`@TypeOf(f)`、`@typeInfo(f)`、`@typeName(f)` 看到的都是机器签名（含隐藏参数
+并返回 `DriveStatus`）；用户返回类型不在其中，不能构造 `zfn (...) T` 类型表达式。

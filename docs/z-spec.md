@@ -449,9 +449,10 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 重开判据：LLVM 给出能约束指针实参写区间的非 ABI 属性；或语料里出现没有任何跨根同字节访问、且必须靠别名承诺才能拿下的可测损失；
 `frame` 另需帧地址不再跨内存往返（自引用局部与取址逃逸被移除，或被逐 body 证明不发生）。
 
-**反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接四个无名隐藏参数
-（`*anyopaque`／`*anyopaque`／`?*anyopaque`／`?*const anyopaque`），`calling_convention` 仍是 `auto`；
-`comptime` 形参在实例化后已不在参数表里。error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置
+**反射面看到的是机器签名**：`@typeInfo(f)` 与 `@typeInfo(@TypeOf(f))` 等价，其中 `@"fn".params`
+是用户参数后接四个无名隐藏参数（`*anyopaque`／`*anyopaque`／`?*anyopaque`／`?*const anyopaque`），
+`@"fn".return_type` 为 `DriveStatus`，`calling_convention` 仍是 `auto`；`comptime` 形参在实例化后
+已不在参数表里。error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置
 补的机器参数，不出现在 `@TypeOf`/`@typeInfo` 的参数表里。zfn 本身不是可用的调用通道：普通调用、`@call`
 与函数指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、
 不能误用。按参数个数生成代码的 comptime 助手要把这四个位置算进去（`AstGen.z_hidden_param_count`）。

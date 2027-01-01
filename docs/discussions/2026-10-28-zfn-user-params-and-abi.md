@@ -40,7 +40,7 @@
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 4 规则检查；类型、实参 coercion、body 分析
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 四个无名隐藏参数”的
-   源码签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
+   机器签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
 7. **成本靠 `ZFnParamFact.PassingMode` 分流**：只有 `frame` 参数占 `frame.params` 槽、站点一条 `store`；
    `stack` 参数不占帧槽，站点写 tuple 字段进共享入口区存储（zcall）或 per-site 栈槽（spawn），
    其 load 只在首驱 reader 锚点出现。`frame` 参数 load 仍按 reader 分档（无环 reader 在 reader 前
