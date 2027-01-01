@@ -11,12 +11,12 @@
 
 ### 核心协程扩展
 
-- `zfn`：可挂起函数，函数内可使用 `@yield`、`zcall`、`zfor`。
+- `zfn`：可挂起函数，函数内可使用 `@yield`、`@task()`、`zcall`、`zfor`。
 - `zcall`：调用一个 `zfn`，child frame 内联在 caller frame 内。
-- `@yield`：挂起当前 `zfn` 并让出控制权，由 `@resume` 或 `@cancel` 驱动恢复。
+- `@yield`：挂起当前 `zfn` 并让出控制权，由 `@resume` 或 `@cancel` 恢复执行。
 - `@spawn`、`@resume`、`@cancel`：协程任务的创建、恢复与取消。
 - `@Task`、`@task`：协程任务头类型、当前协程任务句柄。
-- `ZContext`：协程契约与上下文声明。
+- `ZContext`：协程契约与任务上下文声明。
 
 ### 其他语言扩展
 
@@ -46,7 +46,7 @@
 
 ## 更多文档
 
-- `docs/event-loop-example.md`：完整示例，演示事件循环与任务取消。
+- `docs/event-loop-example.md`：事件循环库与业务应用的完整示例。
 - `docs/z-guide.md`：协程使用指南，覆盖语法、原语与拒绝清单。
 - `docs/z-spec.md`：协程规范与 ABI 定义。
 - `docs/build-guide.md`：构建环境说明。
