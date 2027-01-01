@@ -142,7 +142,7 @@ panic 形式的 ICE 走 `FailureChannel.abortCompilation`，panic 文本由 help
 `is not allowed in a defer or errdefer`；参数个数报文带主语与单复数，例如
 `checkZCallArity` 的 `@spawn args: expected 1 argument, found 2`。拒绝点在 A、要改的东西在 B 时，报文点名 B，note 用
 `<name> declared here` 指到 B 的声明（`ZContext.Result`／`ResumeArg` 是这一族的用例）。递归 `zcall`
-拒绝补 note，说明 child frame 按值内联进 caller frame，环需要无限帧类型。
+拒绝补 note，说明 child frame 内联进 caller frame，环需要无限帧类型。
 
 guard 清点工具 `work/gates/check-guard-coverage.py` 从调用点读取整句消息，所以 `failIfComptime`、
 `zFnScopeTopOrFail`、`zirZResumeOrCancel` 这类转发 helper 必须接收调用点的完整句子。无 fixture guard
