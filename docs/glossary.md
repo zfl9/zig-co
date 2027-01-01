@@ -8,7 +8,7 @@
 |---|---|---|
 | 语言扩展 | Zig 上新增的关键字、builtin 与配套类型／求值规则。 | `docs/z-spec.md` §1；`docs/fork-divergence.md` §2A–§2C；`AstGen.fnDeclInner` / `AstGen.builtinCall` |
 | `z coroutine` | 由用户代码驱动、无自有栈的可挂起执行模型；`zfn` 被 lower 为单个机器函数，状态在显式帧中，恢复点由 pc／`switch` 分派。 | `docs/z-spec.md` §3／§4；`lowerFnBody` / `FrameLayout` / `emitEntryDispatch` |
-| `z primitive` | 用户可见的协程关键字与 builtin 集合（正文称协程原语）：`zfn`／`zcall`／`zfor`／`@spawn`／`@resume`／`@cancel`／`@yield`／`@task`／`@Task`。 | `docs/z-guide.md` §4；`docs/z-spec.md` §1.1／§1.2 |
+| `z primitive` | 用户可见的协程关键字与 builtin 集合（正文称协程原语）：`zfn`／`zcall`／`zfor`／`@spawn`／`@resume`／`@cancel`／`@yield`／`@task`／`@Task`。 | `docs/z-guide.md` §3；`docs/z-spec.md` §1.1／§1.2 |
 | `z coroutine ABI` | z coroutine 的完整 ABI 契约：任务头、`zfn ABI`、`Result`／`ResumeArg` 载荷、`ZContext` 契约。 | `docs/z-spec.md` §1.3／§2／§4.1；`Sema.getZTypes`；`TaskAbi.Head.resolve` |
 | `std.co` | 标准库侧承载部分 z coroutine ABI 的命名空间：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()`、在终态后释放 task；编译器与 std 不调度、不自动释放。 | `docs/z-spec.md` §2／§5；`Task.free` |
