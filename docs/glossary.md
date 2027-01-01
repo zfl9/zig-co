@@ -53,7 +53,9 @@
 | segment（段） | 发射序 CFG 上不穿任何挂起点的一段执行；读与定义同 segment 指每条 def→read 路径都不穿挂起点。 | `SuspensionGraph.classifySuspendCrossing` / `SuspensionGraph.isSameSegment` |
 | body | AIR 控制流容器或指令体；种类由 `BodyKind` 表示，成员关系由 body tree 记录。 | `BodyTree.BodyKind` / `BodyTree.bodyInfos` |
 | suspend point | `z_yield`／`z_call` 挂起点；唯一集合为 `TagSets.suspend_point`。 | `TagSets.suspend_point` / `LabelTables.suspend_points` |
-| cancel cleanup（取消清理） | `@cancel` 时执行的 `zcall` 站点清理体：站点作用域链上 live 的 `defer` 与 `errdefer`，是普通 child body。 | `Air.ZCall` / `attachZCallCleanup` / `TagSets.body_host` |
+| async cancellation cleanup（异步取消清理） | leaf 感知取消后的协作清理阶段：leaf 可继续 `@yield()` 并由 `@resume` 驱动若干次，等待外部操作收尾后正常返回；返回值不被读取且不得携带资源所有权，通常为不持有资源的哨兵值。 | `docs/z-spec.md` §5.5；`docs/z-guide.md` §1 |
+| sync cancellation cleanup（同步取消清理） | leaf 返回后同一次 drive 内沿 `zcall` 链逐级执行的强制清理：每级站点的 cancel guard 切断站点之后的 caller 代码并同步执行站点 cleanup（live `defer`／`errdefer`），不可挂起；完成后任务进入 `.canceled`、调用 `on_finish`、drive 结束。 | `emitCancelGuard` / `attachZCallCleanup` / `TaskAbi.emitTerminalSequence`；`docs/z-spec.md` §5.5 |
+| cancel cleanup（站点清理体） | 同步取消清理中每个 `zcall` 站点执行的清理体：站点作用域链上 live 的 `defer` 与 `errdefer`，是普通 child body。 | `Air.ZCall` / `attachZCallCleanup` / `TagSets.body_host`；`docs/z-spec.md` §5.5 |
 | cancel guard | zcall done 路上读取 `task.canceling` 并切断站点 tail 的分支；纯尾返回站点可省略。 | `emitCancelGuard` / `collectCallTails` |
 | cancel arm（取消臂） | cancel guard 的取消目标，落到 cleanup label（无 cleanup 时为 done label）。 | `emitCancelGuard` / `emitChildCall` / `done_label` |
 | call tail（调用点尾巴） | `zcall` 站点之后到函数出口之间由 caller 执行的代码；取消时被切断。 | `CallSites.CallTailShape` / `callContinuationIsPureReturn` |
@@ -84,6 +86,9 @@
 | ZContext | 主模块根源文件中的声明钩子：`Result`／`ResumeArg`、运行时字段与可选 `init`／`on_finish`；本体内联进 `Task.ctx`。 | `Sema.getZContract` |
 | 任务头按名寻址 | pass 按字段名解析任务头字段并与 `TaskAbi.Layout.*` 常量比对，不符即 `abortCompilation`。 | `TaskAbi.Head.resolve` |
 | 任务头（task head） | 一次分配中位于 root frame 之前的 `Task` 头：内联 `ctx`、`entry`、分配对齐／长度、`state` 与 `canceling`。 | `lib/std/co.zig` `Task` / `TaskAbi.Layout` |
+| task-local ctx（任务局部存储） | 任务头内联的用户上下文存储，类型由主模块 `ZContext` 声明决定；生命周期随 task 而非线程，经 `@task().ctx` 访问，是任务头唯一可写字段。 | `Sema.getZContract` / `TaskAbi.Head.resolve`；`docs/z-spec.md` §1.3.1／§2 |
+| task state（任务状态） | 任务头 `state` union：`.spawning`／`.resuming` 是同步 drive 内的瞬态；稳定态 `.yielded` 表示挂起，`.done(Result)` 与 `.canceled` 是终态，`.done` 载荷保存最终结果。 | `TaskAbi.StateIndex`；`docs/z-spec.md` §2／§5.6 |
+| canceling（取消标志） | 任务头的只读取消请求标志：`@cancel` 置位，leaf 经 `@task().canceling` 读取；drive 收尾据此把正常完成翻译为 `.canceled`。 | `TaskAbi.Head.resolve`；`docs/z-spec.md` §5.5 |
 | Session | per-zfn lowering 事务根：持有 snapshot、发布标记及 `plan`／`call_sites`／`value_requests`／`spawn_allocs`／`param_fact`／`frame_layout`／`storage`／`flat_body`；驱动 pipeline 与回滚。 | `Session` |
 | Plan | 规划层状态容器：持有 `body_tree`、`label_tables`、`block_params`、`emission_order`、`spill_record`、`graph`、`lowered_try_of`、`missed_refs`。 | `Plan` |
 | LabelTables | 标签与 continuation 表：body／join／continuation label、挂起点序号与 pc 类型。 | `LabelTables` |

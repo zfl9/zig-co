@@ -4,15 +4,43 @@
 
 ## 1. 是什么
 
-本 fork 在 Zig 上增加**协作式**并发原语：
+本 fork 在 Zig 上增加**协作式**并发原语，分为可挂起函数与任务两组。
 
-- `zfn`：可挂起函数；
-- `@yield`：挂起点，把控制权交回驱动；
-- `zcall`：调用另一个 `zfn`；
-- `zfor`：驱动 `next` 是 `zfn` 的迭代器；
-- `@spawn` / `@resume` / `@cancel` / `@Task` / `@task`：任务化与事件驱动。
+### 可挂起函数
 
-取消是协作请求：在挂起点检查，只有 `zcall` 站点的 done 路会切断站点之后的代码并执行站点清理。
+- `zfn`：定义可挂起函数；签名与普通 `fn` 一致。
+- `zcall`：调用 `zfn`；callee 挂起时，挂起沿 `zcall` 调用链逐级返回到驱动方。
+- `zfor`：驱动 `next` 是 `zfn` 的迭代器，每次条件求值都可能挂起。
+
+### 任务与任务头
+
+- `@Task()`：任务头类型；`*@Task()` 是指向任务分配基址的句柄。
+- `@spawn(alloc, f, args[, init_args])`：唯一的任务创建原语；一次分配并初始化任务，立即执行首次
+  drive，返回 `*@Task()`。
+- `@yield()`：挂起当前 task 的原语；控制权交回驱动方，恢复后返回 `ResumeArg`。
+- `@resume(t, arg)`：恢复挂起的 task；沿挂起时的 `zcall` 链回到恢复点继续执行，`arg` 作为
+  `@yield()` 的返回值。
+- `@cancel(t, arg)`：协作式取消原语；置 `canceling` 并驱动一次，对已处于取消路径或终态的任务为
+  no-op，不能取消当前任务自身。
+- `@task()`：返回当前任务的 `*@Task()`。
+
+任务头字段：`ctx` 是任务局部存储，类型由主模块的 `ZContext` 声明决定，生命周期随 task 而非线程，
+`@task().ctx` 是唯一可写字段。`state` 是任务状态：稳定态为 `.yielded`、`.done`、`.canceled`，
+`.done` 载荷保存最终结果；`.spawning`、`.resuming` 仅在同步 drive 期间存在。`canceling` 是只读取消标志。
+
+### 取消清理
+
+取消清理分两个阶段：
+
+- **异步取消清理（leaf）**：`@cancel` 置位 `canceling` 并恢复一次后，leaf 通过 `@task().canceling`
+  或 `ResumeArg` 约定感知取消，可继续 `@yield()` 并等待后续 `@resume`（可多次）完成外部操作收尾，
+  例如等待已提交的 I/O 与取消操作完成。全部收尾后 leaf 正常返回；返回值不会被读取，不能携带
+  资源所有权，通常返回不持有资源的哨兵值。此阶段由 leaf 代码协作完成。
+- **同步取消清理（`zcall` 链）**：leaf 返回后，同一次 drive 沿 `zcall` 链逐级执行取消清理：
+  每级站点的 cancel guard 切断站点之后的 caller 代码，同步执行站点 cleanup（站点处 live 的
+  `defer` 与 `errdefer`），不可挂起，用户不能介入控制流。清理完成后任务进入 `.canceled` 终态，
+  触发 `on_finish`（若声明），drive 结束。
+
 后端只支持 LLVM。
 
 ## 2. 最小可用例子
@@ -85,11 +113,11 @@ pub const ZContext = struct {
 补充：
 - `zcall` 站点在 `return zcall ...` 且满足纯尾形状时可把 callee body 内联进 caller，省去 child frame
   与参数副本；这是优化，不改变调用写法。
-- 取消清理：`zcall` 站点的 cancel cleanup 包含站点处 live 的 `defer` 与 `errdefer`（错误退出
+- 同步取消清理：`zcall` 站点的 cancel cleanup 包含站点处 live 的 `defer` 与 `errdefer`（错误退出
   cleanup 顺序）；`errdefer |err|` 在取消时捕获 `error.ZTaskCanceled`，不进入 zfn 的返回错误集。需要区分
   取消时可在 `errdefer` 中判断该错误。
-- leaf 没有 `zcall` cancel guard，不会自动被打断：在挂起点检查 `@task().canceling` 或按 `ResumeArg` 约定
-  收尾后正常返回；不要用 `return error.ZTaskCanceled` 触发 `errdefer`。
+- 异步取消清理（leaf）：leaf 没有 `zcall` cancel guard，不会自动被打断：在挂起点检查 `@task().canceling`
+  或按 `ResumeArg` 约定收尾后正常返回；不要用 `return error.ZTaskCanceled` 触发 `errdefer`。
 - `@Task()` 不要求 import 标准库：`task.free(alloc)`、`const t: *@Task() = .from_ctx(ctx)`、
   `@Task().from_ctx(ctx)` 都直接挂在句柄类型上。`@Task().Result`/`@Task().ResumeArg` 可用于库代码
   自检。`std.co.Task` 是编译器模板，用户代码不应引用。
@@ -144,7 +172,7 @@ zfn session(ctx: *Ctx) u32 {
 
 ## 7. 常见陷阱
 
-- **指针生命周期**：`&local` 交给 `@spawn`/`@resume`/`@cancel` 只在当次 drive 内有效；被调方保存到
+- **指针生命周期**：`&local` 交给 `@spawn`/`@resume`/`@cancel` 只在本次 drive 内有效；被调方保存到
   后续 segment 再读是 UAF。`zcall` 的帧内联在 caller 帧里，跨挂起使用指针是正常用法。
 - **线程上下文**：同一 task 的不同 drive 可在不同线程执行。线程 id、`&tls_var` 等跨挂起时按普通值
   保存并在恢复后读回，不重定位、不 replay；需要当前线程上下文时在操作点实时访问 TLS/线程 API。

@@ -719,6 +719,20 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
 
 #### 取消清理语义
 
+取消清理分为 leaf 侧的**异步取消清理**与 `zcall` 链侧的**同步取消清理**：前者由 leaf 协作完成，
+可跨多次 drive；后者在 leaf 返回后于同一次 drive 内强制完成，不可挂起。
+
+- **异步取消清理（leaf）**：leaf 经 `@task().canceling` 或 `ResumeArg` 约定感知取消后，可继续
+  `@yield()` 并等待后续 `@resume`（次数不限）完成外部操作收尾；全部收尾后正常 `return`。取消驱动的
+  返回值不会被读取，不能携带资源所有权，通常返回不持有资源的哨兵值。leaf 没有 zcall guard，取消只
+  表现为 `canceling` 置位 + resume；`defer` 照常执行，`errdefer` 只在真实错误返回路径执行。leaf
+  不返回 `error.ZTaskCanceled` 触发 `errdefer`，避免向 UserRet/错误集注入不可观察的静态错误；取消
+  清理用 `defer` 或显式协作代码。
+- **同步取消清理（`zcall` 链）**：收到取消的 leaf 返回 `.done` 后，同一次 drive 沿 `zcall` 链逐级
+  执行同步取消清理：每级站点的 cancel guard 切断站点之后的 caller 代码，同步执行站点 cleanup
+  （live `defer` 与 `errdefer`），不再次挂起。各层回卷完成后，任务进入 `.canceled` 终态，触发
+  `on_finish`（若声明），drive 结束。用户不介入此阶段控制流，只能通过站点处 live 的 `defer`／
+  `errdefer` 清理本层资源。
 - **cleanup 集合与顺序**：站点处 live 的 `defer` 与 `errdefer` 都进入 cancel cleanup，顺序同普通
   错误退出（内层先、同层逆声明序）；复用上游 `genDefers` 的 scope 链遍历，不引入第三种清理原语或
   cleanup 专用排序。`live set` 的边界是语句在 zcall 站点的哪一侧：写在调用之前的已在作用域链上，
@@ -735,17 +749,23 @@ compositor，站点数不限），因为站点被替换，callee 不与 caller �
   UserRet、`fn_ret_ty` 或推断/声明错误集，取消也不沿 zcall 链传播错误值；普通错误退出站点的
   `errdefer |err|` 仍绑定该站点自己的真实错误值。因没有真实错误出口而从未被分析的 `errdefer` body，
   只要 live 于 zcall 站点，就因 cleanup 展开而接受类型检查。
-- **leaf**：没有 zcall guard，取消只表现为 `canceling` 置位 + resume；leaf 通过 `canceling` 或
-  `ResumeArg` 感知取消，等待底层操作/回调完成后正常返回合法哨兵 `Result`（被 caller guard 丢弃），
-  `defer` 照常执行，`errdefer` 只在真实错误返回路径执行。leaf 不返回 `error.ZTaskCanceled` 触发
-  errdefer，避免向 UserRet/错误集注入不可观察的静态错误；leaf 取消清理用 `defer` 或显式协作代码。
-- **资源所有权**：返回什么值本身就是协作式的——契约是取消驱动的结果会被丢弃，callee 必须知道
-  这一点。被丢弃结果若拥有资源（fd、已分配内存、句柄等），资源由 callee 负责：在 return 前查
-  `canceling` 决定返回值，或按取消/所有权条件化释放。defer 链在正常返回路照常执行；取消回卷只切
-  caller 尾巴，不影响 callee 返回路。caller 的 post-call defer 不承担 fallback：
+- **资源所有权**：取消驱动的结果不会被读取，不能通过返回值转移资源所有权。取消路径上若本应返回
+  携带资源（fd、已分配内存、句柄等）的值，callee 必须在 `return` 前查 `canceling` 并释放资源，或
+  改为返回不持有资源的哨兵值。defer 链在正常返回路照常执行；取消回卷只切 caller 尾巴，不影响
+  callee 返回路。caller 的 post-call defer 不承担 fallback：
   `const res = zcall f(); defer res.free();` 的 defer 在站点之后注册，不在站点 cleanup 快照内，
   取消时未注册也不绑定；保护调用前已有资源须在调用前写 defer/errdefer，调用返回的资源由 callee 负责。
   所有权转移式 `errdefer`（成功时转移、失败/取消时释放）可直接写在调用前。
+
+**取消路径的结果写**：取消时只有 leaf 的终态 `return` 执行结果投递写。含 `zcall`／`zfor` 的
+compositor 的源 store／ret／br 与 `return` 属于 `zcall` 站点之后的 caller tail，被 cancel guard
+切断；取消臂只运行站点 cleanup，再经 `done_label` 逐级返回 `.done`，不执行自己的终态投递。
+`.caller_result` 委托链的物理终点只有三类（§4.2）：root 的 `task.state.done` payload、非委托站点
+的 `.stack` 槽或 `.frame` 槽。三者均无合法用户读取路径：`.done` 始终不是活跃状态（drive 期间为
+`.spawning`／`.resuming`，终态为 `.canceled`）；`.stack`／`.frame` 槽无源码命名或取址通道，站点
+cleanup 只能读到保持调用前值的源目的地。结果零宽或没有运行期结果位置时不发射这次写；leaf 在自身
+`ret_frame_slot` 的早期写与 cleanup 写是普通存储写，不算结果投递写。站点内联后，终态返回写仍由
+实际执行返回的 leaf 体承担，不产生额外投递。
 
 #### 取消切断边界（`zcall` 站点级）
 
