@@ -94,7 +94,7 @@ lowered body 的 `z_switch_br` 直接命名 case body 的 label，未 lower 的�
 仍是内联体），但「先扁平化、再定放置」在本 IR 里有
 三个硬约束，不是工程量问题：
 
-1. **槽索引烧进了 `field_ptr` 指令。** 帧布局是发射前固定的 tuple 类型；promotion 进来的 local 把
+1. **槽索引烧进了 `field_ptr` 指令。** 帧是发射前固定的 tuple 类型；promotion 进来的 local 把
    每个 use 重定向到 `field_ptr(frame, slot)`。放置后移意味着这些指令要事后创建并插进
    `emitted_body` 中部，而 AIR ref 是**有序数组里的下标**、codegen 按 index 顺序发射，插入会
    移动后面所有 index 并打断全部既有 ref。pass 没有重编号机制。

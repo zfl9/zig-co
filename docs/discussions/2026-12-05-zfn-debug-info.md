@@ -135,7 +135,7 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   `Task` 字段。**边界**：源码从不使用 `@task()` 时，LLVM 可能不给未使用实参保留 location，
   `p z_task` 报 `No symbol`；这是未使用实参边界，不新增 slot 或真实 use 去伪造。
 - `z_frame`：操作数是 `frame_ptr_inst`，即 hidden frame arg 在 entry 的 `bitcast`，类型
-  `*FrameTuple`。帧类型是匿名 tuple，字段按 slot 位置读：`0` 是 pc，`1..param_count` 是 `frame`
+  `*FrameTuple`。帧是匿名 tuple，字段按 slot 位置读：`0` 是 pc，`1..param_count` 是 `frame`
   档参数（`stack` 参数不在帧里），其后是 locals 与 child。当前只承诺 `p z_frame` 与
   `p (*z_frame)`／`p z_frame[0]`；不做 synthetic 具名 struct。
 - **child 是静态 max 视图**：child 字段的 DWARF 类型来自 `CallSites.childSlotSummary()` 的 `ty`，即所有 `zcall` 候选中
