@@ -16,7 +16,7 @@
 | `Result` / `ResumeArg` | `ZContext` 的两个契约类型名，缺省回退 `void`；分别进入 `.done` 与 `.resuming` 载荷。 | `Sema.getZTypes`；`lib/std/co.zig` |
 | `ZContext hooks (init / on_finish)` | `init` 在分配后、首驱前初始化 `ctx`；`on_finish` 在终态 tag 提交后调用一次。 | `docs/z-spec.md` §1.3.1／§5.1；`Sema.getZContract`；`TaskAbi.emitTerminalSequence` |
 
-## 流水线划分（两相 ＋ 两族展开）
+## 执行模型与驱动
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
